@@ -10,9 +10,10 @@ check   Reads everything the study needs at one instant, decides the volume publ
 accept  A person or the outside review reads the report; its SHA-256 goes into
         config/research_exploratory_acceptance_v1.json by a dated commit. Null until then: the run refuses. A session
         on which fewer than half as many members trade as in the ten before may be a feed outage: the report lists each,
-        and the run refuses until the same commit names it under 'resolved_sessions' with what it was.
+        and the run refuses until the same commit classifies it as benign, with what it was and the evidence. A
+        confirmed outage or suspension blocks the study: its treatment is not built (registry, observations.safeguard).
 run     Once. It prepares the same inputs again; its core must equal the accepted one byte for byte, code included. It
-        reserves the run before any measurement, measures (scripts/research_exploratory_run.py), writes every row in one
+        reserves the run before any rule is ranked, measures (scripts/research_exploratory_run.py), writes every row in one
         load, reads them back and closes the reservation with their digest. A complete run is a no-op; anything between
         is reconciled by a person and never measured again. Reserving closes the claim of registry 1.0.4's joint run on
         this history (config/research_exploratory_v1.json).
@@ -57,7 +58,7 @@ CODE = ("scripts/research_exploratory.py", "scripts/research_exploratory_run.py"
         "tests/test_research_exploratory_run.py", "tests/test_research_exploratory_study.py", "tests/test_research_joint.py")
 # What names a day's publication and not its content: it is reported beside the core.
 DATED = ("snapshot_at", "volume_run", "volume_report_sha256", "volume_bound_sha256", "volume_snapshot_at", "identity_run", "identity_report_sha256", "identity_bound_sha256", "reconcile")
-RESULT_ROWS = ("SPY", "BILLS", "EW_UNIVERSE", *sorted((*rj.RETURN_RULES, "B4", "B7")), "CHOICE")
+RESULT_ROWS = ("SPY", "BILLS", "EW_UNIVERSE", *sorted((*rj.RETURN_RULES, "B4", "B7")), "OBSERVATIONS", "CHOICE")
 
 
 def _out(line: str) -> None:
@@ -74,6 +75,14 @@ def _sha(text: str) -> str:
 
 def code_digests() -> Dict[str, str]:
     return {n: hashlib.sha256((ROOT / n).read_bytes()).hexdigest() for n in CODE}
+
+
+def masked(exc: BaseException) -> str:
+    """A stop's own words without a symbol: X7 publishes none, the funds' included."""
+    reg = json.loads((ROOT / "config" / "research_registry_v1_0_4.json").read_text(encoding="utf-8"))["track_a"]
+    codes = "|".join(sorted({*reg["sector_funds"], *reg["asset_funds"]} - {"SPY"}, key=len, reverse=True))
+    text = re.sub(r"[A-Za-z0-9^][A-Za-z0-9._\-]*\.US\b", "<symbol>", str(exc))
+    return re.sub(rf"\b(?:{codes})\b", "<fund>", text)[:300]
 
 
 # --------------------------------------------------------------------- the funds and the bills at the snapshot
@@ -103,19 +112,19 @@ WHERE r.source = '{source}' AND r.tenor = '4WK' AND r.coupon IS NOT NULL ORDER B
 def sql_track_a(t: Any, accepted: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{64}", accepted or ""):
         raise Stop("track A has no accepted check report")
-    return (f"SELECT c.status, c.funds_sha256, c.bills_sha256, c.provider_sha256 FROM {t.ref(ta.TABLE_CHECKS, 'c')} "
-            f"WHERE c.report_sha256 = '{accepted}'")
+    return f"SELECT c.* FROM {t.ref(ta.TABLE_CHECKS, 'c')} WHERE c.report_sha256 = '{accepted}'"
 
 
 # --------------------------------------------------------------------- the inputs, prepared the same way twice
 def prepare(query: Callable[[str], List[Dict[str, Any]]], present: Callable[[str], bool], project: str, dataset: str,
             now: _dt.datetime, forms_override: Optional[Sequence[str]] = None, reg: Optional[Dict[str, Any]] = None,
-            seats: int = rx.SEATS) -> Tuple[Dict[str, Any], Dict[str, Any], xr.Inputs, Dict[str, Any]]:
-    """(the core, what is dated, the inputs, the registry). forms_override, reg and seats are for tests on short markets."""
+            seats: int = rx.SEATS) -> Tuple[Dict[str, Any], Dict[str, Any], xr.Inputs, Dict[str, Any], Tuple[xr.Reading, xr.Paths]]:
+    """(the core, what is dated, the inputs, the registry, the other reading and its paths). It ranks no rule: A4 and
+    every stock signal stay sealed until the reservation. forms_override, reg and seats are for tests on short markets."""
     official, reg_sha, next_sha = ta.load_registries()
     reg = reg or official
     t, bound = rv.bind_inputs(query, project, dataset, present)
-    w = rx.gather(t, bound, query, present, forms_override=forms_override)
+    w = rx.gather(t, bound, query, present, forms_override=forms_override, second=True)
     chosen: Dict[Tuple[str, str, str], List[str]] = {}
     count = rx.count_report(w, seats=seats, keep=chosen)
     held = count.pop("bound")
@@ -127,10 +136,12 @@ def prepare(query: Callable[[str], List[Dict[str, Any]]], present: Callable[[str
     provider = ta.bills_from(query(sql_bills(t, "bills_provider", "provider")))
     checked = ta.check_report(funds, bills, provider, reg, True, now, ta.receipts_from(rows))
     if checked["status"] != "pass":
-        raise Stop("the fund and bill checks of track A do not pass: " + ", ".join(checked["blocks"]))
-    seen = query(sql_track_a(t, str(ta.accepted_check(ta.load_json(ta.ACCEPT_PATH)[0]) or "")))
-    if len(seen) != 1 or seen[0]["status"] != "pass" or any(seen[0][k + "_sha256"] != checked["digests"][k] for k in ("funds", "bills", "provider")):
-        raise Stop("the funds or the bills are not those of track A's accepted report")
+        raise Stop(f"the fund and bill checks of track A do not pass: {len(checked['blocks'])} blocks")
+    track_a = str(ta.accepted_check(ta.load_json(ta.ACCEPT_PATH)[0]) or "")
+    own = ta.code_digests()                                                     # track A's own verification, in full
+    ta.verify_accepted(query(sql_track_a(t, track_a)), track_a, {
+        "registry": reg_sha, "registry_1_0_4": next_sha, **{k: checked["digests"][k] for k in ("funds", "bills", "provider")},
+        "script": own["script_sha256"], "tests": own["tests_sha256"], "review_tests": own["review_tests_sha256"]})
 
     sids = sorted({s for got in chosen.values() for s in got})
     cal = ta.Calendar(funds["SPY"].rows)
@@ -139,13 +150,24 @@ def prepare(query: Callable[[str], List[Dict[str, Any]]], present: Callable[[str
     paths = xr.read_paths(query(xr.sql_paths(t, run, sids)), sids, n, xr.bridges(w.episodes), first)
     venue = {str(r["symbol"]): r["exchange"] for r in query(xr.sql_venues(t, held["list_id"]))}
     x = xr.build(w, chosen, paths, venue, funds, bills, reg)
-    reading = xr.stored_reading(w, chosen, query(xr.sql_stored_eligibility(t, run, held["list_id"], w.forms)), seats)
+    reading = xr.other_reading(w, chosen, seats)
     asked = sorted({s for got in reading.chosen.values() for s in got})
-    changed = xr.impact(x, reading, xr.read_paths(query(xr.sql_paths(t, run, asked, stored=True)), asked, n, xr.bridges(w.episodes), first))
+    every = xr.read_paths(query(xr.sql_paths(t, run, asked, stored=True)), asked, n, xr.bridges(w.episodes), first)
     core = {"study": "X", "config_sha256": rx.CONFIG_SHA256, "registry_sha256": reg_sha, "registry_1_0_4_sha256": next_sha,
-            "bootstrap": bootstrap(len(x.per.months))[1], "count": count, "observation_definition": changed, "content": {k: v for k, v in held.items() if k not in DATED},
+            "bootstrap": bootstrap(len(x.per.months))[1], "count": count,
+            "observation_definition": dict(reading.counts, paths_sha256=every.digest, paths=every.counts), "track_a_report_sha256": track_a, "content": {k: v for k, v in held.items() if k not in DATED},
             "inputs": x.counts, "digests": checked["digests"], "months": len(x.per.months), "securities": len(sids), "code": code_digests()}
-    return json.loads(_text(core)), {k: held[k] for k in DATED}, x, reg
+    return json.loads(_text(core)), {k: held[k] for k in DATED}, x, reg, (reading, every)
+
+
+BENIGN = "benign"
+
+
+def unresolved_sessions(thin: Sequence[Dict[str, Any]], classed: Dict[str, Any]) -> List[str]:
+    """The dates that no reviewed benign classification covers: each needs its class, what it was and the evidence."""
+    def fine(c: Any) -> bool:
+        return isinstance(c, dict) and c.get("class") == BENIGN and all(len(str(c.get(k) or "").strip()) >= 10 for k in ("what", "evidence"))
+    return [d["date"] for d in thin if not fine(classed.get(d["date"]))]
 
 
 def bootstrap(months: int) -> Tuple[Any, Dict[str, Any]]:
@@ -193,7 +215,8 @@ SCHEMA_RESERVATIONS = [_f("reserved_at", _T, "REQUIRED", "when the row was writt
                        _f("reservation", _S, "REQUIRED", "the reservation; the result rows carry it"),
                        _f("results_sha256", _S, "NULLABLE", "complete rows: SHA-256 of the stored result rows"),
                        _f("check_report_sha256", _S, "REQUIRED", "the accepted check report"),
-                       _f("config_sha256", _S, "REQUIRED", "SHA-256 of config/research_exploratory_v1.json"), *_TAIL]
+                       _f("config_sha256", _S, "REQUIRED", "SHA-256 of config/research_exploratory_v1.json"),
+                       _f("provenance", _S, "REQUIRED", "JSON: the publications the run read that day, their instants and digests, and its own check"), *_TAIL]
 SCHEMA_RESULTS = [_f("run_at", _T, "REQUIRED", "when the one run was made (UTC)"), _f("reservation", _S, "REQUIRED", "its reservation"),
                   _f("rule", _S, "REQUIRED", "a rule, a comparator, or CHOICE"), _f("verdict", _S, "NULLABLE", "the verdict; the chosen rules for CHOICE"),
                   _f("reason", _S, "NULLABLE", "why"), _f("figures", _S, "REQUIRED", "JSON: every figure"),
@@ -226,6 +249,8 @@ def state_of(res: Sequence[Dict[str, Any]], out: Sequence[Dict[str, Any]], acc: 
     done = [r for r in res if r.get("kind") == "complete"]
     if len(claims) != 1 or len(done) > 1 or len(claims) + len(done) != len(res) or claims[0].get("check_report_sha256") != acc:
         return "contested"
+    if claims[0].get("results_sha256") not in (None, ""):                       # a reservation precedes every result
+        return "corrupted"
     if not out:
         return "reserved without results"
     if sorted(str(r.get("rule")) for r in out) != sorted(RESULT_ROWS):
@@ -243,6 +268,8 @@ def result_rows(res: Dict[str, Any], common: Dict[str, Any]) -> List[Dict[str, A
     chosen = res["chosen_for_the_paper_trial"]
     rows = [dict(common, rule=k, verdict=None, reason=None, figures=_text(res[k])) for k in ("SPY", "BILLS", "EW_UNIVERSE")]
     rows += [dict(common, rule=k, verdict=r["verdict"], reason=r["reason"], figures=_text(r)) for k, r in sorted(res["rules"].items())]
+    rows.append(dict(common, rule="OBSERVATIONS", verdict=None, reason="what the definition of a valid observation changes (registry, observations.report)",
+                     figures=_text(res["OBSERVATIONS"])))
     rows.append(dict(common, rule="CHOICE", verdict=",".join(chosen) or "none", figures=_text({"chosen": chosen, "alternatives": res["alternatives"]}),
                      reason="X6: rules that may be registered for a forward paper trial; no purchase rests on this"))
     if sorted(r["rule"] for r in rows) != sorted(RESULT_ROWS):
@@ -324,7 +351,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
                 raise Stop(f"study X is {state}: reconcile it; nothing is measured again")
         now = now_fn()
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-        core, dated, x, reg = prepare(query, present, project, dataset, now)
+        core, dated, x, reg, other = prepare(query, present, project, dataset, now)
         core_sha = _sha(_text(core))
         if args.mode == "check":
             rep = {"study": "X", "made_at": stamp, "status": "pass", "dated": dated, "core": core, "core_sha256": core_sha,
@@ -335,7 +362,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             _out(f"check pass: {c['formations']} formations, {len(c['rows'])} rows, {c['scenarios']} scenarios, {core['securities']} securities, "
                  f"{core['inputs']['observations']} observations, {rep['seconds']} s, {rep['peak_memory_mb']} MB")
             for d in core["inputs"]["thin_sessions"]:
-                _out(f"to resolve before the run: {d['date']}, {d['members_trading']} members trade, {d['mean_of_ten_before']} on average before")
+                _out(f"to classify before the run: {d['date']}, {d['members_trading']} members trade, {d['mean_of_ten']} on average around it")
             _out(f"core sha256 {core_sha}")
             _out(f"report sha256 {_sha(text)}")
             if args.write:
@@ -346,13 +373,13 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
 
         # ---- run: once, bound to the accepted report, reserved before any measurement
         verify_accepted(stored(TABLE_CHECKS, f"report_sha256 = '{acc}'"), acc, core_sha)
-        open_days = [d["date"] for d in core["inputs"]["thin_sessions"] if not str(resolved.get(d["date"]) or "").strip()]
+        open_days = unresolved_sessions(core["inputs"]["thin_sessions"], resolved)
         if open_days:
-            raise Stop("these sessions may be feed outages and are not resolved: " + ", ".join(open_days))
+            raise Stop("these sessions may be feed outages and have no reviewed benign classification: " + ", ".join(open_days))
         index = bootstrap(len(x.per.months))[0]
         reservation = "rx-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + hashlib.sha256(os.urandom(16)).hexdigest()[:8]
         claim = dict(tail, reserved_at=stamp, kind="reserve", reservation=reservation, results_sha256=None, check_report_sha256=acc,
-                     config_sha256=rx.CONFIG_SHA256)
+                     config_sha256=rx.CONFIG_SHA256, provenance=_text({"dated": dated, "core_sha256": core_sha}))
         append(TABLE_RESERVATIONS, [claim])
         fields = tuple(claim)
 
@@ -363,7 +390,9 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
 
         if not exclusive():
             raise Stop("the reservation is not ours alone or does not read back as written: nothing is measured; reconcile " + reservation)
-        res = json.loads(_text(xr.measure(x, reg, index, _out)))
+        res = xr.measure(x, reg, index, _out)
+        res["OBSERVATIONS"] = xr.impact(x, *other)
+        res = json.loads(_text(res))
         rows = result_rows(res, dict(tail, run_at=stamp, reservation=reservation, check_report_sha256=acc, core_sha256=core_sha,
                                      config_sha256=rx.CONFIG_SHA256))
         if not exclusive():
@@ -383,7 +412,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         _out(f"recorded in {TABLE_RESULTS} under reservation {reservation}")
         return 0
     except (Stop, ta.Stop, rv.Stop, rv.ri.Stop, rj.Stop) as exc:
-        _out(f"stopped: {exc}")
+        _out("stopped: " + masked(exc))
         return 1
     except Exception as exc:  # noqa: BLE001      the message can carry a symbol: the log gets the type and the place
         place = [f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__) if "scripts" in f.filename]

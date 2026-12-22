@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_joint.py - the joint run of the research registry: the arithmetic (stage 1 of the build).
 
-VERSION 0.4.0 (2026-12-22)
+VERSION 0.4.1 (2026-12-22)
 
 WHY
 Owner, 22 Dec 2026 02:16 and 02:19 Riyadh: apply the rules to the past data as well and compare; look for the weakest
@@ -50,7 +50,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 Date = _dt.date
 U = 2.0 ** -53
@@ -268,6 +268,8 @@ class Book:
         self.exposed_name_sessions = 0           # and at every close: names times sessions, the sessions with any,
         self.exposed_sessions = 0                # and the largest share of the book they were, at last prices
         self.exposed_most = 0.0
+        self.held: Optional[List[Tuple[int, Tuple[int, ...]]]] = None       # when asked: (session, the rows held after its trade)
+        self.exits: Optional[List[Tuple[int, int]]] = None                  # when asked: (row, the session its exit became provisional)
 
     cost = property(lambda self: math.fsum(self.cost_items))
     notional = property(lambda self: math.fsum(self.notional_items))
@@ -278,13 +280,16 @@ class Book:
 
 
 def simulate(m: Market, picks: Dict[int, Sequence[int]], bill: np.ndarray, start: int, end: int, rate: float,
-             scenario: str) -> Book:
+             scenario: str, trace: bool = False) -> Book:
     """Daily wealth at closes from session `start` (1 in bills) to `end`. picks: formation session -> the rows chosen at
     its close; they are traded at the close of the next session. bill[t]: the bills' return over session t.
 
     A position is units and the price path; its value is never the record of its existence, so a holding marked at zero
-    is restored by its own later bar (ChatGPT, 22 Dec 2026)."""
+    is restored by its own later bar (ChatGPT, 22 Dec 2026). trace: the holdings after every trade, locked ones
+    included, and each provisional exit are kept by row and session; no figure depends on it (0.4.1)."""
     b = Book()
+    if trace:
+        b.held, b.exits = [], []
     wealth = np.full(end - start + 1, np.nan)
     wealth[0] = 1.0
     cash, units = 1.0, {}                                       # row -> units (never dropped for being worth nothing)
@@ -313,6 +318,8 @@ def simulate(m: Market, picks: Dict[int, Sequence[int]], bill: np.ndarray, start
                     prov = open_[i]
                     edge = np.diff(np.concatenate(([was.get(int(r), False)], prov)).astype(np.int8))
                     b.provisional += int((edge == 1).sum())
+                    if b.exits is not None:
+                        b.exits += [(int(r), t + 1 + int(k)) for k in np.flatnonzero(edge == 1)]
                     b.restored += int((edge == -1).sum())
                     was[int(r)] = bool(prov[-1])
             wealth[t - start + 1:nxt - start + 1] = value
@@ -321,6 +328,8 @@ def simulate(m: Market, picks: Dict[int, Sequence[int]], bill: np.ndarray, start
         if t not in trades or (t == end and t not in stops):
             continue
         cash, units = _trade(m, b, trades.pop(t), units, was, cash, t, rate, scenario)
+        if b.held is not None:
+            b.held.append((t, tuple(sorted(units))))
         value = cash + math.fsum(_worth(m, units, t, scenario).values())
         wealth[t - start] = value
     b.wealth = wealth

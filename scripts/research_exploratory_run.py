@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_exploratory_run.py - study X: the price paths, the books and the verdicts (stage C of the build).
 
-VERSION 0.2.0 (2026-12-22)
+VERSION 0.3.0 (2026-12-22)
 
 WHAT THIS STAGE HOLDS
   paths      J3: a security's return price on a session is the adjusted close of its canonical or sole code where that
@@ -37,7 +37,7 @@ import research_joint as rj         # same folder: the signals, the books and th
 import research_track_a as ta       # same folder: the funds, the bills, the calendar months and the Protection gate
 import research_volume as rv        # same folder: the identity and names list checks
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 Stop = rx.Stop
 RETURN_STOCK = ("B1", "B2", "B3", "B5", "B6")                 # X6: only these compete for the paper trial
@@ -56,7 +56,8 @@ DRAW_NAMES = tuple(s for s in rx.SCENARIOS if s.startswith("draw"))
 def sql_paths(t: Any, run: str, sids: Sequence[str], stored: bool = False) -> str:
     """One row a security: its valid observations in session order as 'k:price', a duplicate's as 'k:price:code'. k is
     the session's place in SPY's stored calendar, from 1. The choice of the code is research_volume's.
-    stored: every stored bar with a close, whatever its volume - only for the report of what the definition changes."""
+    stored: every stored bar with a close, whatever its volume, also before a code's first and after its last trade -
+    only for the report of what the definition changes."""
     if not sids or any(not re.fullmatch(r"[A-Za-z0-9]+", s) for s in sids):
         raise Stop("a security has a name this script cannot ask for")
     names = ", ".join(f"'{s}'" for s in sids)
@@ -64,8 +65,8 @@ def sql_paths(t: Any, run: str, sids: Sequence[str], stored: bool = False) -> st
     return f"""WITH {ri._accepted_cte(t)}, {ri._calendar_cte(t)},
 cal AS (SELECT fb.date, ROW_NUMBER() OVER (ORDER BY fb.date) AS k FROM {t.ref(rh.TABLE_FUND_BARS, 'fb')}
         JOIN a ON fb.fetch_id = a.fetch_id WHERE fb.symbol = 'SPY.US' AND fb.close > 0),
-ep AS (SELECT e.security_id, e.symbol, e.role, e.combined, e.valid_from, e.valid_to FROM {t.ref(ri.TABLE_EPISODES, 'e')}
-       WHERE e.identity_run = '{rv._check_run_id(run)}' AND e.security_id IN UNNEST([{names}])),
+{'ep0' if stored else 'ep'} AS (SELECT e.security_id, e.symbol, e.role, e.combined, e.valid_from, e.valid_to FROM {t.ref(ri.TABLE_EPISODES, 'e')}
+       WHERE e.identity_run = '{rv._check_run_id(run)}' AND e.security_id IN UNNEST([{names}])),{chr(10) + rx.open_ends(t) + ',' if stored else ''}
 obs AS (SELECT ep.security_id, b.symbol, cal.k, b.adj_close, CASE WHEN ep.role IN ('canonical', 'sole') THEN 0 ELSE 1 END AS pref
         FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
         JOIN ep ON ep.symbol = b.symbol JOIN cal ON cal.date = b.date
@@ -77,26 +78,6 @@ pick AS (SELECT * FROM (SELECT obs.*, ROW_NUMBER() OVER (PARTITION BY security_i
 SELECT security_id, COUNT(*) AS n, STRING_AGG(CONCAT(CAST(k AS STRING), ':', IFNULL(CAST(adj_close AS STRING), ''),
        IF(pref = 1, CONCAT(':', symbol), '')), ' ' ORDER BY k) AS path
 FROM pick GROUP BY security_id"""
-
-
-def sql_stored_eligibility(t: Any, run: str, list_id: str, forms: Sequence[str]) -> str:
-    """Per formation, the securities whose eligibility before the volume rank changes when every stored bar with a
-    close counts as an observation: 'gained' or 'lost', with the tier and the naive median. The rule's 50 traded
-    sessions mean volume above zero under both readings (registry, track_b.eligible_at_formation)."""
-    both = rv._agg_cte(t, run, list_id, forms)
-    alike = "WHERE b.close > 0 AND b.volume > 0"
-    traded = "SELECT f, security_id, COUNT(*) AS n_valid,"
-    given = "b.low, b.close, b.volume,"
-    if any(both.count(k) != 1 for k in (alike, traded, given)):
-        raise Stop("research_volume's candidate query changed: the stored reading cannot be made from it")
-    every = both.replace(alike, "WHERE b.close > 0").replace(traded, "SELECT f, security_id, COUNT(*) AS n_bars, COUNTIF(volume > 0) AS n_valid,") \
-        .replace(given, "b.low, b.close, IFNULL(b.volume, 0) AS volume,")
-    naive = (f"CAST(IF({rv.WINDOW} - n_bars >= {rv.MEDIAN_AT}, BIGNUMERIC '0', dv[OFFSET({rv.MEDIAN_AT - 1} - ({rv.WINDOW} - n_bars))]) AS STRING)")
-    return f"""WITH v AS (WITH {both} SELECT f, security_id FROM dec WHERE reason = 'candidate'),
-s AS (WITH {every} SELECT f, security_id, tier, {naive} AS naive FROM dec WHERE reason = 'candidate')
-SELECT CAST(IFNULL(s.f, v.f) AS STRING) AS f, IFNULL(s.security_id, v.security_id) AS security_id,
-       IF(v.f IS NULL, 'gained', 'lost') AS side, s.tier, s.naive
-FROM s FULL JOIN v ON v.f = s.f AND v.security_id = s.security_id WHERE v.f IS NULL OR s.f IS NULL ORDER BY f, security_id"""
 
 
 def sql_venues(t: Any, list_id: str) -> str:
@@ -122,8 +103,9 @@ class Paths(NamedTuple):
 def read_paths(rows: Sequence[Dict[str, Any]], sids: Sequence[str], n_sessions: int, bridge_of: Dict[str, Tuple[str, Any]],
                first: int = 0) -> Paths:
     """rows: sql_paths' answer. bridge_of: a combined duplicate's code -> (its security, its bridge as stored).
-    first: the first session the study reads a price on; from it on, a traded session without a return price is
-    'defective' and build() refuses it: it is not a session without a trade (ChatGPT, on e3b19ba8)."""
+    first: the first session the study reads a price on. 'defective' counts the names whose last trade on or after it
+    has no return price, or the last trade before it, which supplies the price carried into it: build() refuses them, a
+    missing price is not a missing trade (ChatGPT, on e3b19ba8 and fa86cf98)."""
     sids = sorted(sids)
     rows = sorted(rows, key=lambda r: str(r["security_id"]))        # sorted here: the server would sort whole histories
     if [str(r["security_id"]) for r in rows] != sids:
@@ -150,7 +132,6 @@ def read_paths(rows: Sequence[Dict[str, Any]], sids: Sequence[str], n_sessions: 
             x = float(p[1]) if p[1] else math.nan
             if not (math.isfinite(x) and x > 0):                    # a valid observation without a return price
                 counts["without_price"] += 1
-                counts["defective"] += int(k - 1 >= first)
                 continue
             if len(p) == 3:
                 sid, b = bridge_of.get(p[2], (None, None))
@@ -160,6 +141,11 @@ def read_paths(rows: Sequence[Dict[str, Any]], sids: Sequence[str], n_sessions: 
                 x = x * float(b)
                 counts["crossed"] += 1
             px[i, k - 1] = x
+    clock = np.arange(n_sessions, dtype=np.int32)[None, :]
+    for i in range(0, len(sids), 512):                              # the last trade and the last price must be one session
+        a = np.maximum.accumulate(np.where(seen[i:i + 512], clock, -1), axis=1)[:, first:]
+        b = np.maximum.accumulate(np.where(np.isfinite(px[i:i + 512]), clock, -1), axis=1)[:, first:]
+        counts["defective"] += int((a != b).any(axis=1).sum())
     return Paths(sids, px, crossed, seen, h.hexdigest(), counts)
 
 
@@ -173,16 +159,16 @@ THIN = 0.5                                                    # of the mean of t
 
 
 def thin_sessions(seen: np.ndarray, days: Sequence[Any], first: int, end: int) -> List[Dict[str, Any]]:
-    """The sessions on which fewer than half as many members trade as on average over the ten before. Such a day may be
-    a feed outage, which never creates exit cash (registry, observations.safeguard): each is published with its counts
-    and must be named as resolved in the acceptance before the run."""
-    n = seen[:, first:end + 1].sum(axis=0).astype(np.int64)
+    """The sessions from `first` on which fewer than half as many members trade as on average over the ten before - over
+    the ten after where the calendar has no ten before. Such a day may be a feed outage, which never creates exit cash
+    (registry, observations.safeguard): each is published with its counts and must be classified in the acceptance."""
+    n = seen[:, :end + 1].sum(axis=0).astype(np.int64)
     out = []
-    for i in range(10, len(n)):
-        before = float(n[i - 10:i].mean())
-        if n[i] < THIN * before:
-            out.append({"date": ta.iso(days[first + i]), "members_trading": int(n[i]), "mean_of_ten_before": round(before, 1),
-                        "share": round(float(n[i]) / before, 4)})
+    for i in range(first, end + 1):
+        near = n[i - 10:i] if i >= 10 else n[i + 1:i + 11]
+        about = float(near.mean()) if len(near) else 0.0
+        if n[i] < THIN * about:
+            out.append({"date": ta.iso(days[i]), "members_trading": int(n[i]), "mean_of_ten": round(about, 1), "share": round(float(n[i]) / about, 4)})
     return out
 
 
@@ -205,11 +191,11 @@ def exit_record(m: rj.Market, venue_of: Dict[int, Any], sids: Sequence[str], fir
 def fund_months(sectors: Dict[str, ta.Fund], per: ta.Period) -> Dict[str, Any]:
     """Every month end that an observation of A4 can read, from each fund's first valid session to the study's end."""
     ends = [per.cal.end_of(*m) for m in sorted(per.cal.month_end) if per.cal.end_of(*m) <= per.end]
-    read, missing = 0, []
+    read = missing = 0
     for c in sorted(sectors):
         mine = [d for d in ends if sectors[c].valid_dates and d >= sectors[c].valid_dates[0]]
         read += len(mine)
-        missing += [f"{c} {ta.iso(d)}" for d in mine if sectors[c].at(d) is None]
+        missing += sum(1 for d in mine if sectors[c].at(d) is None)
     return {"read": read, "missing": missing}
 
 
@@ -236,7 +222,7 @@ def build(w: rx.World, chosen: Dict[Tuple[str, str, str], List[str]], paths: Pat
     its formation, and every candidate has as many observations up to it, and in its window, as its eligibility
     counted."""
     if paths.counts["defective"]:
-        raise Stop(f"{paths.counts['defective']} traded sessions have no return price: a missing price is not a missing trade")
+        raise Stop(f"{paths.counts['defective']} members have a trade without a return price: a missing price is not a missing trade")
     per = ta.Period(ta.Calendar(funds["SPY"].rows), bills, reg["calendar"]["months"]["first"], reg["calendar"]["months"]["last"])
     days = per.cal.sessions
     if [ta.iso(d) for d in days] != list(w.sessions):
@@ -387,7 +373,7 @@ def stock_figures(x: Inputs, b: rj.Book, years: Sequence[int]) -> Dict[str, Any]
     return {"cagr": ta.cagr(float(w[-1]), n), "final_wealth": float(w[-1]), "vol_monthly_ann": float(np.std(m, ddof=1) * math.sqrt(12)),
             "max_drawdown": rj.deepest_fall(w), "largest_daily_fall": float(daily.min()),
             "annual": {str(y): float(w[at[(y, 12)]] / w[base[y]] - 1.0) for y in years},
-            "turnover_per_year": b.notional / (n / 12.0), "share_of_wealth_traded_per_year": b.turnover / (n / 12.0), "costs_paid": b.cost, "rebalances": b.trades, "rebalances_executed": b.executed,
+            "turnover_per_year": b.turnover / (n / 12.0), "notional_traded": b.notional, "costs_paid": b.cost, "rebalances": b.trades, "rebalances_executed": b.executed,
             "unfilled_purchases": b.unfilled, "unfilled_weight": b.unfilled_weight, "locked_sales": b.locked_sales,
             "locked_weight": b.locked_weight, "exits_provisional": b.provisional, "exits_restored": b.restored,
             "exits_final": b.final, "exits_open": b.open_provisional,
@@ -397,77 +383,84 @@ def stock_figures(x: Inputs, b: rj.Book, years: Sequence[int]) -> Dict[str, Any]
 
 # --------------------------------------------------------------------- what the observation definition changes
 class Reading(NamedTuple):
-    """The proxy memberships when every stored bar with a close counts as an observation."""
+    """The proxy memberships when every stored bar with a close counts as an observation (research_exploratory.as_stored):
+    the same events, unresolved codes, duplicate screen and seats as under the registry's definition."""
     chosen: Dict[Tuple[str, str], List[str]]        # (formation, universe) -> its members
     liquidity: Dict[Tuple[str, str], Fraction]      # (formation, a member) -> its value
-    counts: Dict[str, Any]
+    code: Dict[str, str]
+    counts: Dict[str, Any]                          # decisions and seats changed, and the digest of the selection
 
 
-def stored_reading(w: rx.World, chosen: Dict[Tuple[str, str, str], List[str]], changes: Sequence[Dict[str, Any]], seats: int = rx.SEATS) -> Reading:
-    """changes: sql_stored_eligibility's answer. A gained security brings its liquidity as stored and no duplicate
-    screen; one that the identity run quarantines or whose split list is unresolved stays out, as before."""
-    label = {str(e["security_id"]): str(e["symbol"]) for e in w.episodes if str(e.get("role")) in ("canonical", "sole")}
-    barred = {str(e["security_id"]) for e in w.episodes if str(e.get("status")) == "quarantined" or str(e["symbol"]) in w.unresolved}
-    by: Dict[str, List[Dict[str, Any]]] = {f: [] for f in w.forms}
-    for r in changes:
-        if str(r["f"]) not in by or str(r["side"]) not in ("gained", "lost") or str(r["security_id"]) not in label:
-            raise Stop("a changed eligibility names a formation or a security that was not asked for")
-        by[str(r["f"])].append(r)
+def other_reading(w: rx.World, chosen: Dict[Tuple[str, str, str], List[str]], seats: int = rx.SEATS) -> Reading:
+    if w.every is None or w.decisions is None or set(w.every) != set(w.pools):
+        raise Stop("the archive was not read under the other definition")
     got: Dict[Tuple[str, str], List[str]] = {}
     liq: Dict[Tuple[str, str], Fraction] = {}
-    counts: Dict[str, Any] = {"eligibility_decisions_changed": {}, "seats_changed": {}}
-    for (f, uni), pool in w.pools.items():
-        mine = [r for r in by[f] if r.get("tier") is None or int(r["tier"]) in rv.UNIVERSES[uni]]
-        lost = {str(r["security_id"]) for r in mine if r["side"] == "lost"} & {c.sid for c in pool.cands}
-        new = [rx.Candidate(str(r["security_id"]), label[str(r["security_id"])], int(r["tier"]), rv.exact_decimal(r["naive"]), 0, 0)
-               for r in mine if r["side"] == "gained" and str(r["security_id"]) not in barred]
-        seen = rx.Pool([c for c in pool.cands if c.sid not in lost] + new, pool.comp).members("proxy", seats)
+    code: Dict[str, str] = {}
+    seats_changed = {u: 0 for u in rv.UNIVERSES}
+    h = hashlib.sha256()
+    for f, uni in sorted(w.every):
+        seen = w.every[(f, uni)].members("proxy", seats)
         got[(f, uni)] = sorted(c.sid for c in seen)
-        for c in seen:
-            liq[(f, c.sid)] = c.value(lambda e: rx.is_applied(e, "proxy"))
-        for k, n in (("eligibility_decisions_changed", len(lost) + len(new)), ("seats_changed", len(set(got[(f, uni)]) ^ set(chosen[(f, uni, "proxy")])))):
-            counts[k][uni] = counts[k].get(uni, 0) + n
-    return Reading(got, liq, counts)
+        seats_changed[uni] += len(set(got[(f, uni)]) ^ set(chosen[(f, uni, "proxy")]))
+        for c in sorted(seen, key=lambda c: c.sid):
+            v = c.value(lambda e: rx.is_applied(e, "proxy"))
+            liq[(f, c.sid)], code[c.sid] = v, c.code
+            h.update(f"{f}|{uni}|{c.sid} {c.code} {v.numerator}/{v.denominator}\n".encode("utf-8"))
+    return Reading(got, liq, code, {"eligibility_decisions_changed": dict(w.decisions), "seats_changed": seats_changed, "selection_sha256": h.hexdigest()})
 
 
 def flat_book(m: rj.Market, p: Dict[int, List[int]], start: int, end: int) -> rj.Book:
     """The lifecycle of a book's holdings with every price set to one: exits, locks and restorations, and no return."""
     ones = rj.Market(m.sessions, m.codes, np.where(np.isfinite(m.px), 1.0, np.nan), np.zeros(len(m.codes)))
-    return rj.simulate(ones, p, np.zeros(end + 1), start, end, 0.0, "D0")
+    return rj.simulate(ones, p, np.zeros(end + 1), start, end, 0.0, "D0", trace=True)
+
+
+def compare_books(a: rj.Book, name_a: Sequence[str], b: rj.Book, name_b: Sequence[str]) -> Dict[str, Any]:
+    """Holdings after every trade, what is locked included, and exits by security and session."""
+    if [t for t, _ in a.held] != [t for t, _ in b.held]:
+        raise Stop("the two readings do not trade on the same sessions")
+    held = sum(len({name_a[i] for i in x} ^ {name_b[i] for i in y}) for (_, x), (_, y) in zip(a.held, b.held))
+    ea, eb = {(name_a[i], t) for i, t in a.exits}, {(name_b[i], t) for i, t in b.exits}
+    return {"holdings_changed": held, "exits": {"valid": len(ea), "every_stored_bar": len(eb), "only_valid": len(ea - eb), "only_every_stored_bar": len(eb - ea)}}
 
 
 def impact(x: Inputs, reading: Reading, paths: Paths) -> Dict[str, Any]:
     """Registry, observations.report: how many eligibility decisions, holdings and exits the valid-observation
     definition changes against counting every stored bar, for each rule and comparator, in MAIN and in WIDE. Counts of
-    names; no return of any rule is formed. paths: sql_paths(stored=True) of the reading's members."""
+    names. It ranks by the rules' signals, so it belongs to the reserved run (ChatGPT, on fa86cf98); what it reads is
+    bound by the check. paths: sql_paths(stored=True) of the reading's members."""
     row = {s: i for i, s in enumerate(paths.sids)}
     if set(row) != {s for got in reading.chosen.values() for s in got}:
         raise Stop("the stored paths are not those of the reading's members")
-    label = {str(e["security_id"]): str(e["symbol"]) for e in x.w.episodes if str(e.get("role")) in ("canonical", "sole")}
-    m = rj.Market(x.market.sessions, [label[s] for s in paths.sids], paths.px, np.zeros(len(row)), paths.crossed)
-    out: Dict[str, Any] = dict(reading.counts, names_without_a_price=0, holdings_changed={}, exits={})
+    m = rj.Market(x.market.sessions, [reading.code[s] for s in paths.sids], paths.px, np.zeros(len(row)), paths.crossed)
+    mine = sorted(x.row, key=x.row.__getitem__)
+    out: Dict[str, Any] = dict(reading.counts, names_without_a_price=0, rules={})
     for uni in rv.UNIVERSES:
         now = picks(x, uni, "proxy", rj.STOCK_RULES, rj.NAMES)
         then: Dict[str, Dict[int, List[int]]] = {r: {} for r in now}
         for f in x.w.forms:
             t = x.at[f]
             asked = [row[s] for s in reading.chosen[(f, uni)]]
-            rows = [r for r in asked if m.gap[r, t] == 0 and math.isfinite(m.last[r, t - 252])]
+            rows = sorted(r for r in asked if m.gap[r, t] == 0 and math.isfinite(m.last[r, t - 252]))
             out["names_without_a_price"] += len(asked) - len(rows)
             liq = {r: reading.liquidity[(f, paths.sids[r])] for r in rows}
-            then["EW_UNIVERSE"][t] = sorted(rows)
+            then["EW_UNIVERSE"][t] = rows
             for r in rj.STOCK_RULES:
-                then[r][t] = rj.signal(r, m, sorted(rows), t, liq, rj.NAMES)
-        name = {i: s for s, i in x.row.items()}
-        out["holdings_changed"][uni] = {r: sum(len({name[i] for i in now[r][t]} ^ {paths.sids[i] for i in then[r][t]}) for t in now[r]) for r in now}
-        out["exits"][uni] = {}
-        for r in now:
-            a, b = flat_book(x.market, now[r], x.start, x.end), flat_book(m, then[r], x.start, x.end)
-            out["exits"][uni][r] = {"valid": a.provisional, "every_stored_bar": b.provisional}
+                then[r][t] = rj.signal(r, m, rows, t, liq, rj.NAMES)
+        out["rules"][uni] = {r: compare_books(flat_book(x.market, now[r], x.start, x.end), mine, flat_book(m, then[r], x.start, x.end), paths.sids) for r in now}
     every = {c: ta.Fund(c, v.rows, stored=True) for c, v in x.sectors.items()}
     a, b = fund_targets(x.sectors, x.per), fund_targets(every, x.per)
-    out["funds"] = {r: {"eligibility_decisions_changed": sum(len(set(a["EW_SECTORS for " + r][f]) ^ set(b["EW_SECTORS for " + r][f])) for f in x.per.formations),
-                        "holdings_changed": sum(len(set(a[r][f]) ^ set(b[r][f])) for f in x.per.formations), "exits": 0} for r in ("A2", "A4")}
+    out["rules"]["funds"] = {}
+    for r in ("A2", "A4"):
+        ew = "EW_SECTORS for " + r
+        for name in (r, ew):
+            h1 = ta.simulate(name, x.funds, x.per, a[name], 0.0).holdings
+            h2 = ta.simulate(name, {**x.funds, **every}, x.per, b[name], 0.0).holdings
+            out["rules"]["funds"][name] = {
+                "eligibility_decisions_changed": sum(len(set(a[ew][f]) ^ set(b[ew][f])) for f in x.per.formations),
+                "holdings_changed": sum(len({c for c, v in p[2].items() if v > 0} ^ {c for c, v in q[2].items() if v > 0}) for p, q in zip(h1, h2)),
+                "exits": {"valid": 0, "every_stored_bar": 0, "only_valid": 0, "only_every_stored_bar": 0}}
     return out
 
 
@@ -475,6 +468,10 @@ def impact(x: Inputs, reading: Reading, paths: Paths) -> Dict[str, Any]:
 def above(v: float) -> bool:
     """C6: a difference is rounded to 12 decimals, and an equality is not above zero."""
     return rj.near_zero(v) > 0
+
+
+def over(means: Dict[str, float]) -> Dict[str, bool]:
+    return {k: above(v) for k, v in means.items()}
 
 
 def return_verdict(gate: Dict[str, bool], stress: Dict[str, bool], neighbours: Dict[str, bool],
@@ -591,15 +588,16 @@ def measure(x: Inputs, reg: Dict[str, Any], index: np.ndarray, note: Callable[[s
         base = tests[BASE][r]
         if r in fund_excess:
             ew_name = "EW_SECTORS for " + r
-            strain = {"comparator": above((fm[(r, stress_rate)] - fm[(ew_name, stress_rate)]).mean()),
-                      "spy": above((fm[(r, stress_rate)] - spy).mean())}
-            near = {f"held={h}": above((fm[(f"{r}@held={h}", base_rate)] - fm[(ew_name, base_rate)]).mean()) for h in (2, 4)}
-            verdict, why = return_verdict(base["gate"], strain, near, {})             # J11: a fund rule has no alternative
-            rep = {"base": ta.figures(fund[(r, base_rate)], x.per, years)}
+            strain = {"comparator": float((fm[(r, stress_rate)] - fm[(ew_name, stress_rate)]).mean()), "spy": float((fm[(r, stress_rate)] - spy).mean())}
+            near = {f"held={h}": float((fm[(f"{r}@held={h}", base_rate)] - fm[(ew_name, base_rate)]).mean()) for h in (2, 4)}
+            verdict, why = return_verdict(base["gate"], over(strain), over(near), {})             # J11: a fund rule has no alternative
+            rep = {"base": ta.figures(fund[(r, base_rate)], x.per, years), "comparator": out["EW_SECTORS"][r]}
+            if r == "A2":
+                rep["A6_against_A2"] = out["A6_AGAINST_A2"]
         else:
-            strain = {"comparator": above((stress[r] - stress["EW_UNIVERSE"]).mean()), "spy": above((stress[r] - spy).mean())}
-            near = {f"names={h}": above((monthly(x, side[(r, h)]) - m[(*BASE, "EW_UNIVERSE")]).mean()) for h in NEIGHBOURS}
-            verdict, why = return_verdict(base["gate"], strain, near, {f"{u} {k}": tests[(u, k)][r]["gate"] for u, k in ALTERNATIVES})
+            strain = {"comparator": float((stress[r] - stress["EW_UNIVERSE"]).mean()), "spy": float((stress[r] - spy).mean())}
+            near = {f"names={h}": float((monthly(x, side[(r, h)]) - m[(*BASE, "EW_UNIVERSE")]).mean()) for h in NEIGHBOURS}
+            verdict, why = return_verdict(base["gate"], over(strain), over(near), {f"{u} {k}": tests[(u, k)][r]["gate"] for u, k in ALTERNATIVES})
             draws = [moved[s][r] for s in DRAW_NAMES]
             good = sum(1 for e, t_ in draws if above(e) and rj.near_zero(t_ - 2.0) >= 0)
             stresses = {s: moved[s][r][0] for s in STRESSES}
@@ -608,21 +606,23 @@ def measure(x: Inputs, reg: Dict[str, Any], index: np.ndarray, note: Callable[[s
                    "draws_good": good, "draws": [[e, t_] for e, t_ in draws], "stresses": stresses, "conditions": conditions,
                    "qualifies": all(conditions.values())}
         col = fund_excess[r] if r in fund_excess else pair(*BASE, r)[0] - pair(*BASE, r)[1]
-        out["rules"][r] = dict(rep, route="return", test=base, p=base["p"], cost_stress=strain, neighbours=near, verdict=verdict, reason=why,
+        out["rules"][r] = dict(rep, route="return", test=base, p=base["p"], cost_stress=strain, cost_stress_met=over(strain),
+                               neighbours=near, neighbours_met=over(near), verdict=verdict, reason=why,
                                excess_spans=spans(col, r))
 
     # B4: the Protection gate against SPY in both universes; B7: the control
     fig = {(u, k): stock_figures(x, books[(u, "D2" if k == "ADVERSE" else k, "B4")], years) for u, k in (BASE, *ALTERNATIVES)}
     gates = {k: ta.protection_gate(v, spy_f, bills_f, years) for k, v in fig.items()}
-    b4_stress = ta.protection_gate(stock_figures(x, book(x, top_of(order["WIDE"]["B4"], rj.NAMES), stress_rate, "D1"), years), spy_f, bills_f, years)
-    nbs = [{"setting": f"names={h}", "max_drawdown": rj.deepest_fall(side[("B4", h)].wealth)} for h in NEIGHBOURS]
+    dear = stock_figures(x, book(x, top_of(order["WIDE"]["B4"], rj.NAMES), stress_rate, "D1"), years)
+    b4_stress = ta.protection_gate(dear, spy_f, bills_f, years)
+    nbs = [{"setting": f"names={h}", **stock_figures(x, side[("B4", h)], years)} for h in NEIGHBOURS]
     verdict, why = ta.verdict(gates[BASE], b4_stress, nbs, spy_f["max_drawdown"])
     unmet = [f"{u} {k}" for u, k in ALTERNATIVES if not gates[(u, k)]["meets"]]
     if verdict == "pass" and unmet:
         verdict, why = "inconclusive", "not met under: " + ", ".join(unmet)
     e4, own = m[(*BASE, "B4")] - m[(*BASE, "EW_UNIVERSE")], m[(*BASE, "B4")]
     beta = float(np.cov(own, spy, ddof=1)[0, 1] / np.var(spy, ddof=1))
-    out["rules"]["B4"] = {"route": "protection", "books": all_books("B4"), "base": fig[BASE], "gate": gates[BASE], "stress": b4_stress, "neighbours": nbs,
+    out["rules"]["B4"] = {"route": "protection", "books": all_books("B4"), "base": fig[BASE], "gate": gates[BASE], "stress": b4_stress, "stress_figures": dear, "neighbours": nbs,
                           "alternatives": {f"{u} {k}": gates[(u, k)] for u, k in ALTERNATIVES}, "verdict": verdict, "reason": why,
                           "excess_over_universe": float(e4.mean()), "excess_spans": spans(e4, "B4"), "market_beta": beta,
                           "sector_weights": {"available": False, "why": "the bound names list gives no sector label"}}

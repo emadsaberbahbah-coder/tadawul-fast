@@ -762,7 +762,9 @@ def test_every_query_of_the_chain_avoids_them():
                   "x_ident": rx.sql_identity_bound(t, run),
                   "x_details": rx.sql_details(t, run, LIST, [("2026-10-30", "abc")]), "x_recon": rx.sql_reconcile_row(t, "0" * 64),
                   "x_paths": xr.sql_paths(t, run, ["abc"]), "x_venues": xr.sql_venues(t, LIST), "x_every": xr.sql_paths(t, run, ["abc"], stored=True),
-                  "x_stored": xr.sql_stored_eligibility(t, run, LIST, ["2026-10-30"]), "x_funds": st.sql_funds(t, ["SPY"]),
+                  "x_e_cand": rx.as_stored(t, run, rv.sql_candidates(t, run, LIST, ["2026-10-30"])),
+                  "x_e_dups": rx.as_stored(t, run, rv.sql_dup_pairs(t, run, LIST, ["2026-10-30"])),
+                  "x_e_details": rx.as_stored(t, run, rx.sql_details(t, run, LIST, [("2026-10-30", "abc")])), "x_funds": st.sql_funds(t, ["SPY"]),
                   "x_bills": st.sql_bills(t, "bills_treasury", "treasury"), "x_track_a": st.sql_track_a(t, "0" * 64)})
     assert {k: _refused(v) for k, v in built.items() if _refused(v)} == {}
 

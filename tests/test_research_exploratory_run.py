@@ -65,7 +65,7 @@ class Small:
         for c in dict.fromkeys(["SPY", *self.reg["track_a"]["sector_funds"], *self.reg["track_a"]["asset_funds"]]):
             path = np.round(50.0 * np.exp(np.cumsum(g.normal(0.0003, 0.01, t))), 4)
             first = {"XLC": 1900, "XLRE": 1400}.get(c, 0)
-            funds[c] = ta.Fund(c, [{"date": self.days[k].isoformat(), "close": path[k], "adj_close": path[k], "volume": 1e6}
+            funds[c] = ta.Fund(c, [{"date": self.days[k].isoformat(), "close": float(path[k]), "adj_close": float(path[k]), "volume": 1e6}
                                    for k in range(first, t)])
         self.funds = funds
         self.bills = ta.Bills({d: 3.0 + 0.001 * i for i, d in enumerate(self.days[::4])})
@@ -180,7 +180,7 @@ def test_r2_the_arrays(small, inputs):
     assert set(inputs.market.crossed) == {i} and inputs.counts["crossed"] == len(small.second)
     ex = inputs.counts["exits"]
     assert ex["n"] == ex["by_source"]["names list"] == sum(ex["by_venue"].values()) >= 4 and inputs.counts["thin_sessions"] == []
-    assert inputs.counts["fund_months"]["missing"] == [] and inputs.counts["fund_months"]["read"] > 900
+    assert inputs.counts["fund_months"]["missing"] == 0 and inputs.counts["fund_months"]["read"] > 900
     assert all(len(v) == SEATS for (f, u, s), v in small.chosen.items() if u == "WIDE")
     for f in small.forms:                                                              # a session's bill return, C3
         t = inputs.at[f] + 1
@@ -201,6 +201,14 @@ def test_r2_what_does_not_fit_the_memberships_stops(small):
     blank[i] = dict(rows[i], path=" ".join(p.split(":")[0] + ":" if j == 1800 else p for j, p in enumerate(parts)))
     with pytest.raises(rx.Stop) as e:                                                  # ChatGPT on e3b19ba8: not a missing trade
         small.inputs(rows=blank)
+    assert "a missing price is not a missing trade" in str(e.value)
+    first = small.per.cal.index[small.per.formations[0]] - 252                          # on fa86cf98: the trade that supplies the opening price
+    j = max(n for n, p in enumerate(parts) if int(p.split(":")[0]) - 1 < first)
+    early = [dict(r) for r in rows]
+    early[i] = dict(rows[i], path=" ".join(p.split(":")[0] + ":" if n == j else p for n, p in enumerate(parts) if n <= j or int(p.split(":")[0]) - 1 > first))
+    early[i]["n"] = len(early[i]["path"].split(" "))
+    with pytest.raises(rx.Stop) as e:
+        small.inputs(rows=early)
     assert "a missing price is not a missing trade" in str(e.value)
     k = small.per.cal.index[small.per.formations[3]]                                   # and: 14 sessions moved out of the window
     inside = [p for p in parts if k - 60 <= int(p.split(":")[0]) <= k]
@@ -240,7 +248,11 @@ def test_r2_thin_sessions_are_published_with_their_counts(small):
     seen[:25, 30] = False
     seen[:19, 45] = False
     days = small.days[:60]
-    assert xr.thin_sessions(seen, days, 0, 59) == [{"date": days[30].isoformat(), "members_trading": 15, "mean_of_ten_before": 40.0, "share": 0.375}]
+    day = lambda i, n, mean, share: {"date": days[i].isoformat(), "members_trading": n, "mean_of_ten": mean, "share": share}  # noqa: E731
+    assert xr.thin_sessions(seen, days, 0, 59) == [day(30, 15, 40.0, 0.375)]
+    seen[:30, 4] = False                                                             # ChatGPT on fa86cf98: the first ten sessions too
+    assert xr.thin_sessions(seen, days, 0, 59) == [day(4, 10, 40.0, 0.25), day(30, 15, 40.0, 0.375)]
+    assert xr.thin_sessions(seen, days, 20, 59) == [day(30, 15, 40.0, 0.375)] and xr.thin_sessions(seen, days, 4, 20)[0]["date"] == days[4].isoformat()
 
 
 def test_r2_a_month_end_without_a_fund_bar_stops(small):
@@ -309,7 +321,11 @@ def by_hand(small, x, uni, scenario, rule, held, rate, mark):
             picks[t] = rows
             continue
         liq = {x.row[s]: cand[s].value(lambda e: rx.is_applied(e, scenario)) for s in small.chosen[(f, uni, scenario)]}
-        picks[t] = tj.brute(rule, x.market, rows, t, liq, held)
+        if rule == "B4":                                    # the exact reading of B4 is K2's; here the plain variance is enough
+            var = {r: np.var(x.market.last[r, t - 251:t + 1] / x.market.last[r, t - 252:t] - 1.0, ddof=1) for r in rows}
+            picks[t] = sorted(rows, key=lambda r: (var[r], -liq[r], x.market.codes[r]))[:held]
+        else:
+            picks[t] = tj.brute(rule, x.market, rows, t, liq, held)
     w = tj.reference(x.market, picks, x.bill, x.start, x.end, rate, mark)
     e = w[np.array(x.ends)]
     return e[1:] / e[:-1] - 1.0
@@ -352,9 +368,11 @@ def test_r4_the_base_case_the_stress_and_the_neighbours(small, inputs, result, r
     assert got["base"]["annual"]["2006"] == pytest.approx(np.prod(1 + mine[12:24]) - 1, abs=1e-12)
     dear = by_hand(small, inputs, "WIDE", "proxy", rule, 30, 0.006, "D1")
     dear_ew = by_hand(small, inputs, "WIDE", "proxy", "EW_UNIVERSE", 0, 0.006, "D1")
-    assert got["cost_stress"] == {"comparator": over((dear - dear_ew).mean()), "spy": over((dear - spy).mean())}
+    assert got["cost_stress"] == pytest.approx({"comparator": (dear - dear_ew).mean(), "spy": (dear - spy).mean()}, abs=1e-13)
+    assert got["cost_stress_met"] == {"comparator": over((dear - dear_ew).mean()), "spy": over((dear - spy).mean())}
     for h in (20, 40):
-        assert got["neighbours"][f"names={h}"] == over((by_hand(small, inputs, "WIDE", "proxy", rule, h, 0.003, "D1") - ew).mean())
+        mean = (by_hand(small, inputs, "WIDE", "proxy", rule, h, 0.003, "D1") - ew).mean()
+        assert got["neighbours"][f"names={h}"] == pytest.approx(mean, abs=1e-13) and got["neighbours_met"][f"names={h}"] == over(mean)
 
 
 def test_r4_the_alternatives(small, inputs, result):
@@ -477,7 +495,10 @@ class Every:
                 was = valid[i, k] and int(valid[i, :k + 1].sum()) >= 253 and traded >= 50
                 now = not math.isnan(px[i, k]) and int((~np.isnan(px[i, :k + 1])).sum()) >= 253 and traded >= 50
                 if was != now:
-                    self.changes.append({"f": f, "security_id": s, "side": "gained", "tier": 2 if i % 7 == 0 else 1, "naive": str(int(small.liq[(s, f)]))})
+                    self.changes.append((f, rx.Candidate(s, small.code[s], 2 if i % 7 == 0 else 1, F(int(small.liq[(s, f)])), traded, 253)))
+        gained = lambda f, uni: [c for g, c in self.changes if g == f and c.tier in ((1,) if uni == "MAIN" else (1, 2))]  # noqa: E731
+        pools = {(f, uni): rx.Pool(p.cands + gained(f, uni), p.comp) for (f, uni), p in small.w.pools.items()}
+        self.w = small.w._replace(every=pools, decisions={u: sum(len(gained(f, u)) for f in small.forms) for u in ("MAIN", "WIDE")})
 
     def rows(self, sids):
         rows = []
@@ -493,17 +514,39 @@ class Every:
 
 def test_r6_the_definition_against_every_stored_bar(small, inputs):
     e = Every(small)
-    reading = xr.stored_reading(small.w, small.chosen, e.changes, seats=SEATS)
+    reading = xr.other_reading(e.w, small.chosen, seats=SEATS)
     got = xr.impact(inputs, reading, e.paths(sorted({s for v in reading.chosen.values() for s in v})))
     assert e.changes and got["eligibility_decisions_changed"]["WIDE"] == len(e.changes) >= got["eligibility_decisions_changed"]["MAIN"] > 0
-    f = next(r["f"] for r in e.changes)                                                 # one formation by hand
+    f = e.changes[0][0]                                                                 # one formation by hand
     pool = {c.sid: c.value(lambda v: rx.is_applied(v, "proxy")) for c in small.w.pools[(f, "WIDE")].cands}
-    pool.update({r["security_id"]: F(int(r["naive"])) for r in e.changes if r["f"] == f})
+    pool.update({c.sid: c.stored for g, c in e.changes if g == f})
     assert reading.chosen[(f, "WIDE")] == sorted(sorted(pool, key=lambda s: (-pool[s], small.code[s]))[:SEATS])
-    assert got["exits"]["WIDE"]["EW_UNIVERSE"]["valid"] > got["exits"]["WIDE"]["EW_UNIVERSE"]["every_stored_bar"] >= 1
-    assert got["holdings_changed"]["WIDE"]["B1"] > 0 and set(got["holdings_changed"]["MAIN"]) == {*rj.STOCK_RULES, "EW_UNIVERSE"}
-    assert got["funds"] == {r: {"eligibility_decisions_changed": 0, "holdings_changed": 0, "exits": 0} for r in ("A2", "A4")}
+    ex = got["rules"]["WIDE"]["EW_UNIVERSE"]["exits"]
+    assert ex["valid"] > ex["every_stored_bar"] >= 1 and ex["valid"] - ex["only_valid"] == ex["every_stored_bar"] - ex["only_every_stored_bar"]
+    assert got["rules"]["WIDE"]["B1"]["holdings_changed"] > 0 and set(got["rules"]["MAIN"]) == {*rj.STOCK_RULES, "EW_UNIVERSE"}
+    assert set(got["rules"]["funds"]) == {"A2", "A4", "EW_SECTORS for A2", "EW_SECTORS for A4"}
+    assert all(v["eligibility_decisions_changed"] == v["holdings_changed"] == 0 for v in got["rules"]["funds"].values())
+    with pytest.raises(rx.Stop):
+        xr.other_reading(small.w, small.chosen, seats=SEATS)
     assert "ZQ" not in json.dumps(got) and "S0" not in json.dumps(got) and got["names_without_a_price"] == 0
+
+
+def test_r6_holdings_are_what_is_held_and_exits_have_a_date():
+    """ChatGPT on fa86cf98: an unfilled purchase and an exit on another day were counted as no difference."""
+    s = tj.days(140)
+    px = np.full((3, 140), 10.0)
+    px[0, 11] = NAN                                                      # chosen at 10, no trade at 11: not bought
+    px[1, 60:75] = NAN
+    a = rj.Market(s, ["A", "B", "C"], px, [0.3] * 3)
+    qx = np.full((3, 140), 10.0)
+    qx[1, 80:95] = NAN
+    b = rj.Market(s, ["A", "B", "C"], qx, [0.3] * 3)
+    p = {10: [0, 1], 40: [1, 2], 100: [1, 2]}
+    got = xr.compare_books(xr.flat_book(a, p, 0, 139), ["X", "Y", "Z"], xr.flat_book(b, p, 0, 139), ["X", "Y", "Z"])
+    assert got == {"holdings_changed": 1, "exits": {"valid": 1, "every_stored_bar": 1, "only_valid": 1, "only_every_stored_bar": 1}}
+    lock = {10: [0, 1], 65: [2], 100: [2]}                               # B is locked at 66 and stays in the first book
+    got = xr.compare_books(xr.flat_book(a, lock, 0, 139), ["X", "Y", "Z"], xr.flat_book(b, lock, 0, 139), ["X", "Y", "Z"])
+    assert got["holdings_changed"] == 2
 
 
 def test_r6_the_flat_book_has_the_same_exits_and_no_return(small, inputs):

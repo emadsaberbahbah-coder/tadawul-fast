@@ -34,6 +34,11 @@ on:
         required: false
         default: false
         type: boolean
+      fresh:
+        description: "Make a new check although this code's check is already recorded, after a change of the data? (default: no)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}
@@ -111,10 +116,13 @@ jobs:
           TFB_BQ_LOCATION: "US"
           EVENT_NAME: ${{ github.event_name }}
           INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_FRESH: ${{ github.event.inputs.fresh }}
         run: |
           accepted="$(python -c 'import json;print(json.load(open("config/research_exploratory_acceptance_v1.json")).get("accepted") or "")')"
           if [[ "${EVENT_NAME}" == "schedule" || "${INPUT_WRITE}" == "true" ]]; then write=(--write); else write=(); fi
-          if [[ -n "${accepted}" && "${#write[@]}" == "1" ]]; then
+          if [[ "${INPUT_FRESH}" == "true" ]]; then
+            ARGS=(check --out research_exploratory_check.json "${write[@]}")
+          elif [[ -n "${accepted}" && "${#write[@]}" == "1" ]]; then
             ARGS=(run --out research_exploratory_results.json --write)
           else
             ARGS=(check --once --out research_exploratory_check.json "${write[@]}")

@@ -459,7 +459,7 @@ def test_k8_the_gate_and_its_equalities():
 
 def test_k9_the_source_reads_and_writes_nothing():
     src = (ROOT / "scripts" / "research_joint.py").read_text(encoding="utf-8")
-    assert src.isascii() and rj.__version__ == "0.4.0"
+    assert src.isascii() and rj.__version__ == "0.4.1"
     for word in ("requests", "bigquery", "open(", "argparse", "print("):
         assert word not in src.lower().replace("opens ", ""), word
     assert rj.RETURN_RULES == ("A2", "A4", "B1", "B2", "B3", "B5", "B6") and "B7" not in rj.RETURN_RULES

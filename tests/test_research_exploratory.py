@@ -306,7 +306,9 @@ def test_e8_edges():
 def test_the_source_prints_nothing_and_reads_no_price_path():
     src = (ROOT / "scripts" / "research_exploratory.py").read_text(encoding="utf-8")
     code = src.split('"""', 2)[2]
-    assert "print(" not in code and "delisted" not in code and "adj_close" not in code
+    assert "print(" not in code and "adj_close" not in code
+    held = [ln for ln in code.split("\n") if "delisted" in ln]                     # only the clearance's counts, never a choice of names
+    assert len(held) == 2 and all('c["delisted"]' in ln for ln in held)
 
 
 # --------------------------------------------------------------------------- E9: the gathering on a synthetic archive
@@ -316,7 +318,7 @@ import test_research_volume as tv  # noqa: E402
 
 def reconciliation(list_id, **stock):
     """A reconciliation as research_reconcile stores it: its report cut to what blocks_of and study X read."""
-    row = dict({"names": 10, "ok": 9, "unreadable": 1, "failed": 0, "other": 0, "not_read": 0, "ok_empty": 0}, **stock)
+    row = dict({"tier": 1, "delisted": "false", "no_data": 0, "names": 10, "ok": 9, "unreadable": 1, "failed": 0, "other": 0, "not_read": 0, "ok_empty": 0}, **stock)
     clean = {k: 0 for k in rv.rr.INTEGRITY_BLOCKING}
     rep = {"made_at": "2026-12-18T05:49:10Z", "snapshot_at": "2026-12-18 05:48:00.000000+00", "list_id": list_id, "coverage": {"stocks": [row], "funds": dict(row, unreadable=0, failed=0, not_read=0)},
            "integrity": [dict(clean, ok_nonempty=5, ok_fetches=5)], "identity": {"isin_groups": 3, "names": row["names"]}}
@@ -324,6 +326,50 @@ def reconciliation(list_id, **stock):
     text = json.dumps(rep, sort_keys=True)
     return {"reconciled_at": "2026-12-18 05:49:10+00", "snapshot_at": "2026-12-18 05:48:00.000000+00", "list_id": list_id,
             "blocks": ",".join(rv.rr.blocks_of(rep)), "report": text, "report_sha256": rv.sha_text(text)}
+
+
+class EveryBar(tv.Archive):
+    """The same archive read with every stored bar of a close above zero, also outside a code's own first and last trade."""
+
+    def picks(self):
+        by, roles = {}, {e["symbol"]: e for e in self.eps}
+        for sym, rs in self.rows.items():
+            e = roles[sym]
+            if e["role"] not in ("canonical", "sole") and not e.get("combined"):
+                continue
+            pref, own = (0 if e["role"] in ("canonical", "sole") else 1), [r["date"] for r in rs if r["close"] > 0 and r["volume"] > 0]
+            lo = e["valid_from"] if e.get("valid_from") and e["valid_from"] > min(own) else "0001-01-01"
+            hi = e["valid_to"] if e.get("valid_to") and e["valid_to"] < max(own) else "9999-12-31"
+            for r in rs:
+                if r["close"] > 0 and lo <= r["date"] <= hi:
+                    key = (e["security_id"], r["date"])
+                    if key not in by or (pref, sym) < by[key][0]:
+                        by[key] = ((pref, sym), dict(r, symbol=sym, security_id=e["security_id"]))
+        out = {}
+        for (sid, _d), (_, r) in sorted(by.items()):
+            out.setdefault(sid, []).append(r)
+        return out
+
+    def windows(self, f):
+        S, res = tv.SESSIONS, []
+        lo = S[max(0, S.index(f) - 62)]
+        for sid, rs in self.picks().items():
+            w = [r for r in rs if lo <= r["date"] <= f]
+            traded = [r for r in w if r["volume"] > 0]
+            on = [r for r in w if r["date"] == f]
+            if not traded:
+                continue
+            upto, n = sum(1 for r in rs if r["date"] <= f), len(traded)
+            dv = sorted(F(repr(r["close"])) * F(repr(r["volume"])) for r in traded)
+            naive = F(0) if 63 - n >= 32 else dv[31 - (63 - n)]
+            reason = "no_bar" if not on else "history" if upto < 253 else "price" if on[0]["close"] < 5 else "traded" if n < 50 else "candidate"
+            res.append({"f": f, "security_id": sid, "tier": self.tier_of(sid), "codes": sorted({r["symbol"] for r in traded}), "n_valid": n,
+                        "first_d": traded[0]["date"], "close_f": on[0]["close"] if on else None, "upto_f": upto, "naive": naive, "reason": reason,
+                        "obs": w, "vol_f": on[0]["volume"] if on else None})
+        keys = sorted({(w["close_f"], w["vol_f"]) for w in res if w["reason"] == "candidate"})
+        for w in res:
+            w["dgroup"] = keys.index((w["close_f"], w["vol_f"])) + 1 if w["reason"] == "candidate" else None
+        return res
 
 
 class Published:
@@ -339,6 +385,9 @@ class Published:
         self.arc.bound = dict(self.arc.bound, snapshot_at="2026-12-18 06:40:00.000000+00", notices={"n": 0, "digest": rv.sha_text("")}, reconcile={
             "reconciled_at": self.recon["reconciled_at"], "snapshot_at": self.recon["snapshot_at"],
             "report_sha256": self.recon["report_sha256"], "blocks": self.recon["blocks"].split(",")})
+        self.said = {"snapshot_at": "2026-12-18 06:40:00.000000+00", "decided_at": "2026-12-18T06:41:10Z", "config_sha256": rv.ri.CONFIG_SHA256,
+                     "registry_sha256": "g" * 64, "script_version": "1.0.3"}
+        self.arc.ireport = lambda real=self.arc.ireport: dict(real(), **self.said)      # what the identity report says of itself
         rc, self.report = tv.run(monkeypatch, self.arc, tmp_path, "--write")
         assert rc == 0
         rows = {}
@@ -347,36 +396,38 @@ class Published:
         self.run_row, self.elig = dict(rows[rv.TABLE_RUNS][0]), [dict(r) for r in rows[rv.TABLE_ELIG]]
         self.arc.tables |= {rv.TABLE_RUNS}
         self.changed, self.details = {}, 0
+        self.every = EveryBar(self.arc.eps, self.arc.cov, self.arc.events, self.arc.raw, self.arc.rows, self.arc.bound, self.arc.tables)
+        self.own = {"registry_sha256": "g" * 64, "script_version": "1.0.3", "config_sha256": rv.ri.CONFIG_SHA256,
+                    "snapshot_at": "2026-12-18T06:40:00.000000Z", "decided_at": "2026-12-18T06:41:10.250000Z"}
 
     def query(self, sql):
         if f".{rv.TABLE_RUNS}` AS r" in sql:
             return [dict(self.run_row)] if self.run_row else []
         if f".{rv.TABLE_ELIG}` AS x" in sql:
             return [{k: r[k] for k in rv.ELIG_FIELDS} for r in self.elig]
-        if "SELECT r.bound, r.report_sha256, r.config_sha256" in sql:
+        if "SELECT r.bound, r.report, r.report_sha256, r.config_sha256" in sql:
             t, b = rv.bind_inputs(self.arc.query, "p", "d", self.arc.present)
-            return [{"bound": json.dumps(self.arc.bound), "report_sha256": b["identity"]["report_sha256"],
-                     "config_sha256": rv.ri.CONFIG_SHA256, "registry_sha256": "g" * 64, "script_version": "1.0.3"}]
+            return [dict(self.own, bound=json.dumps(self.arc.bound), report=json.dumps(self.arc.ireport()), report_sha256=b["identity"]["report_sha256"])]
         if f".{rv.rr.TABLE_RECON}` AS rc" in sql:
             return [dict(self.recon)] if self.recon and f"'{self.recon['report_sha256']}'" in sql else []
         if "ARRAY<STRUCT<f DATE, security_id STRING>>" in sql:
             self.details += 1
             out = []
             for f, sid in re.findall(r"\('(\d{4}-\d{2}-\d{2})', '([A-Za-z0-9]+)'\)", sql):
-                for w in self.arc.windows(f):
+                for w in (self.every if sql.startswith(rx.EVERY) else self.arc).windows(f):
                     if w["security_id"] == sid:
                         out += [{"f": f, "security_id": sid, "symbol": o["symbol"], "date": o["date"], "close": o["close"],
                                  "volume": o["volume"]} for o in w["obs"]]
             return self.changed.get("detail", lambda x: x)(out)
-        got = self.arc.query(sql)
+        got = (self.every if sql.startswith(rx.EVERY) else self.arc).query(sql)
         for mark, change in self.changed.items():
             if mark in sql:
                 got = change(got)
         return got
 
-    def gather(self, forms=tv.FORMS):
+    def gather(self, forms=tv.FORMS, second=False):
         t, bound = rv.bind_inputs(self.query, "p", "d", self.arc.present)
-        return rx.gather(t, bound, self.query, self.arc.present, forms_override=forms)
+        return rx.gather(t, bound, self.query, self.arc.present, forms_override=forms, second=second)
 
 
 def test_e9_the_memberships_of_a_whole_archive(monkeypatch, tmp_path):
@@ -532,7 +583,7 @@ def test_e9_the_reconciliation_is_verified_not_repeated(monkeypatch, tmp_path, f
     else:
         real = p.query
         monkeypatch.setattr(p, "query", lambda sql: [dict(r, bound=r["bound"] + " ") for r in real(sql)]
-                            if "SELECT r.bound, r.report_sha256, r.config_sha256" in sql else real(sql))
+                            if "SELECT r.bound, r.report, r.report_sha256, r.config_sha256" in sql else real(sql))
     with pytest.raises(rx.Stop) as e:
         p.gather()
     assert words in str(e.value), str(e.value)
@@ -558,14 +609,95 @@ def test_e9_the_publication_is_bound_with_its_own_instant(monkeypatch, tmp_path)
         p.gather()
 
 
+@pytest.mark.parametrize("fault", ["later", "row_snapshot", "row_decided", "registry", "version", "report"])
+def test_e9_the_identity_run_says_one_thing_and_comes_first(monkeypatch, tmp_path, fault):
+    """ChatGPT on fa86cf98: a volume publication of December 2026 rested on an identity run of 2030."""
+    p = Published(monkeypatch, tmp_path)
+    if fault == "later":                                    # consistent in itself, and later than what rests on it
+        late = "2030-01-01 00:00:00.000000+00"
+        p.arc.bound["snapshot_at"] = p.said["snapshot_at"] = p.own["snapshot_at"] = late
+        text, bound = rv.sha_text(json.dumps(p.arc.ireport())), rv.sha_text(json.dumps(p.arc.bound))
+        rebind(p.run_row, "bound", lambda b: b["identity"].update(report_sha256=text, bound_sha256=bound))
+    elif fault == "report":
+        real = p.query
+        monkeypatch.setattr(p, "query", lambda sql: [dict(r, report=r["report"] + " ") for r in real(sql)] if "SELECT r.bound, r.report, r.rep" in sql else real(sql))
+    else:
+        p.own.update({"row_snapshot": {"snapshot_at": "2026-12-18T06:39:00Z"}, "row_decided": {"decided_at": "2026-12-18T06:59:00Z"},
+                      "registry": {"registry_sha256": "h" * 64}, "version": {"script_version": "9.9.9"}}[fault])
+    with pytest.raises(rx.Stop) as e:
+        p.gather()
+    assert {"later": "later than the volume", "report": "does not match its SHA-256"}.get(fault, "do not say the same") in str(e.value), str(e.value)
+
+
+def quiet_world():
+    """tv's world with stored bars without a trade: ZQB has one on the second formation, ZQE's gap and ZQA's day before
+    its split are filled, and ZQB, whose trades stop there, goes on being quoted."""
+    arc = tv.world()
+    S, late = tv.SESSIONS, tv.FORMS[1]
+    k = S.index(late)
+    for r in arc.rows["ZQB.US"]:
+        if r["date"] >= S[k]:
+            r["volume"] = 0.0
+    have = {r["date"] for r in arc.rows["ZQE.US"]}
+    arc.rows["ZQE.US"] = sorted(arc.rows["ZQE.US"] + [{"date": d, "close": 25.0, "adj_close": 25.0, "volume": 0.0} for d in S if d not in have],
+                                key=lambda r: r["date"])
+    for e in arc.eps:
+        own = [r["date"] for r in arc.rows[e["symbol"]] if r["close"] > 0 and r["volume"] > 0]
+        e.update(valid_from=min(own), valid_to=max(own))
+    return arc
+
+
+def test_e10_every_stored_bar_with_the_same_events_and_screen(monkeypatch, tmp_path):
+    """ChatGPT on fa86cf98: a gained name keeps X2 to X4 - its split is applied and its duplicates are screened."""
+    p = Published(monkeypatch, tmp_path, arc=quiet_world())
+    w = p.gather(second=True)
+    early, late = tv.FORMS
+    assert w.every is not None and set(w.every) == set(w.pools)
+    now, then = ({c.sid: c for c in x[(late, "WIDE")].cands} for x in (w.pools, w.every))
+    assert "RSB" not in now and "RSB" in then                                    # no trade on the formation, a stored bar there
+    assert w.decisions["WIDE"] >= 1 and p.details >= 2
+    a = then["RSA"]
+    assert a.value(lambda e: rx.is_applied(e, "proxy")) == now["RSA"].value(lambda e: rx.is_applied(e, "proxy")) and len(a.events) == 1
+    split = p.arc.events[0]
+    p.arc.events.append(dict(split, symbol="ZQB.US", date=split["date"]))        # the gained name with an event of its own, by hand
+    e = rx.Event("ZQB.US", split["date"], F(2), rx.APPLIED, True)
+    what = rx.Reading([late], w.sessions, {d: i for i, d in enumerate(w.sessions)}, {late: w.sessions[w.sessions.index(late) - 62]},
+                      {"ZQB.US": [e]}, set(), {"ZQB.US": 1}, set())
+    row = next(x for x in p.every.windows(late) if x["security_id"] == "RSB")
+    cand = {"security_id": "RSB", "symbol": "ZQB.US", "tier": 2, "naive": F(row["naive"]), "n_valid": row["n_valid"], "codes": row["codes"],
+            "upto": row["upto_f"], "first_d": row["first_d"]}
+    obs = [{"f": late, "security_id": "RSB", "symbol": o["symbol"], "date": o["date"], "close": o["close"], "volume": o["volume"]}
+           for o in row["obs"] if o["volume"] > 0]
+    none = {(late, u): [] for u in rv.UNIVERSES}
+    pools, _, _ = rx.assemble(what, {late: [dict(cand)]}, none, lambda want: obs, traded=False)
+    got = pools[(late, "WIDE")].cands[0].value(lambda x: True)
+    dv = sorted([F(repr(o["close"])) * F(repr(o["volume"])) / (2 if o["date"] < e.date else 1) for o in obs] + [F(0)] * (63 - len(obs)))
+    assert got == dv[31] != F(row["naive"])
+    with pytest.raises(rx.Stop):                                                 # under the registry's definition it is no candidate
+        rx.assemble(what, {late: [dict(cand)]}, none, lambda want: obs)
+
+
+def test_e10_the_other_reading_changes_only_the_definition():
+    t = rv.rr.Tables("p-1", "d", "2026-12-22 08:00:00.000000+00")
+    run, listed = "ri-20261222T000000Z-00000000", tv.LIST
+    for sql in (rv.sql_candidates(t, run, listed, ["2026-10-30"]), rv.sql_reason_counts(t, run, listed, ["2026-10-30"]),
+                rv.sql_dup_pairs(t, run, listed, ["2026-10-30"]), rx.sql_details(t, run, listed, [("2026-10-30", "abc")])):
+        got = rx.as_stored(t, run, sql)
+        assert got.startswith(rx.EVERY) and got.count("FOR SYSTEM_TIME AS OF") == sql.count("FOR SYSTEM_TIME AS OF") + 1
+        assert got.count("b.volume > 0") == 1 and "ep0.valid_to < own.hi" in got          # only where a code's own span is measured
+        assert got.split("form AS")[-1].count("SELECT") == sql.split("form AS")[-1].count("SELECT")
+        with pytest.raises(rx.Stop):
+            rx.as_stored(t, run, sql.replace("b.low, b.close, b.volume,", "b.low, b.close, b.volume AS volume,"))
+
+
 def test_e9_the_report_carries_only_named_fields(monkeypatch, tmp_path):
     p = Published(monkeypatch, tmp_path)
     p.arc.bound["reconcile"]["anything"] = "ZQSECRET"
     rebind(p.run_row, "bound", lambda b: b["identity"].update(bound_sha256=rv.sha_text(json.dumps(p.arc.bound))))
     got = rx.count_report(p.gather(), seats=2)["bound"]
-    assert "ZQ" not in json.dumps(got) and set(got["reconcile"]) == {"reconciled_at", "snapshot_at", "report_sha256", "blocks",
-                                                                     "stock_codes_unreadable_or_failed"}
-    assert got["reconcile"]["blocks"] == ["unreadable_or_failed", "isin_groups_unlinked"] and got["reconcile"]["stock_codes_unreadable_or_failed"] == 1
+    assert "ZQ" not in json.dumps(got) and set(got["reconcile"]) == {"reconciled_at", "snapshot_at", "report_sha256"}
+    assert got["clearance"] == {"open_items": ["unreadable_or_failed", "isin_groups_unlinked"], "stocks": [
+        {"tier": 1, "delisted": False, "names": 10, "ok": 9, "ok_empty": 0, "no_data": 0, "unreadable": 1, "failed": 0, "other": 0, "not_read": 0}]}
 
 
 def test_e9_a_late_first_day_cannot_hide_an_event():
