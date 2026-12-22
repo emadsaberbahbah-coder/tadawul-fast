@@ -967,20 +967,102 @@ def test_b5_the_rehearsal_keeps_one_clock_for_both_passes(store, capsys):
     assert len(ticks) == 1
 
 
+def test_b6_a_source_that_only_gives_the_rank_keeps_its_own_record_too(store):
+    """ChatGPT's P1-1 on ac38762e, five whole runs beside two peers at 5.00005 % and 5.00015 %: the daily tables close at
+    105 (16.67), the deep set comes back with 105.0001 (50.00) and is then corrected to 105.0002 (83.33 it was; none now)."""
+    store.daily = [r for s in ("ZQ1.US", "SPY.US", "RSP.US") for r in day_rows(s, {d: 105.0 if d >= D3 else 100.0 for d in sorted(DONE)})]
+    store.events, out = [], []
+
+    def deep(exit_):
+        return [dict(r, open=exit_, close=exit_, adj_close=exit_) if r["symbol"] == "ZQ1.US" and r["date"] >= D3 else r for r in deep_flat(105.0)]
+    store.now, store.deep = dt.datetime(2026, 12, 22, 7, 37, tzinfo=UTC), [r for r in deep(105.0) if r["date"] <= "2026-12-18"]
+    store.sessions = [d for d in sorted(DONE) if d < "2026-12-18"]
+    assert store.go() == 0 and newest(store)["state"] == "open"
+    store.now, store.sessions = NOW, sorted(DONE)
+    for exit_, rows in ((105.0, [r for r in deep(105.0) if r["symbol"] != "ZQ1.US"]), (105.0001, deep(105.0001)), (105.0002, deep(105.0002)),
+                        (105.0002, deep(105.0002))):
+        store.deep, store.returns = rows, {"ZQ1.US": exit_ / 100 - 1, "ZQ2.US": 0.0500005, "ZQ3.US": 0.0500015}
+        assert store.go() == 0
+        ep = newest(store)
+        assert ep["state"] == "closed" and ep["gross"] == pytest.approx(0.05)
+        out.append(ep["universe_percentile"])
+    assert out == [pytest.approx(1 / 6), pytest.approx(0.5), None, None] and "price_conflict" in ep["flags"].split(",")
+
+
+def no_trade(*days):
+    b = pr.Bars([])
+    b.halts = set(days)
+    return b
+
+
+@pytest.mark.parametrize("when", ["before", "with", "after", "after the exit"])
+def test_b6_a_day_without_trading_shows_no_split(when):
+    """ChatGPT's P1-2 on ac38762e: 100 with a mark of 100 on 14 December, then both read as 105; that day proves to have been
+    without trading. The exit at 101 was recorded as -3.81 %; nothing shows it, so the holding stays without a price."""
+    first = series("ZQ1.US", {D0: 100.0, D1: 100.0})
+    both = series("ZQ1.US", {D0: 105.0, D1: 105.0, D3: 101.0})
+    _r, old = after({}, D1, deep=first)
+    if when == "before":
+        _r, old = after(old, D2, deep=first, bulk=no_trade(D1))
+    if when == "after":
+        r, old = after(old, D2, deep=both)
+        assert r["entry_px"] == 105.0 and any(f.startswith("split_deep_") for f in r["flags"])          # accepted on that day's word
+    if when == "after the exit":
+        r, old = after(old, LAST, deep=both)
+        assert r["state"] == "closed" and r["gross"] == pytest.approx(101 / 105 - 1)
+    for _n in range(2):
+        r, old = after(old, LAST, deep=both, bulk=no_trade(D1))
+        assert (r["state"], r["entry_px"], r.get("gross"), r.get("net")) == ("exit_unpriced", 100.0, None, None)
+        assert "price_conflict" in r["flags"] and not any(f.startswith("split_") for f in r["flags"])
+    # a clean source may still close it, and the conflict keeps the rank
+    r, old = after(old, LAST, deep=both, bulk=series("ZQ1.US", {D0: 100.0, D3: 101.0}))
+    assert (r["state"], r["source"]) == ("closed", "bulk") and r["gross"] == pytest.approx(0.01) and ranked(r, 0.01) == 0
+
+
+@pytest.mark.parametrize("was,now,priced", [(16.25, 16.90, False), (10.75, 10.32, False), (100.0, 104.0, False), (100.0, 96.0, False),
+                                            (16.25, 16.89, True), (100.0, 103.99, True)])
+def test_b6_four_per_cent_itself_is_on_the_doubtful_side(was, now, priced):
+    """ChatGPT's P1-3 on ac38762e: 16.25 -> 16.90 and 10.75 -> 10.32 are 4 % exactly, and binary division put them under it."""
+    _r, old = after({}, D1, deep=series("ZQ1.US", {D0: was, D1: was}))
+    r, _old = after(old, LAST, deep=pr.Bars([{"date": d, "open": o, "close": was, "adj_close": was, "volume": 9.0}
+                                             for d, o in ((D0, now), (D1, was), (D3, was * 1.05))]))
+    assert r["state"] == ("closed" if priced else "exit_unpriced") and r["entry_px"] == was
+    assert r.get("gross") == (pytest.approx(0.05) if priced else None)
+
+
+def test_b6_the_same_halt_again_is_nothing_new(store):
+    """ChatGPT's P2 on ac38762e: the deep set lost the name, and the daily tables hold nothing of it but the exit's halt."""
+    store.now, store.sessions, store.events = dt.datetime(2026, 12, 22, 7, 37, tzinfo=UTC), [], []
+    store.deep = [r for r in deep_flat(100.0) if r["date"] <= "2026-12-18"]
+    counts = []
+    assert store.go() == 0
+    store.now, store.deep = NOW, [r for r in deep_flat(100.0) if r["symbol"] != "ZQ1.US"]
+    store.sessions = sorted(DONE)
+    store.daily = day_rows("ZQ1.US", {D3: 100.0}) + [r for s in ("SPY.US", "RSP.US") for r in day_rows(s, {d: 100.0 for d in sorted(DONE)})]
+    quiet(store, "ZQ1.US", D3)
+    for _n in range(3):
+        assert store.go() == 0
+        counts.append(len(store.tables[pr.TABLE_RUNS]))
+        ep = newest(store)
+        assert ep["state"] == "exit_unpriced" and "exit_halt" in ep["flags"].split(",") and "stored_conflict" not in ep["flags"].split(",")
+    assert counts == [2, 2, 2]
+
+
 def history(seed, seen):
-    """Seven runs on random prices: sources come and go, are corrected, split or halted; the last run repeats the one before."""
+    """Seven runs on random prices: sources come and go, are corrected, split or halted; the last run repeats the one before.
+    Each closed holding is ranked beside peers that never change, set closely around its first return."""
     dice = random.Random(seed)
     days, labels, weeks = sorted(DONE), ("2026-11-20", "2026-12-04", "2026-12-18", "2026-12-24"), FORMS[:14]
     first = {d: (round(100 + dice.gauss(0, 3), 2), round(100 + dice.gauss(0, 3), 2)) for d in days}
     src = {n: {d: first[d] for d in days if dice.random() > 0.05} for n in pr.SOURCES}
-    halts, have, stored_, decided = {n: set() for n in src}, {}, {}, []
+    halts, have, stored_, decided, peers, ranks = {n: set() for n in src}, {}, {}, [], {}, {}
     lasts = sorted(dice.sample(days, 5))
     for k, last in enumerate(lasts + lasts[-1:] * 2):
         if k < 6:
             for n, px in src.items():
-                x, day = dice.random(), dice.choice(days)
+                x, day = dice.random(), dice.choice([*days, *["2026-12-21", "2027-01-04"] * 12])     # the two exits more often
                 if x < 0.15 and day in px:
-                    f = dice.choice([1.00001, 1.003, 1.02, 1.2, 0.25])
+                    f = dice.choice([1.0000002, 1.0000005, 1.00001, 1.003, 1.02, 1.2, 0.25])
                     px[day] = tuple(v * f for v in px[day])
                 elif x < 0.20:
                     f = dice.choice([0.25, 0.5, 1.1])
@@ -993,24 +1075,35 @@ def history(seed, seen):
         rows = [{"formation": f, "entry": e, "status": "final", "origin": "replay", "names": [("ZQ1.US", "GM")] if f in labels else [],
                  "new": 0, "reselected": 0, "blocked": 0, "flags": []} for f, e in weeks if f < last]
         recs = pr.ledger(rows, weeks, pr.make_resolver(b["deep"], b["research"], last, weeks, stored_, bulk=b["bulk"]), decided, stored_)
+        for r in recs:                                                       # the pool reads the first source with both prices today
+            if r["state"] == "closed":
+                name, got, _f = pr.choose([(n, b[n].get("ZQ1.US")) for n in pr.SOURCES], r["entry"], r["exit"], last)
+                near = peers.setdefault(r["episode_id"], {f"ZQ{i}.US": r["gross"] + v for i, v in ((2, -1e-7), (3, 1e-7), (4, 3e-7), (5, -3e-7))})
+                pr.universe_rank([r], {r["formation"]: {"ZQ1.US": (got or {}).get("gross"), **near}})
+                ranks.setdefault(r["episode_id"], []).append((name, r.get("universe_percentile")))
         now = {e["episode_id"]: e for e in pr.episode_rows(recs, "pr-20261222T000000Z-00000000")}
-        yield stored_, now, rows, decided, k == 6
+        yield stored_, now, rows, decided, k == 6, ranks
         seen.update(e["state"] for e in now.values())
         stored_, decided = now, [x["formation"] for x in rows]
 
 
 def test_b6_random_histories_never_break_what_was_recorded():
     seen = set()
-    for seed in range(250):
-        for was, now, rows, decided, repeat in history(seed, seen):
+    for seed in range(300):
+        for was, now, rows, decided, repeat, ranks in history(seed, seen):
+            for given in ranks.values():                                             # one source, the same peers: one percentile, or none
+                for n in pr.SOURCES:
+                    assert len({pct for name, pct in given if name == n and pct is not None}) <= 1, seed
+                seen.update(f"{len({n for n, pct in given if pct is not None})} sources ranked it" for _ in (0,))
             assert set(was) <= set(now), seed                                        # no episode leaves the ledger
             assert not [e for e in now.values() if e["formation"] in decided and e["episode_id"] not in was], seed      # none is made later
             assert all(len(x["names"]) == x["new"] + x["reselected"] + x["blocked"] for x in rows), seed
             for i, o in was.items():
                 n, before, after_ = now[i], pr._flags(o["flags"]), pr._flags(now[i]["flags"])
                 assert "price_conflict" not in before or "price_conflict" in after_, seed      # a conflict never heals
-                if o["state"] == "closed":                                           # an outcome stands or is withdrawn whole
+                if o["state"] == "closed":        # an outcome stands or is withdrawn whole; one whose split is undone may come from a clean source
                     assert n["state"] in ("exit_unpriced", "contradicted", "withdrawn") or \
+                        ("halt_contradicts" in after_ and any(f.startswith(f"split_{o['source']}_") for f in before) and n["source"] != o["source"]) or \
                         [n[f] for f in ("state", "source", "entry_px", "exit_px", "gross", "net")] == \
                         [o[f] for f in ("state", "source", "entry_px", "exit_px", "gross", "net")], seed
                 assert o["state"] not in ("withdrawn", "contradicted") or n["state"] == o["state"], seed
@@ -1019,7 +1112,8 @@ def test_b6_random_histories_never_break_what_was_recorded():
             if repeat:                                                               # the same evidence: nothing new to record
                 plain = lambda es: sorted(pr._canon_episode(e, content=True) for e in es.values())  # noqa: E731
                 assert plain(was) == plain(now), seed
-    assert {"open", "closed", "open_unpriced", "exit_unpriced", "unfilled", "contradicted", "withdrawn", "no_bars"} <= seen
+    assert {"open", "closed", "open_unpriced", "exit_unpriced", "unfilled", "contradicted", "withdrawn", "no_bars",
+            "2 sources ranked it"} <= seen
 
 
 # B7
