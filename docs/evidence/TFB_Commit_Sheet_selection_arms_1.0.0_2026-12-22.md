@@ -31,6 +31,25 @@ Date: 22 Dec 2026. Asked by the owner the same day: focus more on selecting the 
 
 **Also.** `paper_recommendations` 1.4.1 hands its caller the weeks, the eligible names' returns, the names that a verified halt kept from being bought, and the reading of SPY. What it reports and records is unchanged.
 
+**The past weeks, first reading (22 Dec, after ChatGPT approved registry 1.1.0).** Four cohorts have closed: 30 Oct, 6, 13 and 20 Nov. Net return after four weeks, nine names at 10 % each:
+
+| Formation | B0 | B1 | B2 | B3 | B4 | Eligible names | SPY | Names with a return |
+|---|---|---|---|---|---|---|---|---|
+| 30 Oct | -0.72 % | -2.82 % | -0.05 % | -0.02 % | -2.52 % | -4.67 % | -3.64 % | 97 % |
+| 6 Nov | -2.27 % | +2.22 % | -1.03 % | +0.76 % | +0.50 % | -2.49 % | -2.30 % | 96 % |
+| 13 Nov | -9.53 % | -4.12 % | -4.65 % | -3.19 % | -0.76 % | -5.38 % | -5.62 % | 96 % |
+| 20 Nov | -2.97 % | +2.64 % | -0.39 % | +0.94 % | +3.31 % | +1.05 % | +1.30 % | 16 % |
+| Mean | -3.87 % | -0.52 % | -1.53 % | -0.38 % | +0.13 % | -2.87 % | -2.57 % | |
+
+- B3 less B0: +3.50 points on average, above zero in four of four weeks. With the live floor and their own exposure: +2.88 points.
+- By parts, B3 less B0 is +2.21 points of allocation (fewer financials: 8 of 36 places against 23), +0.47 of selection within sectors, +0.84 of interaction and -0.02 of costs. So most of it came from the sectors.
+- B1 and B2 overlap: together they gave 2.20 points less than the sum of the two.
+- 20 Nov is provisional. Its exit day, 21 Dec, is in the deep set only, for 571 of 3,622 names; 3 places of B0 and 4 of B3 have no return yet and stand at their sector's mean.
+- Four overlapping weeks of one market period in which financials fell, and that was known when the sector limit was designed. No interval is given, and nothing follows from it for the live rule.
+- The means were worked out a second time by separate code, from the same rows: all sixteen figures of B0 to B3 agree.
+
+The counts in "Why" were made on the Saturday captures of those weeks; the ledger reads the last one before the Monday open.
+
 **What it is not.** No live rule, page or order changes from it. B3 against B0 tells whether the choice among names is better at the same exposure; it does not tell whether the live buying rule with its floor would be.
 
 **Workflow.** Selection Arms, Tuesday 11:17 UTC, read only. Kill switch `TFB_SELECTION_ARMS=off`.

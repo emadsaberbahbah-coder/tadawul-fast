@@ -293,6 +293,7 @@ def summary(weeks: Sequence[Dict[str, Any]], reg: Dict[str, Any]) -> Dict[str, A
                "reference": {"label": said(b["reference"])}, "spy": w.get("spy")}
         closed.append({**one, "names": names, "books": b})
         out["weeks"][-1]["net"] = {a: c["net"] for a, c in one["matched"].items()}
+        out["weeks"][-1].update(priced=sum(v is not None for v in w["returns"].values()), unresolved={a: c["unresolved"] for a, c in one["matched"].items()})
         out["weeks"][-1].update(universe=one["matched"]["B0"]["universe"], spy=w.get("spy"))
     out["closed_weeks"] = len(closed)
     if not closed:
@@ -327,17 +328,14 @@ def _tally(items: Any) -> Dict[str, int]:
 
 
 def lines(rep: Dict[str, Any]) -> List[str]:
+    """B3 less B0 first, then the other contrasts, the arms with their parts, and the weeks with their coverage."""
     p = lambda v: "-" if v is None else f"{100 * v:+.2f}%"  # noqa: E731
     say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"  # noqa: E731
     out = [f"selection arms, the past weeks (a description, rebuilt with the issuer map of 18 Dec; registry {rep['registry']} of {rep['registered']}): "
            f"{len(rep['weeks'])} formations, {rep['closed_weeks']} of them closed"]
-    for w in rep["weeks"]:
-        out.append(f"  {w['formation']}: eligible {w['eligible']}, common pool {w['pool']} (left out: {say(w['left_out'])}); "
-                   f"could fill {say(w['fill'])}; held {say(w['names'])}; with the floor {say(w['names_floor'])}; labels today {w['labels']}; "
-                   f"shared with B0: {say(w['shared_with_B0'])}; issuer numbers {100 * w['issuer_numbers']:.0f}%")
-        if "net" in w:
-            out.append("    net after four weeks: " + ", ".join(f"{a} {p(v)}" for a, v in w["net"].items())
-                       + f"; eligible names {p(w['universe'])}, SPY {p(w['spy'])}")
+    for title, x in (rep.get("contrasts") or {}).items():
+        out.append(f"  {title}: mean {p(x['mean'])}, median {p(x['median'])}, above zero in {x['weeks_above_zero']} of {rep['closed_weeks']} weeks"
+                   + "".join(f"; 95% of redraws in blocks of {v['block']} between {p(v['low'])} and {p(v['high'])}" for v in x["intervals"]))
     titles = (("matched", "the same number of names, no floor"), ("floor", "the live floor, each its own exposure"), ("reference", "today's label, unchanged"))
     for kind, title in titles:
         for a, x in (rep.get(kind) or {}).items():
@@ -346,9 +344,14 @@ def lines(rep: Dict[str, Any]) -> List[str]:
                        f"worst {p(x['worst_place'])}, unresolved {x['unresolved']}, not bought {x['not_bought']}")
             out.append("    parts: " + ", ".join(f"{k} {p(v)}" for k, v in x["parts"].items())
                        + f"; mean risk {_n(x['risk'])}, volatility {_n(x['volatility'])}, drawdown {_n(x['drawdown'])}; by sector: {say(x['sectors'])}")
-    for title, x in (rep.get("contrasts") or {}).items():
-        out.append(f"  {title}: mean {p(x['mean'])}, median {p(x['median'])}, above zero in {x['weeks_above_zero']} of {rep['closed_weeks']} weeks"
-                   + "".join(f"; 95% of redraws in blocks of {v['block']} between {p(v['low'])} and {p(v['high'])}" for v in x["intervals"]))
+    for w in rep["weeks"]:
+        out.append(f"  {w['formation']}: eligible {w['eligible']}, common pool {w['pool']} (left out: {say(w['left_out'])}); "
+                   f"could fill {say(w['fill'])}; held {say(w['names'])}; with the floor {say(w['names_floor'])}; labels today {w['labels']}; "
+                   f"shared with B0: {say(w['shared_with_B0'])}; issuer numbers {100 * w['issuer_numbers']:.0f}%")
+        if "net" in w:
+            out.append("    net after four weeks: " + ", ".join(f"{a} {p(v)}" for a, v in w["net"].items())
+                       + f"; eligible names {p(w['universe'])}, SPY {p(w['spy'])}; "
+                       f"with a return {w['priced']} of {w['eligible']} ({100 * w['priced'] / w['eligible']:.0f}%); unresolved {say(w['unresolved'])}")
     return out
 
 
@@ -385,7 +388,7 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
     in anything else leave the name eligible and without a score."""
     seen: Dict[str, Dict[str, Dict[str, List[Name]]]] = {}
     for r in rows:
-        n: Name = {k: v6.num(r.get(k)) for k in FIELDS}
+        n: Name = {k: pr._num(r.get(k)) for k in FIELDS}               # BigQuery's answers are text
         n.update(symbol=str(r["symbol"]).upper(), sector=str(r.get("sector") or "none"), industry=str(r.get("industry") or "none"), asset=r.get("asset_class"))
         n["dollars"] = (n["avg_volume_30d"] or 0.0) * (n["current_price"] or 0.0)
         n["ok"] = n["asset"] == "EQUITY" and (n["current_price"] or 0.0) > 0 and n["dollars"] >= pr.LIQUIDITY_USD
