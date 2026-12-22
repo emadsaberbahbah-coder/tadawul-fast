@@ -149,6 +149,23 @@ def test_q7e_a_day_order_of_a_closed_session_is_verified_and_not_called_working(
     assert tile[1].startswith("0 of") and "working" not in tile[2] and "placed" not in tile[2]
 
 
+@pytest.mark.parametrize("day,orders,want", [(24.0, [24.0], "stale"), (0.0, [24.0], "working"), (10.0, [10.0, 14.0], "stale"), (24.0, [24.0, 24.0], "stale"),
+                                              (0.0, [16.0, 16.0], "excess"), (0.0, [24.0, 24.0], "excess"), (0.0, [40.0], "excess"), (0.0, [10.0], "working")])
+def test_q7f_no_order_at_the_broker_is_changed_by_a_paper_size(day, orders, want):
+    from tests.test_today_action_plan import K
+    plan = {"picks": [pick(qty=24.0, ccy="USD")], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}
+    d = tap.build([], plan, {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=("paper", ""), day_order=True, order_size=True), extra={
+        "broker": {"used": True, "why": "", "us_closed": True, "open_orders": {"QQB.US": [(50.2, q) for q in orders]}, "day_buys": {"QQB.US": day}}, "cash": 9e9})
+    p = d["picks"][0]
+    d["final"] = tap.final_decisions(d)
+    said = " ".join(s["do"] for s in d["steps"]) + " " + d["final"][0]["do"] + " " + d["final"][0]["order"] + " " + tap._pick_decision(p)[1]
+    for word in ("Cancel the duplicate", "raise it", "reduce it", "Reduce the buy", "Keep one", "keep 24"):
+        assert word not in said, word
+    assert bool(p.get("placed_stale")) is (want == "stale") and bool(p.get("paper_placed")) is (want != "stale")
+    assert ("asks for no change of an order" in said) is (want == "excess") and "order_excess" not in p
+    assert d["cash_left"] == pytest.approx(9e9 - sum(orders) * 50.2 * 3.75) and d["final"][0]["decision"] == "WATCH"   # the whole reservation
+
+
 def test_q8_the_public_log_names_nothing(capsys, monkeypatch):
     monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "off")
     run_page(labels=ROW)
@@ -171,7 +188,12 @@ def test_q9b_a_half_sale_names_the_rest_and_one_share_is_checked_not_sold():
     one = _held(action="TAKE PROFIT", qty=1, broker_qty=1)
     dec, words = tap._holding_decision(one)
     steps = tap.holding_steps(one, 1.0, True)
-    assert dec == "HOLD" and words.startswith("Verify before any sale") and len(steps) == 1 and steps[0]["kind"] == "verify"
+    assert dec == "HOLD" and words.startswith("Verify before any sale") and steps[0]["kind"] == "verify"
+    assert tap._holding_control(one).startswith("VERIFY")
+    for over, word in ((dict(broker_cover=0.0, broker_stop=None), "No stop order is working"), (dict(broker_cover=1.0, broker_stop=60.0), "stop")):
+        h = dict(one, stop=80.0, last=90.0, at_broker=True, **over)
+        got, calm = tap.holding_steps(h, 1.0, True), tap.holding_steps(dict(h, action="HOLD"), 1.0, True)
+        assert calm and got[1:] == calm and word in got[1]["do"]            # a hold's own protection steps, word for word
     assert "Sell half" not in steps[0]["do"]
 
 
