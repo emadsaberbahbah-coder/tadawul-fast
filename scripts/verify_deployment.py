@@ -585,8 +585,12 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-22: 1.2.3 -> 1.3.0 (ChatGPT's readiness ruling: captures proven finished before the open, lost weeks
     # unverified, the universe frozen, the forward trial's own book, a rehearsal on tables of its own).
     # 2026-12-22: 1.3.0 -> 1.4.0 (the daily bulk tables as the last price source, through the new bulk_bars 1.0.0).
-    ("paper_recommendations", "1.4.0", "paper recommendations"),
+    # 2026-12-22: 1.4.0 -> 1.4.1 (one run hands its weeks and their returns to selection_arms; nothing measured changes).
+    ("paper_recommendations", "1.4.1", "paper recommendations"),
     ("bulk_bars", "1.0.0", "daily bulk bars"),
+    # 2026-12-22 (new script, pinned on arrival): four ways to choose from the same weekly names and a diagnostic
+    # (config/selection_arms_v1.json, registered before its first return). Read only.
+    ("selection_arms", "1.0.0", "selection arms"),
     # 2026-12-18 (new script, pinned on arrival): track A of the research registry - the fund-bar, bill and
     # implementation checks (no return), then the one run of the four Protection rules (A1, A3, A5, A6) once a
     # published check report is accepted, under registry 1.0.4 (config/research_registry_v1_0_4.json, the dated
