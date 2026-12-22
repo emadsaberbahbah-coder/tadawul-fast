@@ -1,0 +1,140 @@
+{
+  "name": "selection_arms",
+  "version": "1.0.0",
+  "dated": "2026-12-22",
+  "status": "Agreed with ChatGPT on 22 Dec 2026 (design accepted with changes, all of them written here) before any return of an arm was computed. The commit that carries this file is its timestamp.",
+  "question": "Does the system choose better stocks when a company's quality is measured against its own kind, and when no sector takes more than two places?",
+  "why": "Counted on eight weekly captures, 30 Oct to 18 Dec 2026, without any return: financials are 19% of the eligible names and 47% of the nine best. Two causes: the quality mark uses absolute scales (mean 70 for financials, 54 for technology, 49 for health care), and the absolute risk line of 40 passes 71% of financials and 4% of technology.",
+  "promise": "Research. An arm may propose. No live rule, page or order changes from it.",
+  "eligible": "The paper ledger's: US listing, equity, price above 0, 30-day dollar volume of 1,000,000 USD or more, in the frozen weekly captures of Global_Markets and Market_Leaders. A name on both pages is read from Global_Markets.",
+  "live_rule": {
+    "confidence_least": 60,
+    "roi_3m_least_pct": 4,
+    "upside_least_pct": 15,
+    "risk_under": 40,
+    "overall_least": 70,
+    "present": [
+      "debt_to_equity",
+      "free_cash_flow_ttm",
+      "high_52w",
+      "low_52w"
+    ],
+    "in_force_since": "2026-12-08",
+    "check": "On every capture from this day on, the rule must give the page's own labels, name by name; else the run stops. Read on 22 Dec 2026: 238 of 238 labels on the 14 daily captures of 8 to 21 Dec, none extra. Earlier labels came from earlier rules: the past weeks are read by today's.",
+    "not_applied": "The market-hold gate (a question of timing, the same for every arm)."
+  },
+  "score": {
+    "weights": {
+      "value_score": 0.3,
+      "momentum_score": 0.2,
+      "quality_score": 0.2,
+      "growth_score": 0.15,
+      "opportunity_score": 0.15
+    },
+    "form": "The weighted mean of the parts a name has (the weights of the missing ones are shared out, as core/scoring.py does), times the stored penalty factor.",
+    "tolerance": 0.02,
+    "check": "The page's own overall score must come back within the tolerance; a name where it does not leaves the common pool, counted. An arm's score is the page's own score plus the change that the new quality mark makes in that sum.",
+    "scorer": "core/scoring.py 5.12.0, monthly weights"
+  },
+  "quality": {
+    "peers": "Score v6's own code and frozen protocol (config/score_v6_shadow_protocol_v1.json 1.0.2): input by input, among the eligible names that carry it, before both are required; the industry when 20 issuers of it carry the input, else the sector when 20 do, else none; banks one group of their own. One class an issuer is ranked, the one with the higher dollar volume; another class takes its issuer's percentile.",
+    "issuer": "The provider's issuer number in score v6's capture. A name without one stands for itself, counted.",
+    "forward": "Score v6's definition, from its last complete capture finished between the formation close and the entry open: return on assets, and operating margin (undefined without revenue); banks: return on assets, and return on equity (book equity above 0).",
+    "replay": {
+      "why": "The archive's pages hold no return on assets, and score v6's captures begin on 18 Dec 2026.",
+      "ordinary": "net income / (equity x (1 + debt/equity)), where net income = net margin x revenue and equity = market value / (price/book); and operating margin. The denominator comes near the invested capital; it is not total assets.",
+      "banks": "net income / equity, and net margin",
+      "issuers_from_capture": "v6-20261218T103241Z-95755548",
+      "against_v6": "On the capture of 18 Dec 2026: rank correlation 0.88 over 2,778 names, 0.70 among financials"
+    },
+    "percentile": "The mean of the two percentiles; both are needed.",
+    "marks": "Today's quality marks of the common pool, sorted, are handed out again in the order of that percentile, before any gate. Names of one percentile get the mean of the marks that fall to them. So the marks and their spread stay those of today, and only their owners change."
+  },
+  "common_pool": "Eligible names whose score comes back and that carry a peer percentile. Every arm draws from it. The names left out are counted by reason.",
+  "arms": {
+    "B0": {
+      "quality": "today",
+      "sector_most": null
+    },
+    "B1": {
+      "quality": "today",
+      "sector_most": 2
+    },
+    "B2": {
+      "quality": "peers",
+      "sector_most": null
+    },
+    "B3": {
+      "quality": "peers",
+      "sector_most": 2
+    },
+    "B4": {
+      "quality": "peers",
+      "sector_most": 2,
+      "risk": "The share of the common pool that is under the live risk line, passed within each sector: a name passes when its risk percentile in its sector is not above that share. Worked out before the other gates.",
+      "note": "Diagnostic. In no comparison that decides."
+    }
+  },
+  "books": {
+    "names_most": 9,
+    "weight": 0.1,
+    "order": "The arm's score, highest first; then dollar volume, higher first; then the symbol. One class an issuer. A name that would be the third of its sector is passed over.",
+    "matched": "No score floor. Before the open, each of B0 to B3 is counted as far as its rules can fill it; all hold the smallest of the four counts, nine at most. B4 holds the same number, or what it can fill.",
+    "floor": "The live floor on every arm's own score, each arm with what it can fill, nine at most.",
+    "reference": "Today's unchanged live label over every eligible name, the nine best of it, whether or not they are in the common pool.",
+    "cash": "What is not invested stays at 0%. No place is filled again after the open."
+  },
+  "cohorts": {
+    "one_a_week": "Each scheduled formation is a cohort of its own. A name may be in several cohorts at once.",
+    "prices": "The paper ledger's own pool returns: from the open after the formation to the open after the fourth formation that follows, both in one source, dividends in, a day without trading at either end refused.",
+    "cost_per_side": 0.003,
+    "reported_as": "The mean four-week return of the cohorts. Never compounded into an account."
+  },
+  "readings": {
+    "primary": "B3 less B0, matched, net, by week",
+    "secondary": "the four arms with the floor and their own exposure",
+    "explain": {
+      "B1 - B0": "the sector limit",
+      "B2 - B0": "quality among peers",
+      "B3 - B1 - B2 + B0": "what the two do together beyond their sum"
+    },
+    "beside_it": "For each arm: exposure, mean risk score, 90-day volatility and one-year drawdown at the formation, the worst place, the places that lost 10% or more, and the excess over SPY and over the equal-weighted eligible names."
+  },
+  "attribution": {
+    "against": "the eligible names with a return, equal weights, before costs",
+    "sector": "as captured",
+    "lines": "allocation = sum (wa - wb)(Rb,s - Rb); selection = sum wb (Ra,s - Rb,s); interaction = sum (wa - wb)(Ra,s - Rb,s); cash = -(1 - exposure) Rb; costs = net less gross. A sector the arm does not hold has no selection. The five lines add up to the net return less Rb, week by week, or the run stops."
+  },
+  "samples": {
+    "exploratory": {
+      "first": "2026-10-30",
+      "last": "2026-12-24",
+      "note": "A description. Partly seen before this file: the live picks of 30 Oct, 6 and 13 Nov were set beside the universe on 22 Dec 2026. Never pooled with the confirmation."
+    },
+    "confirmation": {
+      "first": "2026-12-31",
+      "weeks": 52,
+      "note": "The first 52 scheduled formations, the empty ones included; never extended. Counts before 12 closed weeks, a description after them, one decision when the last cohort has closed. A week counts only if its arms were recorded before the entry open and come out the same again. The recorder is the next version of the script."
+    }
+  },
+  "missing": {
+    "place": "A place without a return (halted or not priced) is unresolved, never left out: in the first reading it takes the mean of its sector's eligible names.",
+    "week": "A week whose captures or records are not whole is lost: in no mean of the first reading. A week in which no arm can fill a place is a week at zero.",
+    "adverse": "The decision is read a second time with every unresolved place of B3 at the 5th percentile of that week's eligible names and every one of B0 at the 95th (a place that both hold counts the same in both), and every lost week at the lowest weekly difference of the others."
+  },
+  "decision": {
+    "accepted_when": "the mean of B3 less B0 is above zero and the lower end of its 95% interval is above zero in blocks of 4 and of 8 weeks, in both readings",
+    "otherwise": "inconclusive when only the first reading passes; else not accepted",
+    "what_it_decides": "Whether the choice among names is better at the same exposure. Not whether the live buying rule, with its floor, would be: that is the second comparison."
+  },
+  "intervals": {
+    "level": 0.95,
+    "resamples": 4000,
+    "seed": 20261222,
+    "block_weeks": [
+      4,
+      8
+    ],
+    "note": "Weeks drawn again in blocks in a row, the last followed by the first."
+  }
+}
