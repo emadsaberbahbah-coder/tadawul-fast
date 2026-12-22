@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       write:
-        description: "Record the decisions in BigQuery? (default: no — the report is made and kept as an artifact only)"
+        description: "Record the decisions in BigQuery? (default: no — an artifact only). A success starts the volume step, which records when its switch is on, and then study X"
         required: false
         default: false
         type: boolean

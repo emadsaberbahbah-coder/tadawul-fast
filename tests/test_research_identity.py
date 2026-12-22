@@ -473,8 +473,13 @@ def test_i8_each_step_follows_the_one_it_rests_on():
     assert "schedule" in chain[names[0]][0] and "workflow_run" not in chain[names[0]][0]
     for before, name in zip(names, names[1:]):                               # three steps after the first: GitHub's own limit
         on, condition, _ = chain[name]
-        assert on["workflow_run"] == {"workflows": [before], "types": ["completed"], "branches": ["main"]} and "schedule" not in on
-        assert condition == "github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'"
+        assert on["workflow_run"] == {"workflows": [before], "types": ["completed"], "branches": ["main"]}
+        assert condition.endswith(" || github.event.workflow_run.conclusion == 'success'")
+        last = name == names[-1]                                             # after the chain's last day study X has a cron of its own
+        assert on.get("schedule") == ([{"cron": "41 9 2-31 1 *"}] if last else None)
+        assert condition.startswith("github.event_name != 'workflow_run'" if last else "github.event_name == 'workflow_dispatch'")
+    for name in names[:-1]:
+        assert "A success starts" in chain[name][0]["workflow_dispatch"]["inputs"]["write"]["description"]     # what a dry run sets off
 
 
 @pytest.mark.parametrize("step", ["identity", "volume", "exploratory"])
@@ -501,7 +506,11 @@ def test_i8_the_chain_writes_and_ends(step, tmp_path):
         (bin_ / "date").write_text(f"#!/bin/sh\nexec /bin/date -u -d {day} \"$(echo \"$2\")\"\n")
         os.chmod(bin_ / "date", 0o755)
 
-    for day, event, opened in (("2026-12-23", "workflow_run", True), ("2027-12-23", "workflow_run", False), ("2027-12-23", "workflow_dispatch", True)):
+    days = [("2026-12-23", "workflow_run", True), ("2027-01-01", "workflow_run", True), ("2027-12-23", "workflow_run", False),
+            ("2027-12-23", "workflow_dispatch", True), ("2027-01-02", "workflow_run", step == "exploratory")]
+    if step == "exploratory":                                                # ChatGPT on 4c04b2d4: 2 to 31 January have no chain
+        days += [("2027-01-02", "schedule", True), ("2027-01-31", "schedule", True), ("2027-02-01", "schedule", False), ("2028-01-05", "schedule", False)]
+    for day, event, opened in days:
         clock(day)
         assert ("open=true" in sh(window, EVENT_NAME=event)) is opened, (day, event)
     (bin_ / "python").write_text('#!/bin/sh\ncase "$1" in scripts/*) echo "ARGS: $*";; *) echo "";; esac\n')
@@ -512,6 +521,17 @@ def test_i8_the_chain_writes_and_ends(step, tmp_path):
     assert "--write" in sh(work, EVENT_NAME="workflow_dispatch", **dict(armed, INPUT_WRITE="true"))
     if step == "volume":
         assert "--write" not in sh(work, EVENT_NAME="workflow_run", **dict(armed, WRITE_ARMED="false"))
+    if step == "exploratory":
+        for event in ("schedule", "workflow_run"):
+            assert "exploratory_study.py check --once" in sh(work, EVENT_NAME=event, **armed) and "--write" in sh(work, EVENT_NAME=event, **armed)
+        (bin_ / "python").write_text('#!/bin/sh\ncase "$1" in scripts/*) echo "ARGS: $*";; *) echo "%s";; esac\n' % ("a" * 64))        # an acceptance
+        for event in ("schedule", "workflow_run"):
+            got = sh(work, EVENT_NAME=event, **armed)
+            assert "exploratory_study.py run" in got and "--write" in got and " check" not in got
+        assert "exploratory_study.py check --once" in sh(work, EVENT_NAME="workflow_dispatch", **armed)
+        assert "exploratory_study.py run" in sh(work, EVENT_NAME="workflow_dispatch", **dict(armed, INPUT_WRITE="true"))
+        fresh = sh(work, EVENT_NAME="workflow_dispatch", **dict(armed, INPUT_WRITE="true", INPUT_FRESH="true"))
+        assert "exploratory_study.py check --out" in fresh and "--write" in fresh and "--once" not in fresh
 
 
 def test_i8_workflow_ci_and_pin():

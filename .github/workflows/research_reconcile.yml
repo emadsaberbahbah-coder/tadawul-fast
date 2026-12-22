@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       write:
-        description: "Record the dated report in BigQuery? (default: no — the report is made and kept as an artifact only)"
+        description: "Record the dated report in BigQuery? (default: no — an artifact only). A success starts the identity step, which records, and then volume and study X"
         required: false
         default: false
         type: boolean
