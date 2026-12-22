@@ -189,8 +189,8 @@ def test_t6_a_dropped_connection_keeps_one_retry(monkeypatch, tmp_path):
 # ----------------------------------------------------------------------------- T7
 def test_t7_version_header_and_pins():
     doc = R.__doc__ or ""
-    assert R.SCRIPT_VERSION == "1.5.1" and "VERSION 1.5.1 (2026-12-12)" in doc
+    assert R.SCRIPT_VERSION == "1.6.0" and "VERSION 1.5.1 (2026-12-12)" in doc
     assert "VERSION 1.5.0 (2026-12-11)" in doc                                # the history stays
-    assert '("release_decision_feed", "1.5.1", "gated audited decision-feed release (P0-1)")' in (
+    assert '("release_decision_feed", "1.6.0", "gated audited decision-feed release (P0-1)")' in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert asyncio.iscoroutinefunction(R.run)                                 # the release read waits with its own sleep

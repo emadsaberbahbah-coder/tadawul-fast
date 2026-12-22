@@ -2,6 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.226 (2026-12-23) -- THE FEED'S LAST READ BEFORE ITS WRITE IS TRIED AGAIN TOO
+#
+# v1.1.226: run tests/test_release_write_reread_v160.py with the release's other read tests
+# (scripts/release_decision_feed.py 1.6.0). No other step changes.
+#
 # VERSION 1.1.225 (2026-12-23) -- ONE EXCHANGE CALENDAR FOR THE PAGES
 #
 # v1.1.225: run tests/test_us_sessions.py (NEW scripts/us_sessions.py 1.0.0; daily_plan 1.36.0, exit_plan 1.15.0,
@@ -2584,6 +2589,7 @@ jobs:
             tests/test_release_decision_feed.py \
             tests/test_release_step_aside.py \
             tests/test_release_read_timeout_v151.py \
+            tests/test_release_write_reread_v160.py \
             tests/test_release_render_settle.py \
             tests/test_sync_fetchfail_truth_p162.py \
             tests/test_sync_insights_publication.py \
