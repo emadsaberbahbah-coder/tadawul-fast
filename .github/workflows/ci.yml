@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.222 (2026-12-22) -- WHAT THE SEC'S FILES REALLY HAVE
+# VERSION 1.1.223 (2026-12-23) -- ONE FILER LEFT OUT, NOT THE WHOLE FILE
+#
+# v1.1.223: scripts/research_sec_sets.py 1.2.0 leaves out a filer whose filing history is out of step with itself in one of three
+# ways, at most one filer in 5,000, says so in research_sec_histories and gives each named issuer one of four words. No step changes.
+#
+# v1.1.222 (2026-12-22) -- WHAT THE SEC'S FILES REALLY HAVE
 #
 # v1.1.222: scripts/research_sec_sets.py 1.1.0 takes a field with a tab in quotation marks, two values under one key and values of a
 # filing that sub.txt does not have, each counted, and keeps the items and the report date of an 8-K. No step changes.
