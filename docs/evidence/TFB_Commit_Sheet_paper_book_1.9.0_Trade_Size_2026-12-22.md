@@ -47,6 +47,7 @@ These outcomes were known when the arms were defined. The gap between R and the 
 | P1-1 | An order filled later in the session could take the place or the cash of one filled at the open | A session's orders are decided before its open; each keeps its place and its cash |
 | P1-2 | Cash was read at the fill price, and the ceiling on shares the cash did not pay | Shares the cash pays at the limit first, then the 9 % and the ceiling |
 | P1-3 | A ticket of exactly 10 % lost a share to float rounding, one of exactly 9 % waited | Exact decimals |
+| P1 (fc615641) | The ninth fill read its shares again with float division and could buy seven of the eight reserved | The shares reserved are the shares bought; a reservation that does not cover its order stops the run |
 | P2 | A name bought and stopped the same day was not counted as held | Counted at the entry |
 | P2 | Later differences caused by an earlier exclusion were not shown | Every difference from A, in both directions |
 | P2 | The forward section waited for a pick | It starts on its day |

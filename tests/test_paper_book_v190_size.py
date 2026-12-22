@@ -181,6 +181,25 @@ def test_z3_an_order_is_decided_before_the_open_not_by_another_fill():
         assert r["BBB.US"]["wait"] == "names" and (r["AAA.US"]["fill"] is None) is (low == 102.0)
 
 
+def test_z3_the_shares_reserved_are_the_shares_bought():
+    """ChatGPT's review of fc615641: nine orders of exactly eight shares, and a float division at the ninth fill that
+    read seven when the eighth order had filled at its limit - the later low of one name changed another one's opening."""
+    names = ["N%02d.US" % i for i in range(9)]
+    picks = [_order(x, limit=100.04, stop=92.04, plan=SESSIONS[1 + i // 3].isoformat()) for i, x in enumerate(names)]
+    got = []
+    for low in (101.04, 100.04):
+        prices = {x: {d: bar(100.04, 101, 99, 100.04) for d in SESSIONS} for x in names}
+        prices[names[7]] = {d: bar(102.04, 103, low, 102.04) for d in SESSIONS}
+        table = {"SPY": spy_flat(), **prices}
+        orders = {a: [dict(o) for o in picks] for a in ("A",) + pb.SIZE_ARMS}
+        arms = pb.run_arms(orders, pb.Bars(bars_rows(table)), [], SESSIONS[0], 30092.0975, 7.5, 21, 10.0,
+                           extra=pb.SIZE_ARMS, fee=pb.schedule_fee(0.0199, 1.99, 15.0))["arms"]
+        got.append({a: {o["symbol"]: o["shares"] for o in arms[a]["orders"]} for a in pb.SIZE_ARMS})
+    for a in pb.SIZE_ARMS:
+        assert got[0][a][names[7]] == 0 and got[1][a][names[7]] == 8, a       # the eighth order: not filled, filled
+        assert got[0][a][names[8]] == got[1][a][names[8]] == 8, a             # the ninth reads the same either way
+
+
 def test_z3_a_sale_at_the_same_open_does_not_pay_or_make_room():
     gap = {"AAA.US": {d: bar(100, 101, 99, 100) for d in SESSIONS}}
     gap["AAA.US"][SESSIONS[3]] = bar(90, 91, 89, 90)                               # opens under its stop: sold at the open

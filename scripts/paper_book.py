@@ -945,6 +945,10 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 shares = min(r["qty"], int(max(0.0, room - fee_of(1)) // (px * fx)))
                 while shares >= 1 and shares * px * fx + fee_of(shares) > room + 1e-9:
                     shares -= 1
+                if arm in SIZE_ARMS:                              # 1.9.0 [SIZE]: what place_sized reserved, at the limit
+                    shares = r["qty"]
+                    if shares * px * fx + fee_of(shares) > room + 1e-6:
+                        raise RuntimeError("a size arm's reservation does not cover its order")
                 if shares < 1:
                     r["result"] = "not bought: the arm's cash is under its floor"
                     done.append(r)
