@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.217 (2026-12-22) -- THE ACTION PLAN: A HOLD IS NOT A TASK WHILE THE MARKET IS SHUT
+# VERSION 1.1.218 (2026-12-22) -- SELECTION ARMS: DOES THE SYSTEM CHOOSE BETTER STOCKS?
+#
+# v1.1.218: run tests/test_selection_arms.py (NEW scripts/selection_arms.py 1.0.0, config/selection_arms_v1.json)
+# with the paper suites. Offline: names, marks and returns are invented. No other step changes.
+#
+# v1.1.217 (2026-12-22) -- THE ACTION PLAN: A HOLD IS NOT A TASK WHILE THE MARKET IS SHUT
 #
 # v1.1.217: run tests/test_tap_v1181_closed_market.py with the action plan's suites (scripts/
 # today_action_plan.py 1.18.1). No other step changes.
@@ -2391,6 +2396,7 @@ jobs:
             tests/test_paper_forward_130.py \
             tests/test_paper_review_686a4088.py \
             tests/test_bulk_bars.py \
+            tests/test_selection_arms.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
