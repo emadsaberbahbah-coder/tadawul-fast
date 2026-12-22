@@ -1,0 +1,47 @@
+"""config/operating_registry_v1.json - the registry of the system's operation from 4 Jan 2027 (O1): what a draft may say, and what the
+freeze binds."""
+import hashlib
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REG = json.loads((ROOT / "config" / "operating_registry_v1.json").read_text(encoding="utf-8"))
+EIGHT = ("O1_decision_identity", "O2_evidence", "O3_execution", "O4_capital", "O5_counterfactuals", "O6_evaluation", "O7_learning", "O8_promotion")
+
+
+def test_o1_the_eight_requirements_and_the_three_records():
+    assert all(REG[k] for k in EIGHT) and set(REG["records"]) == {"recommended", "simulated", "actual", "rule"}
+    assert "never stands in for a simulated outcome" in REG["records"]["rule"]
+    assert "HOLD and NO BUY are decisions" in REG["O1_decision_identity"]["a_decision"] and "no reason to buy" in REG["starts"]["not_a_reason"]
+
+
+def test_o1_paper_unless_the_owner_names_another_mode():
+    modes = REG["modes"]
+    assert modes["in_force"] == "paper" and modes["paper"]["real_money_for_new_picks"] == "none"
+    assert "The owner alone" in modes["set_by"] and "reads as paper" in modes["set_by"] and "No code, default or workflow sets it" in modes["set_by"]
+    assert set(modes) == {"in_force", "set_by", "paper", "stage_0", "owner_limits"}
+
+
+def test_o1_stage_0_is_the_reviewers_and_no_wider():
+    s = REG["modes"]["stage_0"]
+    assert s["limits_pct_of_account"] == {"new_exposure_in_all": 10.0, "a_name": 5.0, "planned_loss_a_position": 0.25, "planned_loss_in_all": 0.75,
+                                          "suspend_new_entries_at_pilot_drawdown": 1.0, "terminate_at_pilot_drawdown": 1.5} and s["open_positions_most"] == 3
+    assert "explicit acceptance" in s["needs"] and {"averaging down", "a first exposure of 20 %"} <= set(s["never"])
+    looks = REG["O8_promotion"]["looks_closed_weeks"]
+    assert [looks[w]["alpha"] for w in ("13", "26", "39", "52")] == [0.0, 0.0025, 0.0075, 0.015] and abs(sum(v["alpha"] for v in looks.values()) - REG["O8_promotion"]["alpha_in_all"]) < 1e-12
+    assert len(REG["O8_promotion"]["conditions"]) == 7 and REG["O8_promotion"]["no_date_is_promised"] is True
+
+
+def test_o1_a_draft_binds_nothing_and_a_freeze_binds_every_parent():
+    assert REG["status"] in ("draft", "frozen") and all((ROOT / p).is_file() for p in REG["parents"])
+    if REG["status"] == "draft":
+        assert REG["frozen_on"] is None and set(REG["parents"].values()) == {None} and REG["open_for_the_reviewer"]
+    else:
+        assert REG["frozen_on"] and not REG["open_for_the_reviewer"]
+        for path, digest in REG["parents"].items():
+            assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
+
+
+def test_o1_no_account_figure_and_no_name_of_a_security():
+    text = json.dumps(REG)
+    assert "SAR" not in text and "USD" not in text and "$" not in text and ".US" not in text
