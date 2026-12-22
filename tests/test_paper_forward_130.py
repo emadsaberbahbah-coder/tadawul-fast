@@ -1,0 +1,364 @@
+"""paper_recommendations 1.3.0 - ChatGPT's readiness ruling and design review of 22 Dec 2026. Invented symbols (ZQ...).
+
+F1 a capture is used only when it was finished before the entry open, and a late one is out of the completeness median
+F2 a capture that was finished and then lost, or may have been replaced, leaves its week unverified for good; an older
+   capture never takes its place
+F3 the forward trial: a completion row is required, a run must have been recorded before the close, its own book and
+   figures; replay and forward are never added together
+F4 the eligible universe is frozen with the roster and read back; ranks come from the frozen names alone
+F5 the rehearsal: a new run with episodes, restored, repeated with the same digests and no write; an earlier rehearsal
+   does not count; a real paper table stops it
+F6 the workflow's words, and the queries
+"""
+import datetime as dt
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_paper_recommendations import CAL, FORMS, GM, LATE, ML, ROOT, SESS, UTC, _Store, after_close, bars, pr  # noqa: E402
+import archive_symbol_deep as asd  # noqa: E402
+import capture_safety as cs  # noqa: E402
+
+H = dt.timedelta(hours=1)
+F0, E0 = FORMS[0]
+CLOSE, OPEN = CAL.close_at(F0), CAL.open_at(E0)
+A, B = CLOSE + 5 * H, OPEN - 20 * H                   # two captures of the first week's window
+FWD = dict(FORMS)[pr.FORWARD_START]
+
+
+def proof(t, minutes=2, held=True, day=None):
+    return {"completed_at": t + dt.timedelta(minutes=minutes), "day": day or t.date().isoformat(), "held": held}
+
+
+def pick(counts, done=None, proofs=None, forward=False):
+    return pr.page_capture(counts, done or {}, proofs or {}, CLOSE, OPEN, forward)
+
+
+# F1
+def test_f1_a_capture_finished_after_the_open_is_not_used():
+    done = {A: A + H, B: OPEN + H}
+    t, finished, evidence, flags, bad = pick({A: 6600, B: 6600}, done, {A: proof(A), B: proof(B, minutes=60 * 21)})
+    assert (t, finished, evidence, flags, bad) == (A, A + dt.timedelta(minutes=2), "completion row", ["capture_late"], False)
+    assert pick({A: 6600, B: 6600}, {A: A + H, B: B + H})[:3] == (B, B + H, "partition")
+    assert pick({A: 6600}, {A: OPEN})[0] is None                     # finished at the open itself: too late
+
+
+def test_f1_the_cutoff_comes_before_the_reference_median():
+    """ChatGPT's case: 1000 and 900 rows give a median of 950, so 900 is not complete; a late capture of 50 rows would
+    pull the median to 900 and let it through."""
+    first = CLOSE - 30 * H
+    counts = {first: 1000, A: 900, B: 50}
+    late = {first: proof(first), A: proof(A), B: proof(B, minutes=60 * 21)}
+    assert pr.complete_by(counts, OPEN) == [first, A]                # what the median would do with the late one in
+    t, *_rest, bad = pick(counts, {}, late)
+    assert t is None and bad is False
+    assert pick({first: 1000, A: 990, B: 50}, {}, late)[0] == A
+
+
+# F2
+@pytest.mark.parametrize("still_there", [False, True])
+def test_f2_a_lost_or_altered_capture_leaves_the_week_unverified(still_there):
+    counts = {A: 6600, **({B: 6600} if still_there else {})}
+    t, _d, _e, flags, bad = pick(counts, {}, {A: proof(A), B: proof(B, held=False)})
+    assert t is None and bad and flags == ["capture_lost"]           # A is never put in B's place
+    t, _d, _e, flags, bad = pick({B: 6600}, {}, {A: proof(A, held=False), B: proof(B)})
+    assert t == B and not bad                                        # an older one that went makes no difference
+
+
+def test_f2_a_partition_written_after_the_open_may_have_replaced_one():
+    after = OPEN + 9 * H                                             # the same UTC day as the entry open
+    assert after.date() == OPEN.date()
+    t, _d, _e, flags, bad = pick({A: 6600, after: 6600}, {A: A + H, after: after + H})
+    assert t is None and bad and flags == ["capture_maybe_replaced"]
+    # the archive's own rows of that day show that nothing was there before
+    t, *_x, bad = pick({A: 6600, after: 6600}, {A: A + H, after: after + H}, {after: proof(after)})
+    assert t == A and not bad
+    next_day = OPEN + 12 * H
+    assert next_day.date() > OPEN.date() and pick({A: 6600, next_day: 6600}, {A: A + H, next_day: next_day + H})[0] == A
+
+
+def test_f2_an_unverified_week_is_frozen_and_counted():
+    caps, lab = {GM: {A: 6600}}, {(GM, A): ["ZQ1.US"]}
+    proofs = {GM: {A: proof(A), B: proof(B, held=False)}}
+    rows = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, None, {}, proofs)
+    assert rows[0]["status"] == "unverified" and rows[0]["names"] == [] and rows[0]["flags"] == ["capture_lost"]
+    assert pr.ledger(rows, FORMS, lambda r: None) == []
+    frozen = pr.frozen_membership(rows)
+    assert frozen[F0] == {"status": "unverified", "origin": "replay", "flags": ["capture_lost"]}
+    healed = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, frozen, {}, {GM: {A: proof(A)}})
+    assert healed[0]["status"] == "unverified" and healed[0]["flags"] == ["capture_lost", "capture_changed"]
+    rep = pr.report(healed, [], "2027-02-26")
+    assert rep["formations_unverified"] == 1 and rep["formations"] == rep["recommendations"] == 0
+    assert "1 unverified" in "\n".join(pr.summary(rep))
+    early = pr.memberships(FORMS[:1], CAL, caps, lab, OPEN - H, None, {}, proofs)
+    assert early[0]["status"] == "provisional"                       # nothing is final before the open
+
+
+def test_f2_a_frozen_capture_written_again_keeps_its_roster():
+    caps, lab = {GM: {A: 6600}}, {(GM, A): ["ZQ1.US"]}
+    frozen = pr.frozen_membership(pr.memberships(FORMS[:1], CAL, caps, lab, LATE, None, {GM: {A: A + H}}))
+    assert frozen[F0]["captures"][GM] == {"captured_at": pr._iso(A), "rows": 6600, "completed_at": pr._iso(A + H),
+                                          "evidence": "partition"}
+    for done, proofs in (({GM: {A: OPEN + H}}, {}), ({GM: {A: A + H}}, {GM: {A: proof(A, held=False)}})):
+        row = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, frozen, done, proofs)[0]
+        assert row["status"] == "final" and row["names"] == [("ZQ1.US", GM)] and "capture_rewritten" in row["flags"]
+
+
+def test_f2_a_late_capture_is_told_the_same_way_by_the_next_run():
+    caps, lab = {GM: {A: 6600, B: 6600}}, {(GM, A): ["ZQ1.US"], (GM, B): ["ZQ2.US"]}
+    done = {GM: {A: A + H, B: OPEN + H}}
+    after = {GM: {OPEN + 9 * H: proof(OPEN + 9 * H), **{A: proof(A), B: proof(B, minutes=60 * 21)}}}
+    first = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, None, done, after)
+    assert first[0]["flags"] == ["capture_late"] and first[0]["names"] == [("ZQ1.US", GM)]
+    again = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, pr.frozen_membership(first), done, after)
+    drop = ("deadline",)
+    assert {k: v for k, v in again[0].items() if k not in drop} == {k: v for k, v in first[0].items() if k not in drop}
+    assert pr.frozen_membership(again) == pr.frozen_membership(first)
+
+
+# F3
+def forward_world(since, proofs=True):
+    ix = [f for f, _e in FORMS].index(pr.FORWARD_START)
+    t0, t1 = after_close(FORMS[ix - 1][0]), after_close(pr.FORWARD_START)
+    caps = {GM: {t0: 6600, t1: 6600}}
+    lab = {(GM, t0): ["ZQ1.US"], (GM, t1): ["ZQ1.US", "ZQ2.US"]}
+    done = {GM: {t: t + H / 4 for t in (t0, t1)}}
+    pf = {GM: {t1: proof(t1)}} if proofs else {}
+    return pr.memberships(FORMS[ix - 1:ix + 1], CAL, caps, lab, LATE, None, done, pf, since), ix
+
+
+def test_f3_forward_needs_a_run_recorded_before_the_close_and_a_completion_row():
+    close = CAL.close_at(pr.FORWARD_START)
+    assert pr.FORWARD_START == "2026-12-31" and FWD == "2027-01-04"
+    rows, _ix = forward_world(close - H)
+    assert [r["origin"] for r in rows] == ["replay", "forward"] and rows[1]["status"] == "final" and rows[1]["flags"] == []
+    for since in (None, close, close + H):
+        rows, _ix = forward_world(since)
+        assert rows[1]["origin"] == "replay" and rows[1]["flags"] == ["not_prospective"]
+    rows, _ix = forward_world(close - H, proofs=False)
+    assert rows[1]["status"] == "unverified" and rows[1]["flags"] == ["capture_unproven"]
+    # the origin is frozen with the roster: a later run cannot make a replayed week forward, or the reverse
+    was_replay, _ix = forward_world(None)
+    ix = [f for f, _e in FORMS].index(pr.FORWARD_START)
+    again = pr.memberships(FORMS[ix:ix + 1], CAL, {}, {}, LATE, pr.frozen_membership(was_replay), {}, {}, close - H)
+    assert again[0]["origin"] == "replay"
+
+
+def test_f3_an_older_forward_capture_with_a_row_does_not_replace_the_latest_without_one():
+    t, _d, _e, flags, bad = pick({A: 6600, B: 6600}, {A: A + H, B: B + H}, {A: proof(A)}, forward=True)
+    assert t is None and bad and flags == ["capture_unproven"]
+
+
+def test_f3_two_books_and_no_mixed_figure():
+    rows, ix = forward_world(CAL.close_at(pr.FORWARD_START) - H)
+    price = {"ZQ1.US": 1.10, "ZQ2.US": 0.80}
+
+    def resolve(r):
+        g = price[r["symbol"]] - 1.0
+        r.update(state="closed", gross=g, net=g, spy=0.0, rsp=0.0, flags=[])
+    recs = pr.ledger(rows, FORMS[ix - 1:], resolve)
+    assert [(r["origin"], r["symbol"]) for r in recs] == [("replay", "ZQ1.US"), ("forward", "ZQ1.US"), ("forward", "ZQ2.US")]
+    assert len({r["episode_id"] for r in recs}) == 3
+    rep = pr.report(rows, recs, "2027-02-26")
+    assert rep["closed"]["n"] == 1 and rep["closed"]["mean_net"] == pytest.approx(0.10) and rep["recommendations"] == 1
+    fwd = rep["forward"]
+    assert fwd["closed"]["n"] == 2 and fwd["closed"]["mean_net"] == pytest.approx(-0.05) and fwd["by_origin"] == {"forward": 2}
+    assert [x["formation"] for x in rep["per_formation"]] == [FORMS[ix - 1][0]]
+    assert [x["formation"] for x in fwd["per_formation"]] == [pr.FORWARD_START]
+    text = pr.summary(rep)
+    assert text[0].startswith("paper recommendations to") and any(x.startswith("FORWARD TRIAL to") for x in text)
+    assert "digest" not in json.dumps(pr.public(rep))
+
+
+def test_f3_completion_rows():
+    row = {"source_page": GM, "partition_day": "2026-12-23", "captured_at": "2026-12-23T01:00:00.000000Z",
+           "completed_at": "2026-12-23T01:01:30.000000Z", "held": "true"}
+    got = pr.completions([row])[GM]
+    (t, x), = got.items()
+    assert x == {"completed_at": t + dt.timedelta(seconds=90), "day": "2026-12-23", "held": True}
+    with pytest.raises(pr.Stop):
+        pr.completions([row, dict(row, completed_at="2026-12-23T09:00:00.000000Z")])
+    with pytest.raises(pr.Stop):
+        pr.completions([dict(row, completed_at="2026-12-23T00:59:00.000000Z")])
+
+
+# F4, F5
+class Store(_Store):
+    """BigQuery's answers for a whole run: the pages, the bars and every paper table, the rehearsal's included."""
+
+    def __init__(self, caps, labels, deep, eligible, returns):
+        super().__init__(caps, labels, deep)
+        self.tables = {t: [] for t in pr.LIVE + pr.REHEARSAL}
+        self.eligible, self.returns, self.asked = eligible, returns, []
+
+    def query(self, session, project, location, sql, label=None, **kw):
+        self.asked.append(sql)
+        text = lambda rows: [{k: (None if v is None else str(v)) for k, v in r.items()} for r in rows]  # noqa: E731
+        if "eligible_name" in sql:
+            return [{"formation": f, "eligible_name": s} for f in re.findall(r"STRUCT\(DATE '([\d-]+)' AS formation", sql)
+                    for s in self.eligible]
+        if "AS ret" in sql:
+            runs = re.findall(r"STRUCT\(DATE '([\d-]+)' AS formation, '(pr-[^']+)' AS run", sql)
+            if runs:
+                table = re.search(r"\.(paper_rec_\w*universe)`", sql).group(1)
+                pool = [(r["formation"], r["symbol"]) for r in self.tables[table] if (r["formation"], r["run"]) in runs]
+            else:
+                pool = [(f, s) for f in set(re.findall(r"STRUCT\(DATE '([\d-]+)' AS formation", sql)) for s in self.eligible]
+            return [{"formation": f, "symbol": s, "ret": str(self.returns.get(s, 0.0))} for f, s in pool]
+        for t, rows in self.tables.items():
+            if re.search(r"\." + t + "`", sql):
+                run = re.search(r"WHERE run = '([^']+)'", sql)
+                return text([r for r in rows if run is None or r["run"] == run.group(1)])
+        return super().query(session, project, location, sql, label=label, **kw)
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    t = after_close(F0)
+    page = {"source_page": GM, "captured_at": pr._iso(t)}
+    flat = lambda s, p=100.0: bars(s, lambda _i, _d: p)  # noqa: E731
+    st = Store([dict(page, rows_n="6000", completed_at=pr._iso(t + H / 6))], [dict(page, symbol="ZQ1.US")],
+               flat("ZQ1.US") + flat("SPY.US") + flat("RSP.US"), ["ZQ1.US", "ZQ2.US", "ZQ3.US"], {"ZQ2.US": -0.1, "ZQ3.US": 0.2})
+    monkeypatch.setenv("TFB_PAPER_RECS", "on")
+    monkeypatch.setattr(cs, "query_all", st.query)
+    monkeypatch.setattr(cs, "table_present", lambda s, p, d, t: bool(st.tables.get(t)))
+    monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
+    monkeypatch.setattr(asd, "load", st.load)
+    st.out = tmp_path / "p.json"
+    st.run = lambda *args, day=18: pr.main([*args, "--universe", "--out", str(st.out)], session=object(),
+                                           now_fn=lambda: dt.datetime(2026, 12, day, 7, 37, tzinfo=UTC))
+    return st
+
+
+def test_f4_the_universe_is_frozen_once_and_ranks_use_it(store):
+    assert store.run("--write") == 0
+    assert store.loads == [pr.TABLE_UNIVERSE, pr.TABLE_EPISODES, pr.TABLE_RUNS]
+    run = store.tables[pr.TABLE_RUNS][0]
+    pin = json.loads(run["membership"])[F0]["eligible"]
+    assert pin == {**pr.eligible_pin(["ZQ1.US", "ZQ2.US", "ZQ3.US"]), "run": run["run"]}
+    ep = store.tables[pr.TABLE_EPISODES][0]
+    assert ep["universe_status"] == "ranked" and ep["universe_percentile"] == pytest.approx(0.5)
+    # the pages change afterwards: a list rebuilt now would differ, the frozen one does not
+    store.eligible = ["ZQ1.US"] + [f"ZQX{i}.US" for i in range(20)]
+    store.asked.clear()
+    assert store.run("--write", day=19) == 0
+    assert not any("eligible_name" in q for q in store.asked) and store.loads.count(pr.TABLE_UNIVERSE) == 1
+    rep = json.loads(store.out.read_text())["universe"]
+    assert rep["formations"][0]["eligible"] == 3 and rep["closed_ranked"] == 1 and "ZQ" not in store.out.read_text()
+
+
+def test_f4_a_changed_frozen_universe_stops(store, capsys):
+    assert store.run("--write") == 0
+    store.tables[pr.TABLE_UNIVERSE].pop()
+    assert store.run("--write", day=19) == 1 and len(store.tables[pr.TABLE_RUNS]) == 1
+    assert "frozen universe does not read back" in capsys.readouterr().out
+
+
+def test_f4_a_universe_that_does_not_read_back_records_nothing(store, monkeypatch):
+    def lossy(*a, **k):
+        n = store.load(*a, **k)
+        if a[4] == pr.TABLE_UNIVERSE:
+            store.tables[pr.TABLE_UNIVERSE].pop()
+        return n
+    monkeypatch.setattr(asd, "load", lossy)
+    assert store.run("--write") == 1 and store.tables[pr.TABLE_RUNS] == [] == store.tables[pr.TABLE_EPISODES]
+
+
+def test_f5_the_rehearsal_passes_and_never_touches_the_real_tables(store, capsys):
+    store.tables[pr.TABLE_RUNS].append({"run": "not to be read"})
+    assert store.run("--rehearse") == 0
+    said = capsys.readouterr().out
+    assert "REHEARSAL PASSED: pass 1 recorded 1 episodes and 3 universe names" in said and "ZQ" not in said
+    assert store.loads == [pr.REHEARSAL[2], pr.REHEARSAL[1], pr.REHEARSAL[0]]
+    assert store.tables[pr.TABLE_RUNS] == [{"run": "not to be read"}] and store.tables[pr.TABLE_EPISODES] == []
+    live = re.compile(r"\.(" + "|".join(pr.LIVE) + ")`")
+    assert not any(live.search(q) for q in store.asked)
+    # the pages and the bars were asked once: pass 2 had the same answers
+    archive = [q for q in store.asked if "paper_rec_" not in q]
+    assert len(archive) == len(set(archive))
+
+
+def test_f5_an_earlier_rehearsal_does_not_count(store):
+    assert store.run("--rehearse") == 0 and store.run("--rehearse", day=19) == 0
+    runs = [r["run"] for r in store.tables[pr.REHEARSAL[0]]]
+    assert len(set(runs)) == 2 and len(store.loads) == 6              # each one records a run of its own
+
+
+def test_f5_a_rehearsal_without_an_episode_fails(store, capsys):
+    store.labels = []
+    assert store.run("--rehearse") == 1 and "REHEARSAL FAILED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field,value", [("net", 0.5), ("symbol", "ZQ9.US")])
+def test_f5_a_table_that_answers_otherwise_fails(store, monkeypatch, capsys, field, value):
+    def alter(*a, **k):
+        n = store.load(*a, **k)
+        if a[4] == pr.REHEARSAL[0]:                                    # after pass 1's episodes were read back
+            store.tables[pr.REHEARSAL[1]][-1][field] = value
+        return n
+    monkeypatch.setattr(asd, "load", alter)
+    assert store.run("--rehearse") == 1
+    assert "REHEARSAL FAILED" in capsys.readouterr().out
+
+
+def test_f5_a_pass_that_finds_something_new_or_asks_something_else_fails(store, monkeypatch):
+    real = pr.report
+    calls = []
+
+    def drift(*a, **k):
+        calls.append(1)
+        return {**real(*a, **k), "drift": len(calls)}
+    monkeypatch.setattr(pr, "report", drift)
+    assert store.run("--rehearse") == 1
+    monkeypatch.setattr(pr, "report", real)
+    sql = pr.sql_labels
+    monkeypatch.setattr(pr, "sql_labels", lambda p, d: sql(p, d) + f" -- {len(calls)}{calls.append(1)}")
+    assert store.run("--rehearse", day=19) == 1
+
+
+def test_f5_a_real_paper_table_stops_the_rehearsal():
+    io = pr.Rehearsal(object(), "p", "d", "US")
+    for t in pr.LIVE:
+        with pytest.raises(pr.Stop):
+            io.query(f"SELECT * FROM `p.d.{t}`")
+        with pytest.raises(pr.Stop):
+            io.load(t, [], [], None)
+        with pytest.raises(pr.Stop):
+            io.present(t)
+    assert not set(pr.LIVE) & set(pr.REHEARSAL)
+
+
+def test_f5_a_rehearsal_makes_no_forward_week(store):
+    """Even with earlier rehearsal runs before a forward week's close, its rows stay replay in both passes."""
+    ix = [f for f, _e in FORMS].index(pr.FORWARD_START)
+    t = after_close(FORMS[ix][0])
+    page = {"source_page": GM, "captured_at": pr._iso(t)}
+    store.caps.append(dict(page, rows_n="6000", completed_at=pr._iso(t + H / 6)))
+    store.labels.append(dict(page, symbol="ZQ1.US"))
+    assert store.run("--rehearse") == 0
+    late = lambda: dt.datetime(2027, 1, 5, 7, 37, tzinfo=UTC)  # noqa: E731
+    assert pr.main(["--rehearse", "--universe", "--out", str(store.out)], session=object(), now_fn=late) == 0
+    assert "forward" not in json.loads(store.out.read_text())
+
+
+# F6
+def test_f6_workflow_words_and_queries():
+    wf = (ROOT / ".github" / "workflows" / "paper_recommendations.yml").read_text(encoding="utf-8")
+    assert "vars.TFB_PAPER_RECS_WRITE || 'off'" in wf and "ARGS+=(--write); else ARGS+=(--rehearse)" in wf
+    assert re.findall(r'cron: "([^"]+)"', wf) == ["37 7 * * 2-6", "37 16 * * 1,2"]
+    sql = pr.sql_captures("p", "d")
+    assert "INFORMATION_SCHEMA.PARTITIONS" in sql and "last_modified_time" in sql
+    import archive_to_bigquery as arc
+    done = pr.sql_completions("p", "d")
+    assert pr.TABLE_COMPLETIONS == arc.COMPLETION_TABLE and set(pr.PAGES) == set(arc.COMPLETION_TABS)
+    assert done.count(arc.content_digest_sql()) == 2 and "`p.d.global_markets`" in done and "`p.d.market_leaders`" in done
+    with pytest.raises(pr.Stop):
+        pr.sql_eligible("p", "d", [("2026-10-30", GM, "x' OR TRUE --")])
+    with pytest.raises(pr.Stop):
+        pr.sql_universe("p", "d", [("2026-10-30", GM, "2026-11-02T02:21:52.547923Z", "2026-11-02", "2026-11-30")],
+                        (pr.TABLE_UNIVERSE, {"2026-10-30": "x' OR TRUE --"}))
+    assert ML in pr.PAGES and SESS
