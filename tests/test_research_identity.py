@@ -1,4 +1,4 @@
-"""tests/test_research_identity.py - research_identity 1.0.2 (step 3: which codes are one security).
+"""tests/test_research_identity.py - research_identity 1.0.3 (step 3: which codes are one security).
 
 Invented codes only (ZQ...): no real symbol, ISIN or holding appears here. Each test names the convention of
 config/research_identity_v1.json, or ChatGPT's ruling of 17 Dec 2026, that it holds the script to.
@@ -323,7 +323,7 @@ class Archive:
             return [{"n": len(self.names), "digest": self.digest_then if then else self.digest_now}]
         if "sf.part = 'splits'" in sql and "by_status" in sql:
             return [{"n": len(self.splits), "digest": "s" * 64, "by_status": json.dumps([{"s": "ok", "c": len(self.splits)}])}]
-        if "TO_JSON_STRING(STRUCT(" in sql or "CONCAT(symbol, ' ', security_id" in sql:
+        if "TO_JSON_STRING(x)" in sql or "CONCAT(symbol, ' ', security_id" in sql:
             return [{"n": len(self.prior), "digest": hashlib.sha256(b"").hexdigest()}]
         if "ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY decided_at DESC" in sql:
             return [dict(r) for r in self.prior]
@@ -465,8 +465,8 @@ def test_i8_workflow_ci_and_pin():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_identity.py \\") == 1
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_identity", "1.0.2", "research identity")' in pins
-    assert ri.__version__ == "1.0.2"
+    assert '("research_identity", "1.0.3", "research identity")' in pins
+    assert ri.__version__ == "1.0.3"
 
 
 # --------------------------------------------------------------------------- I9 Codex's review of #1277 (17 Dec)
@@ -692,3 +692,74 @@ def test_i12_a_new_anchor_never_regenerates_an_incompatible_prior_id():
         ri.episodes([name("2005-01-03", "2010-12-31")], [], prior_of(run2))
     other = ri.episodes([name("2011-01-03", "2015-12-31")], [], prior_of(run2))[0]   # a genuinely new anchor
     assert other["security_id"] != run1["security_id"] and other["prior_security_id"] == run1["security_id"]
+
+
+# ------------------------------------------------------------------------------------- 1.0.3: SQL that BigQuery takes
+AGGREGATES = r"\b(?:ARRAY_AGG|STRING_AGG|COUNT|COUNTIF|SUM|MIN|MAX|AVG|ANY_VALUE|LOGICAL_OR|LOGICAL_AND|STDDEV)\s*\("
+RESERVED = ("at", "hash", "rows", "range", "window", "current", "new", "set", "to", "of", "on", "groups", "lookup")
+
+
+def _inside(sql, opener):
+    """The text inside each `opener(` ... its matching `)`."""
+    out, i = [], sql.find(opener + "(")
+    while i >= 0:
+        j, depth = i + len(opener) + 1, 1
+        while depth and j < len(sql):
+            depth += {"(": 1, ")": -1}.get(sql[j], 0)
+            j += 1
+        out.append(sql[i + len(opener) + 1:j - 1])
+        i = sql.find(opener + "(", i + 1)
+    return out
+
+
+def _refused(sql):
+    """The three shapes that stopped this chain, each one refused by BigQuery: an aggregate that belongs to the outer
+    query inside UNNEST, a star inside STRUCT, a reserved word as a bare alias."""
+    got = []
+    for part in _inside(sql, "UNNEST"):
+        if re.search(AGGREGATES, part) and "SELECT" not in part.upper():
+            got.append("aggregate in UNNEST")
+    if any(re.search(r"\w\.\*", part) for part in _inside(sql, "STRUCT")):
+        got.append("star in STRUCT")
+    if re.search(r"\bAS (?:%s)\b(?!\s*\()" % "|".join(RESERVED), re.sub(r"SYSTEM_TIME AS OF", "", sql), re.I):
+        got.append("reserved word as an alias")
+    return got
+
+
+def test_the_guard_knows_the_three_failures():
+    assert _refused("SELECT ARRAY(SELECT AS STRUCT s FROM UNNEST(ARRAY_AGG(f.status)) s) FROM t f") == ["aggregate in UNNEST"]
+    assert _refused("SELECT TO_JSON_STRING(STRUCT(x.*)) FROM t x") == ["star in STRUCT"]
+    assert _refused("SELECT CURRENT_TIMESTAMP() AS at") == ["reserved word as an alias"]
+    assert _refused("SELECT CURRENT_TIMESTAMP() AS `at` FROM t AS x FOR SYSTEM_TIME AS OF TIMESTAMP '2026-01-01'") == []
+
+
+def test_every_query_of_the_chain_avoids_them():
+    import research_reconcile as rr
+    import research_volume as rv
+    t = rr.Tables("p-1", "d", "2026-12-22 00:00:00.000000+00")
+    run, forms = "ri-20261222T000000Z-00000000", ["2026-10-30"]
+    built = {
+        "snapshot": rr.sql_snapshot(), "head": rr.sql_list_head(t), "integrity": rr.sql_integrity(t),
+        "coverage": rr.sql_coverage(t, LIST), "dropped": rr.sql_dropped(t, LIST), "exceptions": rr.sql_exceptions(t, LIST),
+        "isins": rr.sql_identity(t, LIST), "splits": rr.sql_splits(t, LIST), "bars": rr.sql_bars(t, "2026-12-17"),
+        "funds": rr.sql_funds(t, ["SPY.US"]), "off": rr.sql_off_list(t, LIST, ["SPY.US"]),
+        "reconcile": ri.sql_reconcile(t), "accepted": ri.sql_accepted_digest(t, LIST), "outcomes": ri.sql_split_outcomes(t),
+        "prior": ri.sql_prior(t), "prior_digest": ri.sql_prior_digest(t), "digest_of": ri.sql_digest_of(t, "x_y"),
+        "names": ri.sql_names(t, LIST), "sessions": ri.sql_sessions(t), "calendar": ri.sql_calendar_digest(t),
+        "pairs": ri.sql_pairs(t, LIST), "evidence": ri.sql_split_evidence(t, LIST), "events": ri.sql_events(t, "'x'"),
+        "member_rows": ri.sql_member_rows(t, LIST),
+        "v_run": rv.sql_identity_run(t), "v_count": rv.sql_list_count(t, LIST), "v_episodes": rv.sql_episodes(t, run, LIST),
+        "v_coverage": rv.sql_coverage(t), "v_events": rv.sql_events(t), "v_raw": rv.sql_raw(t),
+        "v_event_rows": rv.sql_event_rows(t), "v_candidates": rv.sql_candidates(t, run, LIST, forms),
+        "v_reasons": rv.sql_reason_counts(t, run, LIST, forms), "v_dups": rv.sql_dup_pairs(t, run, LIST, forms),
+        "v_windows": rv.sql_windows(t, run, LIST, [("2026-10-30", "abc")]),
+        "v_back": rv.sql_readback("p-1", "d", rv.TABLE_RUNS, "rv-20261222T000000Z-00000000", rv.RUN_FIELDS),
+    }
+    assert {k: _refused(v) for k, v in built.items() if _refused(v)} == {}
+
+
+def test_the_split_outcomes_read_the_rows_once():
+    import research_reconcile as rr
+    sql = ri.sql_split_outcomes(rr.Tables("p-1", "d", "2026-12-22 00:00:00.000000+00"))
+    assert sql.count("research_reference_fetches") == 1 and sql.count("FOR SYSTEM_TIME AS OF") == 1
+    assert all(f") AS {c}" in sql for c in ("n", "digest", "by_status"))
