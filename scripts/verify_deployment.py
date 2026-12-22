@@ -512,7 +512,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # finite numbers only, commit rows with their own digest read back in full, verification before a first receipt).
     # 1.0.3 -> 1.0.4 (ChatGPT's candidate patch on 2325d260: key echoes withheld, error bytes paired with their status,
     # retry receipts kept apart).
-    ("research_daily_bulk", "1.0.5", "research daily bulk"),
+    ("research_daily_bulk", "1.0.6", "research daily bulk"),
     # 2026-12-18 (new script, pinned on arrival): the formation sealer of trial SEL-Q4-LR-01 (C-4). It reads the
     # Global_Markets page and its _Status row after each sync, keeps the read as read, and seals each formation's
     # groups once between 07:30 New York and the next open (or MISSING / LATE). Private research tables only; it

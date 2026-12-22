@@ -115,8 +115,10 @@ time must agree with its id before the latest is chosen.
                in this one, both must lie in one unbroken run of committed sessions from the entry on, with every
                split and dividend between them applied. An open holding takes the latest usable mark of any source
                before the order of the sources is asked; SPY and RSP are read on the holding's own two dates.
-  one basis    a stored outcome is compared by its return over the stored span: a dividend since then moves the
-               adjusted entry and is no restatement. A price that was restated moves the return and is flagged.
+  records      an episode keeps its prices as traded; its return is the total return. A later dividend moves neither
+               price, so a price that did move was restated: it is flagged, and the outcome gets no rank.
+  later halts  a halt committed after an outcome was recorded contradicts it: the recorded run stays as written, and
+               from then on the outcome is in no figure. An exit that is contradicted releases nothing.
   dry run      a formation that was never recorded is read by the same rules as a recorded one.
 
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
@@ -167,7 +169,7 @@ LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
 COMPLETE_SHARE = 0.95                       # a complete capture holds this share of the reference rows at least
 REFERENCE_CAPTURES = 20                     # the reference: the median rows of the page's last 20 captures by the deadline
-ADJUSTED_TOLERANCE = 1e-4                   # two adjustments of one price: an adjusted close has four decimals only
+ADJUSTED_TOLERANCE = 1e-4                   # two adjustments of one price never differ by more (rounding(), below it)
 CONFLICT_TOLERANCE = 1e-6                   # one source on one basis, stored and recomputed, differ beyond this
 PAGES = ("Global_Markets", "Market_Leaders")
 BENCHMARKS = ("SPY.US", "RSP.US")
@@ -180,13 +182,14 @@ EVIDENCE_FROM = "2026-12-22"               # the first day a completion row or a
 TABLE_COMPLETIONS = "capture_completions"  # appended by scripts/archive_to_bigquery.py when a page's load is done
 QUERY_LABEL = "paper-recommendations"
 UTC = _dt.timezone.utc
-_SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,15}\.US$")
+_SYM = bulk_bars.SYMBOL                      # 1.4.0: the daily tables' own rule for a code
 
 DECIDED = ("unfilled", "open", "closed")    # states a source can decide on its own
+CONTRADICTED = "contradicted"               # 1.4.0: recorded as filled, and its entry is now a verified day without trading
 FINAL = ("unfilled", "closed")              # outcomes later runs carry from the archive
 HOLDING = ("open", "closed", "open_unpriced", "exit_unpriced")   # an entry that was filled
 HISTORY_FLAGS = ("source_conflict", "benchmark_conflict", "halt_conflict", "stored_conflict", "exit_halt",
-                 "entry_carried")           # kept by a carried episode, run after run
+                 "entry_carried", "halt_contradicts")   # kept by a carried episode, run after run
 
 
 class Stop(RuntimeError):
@@ -250,21 +253,49 @@ def origin_of(formation: str) -> str:
     return "forward" if FORWARD_START is not None and formation >= FORWARD_START else "replay"
 
 
-def _near(a: Any, b: Any, moved: bool = False) -> float:
-    """1.4.0: how close two returns over the same days must be. One source on one basis repeats itself; two sources, or
-    one whose basis a later dividend or split has moved, are two adjustments of one price, each rounded."""
-    return CONFLICT_TOLERANCE if a == b and not moved else ADJUSTED_TOLERANCE
+def rounding(*readings: Tuple["Bars", str, str]) -> float:
+    """1.4.0: how far the four decimals of an adjusted close can move a return over the same two days: each reading's own
+    half unit at both ends, twice for a reading that was made anew; never more than ADJUSTED_TOLERANCE. (bars, start, end)."""
+    most = max(1e-4 * (1.0 / b.closes[start] + 1.0 / b.closes[end]) * max(1.0, b.closes[end] / b.closes[start])
+               for b, start, end in readings)
+    return min(ADJUSTED_TOLERANCE, CONFLICT_TOLERANCE + most)
+
+
+def restated(src: Optional["Bars"], same: bool, entry: str, end: str, closed: bool, old: Dict[str, Any]) -> Optional[bool]:
+    """1.4.0: does today's reading of a stored outcome over its own days differ from it? None when the source has not both
+    days. Another source: the returns differ by more than two roundings. The same source: a price as traded does not
+    change, so one that did is a restatement, however small, unless both moved by one factor (a split applied to the
+    whole history). With the prices as they were, only their adjustment can have moved the return: a later dividend
+    does so by its rounding, and more than that is a restatement."""
+    old_entry, old_gross = _num(old.get("entry_px")), _num(old.get("gross"))
+    old_end = _num(old.get("exit_px" if closed else "mark_px"))
+    if src is None or old_entry is None or old_gross is None or old_end is None:
+        return None
+    a0, a1 = src.open_at(entry), src.open_at(end) if closed else src.close_at(end)
+    if a0 is None or a1 is None:
+        return None
+    if same:
+        r0 = src.raw_opens[entry] / old_entry
+        r1 = (src.raw_opens if closed else src.raw_closes)[end] / old_end
+        still = abs(r0 - 1.0) <= 1e-9 and abs(r1 - 1.0) <= 1e-9
+        scaled = min(abs(r0 - 1.0), abs(r1 - 1.0)) > ADJUSTED_TOLERANCE and abs(r0 / r1 - 1.0) <= CONFLICT_TOLERANCE
+        if not (still or scaled):
+            return True
+    return abs((a1 / a0 - 1.0) - old_gross) > rounding((src, entry, end))
 
 
 # --------------------------------------------------------------------- bars
 class Bars:
     """One source's bars of one symbol. A date has an adjusted close when its close, adjusted close and volume are
     above 0; an adjusted open (open x adj_close / close) when its open is too; a bar with no volume is a verified day
-    without trading; a date without a bar is missing evidence."""
+    without trading; a date without a bar is missing evidence. 1.4.0: raw_opens and raw_closes are the same prices as
+    the source gives them, before that adjustment."""
 
     def __init__(self, rows: Sequence[Dict[str, Any]]):
         self.opens: Dict[str, float] = {}
         self.closes: Dict[str, float] = {}
+        self.raw_opens: Dict[str, float] = {}
+        self.raw_closes: Dict[str, float] = {}
         self.halts: set = set()
         for r in rows:
             d = _day(r.get("date"))
@@ -279,9 +310,9 @@ class Bars:
             if c is None or a is None or v is None or c <= 0 or a <= 0 or v < 0:
                 continue
             self.halts.discard(d)
-            self.closes[d] = a
+            self.closes[d], self.raw_closes[d] = a, c
             if o is not None and o > 0:
-                self.opens[d] = o * a / c
+                self.opens[d], self.raw_opens[d] = o * a / c, o
             else:
                 self.opens.pop(d, None)
         self.dates = sorted(self.closes)
@@ -324,12 +355,12 @@ def resolve_one(src: "Bars", entry: str, exit_day: Optional[str], last_day: str)
     if s == "halt":
         return {"state": "unfilled"}
     e = src.open_at(entry)
-    out: Dict[str, Any] = {"entry_px": e}
+    out: Dict[str, Any] = {"entry_px": src.raw_opens[entry]}
     if exit_day is not None and exit_day <= last_day:
         sx = src.status(exit_day)
         if sx == "price":
             x = src.open_at(exit_day)
-            out.update(state="closed", exit_px=x, marked_on=exit_day, gross=x / e - 1.0)
+            out.update(state="closed", exit_px=src.raw_opens[exit_day], marked_on=exit_day, gross=x / e - 1.0)
         else:
             out.update(state="exit_unpriced", exit_halt=(sx == "halt"))
         return out
@@ -337,7 +368,7 @@ def resolve_one(src: "Bars", entry: str, exit_day: Optional[str], last_day: str)
     if lc is None or lc[0] < entry:
         out.update(state="open_unpriced")
         return out
-    out.update(state="open", mark_px=lc[1], marked_on=lc[0], gross=lc[1] / e - 1.0)
+    out.update(state="open", mark_px=src.raw_closes[lc[0]], marked_on=lc[0], gross=lc[1] / e - 1.0)
     return out
 
 
@@ -367,7 +398,8 @@ def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day
             flags.append("exit_halt")
         return "none", None, flags
     first_n, first_b = filled[0]
-    e0 = first_b.open_at(entry)
+    e0 = first_b.raw_opens[entry]
+    raw = dict(srcs)                                       # 1.4.0: a record keeps its prices as traded
     if due:
         if "halt" in exit_st.values():
             return first_n, {"state": "exit_unpriced", "exit_halt": True, "entry_px": e0}, flags
@@ -376,9 +408,10 @@ def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day
             return first_n, {"state": "exit_unpriced", "exit_halt": False, "entry_px": e0}, flags
         n0, p0, p1 = pairs[0]
         g = p1 / p0 - 1.0
-        if any(abs((y / x - 1.0) - g) > _near(n0, n) for n, x, y in pairs[1:]):
+        if any(abs((y / x - 1.0) - g) > rounding((raw[n0], entry, exit_day), (raw[n], entry, exit_day)) for n, x, y in pairs[1:]):
             flags.append("source_conflict")
-        return n0, {"state": "closed", "entry_px": p0, "exit_px": p1, "marked_on": exit_day, "gross": g}, flags
+        return n0, {"state": "closed", "entry_px": raw[n0].raw_opens[entry], "exit_px": raw[n0].raw_opens[exit_day],
+                    "marked_on": exit_day, "gross": g}, flags
     halted = set()
     for _n, b in srcs:
         halted |= {d for d in b.halts if entry <= d <= last_day}
@@ -396,9 +429,10 @@ def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day
     best = [m for m in marks if m[1] == latest]
     n0, d0, p0, c0 = best[0]
     g = c0 / p0 - 1.0
-    if any(abs((c / x - 1.0) - g) > _near(n0, n) for n, _d, x, c in best[1:]):
+    if any(abs((c / x - 1.0) - g) > rounding((raw[n0], entry, d0), (raw[n], entry, d0)) for n, _d, x, c in best[1:]):
         flags.append("source_conflict")
-    return n0, {"state": "open", "entry_px": p0, "mark_px": c0, "marked_on": d0, "gross": g}, flags
+    return n0, {"state": "open", "entry_px": raw[n0].raw_opens[entry], "mark_px": raw[n0].raw_closes[d0], "marked_on": d0,
+                "gross": g}, flags
 
 
 def bench_return(sources: Sequence[Tuple[str, Optional["Bars"]]], start: str, end: str,
@@ -417,12 +451,12 @@ def bench_return(sources: Sequence[Tuple[str, Optional["Bars"]]], start: str, en
         if s0 == "price" and s1 == "price":
             p0 = b.open_at(start)
             p1 = b.close_at(end) if end_is_close else b.open_at(end)
-            got.append((n, p1 / p0 - 1.0))
+            got.append((n, p1 / p0 - 1.0, b))
     if halted:
         return None, "none", bool(got)
     if not got:
         return None, "none", False
-    conflict = any(abs(v - got[0][1]) > _near(got[0][0], n) for n, v in got[1:])
+    conflict = any(abs(v - got[0][1]) > rounding((got[0][2], start, end), (b, start, end)) for _n, v, b in got[1:])
     return got[0][1], got[0][0], conflict
 
 
@@ -684,7 +718,8 @@ def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]
     episode is resolved: a verified unfilled entry releases it at once; a filled one only by an evidenced exit (closed)
     once its exit formation is reached; an unresolved entry or exit never by elapsed time. A later signal for a held
     name inside its four weeks is a re-selection; any other while it is blocked is recorded as blocked. 1.3.0: the
-    replay and the forward trial each have a book of their own."""
+    replay and the forward trial each have a book of their own. 1.4.0: a filled entry found contradicted later was no
+    holding; the name stays taken until its recorded exit all the same, so that no past week is filled again."""
     recs: List[Dict[str, Any]] = []
     books: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for i, row in enumerate(rows):
@@ -692,12 +727,12 @@ def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]
             continue
         active = books.setdefault(str(row.get("origin") or "replay"), {})
         for sym, r in list(active.items()):
-            if r["exit_formation_index"] <= i and r["state"] == "closed":
+            if r["exit_formation_index"] <= i and r["state"] in ("closed", CONTRADICTED):
                 del active[sym]                       # an evidenced exit at (or before) this formation's entry open
         for sym, pages in row["names"]:
             held = active.get(sym)
             if held is not None:
-                if held["state"] in HOLDING and held["exit_formation_index"] > i:
+                if held["state"] in HOLDING + (CONTRADICTED,) and held["exit_formation_index"] > i:
                     held["reselected"] += 1
                     row["reselected"] += 1
                 else:                                 # its outcome is not known: no second episode, and no release
@@ -790,15 +825,28 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             old_state = old.get("state")
             old_entry = _num(old.get("entry_px"))
             settled_halt = old_state == "exit_unpriced" and "exit_halt" in old_flags
-            moved = bool(old_entry and fresh.get("entry_px") and abs(fresh["entry_px"] / old_entry - 1.0) > CONFLICT_TOLERANCE)
-            near = _near(r["source"], old.get("source"), moved)
-            if old_state in FINAL or settled_halt:
+            # 1.4.0 (ChatGPT P1 on 7cd84c60): a day found without trading later contradicts what was recorded on it. The
+            # recorded run stays as it was written; from here on the outcome is in no figure. At the exit the holding was
+            # never evidenced as sold: it is not released. At the entry nothing was held: the name stays taken until the
+            # recorded exit, so that no later week is filled again in the past.
+            filled = old_entry is not None and old_state in HOLDING + (CONTRADICTED,)
+            at_entry = filled and r["entry"] in stock_halts
+            at_exit = old_state == "closed" and r["exit"] in stock_halts
+            if at_entry or at_exit:
+                for k in _RESULT:
+                    r.pop(k, None)
+                r.update(state=CONTRADICTED if at_entry else "exit_unpriced", entry_px=old_entry, source=str(old.get("source") or "none"))
+                flags.update(("stored_conflict", "halt_contradicts", "carried"))
+                if at_exit and not at_entry:
+                    flags.add("exit_halt")
+            elif old_state in FINAL or settled_halt:
                 # a final outcome - or a verified halt at the exit - stands; a recomputation that differs is flagged
-                old_net = _num(old.get("net"))
-                if (settled_halt and fresh["state"] != "exit_unpriced") or (not settled_halt and fresh["state"] in DECIDED and (
-                        fresh["state"] != old_state or
-                        (old_net is not None and fresh.get("net") is not None
-                         and abs(fresh["net"] - old_net) > near))):
+                differs = None
+                if old_state == "closed" and fresh["state"] == "closed":
+                    differs = restated(dict(stock).get(r["source"]), r["source"] == old.get("source"), r["entry"], r["exit"], True, old)
+                    r["_reading"] = None if differs else fresh["gross"]       # what a rank may be matched with, not stored
+                if (settled_halt and fresh["state"] != "exit_unpriced") or differs or (
+                        not settled_halt and fresh["state"] in DECIDED and fresh["state"] != old_state):
                     flags.add("stored_conflict")
                 for k in _CARRY:
                     r.pop(k, None)
@@ -826,15 +874,11 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                     flags.update(("entry_carried", "carried"))
                 else:
                     # the fresh single-source result must agree with the stored evidence where the two overlap
-                    # (1.4.0: by the return over the stored span, which a later dividend does not change; the adjusted
-                    # entry alone is compared only when there is no stored mark to measure to)
-                    src = dict(stock).get(r["source"])
                     old_mark, old_gross = _day(old.get("marked_on")), _num(old.get("gross"))
-                    if src is not None and old_mark and old_gross is not None and src.close_at(old_mark) is not None:
-                        if abs((src.close_at(old_mark) / r["entry_px"] - 1.0) - old_gross) > near:
-                            flags.add("stored_conflict")   # another return over the same days: a restated price
-                    elif r["source"] == old.get("source") and moved:
-                        flags.add("stored_conflict")       # the same source restated the entry
+                    same = r["source"] == old.get("source")
+                    differs = restated(dict(stock).get(r["source"]), same, r["entry"], old_mark, False, old) if old_mark else None
+                    if differs or (differs is None and same and abs(r["entry_px"] / old_entry - 1.0) > 1e-9):
+                        flags.add("stored_conflict")       # a price of the stored days was restated
                     if old_state == "open" and old_mark and r["state"] in ("open", "open_unpriced") and \
                             (r.get("marked_on") is None or r["marked_on"] < old_mark):
                         # a mark never goes back: the stored pair (one source, one basis) stands
@@ -927,7 +971,9 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
             why = "absent"
         elif pool[r["symbol"]] is None:
             why = "unpriced"
-        elif abs(pool[r["symbol"]] - r["gross"]) > ADJUSTED_TOLERANCE:     # 1.4.0: read again, or by another source
+        # 1.4.0: the pool is read today, so it is matched with today's own reading of the same two days; the resolver has
+        # said whether that reading still is the stored outcome (none when a price of it was restated)
+        elif r.get("_reading", r["gross"]) is None or abs(pool[r["symbol"]] - r.get("_reading", r["gross"])) > CONFLICT_TOLERANCE:
             why = "conflicting"
         else:
             why = ""
@@ -1083,7 +1129,7 @@ def stats(group_: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-UNRESOLVED = ("no_bars", "pending", "open_unpriced", "exit_unpriced")
+UNRESOLVED = ("no_bars", "pending", "open_unpriced", "exit_unpriced", CONTRADICTED)
 
 
 def reconcile(row: Dict[str, Any], recs: Sequence[Dict[str, Any]],
@@ -1383,16 +1429,16 @@ SCHEMA_EPISODES = [
     _f("formation", "DATE", "REQUIRED", "the formation session"),
     _f("entry", "DATE", "NULLABLE", "the entry session (its open)"),
     _f("exit", "DATE", "NULLABLE", "the exit session (its open); null beyond the calendar"),
-    _f("state", _S, "REQUIRED", "pending, no_bars, unfilled, open, open_unpriced, exit_unpriced or closed"),
+    _f("state", _S, "REQUIRED", "pending, no_bars, unfilled, open, open_unpriced, exit_unpriced, contradicted or closed"),
     _f("source", _S, "REQUIRED", "deep, research, bulk or none"),
     _f("weeks_held", _I, "NULLABLE", "formations passed since the formation, to the exit at most"),
     _f("reselected", _I, "REQUIRED", "times labelled again while held"),
     _f("blocked", _I, "REQUIRED", "times labelled again while its outcome was unknown"),
-    _f("entry_px", _F, "NULLABLE", "adjusted open at entry"),
-    _f("exit_px", _F, "NULLABLE", "adjusted open at exit"),
-    _f("mark_px", _F, "NULLABLE", "last adjusted close of an open recommendation"),
+    _f("entry_px", _F, "NULLABLE", "the open at entry, as the source gives it (before dividends)"),
+    _f("exit_px", _F, "NULLABLE", "the open at exit, as the source gives it"),
+    _f("mark_px", _F, "NULLABLE", "the last usable close of an open recommendation, as the source gives it"),
     _f("marked_on", "DATE", "NULLABLE", "the day of the exit or of the mark"),
-    _f("gross", _F, "NULLABLE", "return, gross"),
+    _f("gross", _F, "NULLABLE", "total return, gross (both prices adjusted on one basis)"),
     _f("net", _F, "NULLABLE", "return, net of 0.30% a side"),
     _f("spy", _F, "NULLABLE", "SPY over the same opens (or to the mark's close)"),
     _f("rsp", _F, "NULLABLE", "RSP over the same opens (or to the mark's close)"),
@@ -1801,7 +1847,8 @@ class Daily:
             return
         p, d = io.project, io.dataset
         known = bulk_bars.committed(io.query(bulk_bars.sql_manifests(p, d)), io.query(bulk_bars.sql_commits(p, d)),
-                                    io.query(bulk_bars.sql_stored(p, d)), now)
+                                    io.query(bulk_bars.sql_stored(p, d)), now,
+                                    lambda table, day, ids: io.query(bulk_bars.sql_rows(p, d, table, day, ids)))
         self.done = known & set(self.calendar)
         names = sorted({s for s in symbols if _SYM.match(s)})
         if not self.done or not names:

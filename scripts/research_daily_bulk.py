@@ -103,6 +103,10 @@ GATES (1.0.1: everything is OFF until switched on in words)
   is now 60 %, as in archive_symbol_deep and archive_econ_calendar. What a run itself may spend is unchanged: 300 calls
   a session, five sessions at most, and the reserve - 1,600 calls in a scheduled run, 0.4 % of the day. Every other rule of R2
   and R8 stays.
+
+1.0.6 (2026-12-22) - the first session is 23 November, not 1 December. The research history stops on 14 December for
+  almost every name, so the formations of 20 and 27 November (entries 23 and 30 November, exits 21 and 28 December) were
+  whole in neither source. Five sessions more, 15 requests, 1,500 calls, read before the first recorded one.
 """
 from __future__ import annotations
 
@@ -129,12 +133,12 @@ import archive_market_series as ams  # noqa: E402  same folder: the BigQuery ses
 import archive_symbol_deep as asd    # noqa: E402  same folder: table, load, query and budget helpers
 import capture_safety as cs          # noqa: E402  same folder: the frozen NYSE calendar
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 
 KINDS = ("eod", "splits", "dividends")
 UNITS_PER_REQUEST = 100            # the provider counts a bulk request as 100 calls
 RETRY_RESERVE = 100                # calls kept back for one retry
-FIRST_SESSION = "2026-12-01"       # overlaps the last research_history bars, for reconciliation
+FIRST_SESSION = "2026-11-23"       # the entry of the 20 November formation; overlaps the last research_history bars
 MAX_SESSIONS_PER_RUN = 5           # a backlog is caught up over a few runs
 LAG_HOURS = 6.0                    # a session is read this long after its 16:00 New York close
 MIN_EOD_ROWS = 4000                # an eod answer with fewer kept rows is a partial day: refused

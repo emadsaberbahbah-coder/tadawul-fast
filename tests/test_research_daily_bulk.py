@@ -1,4 +1,4 @@
-"""research_daily_bulk 1.0.5 - every US share's session, kept going forward.
+"""research_daily_bulk 1.0.6 - every US share's session, kept going forward.
 
 Every code here is invented (ZQ...). No real share appears, nothing is ranked and no return is measured.
 ChatGPT's review suite for 144d5039 (tests/test_research_daily_bulk_review_144d5039.py) imports the doubles below.
@@ -135,6 +135,17 @@ def test_b1_sessions_due():
     assert rb.sessions_due(xmas, "2026-12-24", set()) == ["2026-12-24", "2026-12-28"]
     with pytest.raises(rb.Stop, match="calendar ends"):
         rb.sessions_due(dt.datetime(2028, 1, 5, 12, 0, tzinfo=UTC), "2027-12-30", set())
+
+
+def test_b1_the_two_weeks_that_end_after_the_history_are_whole():
+    """1.0.6: entries 23 and 30 November, exits 21 and 28 December: five sessions more, and nothing before them."""
+    early = dt.datetime(2026, 12, 1, 6, 41, tzinfo=UTC)
+    assert rb.FIRST_SESSION == "2026-11-23"
+    assert rb.sessions_due(early, rb.FIRST_SESSION, set()) == ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27", "2026-11-30"]
+    due = rb.sessions_due(dt.datetime(2026, 12, 29, 6, 41, tzinfo=UTC), rb.FIRST_SESSION, set())
+    assert {"2026-11-23", "2026-12-21", "2026-11-30", "2026-12-28"} <= set(due) and len(due) == 24
+    wf = (ROOT / ".github" / "workflows" / "research_daily_bulk.yml").read_text(encoding="utf-8")
+    assert "the script's default, %s)" % rb.FIRST_SESSION in wf
 
 
 # B2 ------------------------------------------------------------------------------------------------
