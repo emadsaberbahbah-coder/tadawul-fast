@@ -1,4 +1,4 @@
-"""scripts/research_sec_sets.py 1.0.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
+"""scripts/research_sec_sets.py 1.1.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
 SEC's server and BigQuery are stood in for. Companies and symbols are invented. "P1-3" is a finding of ChatGPT's review of
 6f72ccfc, "S3" one of its review of 29882939, "U3" one of fad84a5e (all 22 Dec 2026)."""
 from __future__ import annotations
@@ -435,6 +435,27 @@ def test_c12_the_filing_histories_once_and_after_every_quarter(lake, capsys):
     assert run(sec, "--write") == 0
     lake["research_sec_symbols"][0]["cik"] = 900009
     assert run(sec, "--write") == 1 and "or other issuers" in capsys.readouterr().out
+
+
+def test_c12_what_an_8k_is_about_and_nothing_that_depends_on_it(lake, capsys):
+    """1.1.0: the items of an 8-K, 2.02 for the release of results, and the day it reports, for the study of results. As printed or not at all."""
+    rows = [line("0000999999-12-000001", "2012-05-01", "8-K"), line("0000999999-12-000002", "2012-05-02", "8-A12B"), line("0000999999-12-000003", "2012-05-03", "8-K/A"),
+            line("0000999999-12-000004", "2012-05-04", "8-K")]
+    days = ["2012-04-30", "", "2012-05-02", None]
+    told = lambda **over: bulk(**{"CIK0000999999.json": history(999999, rows, **over)})  # noqa: E731
+
+    def kept(file):
+        lake.clear()
+        assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: file}), "--write") == 0
+        note = json.loads(lake["research_sec_files"][-1]["members"])["submissions"]
+        return ([(r["items"], r["report_date"]) for r in lake["research_sec_accessions"] if r["cik"] == 999999], [note[k] for k in ("eight_k", "eight_k_results", "eight_k_without_items")])
+    items = ["2.02,9.01", "", "9.01,12.02", None]
+    assert kept(told(items=items, reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), ("9.01,12.02", "2012-05-02"), (None, None)], [5, 1, 3])
+    assert "eight_k 5, eight_k_results 1, eight_k_without_items 3" in capsys.readouterr().out
+    # not there, of another length, no list, or something else in it: NULL, and the file is as good as before
+    for bad in (["2.02"], "2.02", [2.02, "", "", ""], {"a": 1}, None):
+        assert kept(told(items=bad, reportDate=days))[0] == [(None, "2012-04-30"), (None, None), (None, "2012-05-02"), (None, None)], bad
+    assert kept(told(items=items, reportDate=5))[0][0] == ("2.02,9.01", None) and kept(told(items=items))[1] == [5, 1, 3]
 
 
 def test_c12_nothing_outside_the_registry_is_asked(lake, capsys):
