@@ -126,6 +126,8 @@ time must agree with its id before the latest is chosen.
                without trading, that split and all after it are undone. A source gives no result any more for this holding
                when that happened, or when its entry once moved by 4 % or more without such a proof; and one that has
                changed a recorded price can show no split. An outcome that was withdrawn is never replaced.
+               An open holding shows the latest recorded mark of any source, never today's reading of a day that is
+               recorded, and none of a source that gives no result any more.
   later halts  a halt committed after an outcome was recorded contradicts it: the recorded run stays as written, and
                from then on the outcome is in no figure. An exit that is contradicted releases nothing.
   past weeks   a recorded week keeps its decisions: a name that was blocked in it is never bought in it later, whatever
@@ -899,6 +901,7 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         benchmarks = {b: ev[0] for b, ev in bench_ev.items()}
         for k in _RESULT:
             r.pop(k, None)
+        recorded_before = dict(own)
         # 1.4.0: the days that showed a split stay with the record, in the order the splits were seen
         # (split_<source>_<number>_<day>_<entry before it>). When one turns out to have been without trading, that proof is
         # gone and so is all that was built on it: the entry before it is the record again, a result that was recorded on
@@ -946,10 +949,6 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             else:
                 r.update({k: v for k, v in got.items() if k != "exit_halt"})
                 today = got.get("gross")
-                if looks.get(name) == "entry":
-                    r["entry_px"] = own[name][0]
-                    if today is not None:
-                        r["gross"] = (1.0 + today) * got["entry_px"] / own[name][0] - 1.0
                 if got.get("exit_halt"):
                     flags.add("exit_halt")
         if r.get("gross") is not None:
@@ -1005,42 +1004,11 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                     for k in _RESULT:
                         r.pop(k, None)
                     r["entry_px"], r["source"] = old_entry, recorded
-                    if r["exit"] is not None and r["exit"] <= last_day:
-                        r["state"] = "exit_unpriced"
-                    elif _num(old.get("mark_px")) is not None and _day(old.get("marked_on")):
-                        r.update(state="open", mark_px=_num(old["mark_px"]), marked_on=_day(old["marked_on"]),
-                                 gross=_num(old.get("gross")))
-                    else:
-                        r["state"] = "open_unpriced"
+                    r["state"] = "exit_unpriced" if r["exit"] is not None and r["exit"] <= last_day else "open_unpriced"
                     flags.update(("entry_carried", "carried"))
-                else:
-                    # another source than the recorded one must agree with the stored evidence where the two overlap
-                    old_mark, old_gross = _day(old.get("marked_on")), _num(old.get("gross"))
-                    if r["source"] != recorded and restated(dict(stock).get(r["source"]), r["entry"], own.get(recorded)):
-                        flags.add("stored_conflict")
-                    if old_state == "open" and old_mark and old_mark not in stock_halts and r["state"] in ("open", "open_unpriced") and \
-                            (r.get("marked_on") is None or r["marked_on"] < old_mark):
-                        # a mark never goes back: the stored pair (one source, one basis) stands
-                        for k in _RESULT:
-                            r.pop(k, None)
-                        r.update(state="open", source=recorded, entry_px=old_entry,
-                                 mark_px=_num(old.get("mark_px")), marked_on=old_mark, gross=old_gross)
-                        flags.add("carried")
-        # 1.2.2: a carried mark passes the same halt test as a fresh one; a later usable pair may replace it, but the
-        # mark never rolls back to or before a date found halted (mark_floor_<date>)
-        if r["state"] in ("open", "open_unpriced"):
-            floor = max((v[len("mark_floor_"):] for v in old_flags if v.startswith("mark_floor_")), default="")
-            mark = r.get("marked_on") or ""
-            was = (_day(old.get("marked_on")) or "") if (old or {}).get("state") == "open" else ""
-            for d in {mark, was} & stock_halts:
-                flags.update(("stored_conflict", "halt_conflict"))
-                floor = max(floor, d)
-            if floor and mark <= floor:
-                flags.add("mark_floor_" + floor)
-                for k in _RESULT:
-                    if k != "entry_px":
-                        r.pop(k, None)
-                r["state"] = "open_unpriced"
+                # another source than the recorded one must agree with the stored evidence where the two overlap
+                elif r["source"] != recorded and restated(dict(stock).get(r["source"]), r["entry"], own.get(recorded)):
+                    flags.add("stored_conflict")
         # 1.4.0: then every source that can read the entry is recorded, asked or not: a rank rests on the one that is read
         # today, whichever gave the outcome. A corrected entry keeps the first one, and the return from it
         if r["state"] in HOLDING:
@@ -1055,8 +1023,33 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                 own[n] = renewed(b, r["entry"], own[n], looks[n], v, stock_halts)
             if r["state"] == "closed" and own.get(asked, (0, 0, "c"))[2] == "o":
                 r["_rank"] = own[asked][4]             # the first return of the source that is read today, not stored
-            if r["state"] in ("open_unpriced", "exit_unpriced") and r["source"] in own:
-                r["entry_px"] = own[r["source"]][0]    # nothing but the entry is known: the one that the record has
+                if "carried" not in flags:
+                    r.update(entry_px=own[asked][0], exit_px=own[asked][3], gross=own[asked][4])
+        # 1.4.0: what an open holding shows is never today's reading but a source's record: the latest recorded mark of any
+        # source, the first source at a tie, whether or not it can be read today. So a mark never goes back, and the same day
+        # with another price changes nothing. A source that is out gives none. 1.2.2: nor does a day found without trading,
+        # and no mark at or before such a day counts any more (mark_floor_<date>)
+        if r["state"] in ("open", "open_unpriced"):
+            was = {_day((old or {}).get("marked_on")), *(v[1] for v in recorded_before.values())} & stock_halts
+            floor = max([*(x[len("mark_floor_"):] for x in old_flags if x.startswith("mark_floor_")), *was], default="")
+            if was:
+                flags.update(("stored_conflict", "halt_conflict"))
+            marks = [(n, own[n]) for n in SOURCES if n in own and "out_" + n not in flags and own[n][1] is not None
+                     and own[n][2] == "c" and own[n][1] not in stock_halts and own[n][1] > floor]
+            if marks:
+                n, (px, day, _kind, mark, gross) = max(marks, key=lambda m: m[1][1])      # the first of the latest
+                if n != asked or day != r.get("marked_on"):
+                    flags.add("carried")
+                r.update(state="open", source=n, entry_px=px, mark_px=mark, marked_on=day, gross=gross)
+            else:
+                for k in _RESULT:
+                    if k != "entry_px":
+                        r.pop(k, None)
+                r["state"] = "open_unpriced"
+            if floor:
+                flags.add("mark_floor_" + floor)
+        if r["state"] in ("open_unpriced", "exit_unpriced") and r["source"] in own:
+            r["entry_px"] = own[r["source"]][0]        # nothing but the entry is known: the one that the record has
         here = own_of(r, ())                           # what the columns hold; every other record of a source is kept apart
         flags.update("own_" + "_".join([n, repr(v[0])] + ([v[1], v[2], repr(v[3]), repr(v[4])] if v[1] else []))
                      for n, v in own.items() if here.get(n) != v)
