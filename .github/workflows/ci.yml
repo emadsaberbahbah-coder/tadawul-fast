@@ -2,7 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.221 (2026-12-22) -- STUDY Y: WHAT COMPANIES REPORTED, AS FILED
+# VERSION 1.1.222 (2026-12-22) -- WHAT AN 8-K IS ABOUT, KEPT WITH THE REST
+#
+# v1.1.222: scripts/research_sec_sets.py 1.1.0 keeps the items and the report date of an 8-K. No step changes.
+#
+# v1.1.221 (2026-12-22) -- STUDY Y: WHAT COMPANIES REPORTED, AS FILED
 #
 # v1.1.221: run tests/test_research_sec_sets.py (NEW scripts/research_sec_sets.py 1.0.0) and
 # tests/test_published_rules_coverage_registry.py (its frozen registry) with the research suites. Offline: the SEC's files

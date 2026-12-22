@@ -36,7 +36,10 @@ WHAT IT KEEPS (private tables, append only)
   research_sec_symbols   issuer number, symbol, filing day, owners and security titles of each Form 3, 4 and 5; what cannot be read is
                          kept as filed and counted
   research_sec_accessions  form, filing day, acceptance time as printed, file number and first document by accession: of the issuers
-                         that the two sets name, and of every other filer with a report or a listing form (named_by "history")
+                         that the two sets name, and of every other filer with a report or a listing form (named_by "history").
+                         1.1.0: also what the history says an 8-K is about (its items; 2.02 is the release of results) and the day
+                         it reports, for the study of results that comes later: this file is read once, and changes every night.
+                         Study Y does not use the two, and a history without them is as good as before
 A quarter that is already there is not fetched again; --again fetches it and says whether the bytes are the same. The bulk file
 changes every night: the one that was recorded first stays the one that counts, bound to the quarters and the issuers it was
 read for. A file that does not pass is left out and named, and the run goes on to the next; it then ends with 1.
@@ -75,8 +78,8 @@ from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Se
 import archive_market_series as ams   # noqa: E402  same folder: the BigQuery session
 import archive_symbol_deep as asd     # noqa: E402  same folder: tables and loads
 
-__version__ = "1.0.0"
-PARSER = "1"                              # what is kept, and how; another one needs new loads
+__version__ = "1.1.0"
+PARSER = "2"                              # what is kept, and how; another one needs new loads
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "config" / "research_published_rules_coverage_v1.json"
@@ -145,6 +148,8 @@ TABLES: Dict[str, Tuple[List[Dict[str, str]], Optional[str], List[str], str]] = 
         *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("cik", _I, "REQUIRED", "the issuer's number"), _f("form", _S, "REQUIRED", "the form"),
         _f("filed", "DATE", "REQUIRED", "official filing date"), _f("accepted", _S, "REQUIRED", "acceptance time as printed"),
         _f("file_number", _S, "NULLABLE", "the SEC's number of the registration"), _f("document", _S, "NULLABLE", "the first document"),
+        _f("items", _S, "NULLABLE", "of an 8-K: its items as the history prints them, a comma between them; NULL when it does not say"),
+        _f("report_date", _S, "NULLABLE", "the day of report as the history prints it; NULL when it does not say"),
         _f("named_by", _S, "REQUIRED", "sets: the issuer is in one of the two sets; history: only its filing history names it"),
     ], None, ["cik", "form"], "Study Y: when a form was accepted, and the forms that begin and end a listing; append-only"),
 }
@@ -503,9 +508,14 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             z.read(i)
     note = seen["submissions"]
     note.update(members=len(names), other_members=others, inventory_sha256=digest.hexdigest(), issuers_asked=len(issuers), issuers_found=len(issuers & set(files)),
-                issuers_not_found=len(issuers - set(files)), issuers_with_a_form=0, others_kept=0, rows=0)
+                issuers_not_found=len(issuers - set(files)), issuers_with_a_form=0, others_kept=0, rows=0, eight_k=0, eight_k_results=0, eight_k_without_items=0)
     wrong: Dict[str, int] = {}
     need = ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "fileNumber", "primaryDocument")
+
+    def told(lists: Dict[str, Any], name_: str, n: int) -> List[Optional[str]]:
+        """A column that nothing depends on: as printed, or nothing at all when it is not there or is no such list."""
+        col = lists.get(name_)
+        return col if type(col) is list and len(col) == n and all(v is None or type(v) is str for v in col) else [None] * n
     for cik in sorted(files):
         body = {n.rsplit("/", 1)[-1]: z.read(n) for n in files[cik]}
         rows: List[Tuple[str, ...]] = []
@@ -529,7 +539,7 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
                     raise Stop("lists of different length")
                 if name and len(cols[0]) != said[name]:
                     raise Stop("a part with another number of filings than it says")
-                rows += zip(*cols)
+                rows += zip(*cols, told(lists, "items", len(cols[0])), told(lists, "reportDate", len(cols[0])))
             if len({r[0] for r in rows}) != len(rows):
                 raise Stop("an accession twice")
             days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
@@ -549,10 +559,15 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             continue
         note["others_kept"] += int(not mine)
         note["issuers_with_a_form"] += int(mine and any(r[3] in KEPT_FORMS and d >= SINCE for r, d in zip(rows, days)))
-        for (adsh, _filed, accepted, form, number, document), day in zip(rows, days):
+        for (adsh, _filed, accepted, form, number, document, items, reported), day in zip(rows, days):
             if form in KEPT_FORMS and day >= SINCE:
+                if form in ("8-K", "8-K/A"):
+                    note["eight_k"] += 1
+                    note["eight_k_results"] += int("2.02" in re.split(r"[,;\s]+", items or ""))
+                    note["eight_k_without_items"] += int(not items)
                 yield "research_sec_accessions", {"adsh": adsh, "cik": cik, "form": form, "filed": day, "accepted": accepted, "file_number": number or None,
-                                                  "document": document or None, "named_by": "sets" if mine else "history"}
+                                                  "document": document or None, "items": items or None, "report_date": reported or None,
+                                                  "named_by": "sets" if mine else "history"}
     if wrong:
         raise Stop("filing histories that are not whole: " + "; ".join(f"{k} {v}" for k, v in sorted(wrong.items())))
 
@@ -726,7 +741,7 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
             run.loads[kind, quarter] = load_id
         else:
             run.found |= found
-    said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_not_found", "issuers_with_a_form", "others_kept")) if kind == "submissions" else ""
+    said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_not_found", "issuers_with_a_form", "others_kept", "eight_k", "eight_k_results", "eight_k_without_items")) if kind == "submissions" else ""
     return (", ".join(f"{k.replace('research_sec_', '')} {v}" for k, v in sorted(kept.items())) or "no rows, as documented") + said + \
         f"; {got['bytes_n']} bytes, SHA-256 {got['sha256'][:16]}"
 
