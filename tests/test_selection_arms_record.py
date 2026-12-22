@@ -653,6 +653,51 @@ def test_r8_a_ledger_that_publishes_while_it_is_read_loses_no_week(archive, monk
     assert first == {F: "kept (the same)"} or x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(1)) == {F: "kept (the same)"}
 
 
+MONDAY_PM = ("2027-01-04T18:05:00.000000Z", "2027-01-04T18:12:00.000000Z")                    # a first load of the entry's own day, after its open
+
+
+def test_r8_a_page_that_waits_for_its_completion_row_loses_no_week(archive, capsys):
+    """ChatGPT on 8db8c074: between a page's load and its completion row, a frozen week was lost for good."""
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
+    archive.page(*MONDAY_PM)
+    row = archive.done.pop()
+    loaded = pr._ts(MONDAY_PM[1])
+    judge = lambda minutes: x.reconcile(shelf(), REG, PROTO, lambda: loaded + dt.timedelta(minutes=minutes))
+    for minutes in (-2, 0, 14):                                                              # loaded after the look began, just now, a while ago
+        assert judge(minutes)[F].startswith("waiting (a page was loaded minutes ago")
+    assert not archive.lake.tables.get(x.TABLES[2])
+    archive.done.append(row)
+    assert judge(14) == {F: "kept (the same)"}
+
+
+def test_r8_after_a_quarter_of_an_hour_a_missing_completion_row_counts(archive):
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
+    archive.page(*MONDAY_PM)
+    archive.done.pop()
+    assert x.reconcile(shelf(), REG, PROTO, lambda: pr._ts(MONDAY_PM[1]) + dt.timedelta(minutes=15)) == {F: "lost (capture_changed)"}
+
+
+def test_r8_the_ledger_and_a_look_wait_for_the_row_too(archive, capsys):
+    """The ledger froze the week as unverified for good; now that run records nothing and the next one takes the week."""
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded"
+    archive.page("2027-01-04T01:58:06.312789Z", "2027-01-04T02:10:00.000000Z")
+    row = archive.done.pop()
+    assert look(archive.lake, pr._ts("2027-01-04T02:11:00Z")).startswith(F + ": a page was loaded minutes ago")
+    archive.done.append(row)
+    assert look(archive.lake, pr._ts("2027-01-04T02:12:00Z")) == "recorded"
+    archive.page(*MONDAY_PM)
+    row, runs = archive.done.pop(), len(archive.tables[pr.TABLE_RUNS])
+    capsys.readouterr()
+    assert archive.ledger(pr._ts(MONDAY_PM[1]) + dt.timedelta(minutes=1)) == 1 and len(archive.tables[pr.TABLE_RUNS]) == runs
+    assert "Pending: a page was loaded minutes ago" in "".join(capsys.readouterr())
+    archive.done.append(row)
+    assert archive.ledger(pr._ts(MONDAY_PM[1]) + dt.timedelta(minutes=2)) == 0
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: "kept (the same)"}
+
+
 def test_r8_a_look_stops_on_a_contradicted_proof_and_the_other_weeks_go_on(archive):
     the_year_turns(archive)
     archive.done.append(dict(archive.done[0]))                                               # two rows for the capture of the week before

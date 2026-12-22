@@ -106,7 +106,9 @@ time must agree with its id before the latest is chosen.
 
 1.4.2 - a recorded week whose capture is now said to have been loaded at another time than it was recorded with is flagged
   completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
-  instead of stopping on them; a run of the ledger still stops. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
+  instead of stopping on them; a run of the ledger still stops. A page loaded less than COMPLETION_GRACE ago whose
+  completion row is not there yet stops the run (Pending) instead of leaving the week unverified for good; after that time
+  the missing row counts as before. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
 
 1.4.1 - read_weeks(): the scheduled weeks of a span as this ledger fixed them, for scripts/selection_arms.py, and only when
   it asks for them the returns of their eligible names, the names that a verified halt at the entry kept from being bought,
@@ -187,6 +189,7 @@ import bulk_bars  # noqa: E402  same folder: the daily tables as adjusted bars
 FIRST_FORMATION = "2026-10-30"
 FORWARD_START: Optional[str] = "2026-12-31"  # the first formation of the forward trial (agreed 22 Dec 2026)
 FORWARD_EVIDENCE = _dt.datetime(2026, 12, 24, tzinfo=_dt.timezone.utc)  # every capture from here on must have its row
+COMPLETION_GRACE = _dt.timedelta(minutes=15)         # 1.4.2: how long a page that was just loaded may wait for its completion row
 HOLD_FORMATIONS = 4
 LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
@@ -225,6 +228,10 @@ class Stop(RuntimeError):
 class Contradiction(Stop):
     """1.4.2: what this ledger has recorded says two things. A run stops on it as on any Stop; read_weeks()' caller can tell it
     from a question that failed."""
+
+
+class Pending(Stop):
+    """1.4.2: a page was loaded moments ago and the row that says when is still to come: ask again later."""
 
 
 def _out(msg: str) -> None:
@@ -1933,6 +1940,11 @@ def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.d
         done.setdefault(pg, {})[t] = _ts(r["completed_at"]) if r.get("completed_at") else None
     proofs = completions(ask(sql_completions(io.project, io.dataset)), broken) \
         if _in_force(now) and io.present(TABLE_COMPLETIONS) else {}
+    # the archive loads a page and then writes its completion row: between the two, or when the page was loaded after `now`, a
+    # missing row is not yet a missing proof
+    if _in_force(now) and any(t >= FORWARD_EVIDENCE and t not in proofs.get(pg, {}) and wrote is not None and abs(wrote - now) < COMPLETION_GRACE
+                              for pg, byt in done.items() for t, wrote in byt.items()):
+        raise Pending("a page was loaded minutes ago and its completion row is not there yet: nothing is recorded; ask again")
     return captures, done, proofs
 
 

@@ -40,6 +40,10 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **And of 641bbfd5 (HOLD, accepted).** One P1: the runs were read before their commit rows, so a run published between the two questions looked like a commit row without its run, and the week was lost for good. The commit rows are now read first.
 
+**And of 8db8c074 (HOLD, accepted).** One P1: the archive loads a page and then writes its completion row, and a look between the two saw a page without a proof. The ledger froze such a week as unverified, and a verdict lost it, for good. A page loaded less than 15 minutes ago whose row is missing now stops the ledger's run and leaves the recorder waiting; after that the missing row counts as before.
+
+**Found in my own check of the same kind: `archive_to_bigquery` 1.4.1.** A day has one partition, and a second run of the day replaces it. That is what happened on 2, 3 and 15 December, when the nightly slot came 13 to 18 hours late (18:07, 22:03, 16:40 UTC), after the catch-up had written the day. On the day a week is entered it would take away the capture from before the open, on which the ledger and the arms rest: 3 of 53 days so far, so over 52 weeks it would very likely happen, and one lost week makes the confirmation inconclusive. On that day, from two hours before the open to the end of the UTC day, the two market pages are not loaded over a capture from before the open, nor when it cannot be read whether there is one. Every other tab, day and hour is as before. Switch: `TFB_BQ_ENTRY_GUARD=off`. The coherent path (`TFB_BQ_AFTER_SYNC`, off) does not have the rule and must get it before it is ever armed.
+
 **Also**
 - `paper_recommendations` 1.4.2: a recorded week whose capture is now said to have been loaded at another time is flagged `completion_changed`. `read_weeks()` names the weeks whose completion rows contradict themselves; a run of the ledger still stops on them.
 - `archive_symbol_deep` 1.5.3: `load()` can hand back the finished job's id and end. Nothing changes for its other callers.
@@ -48,4 +52,4 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **What it needs from the paper ledger.** Its recording must be on before the close of 31 Dec 2026 (21:00 UTC). If it begins later, the first week is lost.
 
-**Tests.** `tests/test_selection_arms_record.py`: 130, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.
+**Tests.** `tests/test_selection_arms_record.py`: 133, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.

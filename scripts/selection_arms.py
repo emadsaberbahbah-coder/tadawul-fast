@@ -854,7 +854,10 @@ def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callab
     reading = io.reading(f, deadline - BEFORE_OPEN, proto, only)
     if reading is None:
         return f"{f}: no complete reading of the quality inputs at this close yet"
-    week = pr.read_weeks(io, now, f, f, False)["formations"][0]
+    try:
+        week = pr.read_weeks(io, now, f, f, False)["formations"][0]
+    except pr.Pending as exc:
+        return f"{f}: {exc}"
     if "completion_contradicted" in week["flags"]:
         raise Contradiction("the proof that a page was loaded contradicts itself")
     if week["status"] != "provisional" or pr.PAGES[0] not in week["captures"]:
@@ -923,6 +926,8 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
         return "lost", why, row
     try:
         ledger = pr.read_weeks(io, now, f, f, False)
+    except pr.Pending as exc:
+        return "waiting", str(exc), row
     except pr.Contradiction as exc:                                # its own runs and commits, on which every week rests
         return "lost", "the paper ledger: " + str(exc), row
     week = ledger["formations"][0]
