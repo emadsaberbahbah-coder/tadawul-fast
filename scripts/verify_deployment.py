@@ -400,7 +400,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # model's reading of the news gate's headlines).
     # 2026-12-12: 1.2.0 -> 1.3.0 (a tab the workbook did not answer is read again; bounded waiting budget).
     # 2026-12-22: 1.3.0 -> 1.4.0 (one appended row says when each market page's load finished; its failure is a warning).
-    ("archive_to_bigquery", "1.4.0", "bigquery archive"),
+    # 2026-12-22: 1.4.0 -> 1.4.1 (on a weekly entry's day the capture from before the open is not replaced after it).
+    ("archive_to_bigquery", "1.4.1", "bigquery archive"),
     # 2026-10-29 (C8 Phase 2; pin only, SCRIPT_VERSION unchanged): NEW
     # scripts/apply_bq_views.py, the typed Looker views over the archive.
     # 2026-10-29 (C8 Phase 2b, same rule): 1.0.0 -> 1.1.0 (table functions and
@@ -586,11 +587,15 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # unverified, the universe frozen, the forward trial's own book, a rehearsal on tables of its own).
     # 2026-12-22: 1.3.0 -> 1.4.0 (the daily bulk tables as the last price source, through the new bulk_bars 1.0.0).
     # 2026-12-22: 1.4.0 -> 1.4.1 (read_weeks() for selection_arms; nothing measured or recorded changes).
-    ("paper_recommendations", "1.4.1", "paper recommendations"),
+    # 2026-12-22: 1.4.1 -> 1.4.2 (a recorded week whose capture is said to have been loaded at another time is flagged).
+    ("paper_recommendations", "1.4.2", "paper recommendations"),
     ("bulk_bars", "1.0.0", "daily bulk bars"),
     # 2026-12-22 (new script, pinned on arrival): four ways to choose from the same weekly names and a diagnostic
     # (config/selection_arms_v1.json, registered before its first return). Read only.
-    ("selection_arms", "1.0.0", "selection arms"),
+    # 2026-12-22: 1.0.0 -> 1.1.0 (the recorder of the forward weeks and their verdicts, off by default), and the weekly
+    # reading of the quality inputs by score v6's reader (new script, pinned on arrival).
+    ("selection_arms", "1.1.0", "selection arms"),
+    ("selection_arms_capture", "1.0.0", "selection arms reading"),
     # 2026-12-18 (new script, pinned on arrival): track A of the research registry - the fund-bar, bill and
     # implementation checks (no return), then the one run of the four Protection rules (A1, A3, A5, A6) once a
     # published check report is accepted, under registry 1.0.4 (config/research_registry_v1_0_4.json, the dated
@@ -609,7 +614,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-29 (pin only): 1.3.1 -> 1.4.0 (arm E's names of the rebound list join the deep set, bars only;
     # TFB_DEEP_REBOUND default on, nothing changes until rebound_watch_log exists).
     # 2026-12-06 (pin only): 1.4.0 -> 1.4.1 (the failed-call line counts stage and error, never the symbol).
-    ("archive_symbol_deep", "1.5.2", "bigquery symbol deep data"),   # 2026-12-07: 1.5.0 bars for every called symbol
+    ("archive_symbol_deep", "1.5.3", "bigquery symbol deep data"),   # 2026-12-22: 1.5.3 a caller can keep the load job's id and end; 2026-12-07: 1.5.0 bars for every called symbol
     # 2026-11-19 (new script, pinned on arrival): the daily world-news themes
     # (GDELT) the news learning loop is taught from; research table only.
     # 2026-11-21: 1.0.0 -> 1.1.0 (three more sources: the fights, the share
@@ -727,7 +732,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-12-08 (new script, pinned on arrival): NEW scripts/chain_dispatch.py 1.0.0 [BOT-CHAIN] - a
     # collector run the workflow token started dispatches the steps that follow it (TFB_CHAIN_DISPATCH).
-    ("chain_dispatch", "1.2.1", "chain dispatch"),   # 2026-12-19: 1.2.1 table only - v6_bind_publication.yml left out on purpose; 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose; 1.2.0 [SEL-Q4-CHAIN] it chains the trial sealer with the run's id and attempt
+    ("chain_dispatch", "1.3.0", "chain dispatch"),   # 2026-12-22: 1.3.0 [SELECTION-ARMS-CHAIN] the archive's chain starts the recorder of the selection arms; 2026-12-19: 1.2.1 table only - v6_bind_publication.yml left out on purpose; 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose; 1.2.0 [SEL-Q4-CHAIN] it chains the trial sealer with the run's id and attempt
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
     # 2026-12-13 (pin only): 1.35.0 -> 1.35.1 [FILL-NOTE] (a pick bought after its plan day's last run is noted in its own column).

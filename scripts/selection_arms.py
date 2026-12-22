@@ -2,7 +2,7 @@
 """scripts/selection_arms.py - does the system choose better stocks when quality is measured among peers, and when no
 sector takes more than two places?
 
-VERSION 1.0.0 (2026-12-22)
+VERSION 1.1.0 (2026-12-22)
 
 WHY
 Owner, 22 Dec 2026 10:20 Riyadh: focus more on selecting the right opportunity. Counted on eight weekly captures, without
@@ -27,19 +27,46 @@ WHAT IT DOES (research; read only on the archive; nothing live reads it)
   issuer map are fixed in this file, and a week whose capture changed under the paper ledger is lost, with its reason.
 
 HOW IT IS READ
-  This version measures the past weeks: a description of a few overlapping cohorts, partly seen before. The confirmation is
-  the first 52 scheduled weeks from 31 Dec 2026, with lists recorded before each entry open; the recorder and the decision
-  come with the next version. What decides is in the registry.
-  promise: an arm may propose; no live rule changes from it.
+  Without a flag it measures the past weeks: a description of a few overlapping cohorts, partly seen before. The
+  confirmation is the first 52 scheduled weeks from 31 Dec 2026, on lists recorded before each entry open. What decides is
+  in the registry; the decision comes with a later version. An arm may propose; no live rule changes from it.
+
+1.1.0 - THE RECORDER (--record). Between a week's formation close and its entry open it writes that week's lists, once for
+  each state of the evidence, to selection_arms_weeks (append only; one row, read back whole):
+  evidence      the pages' captures, as the paper ledger chooses them so far; and the first complete reading of the quality
+                inputs whose prices are the formation's close and that ended before 07:30 New York time on the entry day
+                (begun after that close, every listed name read, nothing limited, both inputs for 1,000 different issuers at least, its
+                row and its manifest in agreement, the records those of its manifest and each under its own name):
+                score v6's own capture in the two weeks that it reads, else that of selection_arms_capture.py, by the same
+                reader. Whichever of the two sources is ready first, the lists are made when both are there.
+  what          every arm's list with its scores; who was left out and why; and the digests of all that it rests on: every
+                archived row, the input records, the issuer map, the peer groups, the registry, the peer protocol and the
+                scripts themselves. All of it is one private text with its SHA-256.
+  staged        the ledger takes the pages' last complete capture before the open, so an early row is a stage: each later
+                capture that changes anything adds a row, and the last row before the open is the week's record. A record
+                that does not rest on the capture that the ledger took in the end loses the week.
+  when          never at or after the entry open. The clock is read again right before the load. The load job's id and end go
+                to selection_arms_commits, and BigQuery is asked when that formation's partition last changed: both must lie
+                before the open, and after all that the row rests on. A run that finds the same lists already there, and proven, writes nothing.
+  forward only  the forward definition of quality, and only names with an issuer number (registry 1.1.0).
+  verdicts      --reconcile, once the paper ledger has fixed a week: its captures, its labels and its eligible names must be
+                those of the record, with the same proof of each page's loading, a commit row must still prove that it had begun
+                before that close, the pages' rows must have the recorded
+                digest, the same reading must still be the first one, and the lists must come out the same again.
+                Evidence that contradicts itself loses the week; a question that fails is asked again. The verdict (kept, or lost with its reason) goes to selection_arms_verdicts. A week that is lost once
+                is lost for good; a week without a record is lost.
+  rehearsal     --rehearse does the same on the rehearsal tables, twice at one moment: the second pass must find the first
+                one's row and write nothing. A question or a load that names a real table stops it.
 
 GATE
   TFB_SELECTION_ARMS=off stops it. --counts reads the lists and no return. The log and the file hold counts, sector names
-  and means only (no symbol).
+  and means only (no symbol, no digest of a list). TFB_SELECTION_ARMS_WRITE is the owner's: on records, rehearse rehearses.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import functools
 import hashlib
 import json
 import os
@@ -47,11 +74,12 @@ import random
 import re
 import statistics
 import sys
+import uuid
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,7 +88,7 @@ import paper_recommendations as pr  # noqa: E402  same folder: the weekly captur
 import score_v6_shadow as v6  # noqa: E402  the peer rules and the percentile, frozen
 
 REGISTRY = ROOT / "config" / "selection_arms_v1.json"
-REGISTRY_SHA256 = "645856a62f060000361222a1d33ee314c862c5f34d6a03fedded7844dff7e895"      # 1.1.0, approved before any return
+REGISTRY_SHA256 = "941c1a1374aa0dff026ae1d210b4497f9904fe8e5afb8c2e5e39eded9ce09708"      # 1.2.0: 1.1.0, approved before any return, and what a forward reading must hold
 # What the first reading rested on, 22 Dec 2026: every archived row of the past weeks' captures and the issuer map of 18 Dec
 ISSUERS_SHA256 = "d71202019925e3edc3a5992f859706563cccfe4ae4ddf5ee5fe2656ee567f5e2"
 ROWS_SHA256 = {
@@ -73,7 +101,19 @@ ROWS_SHA256 = {
     "2026-12-11": "289e826c40a4dba81045449721f9729b73fe95c0304affc2d1cc69f595c83e2f",
     "2026-12-18": "c4c5bfe55fd2a289ae08b4c70c28a8e96dfbcd2edb1d377f6af000948a7ea111",
 }
+PROOFS = ("completion_changed", "completion_contradicted")           # and, for a recorded week, the proof that a page was loaded
 LOST = ("capture_changed", "capture_missing", "capture_rewritten", "membership_changed")          # the paper ledger's flags
+TABLES = ("selection_arms_weeks", "selection_arms_commits", "selection_arms_verdicts")
+REHEARSAL = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits", "selection_arms_rehearsal_verdicts")
+SOURCES = (("v6_capture_attempts", "v6_capture_names"), ("selection_arms_captures", "selection_arms_capture_names"))      # whose reading of the inputs
+LIMITED = ("selection_arms_rehearsal_captures", "selection_arms_rehearsal_capture_names")        # a rehearsal's weekly reading: few names, never a record's
+MODES = {"dry_run": "dry_run", "seal_result": "seal", "weekly": "weekly"}                          # the row's word for a reading, and its manifest's
+AWAITED = "a page was loaded minutes ago and its completion row is not there yet"
+SKEW = _dt.timedelta(minutes=5)                   # how far the runner's clock and BigQuery's may be apart
+CODE = ("selection_arms.py", "score_v6_shadow.py", "paper_recommendations.py")                   # what makes the lists; their digests are in the record
+ISSUERS_LEAST = 1000                               # different issuers with both quality inputs, or the week has no reading (registry 1.2.0)
+LISTED_LEAST = 3000                                # score v6's own floor for the list of names
+BEFORE_OPEN = _dt.timedelta(hours=2)              # a reading of the inputs counts when it ended before 07:30 New York
 WELL_PRICED = 0.5            # the weeks with a return for at least half of the eligible names are also read alone (a sensitivity)
 FIELDS = ("overall_score", "overall_penalty_factor", "quality_score", "value_score", "momentum_score", "growth_score", "opportunity_score",
           "risk_score", "confidence_score", "expected_roi_3m_pct", "target_upside_pct", "debt_to_equity", "free_cash_flow_ttm", "high_52w",
@@ -88,6 +128,25 @@ Name = Dict[str, Any]
 
 class Stop(RuntimeError):
     pass
+
+
+class Contradiction(Stop):
+    """The stored evidence of a week says two things, or cannot be read. It stops a look for a record; in a verdict it loses
+    the week for good."""
+
+
+def readable(what: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """For what is read out of stored evidence: a text that is no record, or a field that is not there, contradicts it. A
+    question that fails is asked elsewhere, and raises as it is."""
+    def wrap(f: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(f)
+        def inner(*a: Any, **k: Any) -> Any:
+            try:
+                return f(*a, **k)
+            except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):
+                raise Contradiction(what + " that cannot be read") from None
+        return inner
+    return wrap
 
 
 def registry(path: Path = REGISTRY) -> Dict[str, Any]:
@@ -148,7 +207,8 @@ def exact(places: Dict[str, float]) -> Dict[str, Fraction]:
     return {s: Fraction(round(v * 2 * len(places)), 2 * len(places)) for s, v in places.items()}
 
 
-def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], Optional[float]]], proto: Dict[str, Any]) -> Dict[str, Fraction]:
+def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], Optional[float]]], proto: Dict[str, Any],
+                     kept: Optional[Dict[str, Any]] = None) -> Dict[str, Fraction]:
     """symbol -> the mean of its two percentiles among its peers, exactly: two means that are equal stay equal. One class an issuer is ranked (the higher dollar
     volume); another class of it takes the same place. Score v6 forms the groups, input by input, before both are required."""
     lead: Dict[str, str] = {}
@@ -158,6 +218,8 @@ def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[fl
     ranked = {s: {"bank": names[s]["bank"], "industry": alone(s, "industry"), "sector": alone(s, "sector"), "peer": {},
                   "inputs": {**dict.fromkeys(v6.INPUTS), "Q1": inputs[s][0], "Q2": inputs[s][1]}} for s in lead.values()}
     groups = v6.assign_peers(ranked, proto)
+    if kept is not None:                                                         # what the ranking rests on, for the week's record
+        kept.update({key: {g: sorted(m) for g, m in groups[key].items()} for key in ("Q1", "Q2")})
     found: Dict[str, List[Fraction]] = {}
     for key in ("Q1", "Q2"):
         for group, members in groups[key].items():
@@ -202,17 +264,18 @@ def book(cands: Dict[str, float], names: Dict[str, Name], most: int, sector_most
 
 
 def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], Optional[float]]], reg: Dict[str, Any],
-              proto: Dict[str, Any]) -> Dict[str, Any]:
-    """The books of one week: matched, with the floor, and today's label; and who was left out, by reason."""
+              proto: Dict[str, Any], numbered_only: bool = False) -> Dict[str, Any]:
+    """The books of one week: matched, with the floor, and today's label; and who was left out, by reason. numbered_only
+    (the forward weeks): a name without an issuer number is neither ranked nor drawn."""
     rule, most = reg["live_rule"], reg["books"]["names_most"]
-    out: Dict[str, Any] = {"eligible": len(names), "left_out": {}}
-    known = {s: n for s, n in names.items() if not n["conflict"]}
-    place = peer_percentiles(known, inputs, proto)
+    out: Dict[str, Any] = {"eligible": len(names), "left_out": {}, "peers": {}}
+    known = {s: n for s, n in names.items() if not n["conflict"] and (n["numbered"] or not numbered_only)}
+    place = peer_percentiles(known, {s: inputs.get(s, (None, None)) for s in known}, proto, out["peers"])
     pool: Dict[str, Name] = {}
     adds: Dict[str, float] = {}
     for s, n in names.items():
         r = rebuilt(n, reg["score"]["weights"])
-        why = "rows_disagree" if n["conflict"] else "no_score" if n["overall_score"] is None else "no_quality_mark" if n["quality_score"] is None else "no_penalty" if r is None else \
+        why = "rows_disagree" if n["conflict"] else "issuer_unverified" if s not in known else "no_score" if n["overall_score"] is None else "no_quality_mark" if n["quality_score"] is None else "no_penalty" if r is None else \
             "score_not_rebuilt" if round(abs(r[0] - n["overall_score"]), 6) > reg["score"]["tolerance"] else "no_sector" if n["sector"] == "none" else \
             "no_peer_mark" if s not in place else ""
         if why:
@@ -442,12 +505,20 @@ def rows_digest(rows: Sequence[Dict[str, Any]]) -> Dict[str, str]:
     return {f: hashlib.sha256(b"\n".join(sorted(v))).hexdigest() for f, v in out.items()}
 
 
-def issuer_map(rows: Sequence[Dict[str, Any]]) -> Tuple[Dict[str, str], str]:
-    """(symbol -> its issuer number in score v6's one form, the map's digest). A name with two numbers stops."""
-    found = {(str(r["symbol"]).upper(), v6.issuer_key(r["issuer_number"])) for r in rows}
+def issuer_number(v: Any) -> Optional[str]:
+    """An issuer's number as the SEC gives them, in score v6's one form: digits alone, above zero, ten at most; else none."""
+    key = v6.issuer_key(v)
+    return key if key is not None and re.fullmatch(r"[1-9][0-9]{0,9}", key) else None
+
+
+def issuer_map(rows: Sequence[Dict[str, Any]], strict: bool = False) -> Tuple[Dict[str, str], str]:
+    """(symbol -> its issuer number in score v6's one form, the map's digest). A name with two numbers stops. strict (the
+    forward weeks): what is no number is none, and its name stands without one."""
+    form = issuer_number if strict else v6.issuer_key
+    found = {(str(r["symbol"]).upper(), form(r["issuer_number"])) for r in rows}
     out = {s: n for s, n in found if n is not None}
     if len(out) != sum(n is not None for _s, n in found):
-        raise Stop("a name with two issuer numbers")
+        raise Contradiction("a name with two issuer numbers")
     return out, hashlib.sha256(v6.canonical(sorted(out.items()))).hexdigest()
 
 
@@ -476,6 +547,11 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
                     out.setdefault(f, {})[s] = {**got[0], **{k: "none" if k in ("sector", "industry") else None for k in split}, "conflict": bool(split), **({"copies": got} if split else {})}
                     break
     return out
+
+
+def same_labels(names: Dict[str, Name], reg: Dict[str, Any], told: Sequence[Sequence[str]]) -> bool:
+    """Whether the rule gives the page's own labels, name by name."""
+    return {s for s, n in names.items() if has_label(n, reg["live_rule"])} == {s for s, _pages in told}
 
 
 def lost(week: Dict[str, Any], digest: Optional[str]) -> str:
@@ -512,7 +588,7 @@ def measure(ledger: Dict[str, Any], ask: Callable[[str], Sequence[Dict[str, Any]
         names = by_week.get(f) or {}
         if not names:
             raise Stop("a formation without one eligible name")
-        if f >= reg["live_rule"]["in_force_since"] and {s for s, n in names.items() if has_label(n, reg["live_rule"])} != {s for s, _pages in x["names"]}:
+        if f >= reg["live_rule"]["in_force_since"] and not same_labels(names, reg, x["names"]):
             raise Stop("the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")
         week: Dict[str, Any] = {"formation": f, "names": names, "books": formation(names, {s: archived_quality(n) for s, n in names.items()}, reg, proto)}
         returns = (ledger.get("returns") or {}).get(f)
@@ -526,6 +602,400 @@ def measure(ledger: Dict[str, Any], ask: Callable[[str], Sequence[Dict[str, Any]
     return {**summary(weeks, reg), "lost": gone}
 
 
+# --------------------------------------------------------------------- the recorder
+_S, _T = "STRING", "TIMESTAMP"
+_RAN = [("script_version", _S, "REQUIRED", "selection_arms"), ("code_commit", _S, "NULLABLE", "GITHUB_SHA"), ("run_id", _S, "NULLABLE", "GITHUB_RUN_ID")]
+_AS = lambda fields: [{"name": n, "type": t, "mode": m, "description": d} for n, t, m, d in fields]  # noqa: E731
+SCHEMA_WEEKS = _AS([
+    ("run", _S, "REQUIRED", "sa-<UTC time>-<random>: the run that wrote the row"),
+    ("formation", "DATE", "REQUIRED", "the week's formation close; the table's partition"),
+    ("entry", "DATE", "REQUIRED", "the session at whose open the lists are bought"),
+    ("made_at", _T, "REQUIRED", "the runner's clock right before the load"),
+    ("payload", _S, "REQUIRED", "PRIVATE: the week's record, one canonical JSON text"),
+    ("payload_sha256", _S, "REQUIRED", "its SHA-256"),
+    ("registry_sha256", _S, "REQUIRED", "the approved registry"), *_RAN])
+SCHEMA_VERDICTS = _AS([
+    ("run", _S, "REQUIRED", "sa-<UTC time>-<random>: the run that wrote the row"),
+    ("formation", "DATE", "REQUIRED", "the week; the table's partition"),
+    ("verdict", _S, "REQUIRED", "kept, or lost; one lost row loses the week for good"),
+    ("reason", _S, "REQUIRED", "why it is lost; 'the same' when it is kept"),
+    ("made_at", _T, "REQUIRED", "the runner's clock right before the load"),
+    ("record_run", _S, "NULLABLE", "the row of selection_arms_weeks that was held against the paper ledger"),
+    ("payload_sha256", _S, "NULLABLE", "its text's SHA-256"), *_RAN])
+SCHEMA_COMMITS = _AS([
+    ("run", _S, "REQUIRED", "the row of selection_arms_weeks that was loaded and read back whole"),
+    ("formation", "DATE", "REQUIRED", "its week; the table's partition"),
+    ("made_at", _T, "REQUIRED", "the runner's clock after the read-back"),
+    ("payload_sha256", _S, "REQUIRED", "the row's own digest"),
+    ("job_id", _S, "REQUIRED", "BigQuery's load job that wrote the row"),
+    ("ended_at", _T, "REQUIRED", "when that job ended, by BigQuery's own word"), *_RAN])
+SPECS = ((SCHEMA_WEEKS, "formation", [], "Selection arms: each week's lists as they stood before its entry open (selection_arms.py --record); "
+          "append-only; the payload is private"),
+         (SCHEMA_COMMITS, "formation", [], "Selection arms: the load job of each recorded week and when it ended; append-only"),
+         (SCHEMA_VERDICTS, "formation", [], "Selection arms: whether a recorded week came out the same as the paper ledger's (--reconcile); append-only"))
+
+
+class Weeks(pr.Tables):
+    """The archive, and the three tables that this script appends to. rehearsal: the rehearsal tables, the paper ledger's
+    rehearsal beside them, and nothing may name a real one."""
+
+    def __init__(self, session: Any, project: str, dataset: str, location: str, rehearsal: bool) -> None:
+        super().__init__(session, project, dataset, location)
+        self.rehearsal, self.names = rehearsal, pr.REHEARSAL if rehearsal else pr.LIVE
+        self.tables = REHEARSAL if rehearsal else TABLES
+        self.weeks, self.commits, self.verdicts = self.tables
+        self.run: Optional[str] = None                             # the row that the last look wrote or found
+        self._inputs: Dict[str, Any] = {}
+
+    def query(self, sql: str) -> List[Dict[str, Any]]:
+        if self.rehearsal and re.search(rf"(?<![A-Za-z0-9_])({'|'.join((*TABLES, *SOURCES[1], *pr.LIVE))})(?![A-Za-z0-9_])", sql):
+            raise Stop("the rehearsal reached a real table")
+        return super().query(sql)
+
+    def sources(self) -> List[Tuple[str, str]]:
+        """The tables that hold a reading of the quality inputs and exist; a rehearsal reads score v6's alone."""
+        return [x for x in (SOURCES[:1] if self.rehearsal else SOURCES) if self.present(x[0])]
+
+    def forget(self) -> None:
+        self._inputs.clear()
+
+    def inputs(self, reading: Dict[str, Any], proto: Dict[str, Any], formation_: str) -> Tuple[Any, Any, Any]:
+        """What forward_inputs() makes of the reading's stored records, which must be those of its manifest; read once a look."""
+        if reading["capture_id"] not in self._inputs:
+            rows = self.query(sql_records(self.project, self.dataset, reading["table"], reading["capture_id"]))
+            inputs, banks, numbers, digest = forward_inputs(rows, proto, formation_, reading["capture_id"])
+            if digest != reading["records_sha256"]:
+                raise Contradiction("the records of a reading are not those of its manifest")
+            self._inputs[reading["capture_id"]] = (inputs, banks, numbers)
+        return self._inputs[reading["capture_id"]]
+
+    def reading(self, formation_: str, before: _dt.datetime, proto: Dict[str, Any], only: Sequence[Tuple[str, str]] = ()) -> Optional[Dict[str, Any]]:
+        """The week's reading of the inputs as the tables have it now: the first one that qualifies, of either source. One
+        with both inputs for fewer than 1,000 different issuers is none (registry 1.2.0): the provider did not answer. A
+        rehearsal's few names must give one at least."""
+        import portfolio_evidence as pe
+        there = [x for x in only if self.present(x[0])] or ([] if only else self.sources())
+        rows = self.query(sql_readings(self.project, self.dataset, there, formation_, pr._iso(before))) if there else []
+        closed = pe.Calendar.from_config(pe.load_config()[0]).close_at(formation_)
+        for r in rows:
+            if whole(r, formation_, proto, closed):
+                got = kept(r)
+                inputs, _banks, numbers = self.inputs(got, proto, formation_)
+                if issuers_read((*inputs.get(n["symbol"], (None, None)), n["issuer_number"]) for n in numbers) >= (1 if got["table"] == LIMITED[1] else ISSUERS_LEAST):
+                    return got
+        return None
+
+    def rows(self, table: str, formation_: str) -> List[Dict[str, Any]]:
+        return self.query(f"SELECT * FROM `{self.project}.{self.dataset}.{table}` WHERE formation = DATE '{pr._day(formation_)}'") if self.present(table) else []
+
+    def changed(self, formation_: str) -> Optional[_dt.datetime]:
+        """BigQuery's own word on when the week's rows were last touched."""
+        got = self.query("SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', last_modified_time, 'UTC') AS changed_at "
+                         f"FROM `{self.project}.{self.dataset}.INFORMATION_SCHEMA.PARTITIONS` "
+                         f"WHERE table_name = '{self.weeks}' AND partition_id = '{str(pr._day(formation_)).replace('-', '')}'")
+        return pr._ts(got[0]["changed_at"]) if len(got) == 1 and got[0].get("changed_at") else None
+
+    def append(self, table: str, row: Dict[str, Any]) -> Dict[str, Any]:
+        """One row, by one load job; that job's id and end are handed back."""
+        import archive_symbol_deep as asd
+        spec, receipt = SPECS[self.tables.index(table)], {}
+        asd.ensure_table(self.session, self.project, self.dataset, table, spec=spec)
+        if asd.load(self.session, self.project, self.dataset, self.location, table, None, [row], row["run_id"] or "", schema=spec[0],
+                    disposition="WRITE_APPEND", receipt=receipt) != 1:
+            raise Stop("the week's row was not loaded")
+        return receipt
+
+
+def sql_readings(p: str, d: str, sources: Sequence[Tuple[str, str]], formation_: str, before: str) -> str:
+    """The complete readings of the quality inputs at the formation's close that ended before `before` (ISO, UTC), the first
+    one first."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", formation_) or not re.fullmatch(r"[0-9T:.\-]+Z", before) or not sources or any(x not in (*SOURCES, LIMITED) for x in sources):
+        raise Stop("a malformed day or moment, or no table to read")
+    each = "\n  UNION ALL ".join(
+        f"SELECT '{names}' AS names_table, mode, capture_id, started_at, finished_at, protocol_sha256, manifest_sha256, manifest FROM `{p}.{d}.{attempts}` WHERE complete "
+        f"AND mode IN ({', '.join(repr(m) for m in MODES)}) AND price_date = DATE '{formation_}' AND finished_at < TIMESTAMP '{before}'" for attempts, names in sources)
+    return f"""SELECT names_table, mode, capture_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', started_at, 'UTC') AS started_at,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', finished_at, 'UTC') AS finished_at, protocol_sha256, manifest_sha256, manifest
+FROM ({each})
+ORDER BY finished_at, capture_id"""
+
+
+@readable("a reading's manifest")
+def whole(reading: Dict[str, Any], formation_: str, proto: Dict[str, Any], closed: _dt.datetime) -> bool:
+    """Whether its manifest says that every listed name was read at that close and that nothing limited it: score v6's
+    collector calls a limited dry run complete. The manifest must carry its own digest and agree with its row on the
+    capture, its kind, its start, its end and its protocol, and it began after that close. A rehearsal's weekly reading is limited, and
+    must be."""
+    text = str(reading.get("manifest") or "")
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != reading["manifest_sha256"]:
+        raise Contradiction("a reading's manifest does not carry its own digest")
+    m = json.loads(text)
+    if m["capture_id"] != reading["capture_id"] or m["mode"] != MODES[str(reading["mode"])] or any(pr._ts(m[k]) != pr._ts(reading[k]) for k in ("started_at", "finished_at")) \
+            or pr._ts(m["started_at"]) > pr._ts(m["finished_at"]) or m["protocol"]["sha256"] != reading["protocol_sha256"]:
+        raise Contradiction("a reading's row and its manifest do not say the same")
+    n, limited = m["counts"], reading["names_table"] == LIMITED[1]
+    every = n.get("read") == n.get("listed") and m["reason"] is None if not limited else str(m["reason"]).startswith("limited to ")
+    return bool(m["complete"] is True and every and pr._ts(m["started_at"]) >= closed and m["price_date"] == formation_ and m["protocol"]["sha256"] == proto["_sha256"] and (n.get("listed") or 0) >= LISTED_LEAST)
+
+
+@readable("a reading's manifest")
+def kept(reading: Dict[str, Any]) -> Dict[str, Any]:
+    """A reading as a record keeps it."""
+    m = json.loads(str(reading["manifest"]))
+    return {"table": str(reading["names_table"]), "capture_id": str(reading["capture_id"]), "finished_at": str(reading["finished_at"]),
+            "manifest_sha256": str(reading["manifest_sha256"]), "records_sha256": m.get("records_digest") or (m.get("scorer") or {}).get("records_digest")}
+
+
+def sql_records(p: str, d: str, table: str, capture: str) -> str:
+    if table not in [names for _a, names in (*SOURCES, LIMITED)] or not re.fullmatch(r"(v6|sa)-[0-9TZ]+-[0-9a-f]+", capture):
+        raise Stop("a malformed capture id")
+    return f"SELECT symbol, record FROM `{p}.{d}.{table}` WHERE capture_id = '{capture}' AND record IS NOT NULL"
+
+
+@readable("a record of a reading")
+def forward_inputs(rows: Sequence[Dict[str, Any]], proto: Dict[str, Any], day: str, capture: str
+                   ) -> Tuple[Dict[str, Tuple[Optional[float], Optional[float]]], Dict[str, bool], List[Dict[str, Any]], str]:
+    """(symbol -> score v6's own two quality inputs, symbol -> whether they are a bank's, the issuer map's rows, the digest
+    of the records as score v6's manifest has it, with the capture's id in each)."""
+    records = {str(r["symbol"]).upper(): json.loads(str(r["record"])) for r in rows}
+    if any(rec.get("id") != s for s, rec in records.items()):              # the digest is of the records alone, not of the names beside them
+        raise Contradiction("a record under another name's symbol")
+    if len(records) != len(rows):
+        raise Contradiction("a capture that holds a name twice")
+    inputs, banks = {}, {}
+    for s, rec in records.items():
+        if (v6.num(rec.get("close")) or 0.0) > 0:
+            vals, _why = v6.raw_inputs(rec, proto, day)
+            inputs[s], banks[s] = (vals["Q1"], vals["Q2"]), v6.is_bank(rec, proto)
+    numbers = [{"symbol": s, "issuer_number": rec.get("issuer_number")} for s, rec in records.items()]
+    issuer_map(numbers, strict=True)                                             # two numbers for one name stop here
+    return inputs, banks, numbers, v6.records_digest([{**rec, "capture_id": capture} for rec in records.values()])
+
+
+def pages(week: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The pages' captures with the end of their loading, both as the paper ledger has them."""
+    return {pg: {k: v.get(k) for k in ("captured_at", "completed_at")} for pg, v in sorted(week["captures"].items())}
+
+
+def issuers_read(pairs: Iterable[Tuple[Any, Any, Any]]) -> int:
+    """How many different issuers, each with its number, have both quality inputs; pairs: (input, input, issuer number)."""
+    return len({issuer_number(n) for a, b, n in pairs if a is not None and b is not None} - {None})
+
+
+def lists_of(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], week: Dict[str, Any], reading: Dict[str, Any]) -> Dict[str, Any]:
+    """The private record of one week: from the ledger's captures and labels (`week`) and one reading of the inputs."""
+    f = week["formation"]
+    inputs, banks, numbers = io.inputs(reading, proto, f)
+    issuers, issuers_sha = issuer_map(numbers, strict=True)
+    captures = pages(week)
+    rows = io.query(sql_rows(io.project, io.dataset, [(f, pg, v["captured_at"]) for pg, v in captures.items()]))
+    names = weekly_names(rows, issuers, proto).get(f) or {}
+    if not names:
+        raise Contradiction("a formation without one eligible name")
+    if not same_labels(names, reg, week["names"]):
+        raise Contradiction("the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")
+    # a bank here and none there would be ranked among banks by an ordinary company's margin: no input
+    inputs = {s: v for s, v in inputs.items() if s in names and banks[s] == names[s]["bank"]}
+    b = formation(names, inputs, reg, proto, numbered_only=True)
+    chosen = sorted({s for kind in ("matched", "floor") for v in b[kind].values() for s in v} | set(b["reference"]))
+    return {"formation": f, "entry": week["entry"], "captures": captures, "labels_sha256": week.get("digest"), "eligible": pr.eligible_pin(list(names)),
+            "reading": reading, "rows_sha256": rows_digest(rows)[f], "issuers_sha256": issuers_sha,
+            "peers_sha256": v6.digest(b["peers"]), "registry_sha256": REGISTRY_SHA256, "protocol_sha256": proto["_sha256"],
+            "code": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest() for name in CODE},
+            "pool": b["pool"], "left_out": b["left_out"], "fill": b["fill"], "risk_share": b["risk_share"], "risk_passed": b["risk_passed"],
+            "matched": b["matched"], "floor": b["floor"], "reference": b["reference"],
+            "chosen": {s: {"sector": names[s]["sector"], "issuer": names[s]["issuer"], "today": names[s]["overall_score"],
+                           "peers": (b.get("scores") or {"peers": {}})["peers"].get(s), "mark": (b.get("marks") or {}).get(s)} for s in chosen}}
+
+
+def _row(now: _dt.datetime, formation_: str, **more: Any) -> Dict[str, Any]:
+    return {"run": "sa-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8], "formation": formation_, "made_at": pr._iso(now), **more,
+            "script_version": __version__, "code_commit": os.environ.get("GITHUB_SHA") or None, "run_id": os.environ.get("GITHUB_RUN_ID") or None}
+
+
+def scheduled(reg: Dict[str, Any], exits: Sequence[Tuple[str, Optional[str]]], rehearsal: bool) -> List[Tuple[str, str]]:
+    """(formation, entry) of the weeks that are recorded: the confirmation's, or in a rehearsal those before it too."""
+    spec = reg["samples"]["confirmation"]
+    known = [(f, e) for f, e in exits if e is not None]              # the calendar's last formation has no entry yet
+    return known if rehearsal else [(f, e) for f, e in known if f >= spec["first"]][: spec["weeks"]]
+
+
+def open_week(reg: Dict[str, Any], now: _dt.datetime, rehearsal: bool) -> Optional[Tuple[str, str, _dt.datetime]]:
+    """(formation, entry, the entry's open) of the week whose close has passed and whose entry has not opened, from the
+    calendar alone; None between an entry open and the next close, and outside the recorded weeks."""
+    cal, last_day, _sessions, exits = pr._calendar(now)
+    for f, entry in scheduled(reg, exits, rehearsal):
+        if f <= last_day and cal.close_at(f) <= now < cal.open_at(entry):
+            return f, entry, cal.open_at(entry)
+    return None
+
+
+def last_row(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The week's record: its last row. A row whose text is not its digest's, or two different ones of one moment, stop."""
+    if any(hashlib.sha256(str(r["payload"]).encode("utf-8")).hexdigest() != r["payload_sha256"] for r in rows):
+        raise Contradiction("a recorded week does not carry its own digest: reconcile it")
+    top = max((pr._ts(r["made_at"]) for r in rows), default=None)
+    last = [r for r in rows if pr._ts(r["made_at"]) == top]
+    if len({r["payload_sha256"] for r in last}) > 1:
+        raise Contradiction("two different records of one moment: reconcile them")
+    return last[0] if last else None
+
+
+def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callable[[], _dt.datetime], fresh: bool = False,
+           only: Sequence[Tuple[str, str]] = ()) -> str:
+    """One look: 'recorded', 'unchanged', or why nothing was to be written; io.run is the row's. Without an open week nothing
+    is asked. fresh and only are a rehearsal's: write even when the last row says the same, and read this source alone."""
+    io.run = None
+    io.forget()
+    now = now_fn()
+    week_open = open_week(reg, now, io.rehearsal)
+    if week_open is None:
+        return "no week is open for a record"
+    f, entry, deadline = week_open                                 # 09:30 New York; a reading of the inputs counts until 07:30
+    reading = io.reading(f, deadline - BEFORE_OPEN, proto, only)
+    if reading is None:
+        return f"{f}: no complete reading of the quality inputs at this close yet"
+    week = pr.read_weeks(io, now, f, f, False)["formations"][0]
+    if "completion_contradicted" in week["flags"]:
+        raise Contradiction("the proof that a page was loaded contradicts itself")
+    if "completion_pending" in week["flags"]:
+        return f"{f}: {AWAITED}"
+    if week["status"] != "provisional" or pr.PAGES[0] not in week["captures"]:
+        return f"{f}: the pages have no complete capture for this week yet"
+    if any(v["completed_at"] is None for v in pages(week).values()):
+        return f"{f}: a page's capture has no proof of its end yet"
+    rec = lists_of(io, reg, proto, week, reading)
+    text = v6.canonical(rec).decode("ascii")
+    sha = hashlib.sha256(text.encode("ascii")).hexdigest()
+    said = f"{f}: eligible {rec['eligible']['n']}, common pool {rec['pool']}; held " + ", ".join(f"{a} {len(v)}" for a, v in rec["matched"].items())
+    before = None if fresh else last_row(io.rows(io.weeks, f))
+    if before is not None and before["payload_sha256"] == sha and not untimely(io, before, deadline):
+        _out(said)
+        io.run = before["run"]
+        return "unchanged: the last row of this week says the same"
+    made = now_fn()
+    if made >= deadline:                                           # the last look at the clock before anything is sent
+        return f"{f}: the entry has opened; nothing is written after it"
+    row = _row(made, f, entry=entry, payload=text, payload_sha256=sha, registry_sha256=REGISTRY_SHA256)
+    receipt = io.append(io.weeks, row)
+    back = [r for r in io.rows(io.weeks, f) if r["run"] == row["run"]]
+    if len(back) != 1 or any(back[0][k] != row[k] for k in ("payload", "payload_sha256", "registry_sha256", "script_version")):
+        raise Stop("the week's row was not read back whole: reconcile it")
+    io.append(io.commits, {**_row(now_fn(), f, payload_sha256=sha, job_id=receipt.get("job_id"), ended_at=receipt.get("ended_at")), "run": row["run"]})
+    why = untimely(io, row, deadline)
+    if why:
+        raise Stop("BigQuery does not say that the week's row was there before the entry open: " + why)
+    io.run = row["run"]
+    _out(f"{said}; there by BigQuery's own word {(deadline - proven(io, row)).total_seconds() / 3600:.1f} hours before the open"
+         + ("" if week["origin"] == "forward" or io.rehearsal else "; the paper ledger had not begun before this close: the week will be lost"))
+    return "recorded"
+
+
+def proven(io: Weeks, row: Dict[str, Any]) -> Optional[_dt.datetime]:
+    """When the load job of a week's row ended, by its commit row; None when that row is not there or names another text."""
+    mine = [r for r in io.rows(io.commits, str(row["formation"])) if r["run"] == row["run"] and r["payload_sha256"] == row["payload_sha256"] and r.get("job_id")]
+    return max((pr._ts(r["ended_at"]) for r in mine), default=None)
+
+
+def untimely(io: Weeks, row: Dict[str, Any], opened: _dt.datetime) -> str:
+    """Why the times of a week's row do not prove it; empty when they do. By BigQuery's word its load ended, and the partition
+    changed last, before the open; and all that it rests on was there before it."""
+    ended, seen, made, rec = proven(io, row), io.changed(str(row["formation"])), pr._ts(row["made_at"]), json.loads(row["payload"])
+    if ended is None or seen is None:
+        return "not_proven_before_the_open"
+    if max(ended, seen, made) >= opened:
+        return "not_before_the_open"
+    evidence = max(pr._ts(t) for t in (rec["reading"]["finished_at"], *(v[k] for v in rec["captures"].values() for k in ("captured_at", "completed_at"))))
+    return "times_out_of_order" if evidence >= min(ended, seen, made) or ended < made - SKEW or seen < ended - SKEW else ""
+
+
+def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.datetime, f: str, closed: _dt.datetime, opened: _dt.datetime
+            ) -> Tuple[str, str, Optional[Dict[str, Any]]]:
+    """('kept' | 'lost' | 'waiting', why, the week's row). A week is held against what the paper ledger has recorded of it."""
+    rows = io.rows(io.weeks, f)
+    if not rows:
+        return "lost", "no_record", None
+    io.forget()
+    try:
+        row = last_row(rows)
+    except Contradiction as exc:
+        return "lost", str(exc), None
+    assert row is not None
+    why = untimely(io, row, opened)
+    if why:
+        return "lost", why, row
+    try:
+        ledger = pr.read_weeks(io, now, f, f, False)
+    except pr.Contradiction as exc:                                # its own runs and commits, on which every week rests
+        return "lost", "the paper ledger: " + str(exc), row
+    week = ledger["formations"][0]
+    if "completion_contradicted" in week["flags"]:                 # not waited for: the paper ledger itself stops on it
+        return "lost", "completion_contradicted", row
+    if not week["recorded"]:
+        return "waiting", "the paper ledger has not recorded it yet", row
+    rec = json.loads(row["payload"])
+    pin = {k: v for k, v in (week["eligible"] or {}).items() if k != "run"}
+    # the frozen origin says that it had begun; the commit row that proves it must still say so
+    begun = week["origin"] == "forward" and ledger["since"] is not None and pr._ts(ledger["since"]) < closed
+    why = week["status"] if week["status"] != "final" else "ledger_not_prospective" if not (begun or io.rehearsal) else next(
+        (x for x in (*LOST, *PROOFS) if x in week["flags"]), "") or (
+        "other_captures" if pages(week) != rec["captures"] else
+        "other_labels" if week.get("digest") != rec["labels_sha256"] else "other_names" if pin != rec["eligible"] else "")
+    if why:
+        return "lost", str(why), row
+    try:                                                           # what the evidence itself contradicts is lost; a question that fails is asked again
+        own = [x for x in (SOURCES[0], LIMITED) if x[1] == rec["reading"]["table"]] if io.rehearsal else []      # a rehearsal has one source a row
+        if io.reading(f, opened - BEFORE_OPEN, proto, own) != rec["reading"]:
+            return "lost", "another_reading_was_first", row
+        again = lists_of(io, reg, proto, week, rec["reading"])
+    except Contradiction as exc:
+        return "lost", str(exc), row
+    causes = ("rows_sha256", "issuers_sha256", "peers_sha256")                  # what the others follow from comes first
+    differs = [k for k in (*causes, *(k for k in rec if k not in (*causes, "code"))) if json.loads(v6.canonical(again[k])) != rec[k]]
+    if differs:
+        return "lost", "not_the_same_again:" + differs[0], row
+    # all of the above was asked without the page that still waits for its row: it may yet lose the week, never save it
+    return ("waiting", AWAITED, row) if "completion_pending" in week["flags"] else ("kept", "the same", row)
+
+
+def reconcile(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callable[[], _dt.datetime]) -> Dict[str, str]:
+    """A verdict for every scheduled week whose entry has opened and that has none yet. formation -> what was found."""
+    now, out = now_fn(), {}
+    cal, _last, _sessions, exits = pr._calendar(now)
+    for f, entry in scheduled(reg, exits, io.rehearsal):
+        if cal.open_at(entry) > now or io.rehearsal and not io.rows(io.weeks, f) or io.rows(io.verdicts, f):
+            continue
+        word, why, row = verdict(io, reg, proto, now, f, cal.close_at(f), cal.open_at(entry))
+        out[f] = f"{word} ({why})"
+        if word != "waiting":
+            new = _row(now_fn(), f, verdict=word, reason=why, record_run=row["run"] if row else None, payload_sha256=row["payload_sha256"] if row else None)
+            io.append(io.verdicts, new)
+            if [r["verdict"] for r in io.rows(io.verdicts, f) if r["run"] == new["run"]] != [word]:
+                raise Stop("the verdict was not read back: reconcile it")
+        _out(f"{f}: {out[f]}")
+    return out
+
+
+def rehearse(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callable[[], _dt.datetime]) -> bool:
+    """The whole path twice at one moment, for the weekly reading's few names and then for score v6's reading: the first pass
+    must write a new row, the second must find that very row and write nothing."""
+    began, passed = now_fn(), []
+    for i, (title, source) in enumerate((("the weekly reading", LIMITED), ("score v6's reading", SOURCES[0]))):
+        now = began + _dt.timedelta(seconds=i)                     # one moment for both passes, and another for the other source
+        first = record(io, reg, proto, lambda: now, fresh=True, only=[source])
+        if first != "recorded":
+            _out(f"rehearsal, {title}: {first}")
+            continue
+        run, second = io.run, record(io, reg, proto, lambda: now, only=[source])
+        if not second.startswith("unchanged") or io.run != run:
+            raise Stop("the second pass did not find the first one's record")
+        _out(f"rehearsal, {title}: the first pass wrote and proved a new row of {io.weeks}, the second found that row and wrote nothing")
+        passed.append(title)
+    _out({2: "REHEARSAL PASSED with both readings; the real tables were neither read nor written", 0: "nothing could be rehearsed now"}.get(
+        len(passed), f"rehearsed in part, with {''.join(passed)} alone: the other one is still to come"))
+    return True
+
+
 def _out(text: str) -> None:
     print(f"[selection_arms v{__version__}] {text}", flush=True)
 
@@ -533,7 +1003,11 @@ def _out(text: str) -> None:
 def main(argv: Optional[Sequence[str]] = None, session: Any = None,
          now_fn: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
     ap = argparse.ArgumentParser(description="Four ways to choose from the same names, and a fifth as a diagnostic.")
-    ap.add_argument("--counts", action="store_true", help="the lists only: no return is read")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--counts", action="store_true", help="the lists only: no return is read")
+    mode.add_argument("--record", action="store_true", help="record the open week's lists before its entry open")
+    mode.add_argument("--reconcile", action="store_true", help="hold the recorded weeks against the paper ledger's, and keep the verdict")
+    mode.add_argument("--rehearse", action="store_true", help="both on the rehearsal tables, the record twice; the real ones are not touched")
     ap.add_argument("--out", default="selection_arms.json")
     args = ap.parse_args(argv)
     if os.environ.get("TFB_SELECTION_ARMS", "on").strip().lower() in ("off", "0", "false", "no"):
@@ -542,8 +1016,17 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
     try:
         import archive_market_series as ams
         reg, proto, now = registry(), v6.load_protocol(), now_fn()
-        io = pr.Tables(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
-                       os.environ.get("TFB_BQ_DATASET", "tfb_archive"), os.environ.get("TFB_BQ_LOCATION", "US"))
+        io = Weeks(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
+                   os.environ.get("TFB_BQ_DATASET", "tfb_archive"), os.environ.get("TFB_BQ_LOCATION", "US"), args.rehearse)
+        if args.rehearse:
+            reconcile(io, reg, proto, now_fn)
+            return 0 if rehearse(io, reg, proto, now_fn) else 1
+        if args.record:
+            _out(record(io, reg, proto, now_fn))
+            return 0
+        if args.reconcile:
+            _out(f"{len(reconcile(io, reg, proto, now_fn))} weeks held against the paper ledger")
+            return 0
         spec = reg["samples"]["exploratory"]
         ledger = pr.read_weeks(io, now, spec["first"], spec["last"], not args.counts)       # never written; --counts asks for no price
         rep = measure(ledger, io.query, io.project, io.dataset, reg, proto)

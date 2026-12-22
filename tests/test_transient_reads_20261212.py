@@ -339,7 +339,7 @@ def test_b4_only_a_select_runs(sql):
 
 # ----------------------------------------------------------------------------- C1
 def test_c1_versions_headers_pins_and_the_lane():
-    assert arc.__version__ in ("1.3.0", "1.4.0") and "TFB BigQuery Archive - v%s" % arc.__version__ in (arc.__doc__ or "")   # 1.4.0: completion rows
+    assert arc.__version__ in ("1.3.0", "1.4.0", "1.4.1") and "TFB BigQuery Archive - v%s" % arc.__version__ in (arc.__doc__ or "")   # 1.4.0: completion rows; 1.4.1: the entry day
     assert "v1.2.0 (26 Nov 2026" in (arc.__doc__ or "")                       # the history stays
     assert eb.__version__ in ("1.2.2", "1.3.0", "1.3.1") and "1.2.2: A QUERY BIGQUERY DID NOT ANSWER IS ASKED AGAIN" in (eb.__doc__ or "")
     assert "1.2.1: THE SHEETS QUOTA IS WAITED OUT" in (eb.__doc__ or "")

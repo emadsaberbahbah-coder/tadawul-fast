@@ -11,7 +11,7 @@ import pytest
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
-REQUIRED_JOBS = ("compile", "lean-unit", "contract", "heavy")
+REQUIRED_JOBS = ("compile", "lean-unit", "contract", "heavy", "receipt-memory")
 
 
 def _job_block(workflow: str, job_id: str) -> str:
@@ -58,6 +58,10 @@ def test_required_verdict_waits_for_every_critical_job() -> None:
     engine = _job_block(workflow, "heavy")
     assert not re.search(r"^\s+continue-on-error:", engine, re.MULTILINE)
     assert "python -m pytest -q tests/test_data_engine_v2.py" in engine
+    memory = _job_block(workflow, "receipt-memory")                  # 2026-12-22: a job of its own, as blocking as before
+    assert not re.search(r"^\s+(continue-on-error|if):", memory, re.MULTILINE)
+    assert 'TFB_RECEIPT_HEAVY_TESTS: "1"' in memory
+    assert 'python -m pytest -q tests/test_v6_producer_receipt.py -k "retained_memory_on_every_one"' in memory
     assert "tests/test_ci_required_verdict.py" in _job_block(workflow, "lean-unit")
 
 

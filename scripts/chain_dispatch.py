@@ -5,6 +5,12 @@ scripts/chain_dispatch.py
 TFB CHAIN DISPATCH -- start the next steps after a collector run that a
 workflow (not a person, not a cron) started
 ================================================================================
+v1.3.0 (2026-12-22) [SELECTION-ARMS-CHAIN]
+  WHY: scripts/selection_arms.py records each week's lists before the entry open, and it needs the archive's last
+       capture for them. An archive run that Collector Catch-up started raises no workflow_run event, so the week
+       would wait for a clock slot, which GitHub delivers late or not at all. WHAT: bq_archive.yml's chain now
+       also starts selection_arms_record.yml (it writes only when the owner's variable TFB_SELECTION_ARMS_WRITE
+       says so, and never after an entry open). The other dispatches are unchanged.
 v1.2.1 (2026-12-19) [V6-BIND-NOT-CHAINED]
   WHY: scripts/v6_bind_publication.py (B1 of the score v6 readiness work, diagnostic, off by default) follows the
        sync by workflow_run; K1 holds every such step in CHAIN or in NOT_CHAINED with a reason (ChatGPT, 19 Dec: a
@@ -79,7 +85,7 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 SCRIPT_VERSION = __version__
 
 BOT = "github-actions[bot]"
@@ -93,6 +99,7 @@ CHAIN: Dict[str, Tuple[Tuple[str, Dict[str, str]], ...]] = {
         ("decision_ledger.yml", NONE),
         ("selection_audit.yml", NONE),
         ("bq_snapshots.yml", WRITE),
+        ("selection_arms_record.yml", NONE),                              # 1.3.0
     ),
     "bq_symbol_deep.yml": (
         ("bq_snapshots.yml", WRITE),

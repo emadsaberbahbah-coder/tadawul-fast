@@ -143,7 +143,7 @@ def test_k4_on_dispatches_each_step_once(monkeypatch, capsys):
     api = Api()
     assert cd.main(["--upstream", "bq_archive.yml"], api=api) == 0
     assert [c[1] for c in api.calls] == [f"/repos/owner/repo/actions/workflows/{f}/dispatches"
-                                         for f in ("decision_ledger.yml", "selection_audit.yml", "bq_snapshots.yml")]
+                                         for f in ("decision_ledger.yml", "selection_audit.yml", "bq_snapshots.yml", "selection_arms_record.yml")]
     assert api.calls[0][2] == {"ref": "main"}
     assert api.calls[2][2] == {"ref": "main", "inputs": {"write": "true"}}
     api2 = Api()
@@ -153,7 +153,7 @@ def test_k4_on_dispatches_each_step_once(monkeypatch, capsys):
     assert cd.main(["--upstream", "bq_symbol_deep.yml"], api=api3) == 0
     assert len(api3.calls) == 8
     out = capsys.readouterr().out
-    assert "3 of 3 step(s) started" in out and "8 of 8 step(s) started" in out
+    assert "4 of 4 step(s) started" in out and "8 of 8 step(s) started" in out
 
 
 def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys):
@@ -174,7 +174,7 @@ def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys)
     assert cd.main(["--upstream", "unknown.yml"], api=Api()) == 1
     api = Api(fail={"selection_audit.yml"})
     assert cd.main(["--upstream", "bq_archive.yml"], api=api) == 1
-    assert len(api.calls) == 3          # the failure does not stop the others
+    assert len(api.calls) == 4          # the failure does not stop the others
     assert "not started: selection_audit.yml" in capsys.readouterr().out
 
     def boom(*a, **k):
@@ -186,11 +186,12 @@ def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys)
 
 def test_k6_selftest_version_pin():
     assert cd.selftest() == 0
-    assert cd.__version__ == cd.SCRIPT_VERSION == "1.2.1"
+    assert cd.__version__ == cd.SCRIPT_VERSION == "1.3.0"
     assert "v1.0.0 (2026-12-08) [BOT-CHAIN]" in (cd.__doc__ or "") and "v1.1.0 (2026-12-08) [SYNC-CHAIN]" in cd.__doc__
     assert "v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]" in cd.__doc__ and "v1.2.0 (2026-12-18) [SEL-Q4-CHAIN]" in cd.__doc__
     assert "v1.2.1 (2026-12-19) [V6-BIND-NOT-CHAINED]" in cd.__doc__
-    assert '("chain_dispatch", "1.2.1", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
+    assert "v1.3.0 (2026-12-22) [SELECTION-ARMS-CHAIN]" in cd.__doc__
+    assert '("chain_dispatch", "1.3.0", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_chain_dispatch.py" in ci

@@ -354,7 +354,7 @@ def test_s6_the_report_has_no_symbol_and_its_figures_are_the_weeks_own():
     assert rep["matched"]["B0"]["spy_weeks"] == 2
     assert rep["reference"]["label"]["places"] == sum(len(w["books"]["reference"]) for w in weeks[:3])
     text = "\n".join(x.lines(rep)) + json.dumps(rep)
-    assert not re.search(r"\bK[A-Z]\d+", text) and "(a description, rebuilt with the issuer map of 18 Dec; registry 1.1.0 of 2026-12-22): 4 formations, 3 of them closed" in text
+    assert not re.search(r"\bK[A-Z]\d+", text) and "(a description, rebuilt with the issuer map of 18 Dec; registry 1.2.0 of 2026-12-22): 4 formations, 3 of them closed" in text
     assert "issuer numbers 100%" in text and "with a return 240 of 240 (100%); unresolved B0 0, B1 0, B2 0, B3 0, B4 0" in text
     assert x.lines(rep)[1].startswith("  B3 - B0, matched: mean")                            # what is asked comes first
     assert "B3 - B0, matched: mean" in text and "parts: allocation" in text
@@ -607,7 +607,7 @@ def test_s7_the_counts_ask_for_no_price(store, recorded):  # noqa: F811
     if recorded:
         assert store.go() == 0
     got = a_reading(store, returns=False)
-    assert set(got) == {"formations"} and "2026-12-04" in [f["formation"] for f in got["formations"]]
+    assert set(got) == {"formations", "since"} and "2026-12-04" in [f["formation"] for f in got["formations"]]
     assert store.asked and not any(PRICES.search(q) for q in store.asked), [q[:90] for q in store.asked if PRICES.search(q)]
     assert store.loads == ([] if not recorded else store.loads) and (len(store.tables[pr.TABLE_RUNS]) == recorded)
 
@@ -639,7 +639,7 @@ def test_s7_the_ledgers_weeks_are_read_as_it_recorded_them(store):  # noqa: F811
 
 # S8
 def test_s8_the_registry_the_pins_and_the_lane():
-    assert (REG["version"], REG["dated"], [a["version"] for a in REG["amendments"]]) == ("1.1.0", "2026-12-22", ["1.1.0"]) and set(REG["arms"]) == {*x.MATCHED, "B4"}
+    assert (REG["version"], REG["dated"], [a["version"] for a in REG["amendments"]]) == ("1.2.0", "2026-12-22", ["1.1.0", "1.2.0"]) and set(REG["arms"]) == {*x.MATCHED, "B4"}
     assert REG["cohorts"]["cost_per_side"] == pr.COST_PER_SIDE and REG["samples"]["exploratory"]["first"] == pr.FIRST_FORMATION
     assert REG["samples"]["confirmation"]["first"] == pr.FORWARD_START > REG["samples"]["exploratory"]["last"]
     assert "1.0.2" in REG["quality"]["peers"] and PROTO["version"] == "1.0.2" and PROTO["peers"]["min_names"] == 20

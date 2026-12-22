@@ -537,9 +537,9 @@ def test_f5_a_rehearsal_makes_no_forward_week(store):
     ix = [f for f, _e in FORMS].index(pr.FORWARD_START)
     t = after_close(FORMS[ix][0])
     page = {"source_page": GM, "captured_at": pr._iso(t)}
+    assert store.run("--rehearse") == 0                                          # eight days before that page exists
     store.caps.append(dict(page, rows_n="6000", completed_at=pr._iso(t + H / 6)))
     store.labels.append(dict(page, symbol="ZQ1.US"))
-    assert store.run("--rehearse") == 0
     late = lambda: dt.datetime(2027, 1, 5, 7, 37, tzinfo=UTC)  # noqa: E731
     assert pr.main(["--rehearse", "--universe", "--out", str(store.out)], session=object(), now_fn=late) == 0
     assert "forward" not in json.loads(store.out.read_text())

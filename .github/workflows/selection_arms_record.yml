@@ -1,0 +1,100 @@
+# =============================================================================
+# 🎯 Selection Arms Record — the week's lists, written before its entry open
+# =============================================================================
+# VERSION 1.0.0 (2026-12-22) -- scripts/selection_arms.py 1.1.0 --record writes
+#       the lists of the four ways to choose, once for each state of the
+#       evidence, between a week's formation close and its entry open; from
+#       31 Dec 2026 on, for the 52 weeks of config/selection_arms_v1.json.
+#       --reconcile then holds each week against what the paper ledger fixed.
+# RECORDING IS OFF: nothing runs unless the owner's repository Variable
+#       TFB_SELECTION_ARMS_WRITE is 'on'. 'rehearse' runs the same path on
+#       tables of its own, twice at one moment, and never touches a real one;
+#       any other word is off.
+# WRITES (only when armed; append only): selection_arms_weeks and
+#       selection_arms_verdicts, private. No page, no order; nothing live reads
+#       them. The log holds counts only.
+# WHEN: after every run of the archive (Chain Dispatch starts it when the
+#       workflow token had started the archive), of score v6's capture and of
+#       the weekly reading of the inputs: whichever is last completes the pair.
+#       A run of theirs that was skipped (the archive is, after most syncs)
+#       starts nothing here.
+#       The clock slots catch what raised no event, on Sunday and on Monday and
+#       Tuesday before the open (GitHub delivers a slot up to six hours late).
+#       Outside an open week a look for a record asks nothing.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS).
+# GATE: also stopped by TFB_SELECTION_ARMS=off.
+# =============================================================================
+name: 🎯 Selection Arms Record
+
+on:
+  workflow_run:
+    workflows: ["🗄️ BigQuery Archive", "🧪 Score v6 Capture", "🎯 Selection Arms Reading"]
+    types: [completed]
+  schedule:
+    - cron: "11 13 * * 0"
+    - cron: "11 1,4,7,10,13 * * 1,2"
+    - cron: "41 11 * * 3-5"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  record:
+    name: 🎯 Record the open week, judge the recorded ones
+    if: >-
+      (vars.TFB_SELECTION_ARMS_WRITE == 'on' || vars.TFB_SELECTION_ARMS_WRITE == 'rehearse')
+      && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped'
+      && github.event.workflow_run.head_branch == github.event.repository.default_branch))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🎯 Record and reconcile, or rehearse
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_SELECTION_ARMS: ${{ vars.TFB_SELECTION_ARMS || 'on' }}
+          WRITE_MODE: ${{ vars.TFB_SELECTION_ARMS_WRITE }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+        run: |
+          case "$WRITE_MODE" in
+            on) STEPS=(--record --reconcile) ;;
+            rehearse) STEPS=(--rehearse) ;;
+            *) echo "TFB_SELECTION_ARMS_WRITE is neither on nor rehearse: nothing is recorded"; exit 0 ;;
+          esac
+          rc=0
+          for step in "${STEPS[@]}"; do
+            python scripts/selection_arms.py "$step" 2>&1 | tee -a selection_arms.log || rc=1
+          done
+          { echo "### 🎯 Selection Arms, the week's record"; echo ""; echo '```'; grep "selection_arms v" selection_arms.log | tail -n 40 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

@@ -1,6 +1,6 @@
 {
   "name": "selection_arms",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "dated": "2026-12-22",
   "status": "Agreed with ChatGPT on 22 Dec 2026 before any return of an arm was computed: design accepted with changes, 1.0.0 accepted with the amendments below. The commit that carries this file is its timestamp.",
   "amendments": [
@@ -18,6 +18,17 @@
         "A verified halt at the entry is no purchase: cash, no commission. Any other place without a return is unresolved; the estimate where its sector has no return is fixed.",
         "The adverse reading takes the less favourable of the estimate and the percentile, for each arm.",
         "B4: ties and rounding fixed, the passed share of each sector reported. Attribution: selection and interaction are zero in a sector that the arm does not hold."
+      ]
+    },
+    {
+      "version": "1.2.0",
+      "date": "2026-12-22",
+      "replaces_sha256": "645856a62f060000361222a1d33ee314c862c5f34d6a03fedded7844dff7e895",
+      "before": "Four past weeks had been read, as a description. No week of the confirmation had begun and no list of one had been recorded.",
+      "why": "ChatGPT's reviews of the recorder: score v6's capture reads only two of the 52 closes, and an answer without issuer numbers must not pass for a market without companies.",
+      "changes": [
+        "Forward inputs: at the closes that score v6 does not read, the same reader runs for the arms alone, into tables of its own. The first whole reading of either source is the week's.",
+        "A reading is whole for the arms only when at least 1,000 different issuers, each with its number, have both quality inputs. The figure is score v6's floor for its pool. The condition is the arms' own: score v6 defines a complete capture without coverage, and its study does not change."
       ]
     }
   ],
@@ -57,7 +68,7 @@
   "quality": {
     "peers": "Score v6's own code and frozen protocol (config/score_v6_shadow_protocol_v1.json 1.0.2): input by input, among the eligible names that carry it, before both are required; the industry when 20 issuers of it carry the input, else the sector when 20 do, else none; banks one group of their own. One class an issuer is ranked, the one with the higher dollar volume; another class takes its issuer's percentile.",
     "issuer": "The provider's issuer number (the SEC's CIK) in score v6's capture. Confirmation: a name without one cannot be told from another class of an issuer already counted, so it is left out and counted (issuer_unverified), as in score v6.",
-    "forward": "Score v6's definition, from its first complete capture whose prices are the formation's close, finished before 07:30 New York time on the entry day: return on assets, and operating margin (undefined without revenue); banks: return on assets, and return on equity (book equity above 0). The capture's id, the digest of its records and the peer membership are recorded before the entry open. A week without such a capture has no record.",
+    "forward": "Score v6's definition, from the first whole reading by its reader (score v6's own capture, or the arms' weekly one) that began after the formation's close, whose prices are that close, that was finished before 07:30 New York time on the entry day, and in which at least 1,000 different issuers, each with its number, have both inputs: return on assets, and operating margin (undefined without revenue); banks: return on assets, and return on equity (book equity above 0). The reading's id, the digest of its records and the peer membership are recorded before the entry open. A week without such a reading has no record.",
     "replay": {
       "why": "The archive's pages hold no return on assets, and score v6's captures begin on 18 Dec 2026.",
       "ordinary": "net income / (equity x (1 + debt/equity)), where net income = net margin x revenue and equity = market value / (price/book); and operating margin. The denominator comes near the invested capital; it is not total assets.",

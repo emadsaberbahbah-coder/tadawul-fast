@@ -2,8 +2,16 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.5.2 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.5.3 (program register C8, Phase 3)
 ================================================================================
+v1.5.3 (2026-12-22) - [LOAD-RECEIPT] A CALLER CAN KEEP THE LOAD JOB'S ID AND END
+--------------------------------------------------------------------------------
+WHY: the recorder of the selection arms must prove, by BigQuery's own word, that
+a week's row was written before the market opened (ChatGPT, 22 Dec 2026). load()
+takes an optional dict, `receipt`, and puts the finished job's id and end into
+it. Without one nothing changes: no caller of this script gives one.
+Rollback: revert this commit.
+--------------------------------------------------------------------------------
 v1.5.2 (2026-12-22) - [NO-CLUSTER] A TABLE WITHOUT A CLUSTERING COLUMN CAN BE CREATED
 --------------------------------------------------------------------------------
 WHY: the first scheduled run of the EDGAR collector (21 Dec 2026) created three
@@ -243,7 +251,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -785,10 +793,12 @@ def load(session: Any, project: str, dataset: str, location: str, table: str, da
          rows: List[Dict[str, Any]], run_id: str, poll_s: float = 2.0, timeout_s: float = 600.0,
          sleep: Callable[[float], None] = time.sleep,
          clock: Callable[[], float] = time.monotonic,
-         schema: Optional[List[Dict[str, str]]] = None, disposition: str = "WRITE_TRUNCATE") -> int:
+         schema: Optional[List[Dict[str, str]]] = None, disposition: str = "WRITE_TRUNCATE",
+         receipt: Optional[Dict[str, Any]] = None) -> int:
     """WRITE_TRUNCATE `rows` into table (day=None: the whole table) or into
     its day partition table$YYYYMMDD; the number of rows loaded.
-    v1.3.1: `schema` for a table not in TABLES; disposition WRITE_APPEND adds the rows instead."""
+    v1.3.1: `schema` for a table not in TABLES; disposition WRITE_APPEND adds the rows instead.
+    v1.5.3: `receipt` gets the finished job's id and end (UTC), as BigQuery gives them."""
     if disposition not in ("WRITE_TRUNCATE", "WRITE_APPEND"):
         raise ValueError(f"disposition {disposition!r}")
     schema = schema if schema is not None else TABLES[table][0]
@@ -823,6 +833,11 @@ def load(session: Any, project: str, dataset: str, location: str, table: str, da
         if status.get("state") == "DONE":
             if status.get("errorResult"):
                 raise RuntimeError(f"load {table}: " + str(status["errorResult"].get("message", "failed"))[:300])
+            if receipt is not None:
+                ended = (job.get("statistics") or {}).get("endTime")
+                receipt["job_id"] = (job.get("jobReference") or {}).get("jobId")
+                receipt["ended_at"] = None if ended is None else _dt.datetime.fromtimestamp(
+                    int(ended) / 1000.0, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             return int(((job.get("statistics") or {}).get("load") or {}).get("outputRows") or len(rows))
         if clock() > deadline:
             raise RuntimeError(f"load {table}: job {job_id} not done after {int(timeout_s)}s")

@@ -210,7 +210,7 @@ def _symbol_deep():
 
 def test_symbol_deep_version_and_call_site():
     asd = _symbol_deep()
-    assert asd.__version__ in ("1.4.1", "1.5.0", "1.5.1", "1.5.2")         # 1.5.0 [OUTCOME-ALL] and 1.5.1 [LIVE-CLOCK] keep the call site
+    assert asd.__version__ in ("1.4.1", "1.5.0", "1.5.1", "1.5.2", "1.5.3")         # 1.5.0 [OUTCOME-ALL] and 1.5.1 [LIVE-CLOCK] keep the call site
     src = (ROOT / "scripts" / "archive_symbol_deep.py").read_text(encoding="utf-8")
     assert "{public_failures(failed)}" in src and "'; '.join(failed[:8])" not in src
 

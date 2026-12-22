@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.218 (2026-12-22) -- SELECTION ARMS: DOES THE SYSTEM CHOOSE BETTER STOCKS?
+# VERSION 1.1.219 (2026-12-22) -- SELECTION ARMS: THE WEEK'S LISTS BEFORE ITS ENTRY OPEN
+#
+# v1.1.219: run tests/test_selection_arms_record.py (scripts/selection_arms.py 1.1.0, NEW
+# scripts/selection_arms_capture.py 1.0.0) with the paper suites. Offline: BigQuery and the provider are stood in for.
+# The memory run of score v6's receipt (M1) moves out of the data engine job into one of its own, unchanged and still
+# needed by the verdict: both jobs run side by side.
+#
+# v1.1.218 (2026-12-22) -- SELECTION ARMS: DOES THE SYSTEM CHOOSE BETTER STOCKS?
 #
 # v1.1.218: run tests/test_selection_arms.py (NEW scripts/selection_arms.py 1.0.0, config/selection_arms_v1.json)
 # with the paper suites. Offline: names, marks and returns are invented. No other step changes.
@@ -2397,6 +2404,7 @@ jobs:
             tests/test_paper_review_686a4088.py \
             tests/test_bulk_bars.py \
             tests/test_selection_arms.py \
+            tests/test_selection_arms_record.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
@@ -2854,19 +2862,11 @@ jobs:
 
       - name: 🧾 Run score v6 producer receipt identity tests (PR1)
         # v1.1.212: I1-I10 of the registered identity tests against the real engine and scorer (offline). The
-        # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 is the next step.
+        # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 has a job of its own (receipt-memory).
         # test_v6_receipt_work_once.py: each base list digested once, the same receipt (T2 measured 61.8 ms once).
         env:
           TFB_RECEIPT_HEAVY_TESTS: "1"
         run: python -m pytest -q tests/test_v6_producer_receipt.py tests/test_v6_receipt_review_32e49dda.py tests/test_v6_receipt_review_966b22b0.py tests/test_v6_receipt_review_f3ec0ea7.py tests/test_v6_receipt_review_fde42287.py tests/test_v6_receipt_review_fc907420.py tests/test_v6_receipt_review_10a22732.py tests/test_v6_receipt_review_131fcebb.py tests/test_v6_receipt_review_ec1912db.py tests/test_v6_receipt_review_ee0e722d.py tests/test_v6_receipt_review_9ba8cdbd.py tests/test_v6_receipt_review_84cc2edf.py tests/test_v6_receipt_review_9d7b7178.py tests/test_v6_receipt_review_686f603b.py tests/test_v6_receipt_review_abbcf323.py tests/test_v6_receipt_review_f0c8d60e.py tests/test_v6_receipt_review_ff380bbd.py tests/test_v6_receipt_review_59d23cdd.py tests/test_v6_receipt_review_82222ff9.py tests/test_v6_receipt_review_628e5530.py tests/test_v6_receipt_review_3ef3c4d4.py tests/test_v6_receipt_review_06614afe.py tests/test_v6_receipt_review_7ba1f226.py tests/test_v6_receipt_review_b52adfb7.py tests/test_v6_receipt_review_cdfe4ee9.py tests/test_v6_receipt_review_2958fbd0.py tests/test_v6_receipt_review_ea130f03.py tests/test_v6_receipt_review_b569f781.py tests/test_v6_receipt_review_1e8aa660.py tests/test_v6_receipt_review_77a7a7db.py tests/test_v6_receipt_review_ec022a72.py tests/test_v6_receipt_review_984c5245.py tests/test_v6_receipt_review_e39159f6.py tests/test_v6_receipt_review_d1622a2c.py tests/test_v6_receipt_review_ee0da683.py tests/test_v6_receipt_review_5afa9ae6.py tests/test_v6_receipt_review_3eeaccb7.py tests/test_v6_receipt_review_cf6c2f43.py tests/test_v6_receipt_review_175e9c1f.py tests/test_v6_receipt_review_b574e6be.py tests/test_v6_receipt_review_7e766228.py tests/test_v6_receipt_review_6b6a5ba8.py tests/test_v6_receipt_review_ee3302d7.py tests/test_v6_receipt_review_9d46cd77.py tests/test_v6_receipt_guard_inventory.py tests/test_v6_receipt_fd2d0d94_regressions.py tests/test_v6_receipt_b569f781_regressions.py tests/test_v6_receipt_1e8aa660_regressions.py tests/test_v6_receipt_f0efb2b5_regressions.py tests/test_v6_receipt_caf50a65_regressions.py tests/test_v6_receipt_984c5245_regressions.py tests/test_v6_receipt_e39159f6_regressions.py tests/test_v6_receipt_b574e6be_regressions.py tests/test_v6_receipt_work_once.py -k "not retained_memory_on_every_one"
-
-      - name: 🧾 Run score v6 producer receipt M1 memory run (PR1, 300 complete requests)
-        # v1.1.212: amendment 1 of the budgets, M1: traced memory before and after every one of 300 complete
-        # opt-in requests (each at most 64 KiB retained, the run strictly under 1 MiB).
-        timeout-minutes: 40
-        env:
-          TFB_RECEIPT_HEAVY_TESTS: "1"
-        run: python -m pytest -q tests/test_v6_producer_receipt.py -k "retained_memory_on_every_one"
 
       - name: 🧪 Daily brief unavailable-evidence and blocked-decision regressions
         run: |
@@ -2948,15 +2948,47 @@ jobs:
           tests/test_dependency_health_20261024.py tests/test_framework_security_20261024.py
 
   # ==========================================================================
+  # JOB 4b — the memory run of score v6's receipt (BLOCKING)
+  # ==========================================================================
+  # v1.1.219: out of the data engine job, unchanged, to run beside it: it takes 15 to 25 of that job's 30 to 43
+  # minutes. The final verdict needs it as before.
+  receipt-memory:
+    name: 🧾 Score v6 receipt memory run (blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v6
+
+      - name: 🐍 Setup Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install full requirements
+        run: |
+          python -m pip install -U pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest "openpyxl==3.1.5" "reportlab==5.0.1" "pypdf==6.21.2"
+
+      - name: 🧾 Run score v6 producer receipt M1 memory run (PR1, 300 complete requests)
+        # v1.1.212: amendment 1 of the budgets, M1: traced memory before and after every one of 300 complete
+        # opt-in requests (each at most 64 KiB retained, the run strictly under 1 MiB).
+        timeout-minutes: 40
+        env:
+          TFB_RECEIPT_HEAVY_TESTS: "1"
+        run: python -m pytest -q tests/test_v6_producer_receipt.py -k "retained_memory_on_every_one"
+
+  # ==========================================================================
   # JOB 5 — gate summary
   # ==========================================================================
   # Single line in the Actions tab answering 'did the things that guard money
-  # actually run', so the answer never has to be reconstructed from four
+  # actually run', so the answer never has to be reconstructed from five
   # separate job logs. Every required job, including the engine, must succeed.
   summary:
     name: 📋 CI verdict
     runs-on: ubuntu-24.04
-    needs: [compile, lean-unit, contract, heavy]
+    needs: [compile, lean-unit, contract, heavy, receipt-memory]
     if: always()
     steps:
       - name: 📋 Print verdict
@@ -2965,10 +2997,12 @@ jobs:
           echo "lean-unit : ${{ needs.lean-unit.result }}"
           echo "contract  : ${{ needs.contract.result }}"
           echo "heavy     : ${{ needs.heavy.result }}"
+          echo "memory    : ${{ needs.receipt-memory.result }}"
           if [ "${{ needs.compile.result }}" = "success" ] \
           && [ "${{ needs.lean-unit.result }}" = "success" ] \
           && [ "${{ needs.contract.result }}" = "success" ] \
-          && [ "${{ needs.heavy.result }}" = "success" ]; then
+          && [ "${{ needs.heavy.result }}" = "success" ] \
+          && [ "${{ needs.receipt-memory.result }}" = "success" ]; then
             echo "VERDICT: CLEAN — decision layer verified on this commit."
           else
             echo "VERDICT: FAIL — do not deploy this commit."
