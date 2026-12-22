@@ -1,4 +1,4 @@
-"""scripts/research_sec_sets.py 1.1.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
+"""scripts/research_sec_sets.py 1.2.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
 SEC's server and BigQuery are stood in for. Companies and symbols are invented. "P1-3" is a finding of ChatGPT's review of
 6f72ccfc, "S3" one of its review of 29882939, "U3" one of fad84a5e, "W3" one of 2ef281f7 (all 22 Dec 2026)."""
 from __future__ import annotations
@@ -130,6 +130,14 @@ def lake(monkeypatch):
         if "SELECT DISTINCT CAST(cik" in sql:
             assert "research_sec_files" not in sql and all(f"'{i}'" in sql for i in done if not i.startswith("submissions"))
             return [{"cik": str(c)} for c in sorted({r["cik"] for t in ("research_sec_filings", "research_sec_symbols") for r in tables.get(t, []) if f"'{r['load_id']}'" in sql})]
+        if "COUNTIF(form" in sql:                                                               # 1.2.0: the forms 3, 4 and 5 of each issuer, of the forms' loads alone
+            assert "COUNTIF(form NOT LIKE '%/A') AS STRING) AS forms" in sql and "COUNTIF(form LIKE '%/A') AS STRING) AS amendments" in sql and "GROUP BY cik" in sql
+            assert "research_sec_symbols" in sql and "research_sec_files" not in sql and not any(f"'{i}'" in sql for i in done if not i.startswith("form345"))
+            n = {}
+            for r in tables.get("research_sec_symbols", []):
+                if f"'{r['load_id']}'" in sql:
+                    n.setdefault(r["cik"], [0, 0])[r["form"].endswith("/A")] += 1
+            return [{"cik": str(c), "forms": str(a), "amendments": str(b)} for c, (a, b) in sorted(n.items())]
         if "COUNT(*)" in sql:
             n = {}
             for t, rows in tables.items():
@@ -241,7 +249,7 @@ def test_c3_a_key_with_two_values(lake, capsys):
     assert "values_twice_the_same 1, values_twice_and_different 1" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("bad", ["1e3", "ABC", "NaN", "Infinity", "1,000.0000", "+1000.0000", "1000.", ".5", "1000.00000", "1" * 29, "-"])
+@pytest.mark.parametrize("bad", ["1e3", "ABC", "NaN", "Infinity", "1,000.0000", "+1000.0000", "1000.", ".5", "1000.00000", "1" * 29, "1" * 25, "1" * 25 + ".5000", "-"])
 def test_c3_a_value_is_a_documented_number(lake, capsys, bad):
     """W3: before two values are compared, in either order, and for a value that only a statement shows."""
     text = numbers()
@@ -529,7 +537,11 @@ def test_c12_the_filing_histories_once_and_after_every_quarter(lake, capsys):
                    ("0000999999-12-000001", 999999, "8-K", "2012-05-01", "2012-05-01T21:40:11.000Z", "001-1", "history"), ("0000999999-12-000002", 999999, "8-A12B", "2012-05-02", "2012-05-02T21:40:11.000Z", "001-1", "history")]
     row = lake["research_sec_files"][-1]
     told = json.loads(row["members"])["submissions"]
-    assert (row["set_name"], row["quarter"], told["issuers_asked"], told["issuers_not_found"], told["issuers_with_a_form"], told["others_kept"], told["members"], told["other_members"]) == ("submissions", "once", 3, 1, 1, 2, 8, 1)
+    assert (row["set_name"], row["quarter"], told["issuers_asked"], told["issuers_absent"], told["issuers_with_a_form"], told["others_kept"], told["members"], told["other_members"]) == ("submissions", "once", 3, 1, 1, 2, 8, 1)
+    # 1.2.0: each named issuer has one of four words, and they add up
+    assert sorted((r["cik"], r["status"], r["cause"], r["named_by"]) for r in lake["research_sec_histories"]) == [
+        (900001, "whole_with_forms", None, "sets"), (900002, "absent", None, "sets"), (900003, "whole_without_a_form", None, "sets")]
+    assert (told["filers"], told["quarantined"], told["issuers_quarantined"], told["issuers_without_a_form"], told["scan"]) == (6, 0, 0, 1, "whole") and json.loads(row["kept"]) == {"research_sec_accessions": 7, "research_sec_histories": 3}
     assert told["issuers_sha256"] == hashlib.sha256(b"900001\n900002\n900003").hexdigest() and len(told["quarterly_sha256"]) == 64
     n = len(sec.asked)
     assert run(sec, "--sets", "submissions", "--write", "--again") == 0 and len(sec.asked) == n                 # the first one stays the one that counts
@@ -555,15 +567,17 @@ def test_c12_what_an_8k_is_about_and_nothing_that_depends_on_it(lake, capsys):
         lake.clear()
         assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: file}), "--write") == 0
         note = json.loads(lake["research_sec_files"][-1]["members"])["submissions"]
-        return ([(r["items"], r["report_date"]) for r in lake["research_sec_accessions"] if r["cik"] == 999999], [note[k] for k in ("eight_k", "eight_k_results", "eight_k_without_items")])
+        return ([(r["items"], r["report_date"]) for r in lake["research_sec_accessions"] if r["cik"] == 999999],
+                [note[k] for k in ("eight_k", "eight_k_a", "eight_k_results", "eight_k_without_items", "eight_k_without_report_date")])
     items = ["2.02,9.01", "", "9.01,12.02", None]
-    assert kept(told(items=items, reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), ("9.01,12.02", "2012-05-02"), (None, None)], [5, 1, 3])
-    assert "eight_k 5, eight_k_results 1, eight_k_without_items 3" in capsys.readouterr().out
+    # 1.2.0: the 8-K apart from the 8-K/A, and those without a day of report
+    assert kept(told(items=items, reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), ("9.01,12.02", "2012-05-02"), (None, None)], [3, 2, 1, 3, 3])
+    assert "eight_k 3, eight_k_a 2, eight_k_results 1, eight_k_without_items 3, eight_k_without_report_date 3" in capsys.readouterr().out
     # not there, of another length, no list, or something else in it: NULL, and the file is as good as before
-    assert kept(told(items=["2.02,9.01", "", 7, ["2.02"]], reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), (None, "2012-05-02"), (None, None)], [5, 1, 4])      # the good cells stay
+    assert kept(told(items=["2.02,9.01", "", 7, ["2.02"]], reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), (None, "2012-05-02"), (None, None)], [3, 2, 1, 4, 3])      # the good cells stay
     for bad in (["2.02"], "2.02", [2.02, "", "", ""], {"a": 1}, None):
         assert kept(told(items=bad, reportDate=days))[0] == [(None, "2012-04-30"), (None, None), (None, "2012-05-02"), (None, None)], bad
-    assert kept(told(items=items, reportDate=5))[0][0] == ("2.02,9.01", None) and kept(told(items=items))[1] == [5, 1, 3]
+    assert kept(told(items=items, reportDate=5))[0][0] == ("2.02,9.01", None) and kept(told(items=items))[1] == [3, 2, 1, 3, 5]
 
 
 def test_c12_nothing_outside_the_registry_is_asked(lake, capsys):
@@ -590,7 +604,8 @@ def test_c12_a_bulk_file_without_a_form_of_a_named_issuer_is_not_used(lake, caps
 
 def test_c12_a_dry_run_of_everything_knows_the_issuers_it_has_just_read(lake, capsys):
     sec = Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk()})
-    assert run(sec) == 0 and lake == {} and "accessions 7, issuers_asked 3, issuers_not_found 1, issuers_with_a_form 1, others_kept 2" in capsys.readouterr().out
+    assert run(sec) == 0 and lake == {} and ("accessions 7, histories 3, filers 6, quarantined 0, issuers_asked 3, issuers_absent 1, issuers_quarantined 0, issuers_without_a_form 1, "
+                                             "issuers_with_a_form 1, others_kept 2") in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("over,why", [
@@ -611,11 +626,109 @@ def test_c12_a_dry_run_of_everything_knows_the_issuers_it_has_just_read(lake, ca
     ({"CIK0000900003.json": history(900003, [line("0000900003-12-000001", "2012-02-31", "10-K")]), "CIK0000999999.json": "{8-A12B \"8-A12B"}, "not readable 2"),
 ])
 def test_c13_a_filing_history_is_whole_or_the_file_is_not_used(lake, capsys, over, why):
-    """P1-4: what a history says of itself is counted before anything is left out of it."""
+    """P1-4: what a history says of itself is counted before anything is left out of it. 1.2.0: three of these ways leave one filer out
+    and no longer the file - where they are few (test_c15); one of six filers is not few, so here the file still falls."""
     assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), "--write") == 1
     assert [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"] and why in capsys.readouterr().out
     lake.clear()
     assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)})) == 1 and why in capsys.readouterr().out          # and so says a run that writes nothing
+
+
+QUARANTINE = [({"CIK0000999999.json": history(999999, [line("0000999999-12-000001", "2012-05-01", "8-K")], [("CIK0000999999-submissions-001.json", 1)])}, x.OUT_OF_STEP[0], 999999),
+              ({"CIK0000900003.json": history(900003, [], [(PART.replace("900001", "900003"), 3)]), PART.replace("900001", "900003"): history(900003, OLDER, own=False)}, x.OUT_OF_STEP[1], 900003),
+              ({"CIK0000900003.json": history(900003, OF_ONE + OF_ONE[:1])}, x.OUT_OF_STEP[2], 900003)]
+
+
+@pytest.mark.parametrize("over,cause,cik", QUARANTINE)
+@pytest.mark.parametrize("write", [True, False])
+def test_c15_a_filer_whose_history_is_out_of_step_is_left_out_and_said(lake, capsys, monkeypatch, over, cause, cik, write):
+    """1.2.0, ChatGPT's ruling of 22 Dec 2026 on run 51156933522: the filer and not the file, for the three ways that were seen."""
+    monkeypatch.setattr(x, "MOST_BROKEN", 6)                                                # one of the six filers of this file
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), *(["--write"] if write else [])) == 0
+    out = capsys.readouterr().out
+    named = cik == 900003
+    assert f"quarantined 1 ({cause} 1), issuers_asked 3, issuers_absent 1, issuers_quarantined {int(named)}, issuers_without_a_form {int(not named)}, issuers_with_a_form 1" in out and "scan whole" in out
+    assert f"forms345_without_a_history 0, their_amendments {int(named)}" in out               # the amended form 3 of the issuer that has no history now
+    if write:
+        left = [(r["cik"], r["status"], r["cause"], r["named_by"]) for r in lake["research_sec_histories"] if r["status"] == "quarantined"]
+        assert left == [(cik, "quarantined", cause, "sets" if named else "history")] and not [r for r in lake["research_sec_accessions"] if r["cik"] == cik]
+        note = json.loads(lake["research_sec_files"][-1]["members"])["submissions"]
+        assert note["issuers_asked"] == note["issuers_absent"] + note["issuers_quarantined"] + note["issuers_without_a_form"] + note["issuers_with_a_form"] == 3
+        assert len({r["load_id"] for r in lake["research_sec_histories"]} | {lake["research_sec_files"][-1]["load_id"]}) == 1        # the list belongs to this file and this load
+        assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), "--write") == 0                                        # and is counted again before it is relied on
+    else:
+        assert lake == {}
+
+
+def test_c15_more_than_a_few_and_the_file_is_not_used(lake, capsys, monkeypatch):
+    two = {**QUARANTINE[0][0], **QUARANTINE[2][0]}
+    for most, rc in ((6, 1), (4, 1), (3, 0), (5000, 1)):                                     # of the six filers, not of the rows that were read
+        lake.clear()
+        monkeypatch.setattr(x, "MOST_BROKEN", most)
+        assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**two)}), "--write") == rc
+        out = capsys.readouterr().out
+        assert ("research_sec_histories" in lake and lake["research_sec_files"][-1]["set_name"] == "submissions") == (rc == 0)
+        if rc:                                                                              # refused, and its counts are in the log all the same
+            assert f"NOT USED: more than one filer in {most} has a history that is out of step with itself, filers 6, quarantined 2 (" in out and "issuers_asked 3" in out
+            assert [ln.endswith(", scan whole") for ln in out.splitlines() if "submissions once: NOT USED:" in ln] == [True]            # the line of the file itself is whole
+            assert [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"]
+
+
+def test_c15_anything_else_still_refuses_the_file_and_every_part_is_checked_first(lake, capsys, monkeypatch):
+    monkeypatch.setattr(x, "MOST_BROKEN", 1)                                                # every filer may be left out: only the cause decides
+    other = "CIK0000900001-submissions-002.json"
+    cases = [({"CIK0000900003.json": history(900003, OF_ONE, form=["4"])}, "lists of different length 1"),
+             ({"CIK0000900001.json": history(900002, OF_ONE, [(PART, 2)])}, "under another filer's number 1"),
+             # a part is missing, and the one that is there is no list of filings: the history cannot be read, whatever else it lacks
+             ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2), (other, 1)]), PART: history(900001, OLDER, own=False, form=["8-A12B"])}, "lists of different length 1"),
+             ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2), (other, 1)]), PART: history(900001, OLDER, own=False, acceptanceDateTime=[None, None])}, "a kept form without an acceptance time 1")]
+    for over, why in cases:
+        lake.clear()
+        assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), "--write") == 1
+        out = capsys.readouterr().out
+        assert f"NOT USED: filing histories that cannot be read: {why}, filers 6, quarantined 0" in out and "research_sec_files" in lake and len(lake["research_sec_files"]) == 2, why
+    # two of the three ways at once: the filer is counted once, by the first of them
+    both = {"CIK0000900003.json": history(900003, OF_ONE + OF_ONE[:1], [("CIK0000900003-submissions-001.json", 1)])}
+    lake.clear()
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**both)}), "--write") == 0 and f"quarantined 1 ({x.OUT_OF_STEP[0]} 1)" in capsys.readouterr().out
+    third = {"CIK0000900001.json": history(900001, OF_ONE, [(PART, 5), (other, 1)]), "CIK0000900003.json": history(900003, OF_ONE[:2])}       # a part is missing, and the other has two filings for five
+    lake.clear()
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**third)}), "--write") == 0 and f"quarantined 1 ({x.OUT_OF_STEP[0]} 1)" in capsys.readouterr().out
+
+
+def test_c15_the_four_words_of_a_named_issuer(lake, capsys):
+    """absent, quarantined, whole without a kept form since the first day, whole with one: each named issuer has one, and its forms 3, 4 and 5 are counted where
+    nothing says when they were accepted."""
+    def words(**over):
+        lake.clear()
+        assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), "--write") == 0
+        return {r["cik"]: r["status"] for r in lake["research_sec_histories"]}, capsys.readouterr().out
+    got, out = words(**{"CIK0000900003.json": history(900003, OLDER[1:])})                  # a 10-Q of September 2008: before the first day
+    assert got == {900001: "whole_with_forms", 900002: "absent", 900003: "whole_without_a_form"} and "forms345_without_a_history 0, their_amendments 0" in out
+    got, out = words(**{"CIK0000900003.json": history(900003, OLDER[:1])})                  # a listing form of November 2008
+    assert got[900003] == "whole_with_forms" and "issuers_without_a_form 0, issuers_with_a_form 2" in out
+    got, out = words(**{"CIK0000900003.json": None})                                        # the issuer of the amended form 3 has no history in the file
+    assert got == {900001: "whole_with_forms", 900002: "absent", 900003: "absent"} and "issuers_absent 2" in out and "forms345_without_a_history 0, their_amendments 1" in out
+
+
+def test_c15_a_scan_that_is_cut_short_says_so(lake, capsys, monkeypatch):
+    read = x.zipfile.ZipFile.read
+
+    def cut(self, name, *a, **k):
+        if getattr(name, "filename", name).endswith("CIK0000999998.json"):
+            raise x.zlib.error("cut")
+        return read(self, name, *a, **k)
+    monkeypatch.setattr(x.zipfile.ZipFile, "read", cut)
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk()})) == 1
+    out = capsys.readouterr().out
+    assert "submissions once: NOT USED: the scan of the filing histories was cut short (error), filers 6, quarantined 0" in out and "scan partial" in out and "scan whole" not in out
+
+
+def test_c15_a_value_has_24_digits_before_the_point():
+    for good in ("1" * 24, "-" + "9" * 24 + ".9999", "0", "1000.0000"):
+        assert x.VALUE.fullmatch(good), good
+    for bad in ("1" * 25, "1" * 24 + ".12345", "1" * 28):
+        assert not x.VALUE.fullmatch(bad), bad
 
 
 @pytest.mark.parametrize("row,why", [({"value": "1e5"}, "a value that is no NUMERIC"), ({"qtrs": "4"}, "a qtrs that is no INTEGER"), ({"tag": ""}, "a row without its tag"), ({"other": 1}, "has no field other"),
@@ -654,6 +767,7 @@ def test_c14_the_workflow_is_off_and_by_hand_and_the_pins_stand():
     wf = (ROOT / ".github" / "workflows" / "research_sec_sets.yml").read_text(encoding="utf-8")
     assert "if: vars.TFB_PUBLISHED_RULES_COVERAGE == 'on'" in wf and "schedule:" not in wf and "group: tfb-sec" in wf and "persist-credentials: false" in wf
     assert 'if [[ "${INPUT_WRITE}" == "true" ]]; then' in wf and "contents: read" in wf
+    assert (x.__version__, x.PARSER, x.MOST_BROKEN, len(x.OUT_OF_STEP)) == ("1.2.0", "3", 5000, 3)
     assert '("research_sec_sets", "%s", "research SEC data sets")' % x.__version__ in (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_sec_sets.py \\") == ci.count("tests/test_published_rules_coverage_registry.py \\") == 1

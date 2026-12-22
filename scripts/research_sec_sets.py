@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """scripts/research_sec_sets.py - what US companies reported, as filed, for the return-free coverage audit of study Y.
 
-VERSION 1.1.0 (2026-12-22)
+VERSION 1.2.0 (2026-12-23)
+
+1.2.0  FROM THE SECOND DRY RUN (run 51156933522 of 22 Dec 2026, on 1.1.0): all 71 quarters of the statements and all 72 of the forms
+       were read; the bulk file of filing histories was refused whole, because 43 histories were out of step with themselves. The
+       SEC rebuilds that file every night. ChatGPT's ruling of 22 Dec 2026: a filer whose history is out of step in one of the
+       three ways that were seen (a part that is missing or not named; a part with another number of filings than the history
+       says; an accession twice) is left out as a filer, counted by its cause and written to research_sec_histories; at most
+       one filer in 5,000 of all that the file has; anything else that is wrong with a history still refuses the file. Every
+       named issuer gets one of four words there: absent, quarantined, whole_without_a_form, whole_with_forms, and the four
+       add up. The log says how many forms 3, 4 and 5 belong to issuers without a usable history, prints its counts also when
+       the file is refused, the 8-K apart from the 8-K/A, those without items and without a day of report, and calls a scan
+       that was cut short partial. A value has at most 24 digits before the point (NUMERIC(28,4)). Parser 3.
 
 WHY
 Owner, 22 Dec 2026 10:20 Riyadh: focus on choosing the right opportunity by the rules of proven investors. Six published
@@ -82,8 +93,8 @@ from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Se
 import archive_market_series as ams   # noqa: E402  same folder: the BigQuery session
 import archive_symbol_deep as asd     # noqa: E402  same folder: tables and loads
 
-__version__ = "1.1.0"
-PARSER = "2"                              # what is kept, and how; another one needs new loads
+__version__ = "1.2.0"
+PARSER = "3"                              # what is kept, and how; another one needs new loads
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "config" / "research_published_rules_coverage_v1.json"
@@ -156,6 +167,13 @@ TABLES: Dict[str, Tuple[List[Dict[str, str]], Optional[str], List[str], str]] = 
         _f("report_date", _S, "NULLABLE", "the day of report as the history prints it; NULL when it does not say"),
         _f("named_by", _S, "REQUIRED", "sets: the issuer is in one of the two sets; history: only its filing history names it"),
     ], None, ["cik", "form"], "Study Y: when a form was accepted, and the forms that begin and end a listing; append-only"),
+    "research_sec_histories": ([
+        *_LOAD, _f("cik", _I, "REQUIRED", "the filer's number"),
+        _f("status", _S, "REQUIRED", "absent: the file has no history of it; quarantined: its history is out of step with itself and none of its rows is kept; "
+                                     "whole_without_a_form; whole_with_forms: a kept form since the first day"),
+        _f("cause", _S, "NULLABLE", "of a quarantined history: which of the three ways"),
+        _f("named_by", _S, "REQUIRED", "sets: the issuer is in one of the two sets; history: a quarantined filer that the sets do not name"),
+    ], None, ["cik"], "Study Y: what the bulk file's history of each named issuer was worth in this load, and every filer that was left out; append-only"),
 }
 FSDS_SCHEMA = {                                        # the documentation of the Financial Statement Data Sets, December 2024
     "sub.txt": ("adsh cik name sic countryba stprba cityba zipba bas1 bas2 baph countryma stprma cityma zipma mas1 mas2 countryinc stprinc ein former changed afs wksi "
@@ -168,7 +186,7 @@ FORM_SCHEMA = ("ACCESSION_NUMBER FILING_DATE PERIOD_OF_REPORT DATE_OF_ORIG_SUB N
                "DOCUMENT_TYPE ISSUERCIK ISSUERNAME ISSUERTRADINGSYMBOL REMARKS").split()
 WORDS = {"name", "former", "plabel", "tlabel", "ISSUERNAME", "ISSUERTRADINGSYMBOL", "SECURITY_TITLE", "RPTOWNERCIK", "DATE_OF_ORIG_SUB"}      # as people wrote them
 OF_SET = {"fsds": ("research_sec_filings", "research_sec_facts", "research_sec_lines", "research_sec_tags"), "form345": ("research_sec_symbols",),
-          "submissions": ("research_sec_accessions",)}
+          "submissions": ("research_sec_accessions", "research_sec_histories")}
 NEEDED = {
     "sub.txt": ("adsh", "cik", "name", "sic", "former", "changed", "fye", "form", "period", "fy", "fp", "filed", "accepted", "instance", "nciks"),
     "tag.txt": ("tag", "version", "custom", "abstract", "datatype", "iord", "crdr", "tlabel"),
@@ -376,7 +394,9 @@ def _int(v: str) -> Optional[int]:
 ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
 MOST_LOST = 200                                                             # one filing in so many may be missing from sub.txt
 A_SHARE = ("CommonStockDividendsPerShareDeclared", "CommonStockDividendsPerShareCashPaid")                    # nobody documents their unit: counted in the log
-VALUE = re.compile(r"-?[0-9]{1,28}(?:\.[0-9]{1,4})?")                        # as the SEC documents it; no other way to write a number
+VALUE = re.compile(r"-?[0-9]{1,24}(?:\.[0-9]{1,4})?")                        # as the SEC documents it, NUMERIC(28,4): 24 digits before the point, four after
+OUT_OF_STEP = ("without one of its parts, or with another", "a part with another number of filings than it says", "an accession twice")       # a filer is left out for these, and for nothing else
+MOST_BROKEN = 5000                                                          # one filer in so many, of all that the bulk file has, may be left out
 NUM_FORM = tuple(re.compile(p, re.S) for p in (ACCESSION.pattern, r"[A-Za-z][A-Za-z0-9_.\-]*", r"\S+", r"[0-9]{8}", r"[0-9]{1,8}", r"\S+", r".*", r".*",
                                                f"(?:{VALUE.pattern})?"))     # the columns of num before the footnote
 QUOTED = re.compile("\t".join([r'("(?:[^"]|"")*"|[^"\t]*)'] * 10))          # ten fields, each of them whole in quotation marks or without any
@@ -533,10 +553,22 @@ def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str
         raise Stop("an owner or a security of a form that SUBMISSION.tsv does not have")
 
 
-def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
+def bulk_said(note: Dict[str, Any]) -> str:
+    """The counts of the bulk file for the log, also of a file that is refused. No filer is named."""
+    left = " (" + "; ".join(f"{k} {v}" for k, v in sorted(note["quarantined_by_cause"].items())) + ")" if note["quarantined_by_cause"] else ""
+    keys = ("issuers_asked", "issuers_absent", "issuers_quarantined", "issuers_without_a_form", "issuers_with_a_form", "others_kept", "eight_k", "eight_k_a", "eight_k_results",
+            "eight_k_without_items", "eight_k_without_report_date", "forms345_without_a_history", "their_amendments")
+    return f", filers {note['filers']}, quarantined {note['quarantined']}{left}" + "".join(f", {k} {note[k]}" for k in keys) + f", scan {note['scan']}"
+
+
+def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any], forms: Optional[Dict[int, List[int]]] = None) -> Iterator[Tuple[str, Dict[str, Any]]]:
     """The kept forms since SINCE of the named issuers, and of every other filer that has a report or a listing form. Every
-    history is read and must be whole, also one that is then left out: its own number, every part it names with as many filings as it says,
-    lists of one length, no accession twice. What fails is counted by its cause, and then the file is not used."""
+    history is read, also one that is then left out: its own number, lists of one length, every part it names with as many
+    filings as it says, no accession twice. A filer whose history is out of step with itself in one of the three ways of
+    OUT_OF_STEP is left out whole: no row of it is kept, it is counted by the first of them, after every part that is there
+    was checked, and it gets a row in research_sec_histories. Anything else that is wrong with a history, and more than one
+    filer in MOST_BROKEN left out, and the file is not used. forms: issuer -> forms 3, 4 and 5 and their amendments in the
+    quarterly sets, for the count of those whose issuer has no usable history."""
     files: Dict[int, List[str]] = {}
     digest, names = hashlib.sha256(), set()
     others = 0
@@ -553,70 +585,101 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             others += 1
             z.read(i)
     note = seen["submissions"]
-    note.update(members=len(names), other_members=others, inventory_sha256=digest.hexdigest(), issuers_asked=len(issuers), issuers_found=len(issuers & set(files)),
-                issuers_not_found=len(issuers - set(files)), issuers_with_a_form=0, others_kept=0, rows=0, eight_k=0, eight_k_results=0, eight_k_without_items=0)
+    absent = issuers - set(files)
+    note.update(members=len(names), other_members=others, inventory_sha256=digest.hexdigest(), filers=len(files), quarantined=0, quarantined_by_cause={},
+                issuers_asked=len(issuers), issuers_absent=len(absent), issuers_quarantined=0, issuers_without_a_form=0, issuers_with_a_form=0, others_kept=0, rows=0,
+                eight_k=0, eight_k_a=0, eight_k_results=0, eight_k_without_items=0, eight_k_without_report_date=0, forms345_without_a_history=0, their_amendments=0, scan="partial")
     wrong: Dict[str, int] = {}
     need = ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "fileNumber", "primaryDocument")
+
+    def without(cik: int) -> None:
+        """The forms 3, 4 and 5 of an issuer that has no usable history: nothing says when they were accepted."""
+        n, amended = (forms or {}).get(cik, (0, 0))
+        note["forms345_without_a_history"] += n
+        note["their_amendments"] += amended
 
     def told(lists: Dict[str, Any], name_: str, n: int) -> List[Optional[str]]:
         """A column that nothing depends on: each cell as printed, or nothing where it is no text; nothing at all when the list is not there or
         has another length, because then nobody knows which cell is whose."""
         col = lists.get(name_)
         return [v if type(v) is str else None for v in col] if type(col) is list and len(col) == n else [None] * n
-    for cik in sorted(files):
-        body = {n.rsplit("/", 1)[-1]: z.read(n) for n in files[cik]}
-        rows: List[Tuple[str, ...]] = []
-        try:
-            first = json.loads(body.pop(f"CIK{cik:010d}.json").decode("utf-8"))
-            if _exact(first["cik"]) != cik:
-                raise Stop("under another filer's number")
-            parts = first["filings"]["files"]
-            if type(parts) is not list:
-                raise Stop("lists that are none")
-            said = {str(x["name"]): _exact(x["filingCount"]) for x in parts}
-            if len(said) != len(parts):
-                raise Stop("a part named twice")
-            if set(said) != set(body):
-                raise Stop("without one of its parts, or with another")
-            for name, lists in [("", first["filings"]["recent"]), *((n, json.loads(b.decode("utf-8"))) for n, b in sorted(body.items()))]:
-                cols = [lists[c] for c in need]
-                if any(type(c) is not list for c in cols) or any(v is not None and type(v) is not str for c in cols for v in c):
+    try:
+        for cik in sorted(files):
+            body = {n.rsplit("/", 1)[-1]: z.read(n) for n in files[cik]}
+            rows: List[Tuple[str, ...]] = []
+            cause: Optional[str] = None
+            try:
+                first = json.loads(body.pop(f"CIK{cik:010d}.json").decode("utf-8"))
+                if _exact(first["cik"]) != cik:
+                    raise Stop("under another filer's number")
+                parts = first["filings"]["files"]
+                if type(parts) is not list:
                     raise Stop("lists that are none")
-                if len({len(c) for c in cols}) != 1:
-                    raise Stop("lists of different length")
-                if name and len(cols[0]) != said[name]:
-                    raise Stop("a part with another number of filings than it says")
-                rows += zip(*cols, told(lists, "items", len(cols[0])), told(lists, "reportDate", len(cols[0])))
-            if len({r[0] for r in rows}) != len(rows):
-                raise Stop("an accession twice")
-            days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
-            if not all(ACCESSION.fullmatch(r[0] or "") and r[3] and r[3] == r[3].strip() for r in rows):
-                raise Stop("a filing without its accession or its form")
-            if any(is_one(r[3], KEPT_FORMS, "form") and not str(r[2] or "").strip() for r, d in zip(rows, days) if d >= SINCE):
-                raise Stop("a kept form without an acceptance time")
-        except Stop as why:
-            wrong[str(why)] = wrong.get(str(why), 0) + 1
-            continue
-        except (KeyError, TypeError, ValueError):
-            wrong["not readable"] = wrong.get("not readable", 0) + 1
-            continue
-        note["rows"] += len(rows)
-        mine = cik in issuers
-        if not mine and not any(r[3] in LISTING | REPORTS and d >= SINCE for r, d in zip(rows, days)):
-            continue
-        note["others_kept"] += int(not mine)
-        note["issuers_with_a_form"] += int(mine and any(r[3] in KEPT_FORMS and d >= SINCE for r, d in zip(rows, days)))
-        for (adsh, _filed, accepted, form, number, document, items, reported), day in zip(rows, days):
-            if form in KEPT_FORMS and day >= SINCE:
-                if form in ("8-K", "8-K/A"):
-                    note["eight_k"] += 1
-                    note["eight_k_results"] += int("2.02" in re.split(r"[,;\s]+", items or ""))
-                    note["eight_k_without_items"] += int(not items)
-                yield "research_sec_accessions", {"adsh": adsh, "cik": cik, "form": form, "filed": day, "accepted": accepted, "file_number": number or None,
-                                                  "document": document or None, "items": items or None, "report_date": reported or None,
-                                                  "named_by": "sets" if mine else "history"}
+                said = {str(x["name"]): _exact(x["filingCount"]) for x in parts}
+                if len(said) != len(parts):
+                    raise Stop("a part named twice")
+                if set(said) != set(body):
+                    cause = OUT_OF_STEP[0]
+                for name, lists in [("", first["filings"]["recent"]), *((n, json.loads(b.decode("utf-8"))) for n, b in sorted(body.items()))]:      # every part that is there
+                    cols = [lists[c] for c in need]
+                    if any(type(c) is not list for c in cols) or any(v is not None and type(v) is not str for c in cols for v in c):
+                        raise Stop("lists that are none")
+                    if len({len(c) for c in cols}) != 1:
+                        raise Stop("lists of different length")
+                    if name in said and len(cols[0]) != said[name]:
+                        cause = cause or OUT_OF_STEP[1]
+                    rows += zip(*cols, told(lists, "items", len(cols[0])), told(lists, "reportDate", len(cols[0])))
+                if len({r[0] for r in rows}) != len(rows):
+                    cause = cause or OUT_OF_STEP[2]
+                days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
+                if not all(ACCESSION.fullmatch(r[0] or "") and r[3] and r[3] == r[3].strip() for r in rows):
+                    raise Stop("a filing without its accession or its form")
+                if any(is_one(r[3], KEPT_FORMS, "form") and not str(r[2] or "").strip() for r, d in zip(rows, days) if d >= SINCE):
+                    raise Stop("a kept form without an acceptance time")
+            except Stop as why:
+                wrong[str(why)] = wrong.get(str(why), 0) + 1
+                continue
+            except (KeyError, TypeError, ValueError):
+                wrong["not readable"] = wrong.get("not readable", 0) + 1
+                continue
+            mine = cik in issuers
+            if cause:                                                           # the filer is left out, and it is said that it was
+                note["quarantined"] += 1
+                note["quarantined_by_cause"][cause] = note["quarantined_by_cause"].get(cause, 0) + 1
+                note["issuers_quarantined"] += int(mine)
+                without(cik)                                                    # only an issuer of the sets has forms in them
+                yield "research_sec_histories", {"cik": cik, "status": "quarantined", "cause": cause, "named_by": "sets" if mine else "history"}
+                continue
+            note["rows"] += len(rows)
+            has = any(r[3] in KEPT_FORMS and d >= SINCE for r, d in zip(rows, days))
+            if mine:
+                note["issuers_with_a_form" if has else "issuers_without_a_form"] += 1
+                yield "research_sec_histories", {"cik": cik, "status": "whole_with_forms" if has else "whole_without_a_form", "cause": None, "named_by": "sets"}
+            if not mine and not any(r[3] in LISTING | REPORTS and d >= SINCE for r, d in zip(rows, days)):
+                continue
+            note["others_kept"] += int(not mine)
+            for (adsh, _filed, accepted, form, number, document, items, reported), day in zip(rows, days):
+                if form in KEPT_FORMS and day >= SINCE:
+                    if form in ("8-K", "8-K/A"):
+                        note["eight_k" if form == "8-K" else "eight_k_a"] += 1
+                        note["eight_k_results"] += int("2.02" in re.split(r"[,;\s]+", items or ""))
+                        note["eight_k_without_items"] += int(not items)
+                        note["eight_k_without_report_date"] += int(not reported)
+                    yield "research_sec_accessions", {"adsh": adsh, "cik": cik, "form": form, "filed": day, "accepted": accepted, "file_number": number or None,
+                                                      "document": document or None, "items": items or None, "report_date": reported or None,
+                                                      "named_by": "sets" if mine else "history"}
+        for cik in sorted(absent):
+            without(cik)
+            yield "research_sec_histories", {"cik": cik, "status": "absent", "cause": None, "named_by": "sets"}
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as exc:          # cut short: what was counted so far is said as that
+        raise Stop(f"the scan of the filing histories was cut short ({type(exc).__name__})" + bulk_said(note)) from None
+    note["scan"] = "whole"
     if wrong:
-        raise Stop("filing histories that are not whole: " + "; ".join(f"{k} {v}" for k, v in sorted(wrong.items())))
+        raise Stop("filing histories that cannot be read: " + "; ".join(f"{k} {v}" for k, v in sorted(wrong.items())) + bulk_said(note))
+    if note["issuers_asked"] != note["issuers_absent"] + note["issuers_quarantined"] + note["issuers_without_a_form"] + note["issuers_with_a_form"]:
+        raise Stop("the four counts of the named issuers do not add up" + bulk_said(note))
+    if note["quarantined"] * MOST_BROKEN > note["filers"]:
+        raise Stop(f"more than one filer in {MOST_BROKEN} has a history that is out of step with itself" + bulk_said(note))
 
 
 # --------------------------------------------------------------------- the run
@@ -675,6 +738,15 @@ class Store:
   SELECT cik, load_id FROM {where}research_sec_filings` UNION ALL SELECT cik, load_id FROM {where}research_sec_symbols`)
 WHERE load_id IN ({those})""")}
 
+    def forms(self, loads: Sequence[str]) -> Dict[int, List[int]]:
+        """Issuer -> its forms 3, 4 and 5 and their amendments, in the rows of these loads of the forms' set."""
+        if not loads or not all(re.fullmatch(r"[0-9a-z-]+", v) for v in loads):
+            raise Stop("a load whose name is not plain")
+        where, those = f"`{self.project}.{self.dataset}.", ", ".join(f"'{v}'" for v in sorted(loads))
+        return {int(r["cik"]): [int(r["forms"]), int(r["amendments"])] for r in self._query(f"""SELECT CAST(cik AS STRING) AS cik,
+  CAST(COUNTIF(form NOT LIKE '%/A') AS STRING) AS forms, CAST(COUNTIF(form LIKE '%/A') AS STRING) AS amendments
+FROM {where}research_sec_symbols` WHERE load_id IN ({those}) GROUP BY cik""")}
+
     def load(self, name: str, rows: List[Dict[str, Any]]) -> None:
         """The same checks with and without writing: every field is known, the required ones are there, each of its type."""
         fields = {f["name"]: f for f in TABLES[name][0]}
@@ -718,10 +790,20 @@ class Run:
         self.done: Dict[Tuple[str, str], str] = {key: str(r["sha256"]) for key, r in self.recorded.items() if key[0] != "submissions"}
         self.loads: Dict[Tuple[str, str], str] = {key: str(r["load_id"]) for key, r in self.recorded.items() if key[0] != "submissions"}
         self.store, self.found = store, set()                              # found: the issuers of the files that were read and not written
+        self.read_forms: Dict[int, List[int]] = {}                         # and their forms 3, 4 and 5, with the amendments
 
     def issuers(self) -> Set[int]:
         """Of the 143 quarterly files: from the recorded rows, and in a run that writes nothing from what it has read itself."""
         return self.found | (self.store.issuers(list(self.loads.values())) if self.loads else set())
+
+    def forms(self) -> Dict[int, List[int]]:
+        """Issuer -> forms 3, 4 and 5 and amendments of the 72 quarterly files of the forms, the same two ways."""
+        those = [v for (kind, _q), v in self.loads.items() if kind == "form345"]
+        out = {cik: list(n) for cik, n in (self.store.forms(those) if those else {}).items()}
+        for cik, (n, amended) in self.read_forms.items():
+            mine = out.setdefault(cik, [0, 0])
+            mine[0], mine[1] = mine[0] + n, mine[1] + amended
+        return out
 
 
 def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter: str, run: Run, ua: str,
@@ -758,7 +840,8 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
         with zipfile.ZipFile(f) as z:
             if kind != "submissions":
                 seen.update(inventory(z, kind))
-            rows = read_fsds(z, *tags_of(reg), seen) if kind == "fsds" else read_form345(z, seen) if kind == "form345" else read_submissions(z, issuers, seen)
+            rows = read_fsds(z, *tags_of(reg), seen) if kind == "fsds" else read_form345(z, seen) if kind == "form345" else read_submissions(z, issuers, seen, run.forms())
+            filed: Dict[int, List[int]] = {}
             for name, row in rows:
                 batch = pending.setdefault(name, [])
                 batch.append({"load_id": load_id, "quarter": quarter, **row})
@@ -766,6 +849,8 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
                 heavy[name] = heavy.get(name, 0) + 200 + sum(len(v) for v in row.values() if isinstance(v, str))
                 if name in ("research_sec_filings", "research_sec_symbols"):
                     found.add(row["cik"])
+                if name == "research_sec_symbols":
+                    filed.setdefault(row["cik"], [0, 0])[row["form"].endswith("/A")] += 1
                 if len(batch) >= BATCH or heavy[name] >= HEAVY:
                     store.load(name, batch)
                     pending[name], heavy[name] = [], 0
@@ -788,7 +873,10 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
             run.loads[kind, quarter] = load_id
         else:
             run.found |= found
-    said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_not_found", "issuers_with_a_form", "others_kept", "eight_k", "eight_k_results", "eight_k_without_items")) if kind == "submissions" else ""
+            for cik, (n, amended) in filed.items():
+                mine = run.read_forms.setdefault(cik, [0, 0])
+                mine[0], mine[1] = mine[0] + n, mine[1] + amended
+    said = bulk_said(seen["submissions"]) if kind == "submissions" else ""
     if kind == "fsds":
         without = seen["sub.txt"].get("filings_it_does_not_have", {})
         odd = {**{k: seen["num.txt"].get(k, 0) for k in ("rows_with_a_quoted_field", "values_twice_the_same", "values_twice_and_different")},
@@ -861,7 +949,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
             except (Stop, zipfile.BadZipFile, zlib.error, EOFError, ValueError) as exc:             # this file is not used; the next one may be
                 word = str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}, its text is not printed, at {where(exc)}"
                 wrong.append(f"{kind} {q}: {word}")
-                _out(f"{kind} {q}: NOT USED: {word}"[:400])
+                _out(f"{kind} {q}: NOT USED: {word}"[:400 if kind != "submissions" else 1200])
                 continue
             _out(f"{kind} {q}: {word}; {time.monotonic() - at:.0f} s" + ("" if args.write or have is not None else " (nothing written)"))
         _out(f"{asked} files asked in {(time.monotonic() - began) / 60:.0f} minutes, at most {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MB of memory, {len(wrong)} not used" + ("".join("; " + w for w in wrong))[:3000])
