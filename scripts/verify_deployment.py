@@ -570,6 +570,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-18 (new script, pinned on arrival): catalyst path 1 - EDGAR filings of every filer for the frozen forms
     # (config/research_catalysts_v1.json 1.0.0, design E1-E9 as ruled). Data only: no score, page or decision reads it.
     ("research_catalyst_edgar", "1.0.0", "research catalyst edgar"),
+    # 2026-12-22 (new script, pinned on arrival): the SEC's quarterly data sets for study Y, stage 0; off by default.
+    ("research_sec_sets", "1.0.0", "research SEC data sets"),
     # 2026-12-19 (new script, pinned on arrival): news programme N9 step 4 - the official T1 feeds approved by the
     # source registry 1.1.0 (Federal Reserve Board, BIS, BLS), validated before collection, metadata only where the
     # registry says so (design P1-P8 frozen by ChatGPT). Data only: no score, page or decision reads it.
