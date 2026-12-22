@@ -547,7 +547,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-18 (new script, pinned on arrival): step 4 of the research programme - dollar volume as traded through
     # each code's confirmed split chain, and the monthly eligibility of MAIN and WIDE (registry 1.0.4, track_b),
     # bound to the newest complete identity publication. Read only on the research tables; recording only when asked.
-    ("research_volume", "1.2.0", "research volume"),
+    ("research_volume", "1.2.1", "research volume"),
     ("research_notices", "1.0.0", "research notices"),
     # 2026-12-18 (new script, pinned on arrival): catalyst programme step 2 - the provider's earnings calendar archived
     # as it arrived, twice a day, so a pre-release consensus can be proven later (config/research_catalysts_v1.json

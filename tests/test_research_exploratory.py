@@ -1,4 +1,4 @@
-"""scripts/research_exploratory.py 0.1.0 - study X, stage A: event states, memberships and the count report.
+"""scripts/research_exploratory.py 0.2.0 - study X, stages A and B: event states, memberships and the count report.
 
 Synthetic names only. Every shortcut is checked against a plain exact reading written here from the registry's text.
 E1 the registry is pinned   E2 near() and the states   E3 which codes are unresolved   E4 a candidate's value
@@ -90,6 +90,19 @@ def test_e2_future_events_do_not_exist():
 
 
 # --------------------------------------------------------------------------- E3
+def test_e3_a_future_event_changes_nothing_even_when_unreadable():
+    """ChatGPT on fd7695e9. An unreadable event on the day of the bars still leaves the code out."""
+    cov = {"ZQA.US": "complete"}
+    past = row(date="2015-06-01")
+    ev, un = rx.states([past, row(date="2026-12-18", ratio=None, treatment="unreadable")], cov)
+    assert un == set() and [e.date for e in ev["ZQA.US"]] == ["2015-06-01"]
+    ev, un = rx.states([past, row(date="2026-12-17", ratio=None, treatment="unreadable")], cov)
+    assert un == {"ZQA.US"} and ev == {}
+    for bad in ([past, dict(past, date="2026-12-18"), dict(past, date="2026-12-18")], [dict(past, coverage="unknown")]):
+        with pytest.raises(rx.Stop):                                               # keys and coverage come first
+            rx.states(bad, cov)
+
+
 def test_e3_an_empty_list_is_not_a_missing_one():
     ev, un = rx.states([row("ZQA.US"), row("ZQC.US", ratio=None, treatment="unreadable"), row("ZQC.US", date="2016-01-04")],
                        {"ZQA.US": "complete", "ZQB.US": "complete", "ZQC.US": "complete", "ZQD.US": "unknown"})
@@ -165,10 +178,10 @@ def test_e5_one_seat_only_when_every_pair_is_exact():
                 pair("G", "H", "indeterminate", comp="G"), pair("A", "D", "mismatched")]
     c = rx.components(evidence, pool, set(pool))
     assert c.seats == {"B": frozenset("ABC")}                       # the longest history, then the first by code
-    assert c.out == frozenset("ACDEFGH") and c.counts == {"one_seat": 1, "quarantined": 2, "securities": 8}
+    assert c.out == frozenset("ACDEFGH") and c.counts == {"complete": 1, "with_representative": 1, "quarantined": 2, "securities": 8}
     assert rx.components(evidence, pool, set(pool) - {"B"}).seats == {"C": frozenset("ABC")}
     none = rx.components(evidence, pool, {"D"})
-    assert none.seats == {} and none.out == frozenset("ABCDEFGH")
+    assert none.seats == {} and none.out == frozenset("ABCDEFGH") and none.counts["complete"] == 1 and none.counts["with_representative"] == 0
     with pytest.raises(rx.Stop):
         rx.components([pair("A", "Z", comp="A")], pool, set(pool))
 
@@ -187,7 +200,9 @@ def test_e6_the_scenarios():
     assert rx.seat_kept(ids, "draw7") is bool(want) and rx.component_key(ids) == "dup|SA,SB"
     for bad in ("draw0", "draw41", "drawx", "S4"):
         with pytest.raises(rx.Stop):
-            rx.is_applied(up[2], bad)
+            rx.is_applied(up[0], bad)                                # a known state does not hide an unknown scenario
+        with pytest.raises(rx.Stop):
+            rx.Pool([plain("SA", 1)], rx.Components({}, frozenset(), {})).members(bad)
     assert len(rx.SCENARIOS) == 44 == len(set(rx.SCENARIOS))
     ones = sum(rx.bit(k, f"event|C{i}|2015-06-01") for k in range(1, 41) for i in range(200))
     assert 3800 < ones < 4200                                        # a fair coin over 8,000 choices
@@ -202,7 +217,7 @@ def test_e7_the_ranking_is_the_exact_one():
         near = [b + F(g.choice([0, 0, 1]), 10 ** 25) for b in base]   # and differences no float64 sees
         cands = [plain(f"S{i}", v, code=f"Z{g.randint(0, 9)}{i:02d}") for i, v in enumerate(near)]
         seats = g.randint(1, n + 2)
-        got = rx.top(cands, {c.sid: c.stored for c in cands}, seats)
+        got = rx.Pool(cands, rx.Components({}, frozenset(), {})).members("proxy", seats)
         want = sorted(cands, key=lambda c: (-c.stored, c.code))[:seats]
         assert {c.sid for c in got} == {c.sid for c in want}
 
@@ -248,8 +263,8 @@ def test_e7_every_scenario_against_a_plain_reading():
 # --------------------------------------------------------------------------- E8
 def test_e8_the_count_against_every_possible_membership():
     g = random.Random(9)
-    tight = 0
-    for _ in range(60):
+    seen = 0
+    for _ in range(120):
         cands, comp = world(g, 8)
         keys = sorted({e.key for c in cands for e in c.events})
         reps = sorted(comp.seats)
@@ -261,12 +276,19 @@ def test_e8_the_count_against_every_possible_membership():
                 m = by_hand(cands, comp, dict(zip(keys, on)), dict(zip(reps, kp)), 3)
                 ever |= m
                 always = m if always is None else always & m
-        got = rx.certainty(cands, comp, seats=3)
         pool = [c for c in cands if c.sid not in comp.out]
-        assert got["eligible"] == len(pool) == got["in"] + got["out"] + got["sensitive"]
-        assert got["in"] <= len(always) and got["out"] <= len(pool) - len(ever)      # never surer than the truth
-        tight += got["in"] == len(always) and got["out"] == len(pool) - len(ever)
-    assert tight >= 25                                                               # and mostly exactly it
+        assert rx.certainty(cands, comp, seats=3) == {"eligible": len(pool), "in": len(always), "out": len(pool) - len(ever),
+                                                      "sensitive": len(ever) - len(always)}
+        seen += 1
+    assert seen >= 100
+
+
+def test_e8_a_tie_that_the_code_decides_is_certain():
+    """ChatGPT on fd7695e9: two equal names and one seat were counted as two sensitive ones."""
+    none = rx.Components({}, frozenset(), {})
+    want = {"eligible": 2, "in": 1, "out": 1, "sensitive": 0}
+    assert rx.certainty([plain("SA", 5), plain("SB", 5)], none, seats=1) == want
+    assert rx.certainty([plain("SA", 5), plain("SB", F(5) + F(1, 10 ** 25))], none, seats=1) == want
 
 
 def test_e8_edges():
@@ -283,3 +305,141 @@ def test_the_source_prints_nothing_and_reads_no_price_path():
     src = (ROOT / "scripts" / "research_exploratory.py").read_text(encoding="utf-8")
     code = src.split('"""', 2)[2]
     assert "print(" not in code and "delisted" not in code and "adj_close" not in code
+
+
+# --------------------------------------------------------------------------- E9: the gathering on a synthetic archive
+sys.path.insert(0, str(ROOT / "tests"))
+import test_research_volume as tv  # noqa: E402
+
+
+class Published:
+    """tv's archive after a volume run has published in it, answering study X's own queries too."""
+
+    def __init__(self, monkeypatch, tmp_path, arc=None):
+        self.arc = arc or tv.world()
+        self.arc.verified = None
+        rc, self.report = tv.run(monkeypatch, self.arc, tmp_path, "--write")
+        assert rc == 0
+        rows = {}
+        for table, rs in self.arc.loads:
+            rows.setdefault(table, []).extend(rs)
+        self.run_row, self.elig = dict(rows[rv.TABLE_RUNS][0]), rows[rv.TABLE_ELIG]
+        self.arc.tables |= {rv.TABLE_RUNS}
+        self.changed = {}
+
+    def query(self, sql):
+        if "FROM (SELECT" not in sql and f".{rv.TABLE_RUNS}` AS r" in sql:
+            return [dict(self.run_row)]
+        if f".{rv.TABLE_ELIG}` AS x" in sql:
+            return [{"f": r["formation_date"], "universe": r["universe"], "counts": r["counts"]} for r in self.elig]
+        if "ARRAY<STRUCT<f DATE, security_id STRING>>" in sql:
+            import re
+            want = re.findall(r"\('(\d{4}-\d{2}-\d{2})', '([A-Za-z0-9]+)'\)", sql)
+            out = []
+            for f, sid in want:
+                for w in self.arc.windows(f):
+                    if w["security_id"] == sid:
+                        out += [{"f": f, "security_id": sid, "symbol": o["symbol"], "date": o["date"], "close": o["close"],
+                                 "volume": o["volume"]} for o in w["obs"]]
+            return self.changed.get("detail", lambda x: x)(out)
+        return self.arc.query(sql)
+
+    def gather(self):
+        t, bound = rv.bind_inputs(self.query, "p", "d", self.arc.present)
+        return rx.gather(t, bound, self.query, forms_override=tv.FORMS)
+
+
+def test_e9_the_memberships_of_a_whole_archive(monkeypatch, tmp_path):
+    p = Published(monkeypatch, tmp_path)
+    w = p.gather()
+    assert w.forms == tv.FORMS and w.unresolved == {"ZQC.US"} and len(w.pools) == 4
+    early, late = tv.FORMS
+    main = {c.code: c for c in w.pools[(late, "MAIN")].cands}
+    assert set(main) == {"ZQA.US", "ZQE.US"}                                    # tier 1, resolved, not quarantined
+    assert w.left[(late, "MAIN")] == {"identity": 1, "unresolved_code": 1, "duplicate": 0}
+    assert {c.code for c in w.pools[(late, "WIDE")].cands} == {"ZQA.US", "ZQB.US", "ZQE.US"}
+    a = main["ZQA.US"]                                                          # its 2 for 1 split falls inside the window
+    split = p.arc.events[0]["date"]
+    obs = next(x for x in p.arc.windows(late) if x["security_id"] == "RSA")["obs"]
+    dv = [F(repr(o["close"])) * F(repr(o["volume"])) for o in obs]
+    assert a.value(lambda e: False) == a.stored == sorted(dv)[31]
+    assert a.value(lambda e: True) == sorted(x / 2 if o["date"] < split else x for x, o in zip(dv, obs))[31]
+    before = {c.code: c for c in w.pools[(early, "MAIN")].cands}["ZQA.US"]      # and after the whole earlier one
+    assert before.detail is None and before.value(lambda e: True) == before.stored / 2
+    assert w.events["ZQA.US"][0].state == "applied"                             # the stored volume does not move
+
+
+def test_e9_the_count_report(monkeypatch, tmp_path):
+    p = Published(monkeypatch, tmp_path)
+    rep = rx.count_report(p.gather(), seats=2)
+    assert len(rep["rows"]) == 4 and rep["scenarios"] == 44 and rep["unresolved_codes"] == 1
+    for r in rep["rows"]:
+        c = r["certainty"]
+        assert c["eligible"] == c["in"] + c["out"] + c["sensitive"] and r["seats"] == 2 and r["moved"]["S3"] == 0
+    assert rep["events_by_year"][p.arc.events[0]["date"][:4]] == {"applied": 1, "stored": 0, "uncertain": 0, "default_applied": 0}
+    text = json.dumps(rep)
+    assert "ZQ" not in text and "RSA" not in text                               # counts only
+    again = rx.count_report(p.gather(), seats=2)
+    assert again == rep and rx.count_report(p.gather(), seats=1)["memberships_sha256"] != rep["memberships_sha256"]
+
+
+@pytest.mark.parametrize("fault, words", [
+    ("report", "report does not match"), ("bound", "bound does not match"), ("identity", "newest identity"), ("splits", "split rows"),
+    ("pairs", "duplicate pairs"), ("counts", "candidates do not come out"), ("rows", "each formation and universe"),
+    ("drift", "drift"), ("input", "input changed"), ("conventions", "other conventions"), ("none", "no complete volume")])
+def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, words):
+    p = Published(monkeypatch, tmp_path)
+    r = p.run_row
+    if fault == "report":
+        r["report"] = r["report"] + " "
+    elif fault == "bound":
+        r["bound_sha256"] = "0" * 64
+    elif fault == "identity":
+        r["identity_run"] = "ri-20261218T063700Z-0000abce"
+    elif fault == "splits":
+        r["splits_sha256"] = "0" * 64
+    elif fault == "pairs":
+        r["dup_pairs_rows"] = 1
+    elif fault == "counts":
+        p.elig[0]["counts"] = json.dumps(dict(json.loads(p.elig[0]["counts"]), candidates=99))
+    elif fault == "rows":
+        p.elig.pop()
+        r["eligibility_rows"] = 3
+    elif fault in ("drift", "conventions"):
+        rep = json.loads(r["report"])
+        rep.update({"drift": ["split_outcomes"]} if fault == "drift" else {"coverage_sha256": None})
+        r["report"] = json.dumps(rep)
+        r["report_sha256"] = rv.sha_text(r["report"])
+    elif fault == "input":
+        b = json.loads(r["bound"])
+        b["accepted_bars"]["n"] = 8
+        r["bound"] = json.dumps(b)
+        r["bound_sha256"] = rv.sha_text(r["bound"])
+    else:
+        inner = p.query
+        p.query = lambda sql: [] if f".{rv.TABLE_RUNS}` AS r" in sql else inner(sql)
+    with pytest.raises((rx.Stop, rv.Stop)) as e:
+        p.gather()
+    assert words in str(e.value)
+
+
+@pytest.mark.parametrize("fault", ["short", "twice", "foreign_code", "volume", "no_formation", "missing"])
+def test_e9_a_wrong_detail_stops(monkeypatch, tmp_path, fault):
+    p = Published(monkeypatch, tmp_path)
+
+    def change(rows):
+        if fault == "short":
+            return rows[1:]
+        if fault == "twice":
+            return rows[:-2] + [rows[-1], rows[-1]]
+        if fault == "foreign_code":
+            return [dict(rows[0], symbol="ZQB.US")] + rows[1:]
+        if fault == "volume":
+            return [dict(r, volume=r["volume"] * 3) for r in rows]
+        if fault == "no_formation":
+            return rows[:-1] + [dict(rows[-1], date=rows[-2]["date"])]
+        return []
+
+    p.changed["detail"] = change
+    with pytest.raises(rx.Stop):
+        p.gather()

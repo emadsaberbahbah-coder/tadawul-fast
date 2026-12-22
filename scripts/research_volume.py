@@ -85,6 +85,8 @@ Always: the report (counts only) as JSON at --out; 'recorded' says whether a ver
 
 SWITCH: repository Variable TFB_RESEARCH_VOLUME=off reads nothing (default on).
 
+v1.2.1 (2026-12-22)  no change of any decision: the reading of the splits and of the candidates moves into
+                     read_splits and read_candidates, which study X calls to reproduce this publication.
 v1.2.0 (2026-12-22)  A CONFIRMED SPLIT IS NOT A CONFIRMED VOLUME ADJUSTMENT (ChatGPT, 22 Dec 2026, on 283980c2; before
                      the first run). The provider left the volume of many codes that were later delisted as traded, so
                      dividing by every split the close confirms multiplied a dead name's earlier dollar volume by ten
@@ -134,7 +136,7 @@ import research_history as rh        # same folder: the collector's tables
 import research_identity as ri       # same folder: the identity publication and the split matching
 import research_reconcile as rr      # same folder: the snapshot reader
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 QUERY_LABEL = "research-volume"
 UTC = _dt.timezone.utc
@@ -1175,10 +1177,10 @@ def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tupl
     return tier, label, quarantined, codes
 
 
-def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
-           forms_override: Optional[Sequence[str]] = None, verified: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
-    run, list_id = bound["identity"]["run"], bound["list_id"]
-    tier_of, label_of, quarantined, codes_of = check_episodes(query(sql_episodes(t, run, list_id)), bound)
+def read_splits(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
+                verified: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
+    """Every code's split coverage, proved by its receipt and raw pages, its plan and its published split rows, with
+    the bound exchange sessions. One reading for this script and for study X, which reproduces it (1.2.1)."""
     cov_rows = query(sql_coverage(t))
     coverage = {str(r["symbol"]): ("complete" if r.get("complete") in (True, "true") else "unknown") for r in cov_rows}
     if len(coverage) != len(cov_rows):
@@ -1247,14 +1249,19 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
                                "treatment": plans[sym]["treatments"].get(d, "unreadable"), "price_match": d in confirmed,
                                "bars_day": bars_day[sym], "diagnostic": volume_diagnostic(rows.get(sym, []), d, r),
                                "evidence": event_evidence(seen[(sym, d)], d, days)})
-    forms = list(forms_override) if forms_override is not None else formations(sessions)
-    if not forms or any(f not in sessions for f in forms) or len(set(forms)) != len(forms):
-        raise Stop("the formation dates are not distinct exchange sessions")
-    pos = {d: i for i, d in enumerate(sessions)}
-    start_of = {f: sessions[max(0, pos[f] - (WINDOW - 1))] for f in forms}
+    return {"coverage": coverage, "plans": plans, "split_rows": split_rows, "sessions": sessions,
+            "raw_mismatch": raw_mismatch, "coverage_digest": cov_digest,
+            "raw_receipts": {"n": len(raw_rows), "digest": raw_digest}}
+
+
+def read_candidates(t: rr.Tables, run: str, list_id: str, query: Callable[[str], List[Dict[str, Any]]], forms: Sequence[str],
+                    tier_of: Dict[str, int], label_of: Dict[str, str], codes_of: Dict[str, Set[str]]
+                    ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, Dict[Tuple[str, Any], int]],
+                               Dict[str, List[Dict[str, Any]]]]:
+    """The securities that meet every condition but the rank at each formation, checked against the identity mappings
+    and the server's own count tier by tier; that count by reason; and the checked pairs of the duplicate screen."""
     cands: Dict[str, List[Dict[str, Any]]] = {f: [] for f in forms}
     reasons: Dict[str, Dict[Tuple[str, Any], int]] = {f: {} for f in forms}
-    need: List[Tuple[str, str]] = []
     dup_rows: Dict[str, List[Dict[str, Any]]] = {}
     for i in range(0, len(forms), FORM_BATCH):
         batch = forms[i:i + FORM_BATCH]
@@ -1276,15 +1283,8 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
             got[f][tier_of[sid]] = got[f].get(tier_of[sid], 0) + 1
             c = {"security_id": sid, "symbol": label_of[sid], "tier": tier_of[sid],
                  "naive": exact_decimal(r.get("naive")), "n_valid": int(r["n_valid"]), "codes": codes,
-                 "dgroup": _int(r.get("dgroup"))}
-            state = window_state(codes, plans, str(r.get("first_d") or start_of[f]), start_of[f], f)
-            if sid in quarantined or state == "unresolved":
-                c["median"] = None
-            elif state == "constant":
-                c["median"] = c["naive"] / factor_at(plans[codes[0]]["steps"], f)
-            else:
-                c["median"] = "detail"
-                need.append((f, sid))
+                 "dgroup": _int(r.get("dgroup")), "upto": _int(r.get("upto_f")),
+                 "first_d": str(r["first_d"])[:10] if r.get("first_d") else None}
             cands[f].append(c)
         for f in batch:
             want = {tr: n for (reason, tr), n in reasons[f].items() if reason == "candidate" and n}
@@ -1292,6 +1292,32 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
                 raise Stop("the candidate rows do not equal the independent count of candidates, tier by tier")
         dup_rows.update(check_dup_rows(query(sql_dup_pairs(t, run, list_id, batch)),
                                        {f: {c["security_id"]: c for c in cands[f]} for f in batch}))
+    return cands, reasons, dup_rows
+
+
+def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
+           forms_override: Optional[Sequence[str]] = None, verified: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
+    run, list_id = bound["identity"]["run"], bound["list_id"]
+    tier_of, label_of, quarantined, codes_of = check_episodes(query(sql_episodes(t, run, list_id)), bound)
+    sp = read_splits(t, bound, query, verified)
+    plans, sessions = sp["plans"], sp["sessions"]
+    forms = list(forms_override) if forms_override is not None else formations(sessions)
+    if not forms or any(f not in sessions for f in forms) or len(set(forms)) != len(forms):
+        raise Stop("the formation dates are not distinct exchange sessions")
+    pos = {d: i for i, d in enumerate(sessions)}
+    start_of = {f: sessions[max(0, pos[f] - (WINDOW - 1))] for f in forms}
+    cands, reasons, dup_rows = read_candidates(t, run, list_id, query, forms, tier_of, label_of, codes_of)
+    need: List[Tuple[str, str]] = []
+    for f in forms:
+        for c in cands[f]:
+            state = window_state(c["codes"], plans, c["first_d"] or start_of[f], start_of[f], f)
+            if c["security_id"] in quarantined or state == "unresolved":
+                c["median"] = None
+            elif state == "constant":
+                c["median"] = c["naive"] / factor_at(plans[c["codes"][0]]["steps"], f)
+            else:
+                c["median"] = "detail"
+                need.append((f, c["security_id"]))
     detail: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for i in range(0, len(need), DETAIL_BATCH):
         for r in query(sql_windows(t, run, list_id, need[i:i + DETAIL_BATCH])):
@@ -1325,9 +1351,9 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
             d["counts"]["tier_unknown"] = sum(n for (reason, tr), n in reasons[f].items() if tr is None)
             out_f.append({"formation_date": f, "universe": uni, **d})
     calendar = calendar_coverage(sessions, forms)
-    return {"plans": plans, "split_rows": split_rows, "formations": out_f, "coverage": coverage,
-            "quarantined": len(quarantined), "raw_mismatch": raw_mismatch, "forms": list(forms),
-            "coverage_digest": cov_digest, "raw_receipts": {"n": len(raw_rows), "digest": raw_digest}, "calendar": calendar,
+    return {"plans": plans, "split_rows": sp["split_rows"], "formations": out_f, "coverage": sp["coverage"],
+            "quarantined": len(quarantined), "raw_mismatch": sp["raw_mismatch"], "forms": list(forms),
+            "coverage_digest": sp["coverage_digest"], "raw_receipts": sp["raw_receipts"], "calendar": calendar,
             "range_ok": all(calendar.values())}
 
 
@@ -1582,6 +1608,17 @@ def verify_run_row(back: Sequence[Dict[str, Any]], row: Dict[str, Any]) -> None:
         raise Stop("the run row read back does not hash to its own columns: the publication is not valid")
 
 
+def split_payload(split_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The split rows as they are stored (1.2.1: one form for the writer and for who reproduces the digest)."""
+    return [dict(s, diagnostic=json.dumps(s["diagnostic"], sort_keys=True), evidence=json.dumps(s["evidence"], sort_keys=True))
+            for s in split_rows]
+
+
+def pair_payload(formation: str, universe: str, evidence: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The duplicate screen's pairs of one formation and universe as they are stored."""
+    return [dict(ev, formation_date=formation, universe=universe) for ev in evidence]
+
+
 def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], report: Dict[str, Any],
           text: str, bound: Dict[str, Any], decided: _dt.datetime) -> str:
     """R5: the split checks and the eligibility first; both read back and compared with what was decided; only then
@@ -1592,9 +1629,7 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     rq = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
     for table, spec in SPECS.items():
         asd.ensure_table(session, project, dataset, table, spec=spec)
-    srows = [dict(s, volume_run=run, diagnostic=json.dumps(s["diagnostic"], sort_keys=True),
-                  evidence=json.dumps(s["evidence"], sort_keys=True), decided_at=stamp)
-             for s in res["split_rows"]]
+    srows = [dict(s, volume_run=run, decided_at=stamp) for s in split_payload(res["split_rows"])]
     if srows:
         asd.load(session, project, dataset, location, TABLE_SPLITS, None, srows, run_id, schema=SCHEMA_SPLITS,
                  disposition="WRITE_APPEND")
@@ -1606,8 +1641,8 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
                       "clear": bool(x["clear"]), "decided_at": stamp})
     asd.load(session, project, dataset, location, TABLE_ELIG, None, erows, run_id, schema=SCHEMA_ELIG,
              disposition="WRITE_APPEND")
-    drows = [dict(ev, volume_run=run, formation_date=x["formation_date"], universe=x["universe"], decided_at=stamp)
-             for x in res["formations"] for ev in x.get("dup_evidence", [])]
+    drows = [dict(r, volume_run=run, decided_at=stamp) for x in res["formations"]
+             for r in pair_payload(x["formation_date"], x["universe"], x.get("dup_evidence", []))]
     if drows:
         asd.load(session, project, dataset, location, TABLE_DUPS, None, drows, run_id, schema=SCHEMA_DUPS,
                  disposition="WRITE_APPEND")

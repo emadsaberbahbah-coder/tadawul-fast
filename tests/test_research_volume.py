@@ -682,8 +682,8 @@ def test_v10_switch_off(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- V11
 def test_v11_registry_pin_workflow_and_ci():
     assert re.fullmatch(r"[0-9a-f]{64}", rv.check_registry())
-    assert rv.__version__ == "1.2.0"
-    assert '("research_volume", "1.2.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    assert rv.__version__ == "1.2.1"
+    assert '("research_volume", "1.2.1", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
     wf = (ROOT / ".github" / "workflows" / "research_volume.yml").read_text()
     assert "TFB_RESEARCH_VOLUME: ${{ vars.TFB_RESEARCH_VOLUME || 'on' }}" in wf
     assert "vars.TFB_RESEARCH_VOLUME_WRITE == 'on'" in wf and "contents: read" in wf and "contents: write" not in wf
