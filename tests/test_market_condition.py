@@ -275,7 +275,8 @@ def test_m4_short_daily_answer_is_rebuilt_from_hourly():
     # a fault on the first host: the second answers
     fake2 = FakeYahoo({("SPY", "1d"): payload(daily_rows(closes, last))}, fail_hosts={"query1.finance.yahoo.com"})
     got2 = mc.series("SPY", ts(2026, 11, 21, 12), fake2, sleep=lambda s: None)
-    assert len(got2) == 260
+    from scripts import us_sessions
+    assert 240 < len(got2) == sum(1 for t, _ in daily_rows(closes, last) if us_sessions.is_session(dt.datetime.fromtimestamp(t, dt.timezone.utc).date()))   # 1.0.2: no bar of a closed day
     assert [h for h, _, _ in fake2.calls][:2] == ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
 
 
@@ -408,9 +409,9 @@ def test_m6_describe():
 
 # ---------------------------------------------------------------- M7
 def test_m7_version_pin_and_import_hygiene():
-    assert mc.__version__ == "1.0.1"
+    assert mc.__version__ == "1.0.2"
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.market_condition", "__version__", "1.0.1", "market condition"),' in vd
+    assert '("core.market_condition", "__version__", "1.0.2", "market condition"),' in vd
     src = (_REPO / "core" / "market_condition.py").read_text(encoding="utf-8")
     import ast
     tree = ast.parse(src)
@@ -420,7 +421,8 @@ def test_m7_version_pin_and_import_hygiene():
             mods.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             mods.add((node.module or "").split(".")[0])
-    assert mods <= {"__future__", "datetime", "json", "math", "os", "re", "threading", "time", "urllib", "typing"}
+    assert mods <= {"__future__", "datetime", "json", "math", "os", "re", "threading", "time", "urllib", "typing", "scripts"}   # 1.0.2: scripts.us_sessions alone, stdlib only, read when it is there
+    assert src.count("from scripts") == 1 and "from scripts import us_sessions" in src
     assert not any(t.name == "tfb-market-condition" for t in threading.enumerate())
     assert mc.MARKETS["sa"][0] == "^TASI.SR" and mc.MARKETS["us"][0] == "SPY"
 

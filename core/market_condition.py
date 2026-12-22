@@ -4,6 +4,11 @@
 ================================================================================
 TFB Market Condition - v1.0.0 (the condition of each stock market, live)
 ================================================================================
+v1.0.2 (23 Dec 2026) - the US reading (SPY) takes a bar as completed by the
+exchange's calendar (scripts/us_sessions.py: closed days, 13:00 half days), not
+by the provider's session times, which can be missing or name 16:00 on a half
+day (ChatGPT's review, 23 Dec 2026). The other markets and the VIX keep theirs.
+Without that file the reading is the 1.0.1 one. Labels and rules unchanged.
 v1.0.0 (21 Nov 2026) - NEW. WHY (owner, Sat 21 Nov 2026 19:10 Riyadh: "MODEL
 EVIDENCE 47.60% INVESTABLE hit rate, matured records ... since 2026-11-10:
 11.1% (n 45) ... need to improve"). Measured that evening on the matured
@@ -79,7 +84,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 UTC = _dt.timezone.utc
 LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
@@ -262,7 +267,16 @@ def _live_from(meta: Dict[str, Any], now_ts: Optional[float]) -> Optional[int]:
     return start if start <= now_ts < end else None
 
 
-def _bars(payload: Any, now_ts: Optional[float]) -> List[Tuple[_dt.date, float]]:
+def _us_state(ysym: str) -> Optional[Callable[[_dt.date, _dt.datetime], str]]:
+    """1.0.2: the exchange calendar's word on a day's bar, for a US stock or fund; None for any other reading."""
+    try:
+        from scripts import us_sessions  # noqa: PLC0415 - stdlib only
+    except ImportError:
+        return None
+    return us_sessions.bar_state if us_sessions.us_stock(ysym) else None
+
+
+def _bars(payload: Any, now_ts: Optional[float], ysym: str = "") -> List[Tuple[_dt.date, float]]:
     """(venue-local day, close) for every bar with a positive close, a session still open left out, the LAST bar
     of a day kept (hourly bars collapse into their day's last close)."""
     try:
@@ -276,7 +290,9 @@ def _bars(payload: Any, now_ts: Optional[float]) -> List[Tuple[_dt.date, float]]
         off = int(meta.get("gmtoffset") or 0)
     except (TypeError, ValueError):
         off = 0
-    live = _live_from(meta, now_ts)
+    us = _us_state(ysym) if now_ts is not None else None
+    now = None if us is None else _dt.datetime.fromtimestamp(float(now_ts), UTC)
+    live = _live_from(meta, now_ts) if us is None else None
     try:
         closes = ((r0.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
     except (TypeError, IndexError, AttributeError):
@@ -292,7 +308,10 @@ def _bars(payload: Any, now_ts: Optional[float]) -> List[Tuple[_dt.date, float]]
             continue
         if live is not None and t >= live:
             continue
-        out[_dt.datetime.fromtimestamp(t + off, UTC).date()] = c
+        day = _dt.datetime.fromtimestamp(t + off, UTC).date()
+        if us is not None and us(day, now) != "done":
+            continue
+        out[day] = c
     return [(d, out[d]) for d in sorted(out)]
 
 
@@ -306,14 +325,14 @@ def _why(exc: Exception) -> str:
 
 
 def _fetch(path: str, now_ts: float, opener: Callable[..., Any], sleep: Callable[[float], None],
-           notes: Optional[List[str]] = None) -> List[Tuple[_dt.date, float]]:
+           notes: Optional[List[str]] = None, ysym: str = "") -> List[Tuple[_dt.date, float]]:
     """1.0.1: `notes` collects, per host tried, why it gave no bars."""
     for host in YAHOO_HOSTS:
         req = urllib.request.Request("https://" + host + path,
                                      headers={"User-Agent": YAHOO_UA, "Accept": "application/json"})
         try:
             with opener(req, TIMEOUT_SEC) as resp:
-                bars = _bars(json.loads(resp.read().decode("utf-8", "replace")), now_ts)
+                bars = _bars(json.loads(resp.read().decode("utf-8", "replace")), now_ts, ysym)
             if bars:
                 return bars
             if notes is not None:
@@ -332,10 +351,10 @@ def series(ysym: str, now_ts: float, opener: Callable[..., Any],
            notes: Optional[List[str]] = None) -> List[Tuple[_dt.date, float]]:
     """The completed daily closes of one reading; rebuilt from hourly bars when the daily answer is short."""
     sym = urllib.parse.quote(ysym, safe="")
-    daily = _fetch(DAILY_PATH.format(sym=sym), now_ts, opener, sleep, notes)
+    daily = _fetch(DAILY_PATH.format(sym=sym), now_ts, opener, sleep, notes, ysym)
     if len(daily) >= MIN_DAILY:
         return daily
-    hourly = _fetch(HOURLY_PATH.format(sym=sym), now_ts, opener, sleep, notes)
+    hourly = _fetch(HOURLY_PATH.format(sym=sym), now_ts, opener, sleep, notes, ysym)
     return hourly if len(hourly) > len(daily) else daily
 
 

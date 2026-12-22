@@ -2,7 +2,8 @@
 """
 scripts/holding_read.py - TFB Holding Read
 ==========================================
-VERSION 1.0.3 (2026-11-26) - first written 2026-11-18 (1.0.0)
+VERSION 1.0.4 (2026-12-23) - first written 2026-11-18 (1.0.0)
+1.0.4 (23 Dec 2026): a US stock's completed bars follow the exchange's calendar (exit_plan 1.15.0, scripts/us_sessions.py).
 1.0.3 (26 Nov 2026): THE NEWS ITEMS ARE READ FROM THE BOTTOM OF THE TAB. The run read _News_Items as "A1:P12000",
     the first 12,000 rows, while the news gate appends at the bottom: the tab passed 12,000 rows on 20 Nov 2026 (22:42 Riyadh) and
     held 19,526 on 26 Nov, so a holding's item recorded after that (27 rows on four holdings by 26 Nov) could not
@@ -95,7 +96,7 @@ from scripts.exit_plan import (  # noqa: E402
     read_newest, split_open_session, yahoo_symbol,
 )
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 # 1.0.3: the columns read_items() uses, read from the newest rows of the append-only tab
 ITEM_COLS = ("Published (UTC)", "Scope", "Event Type", "Direction", "Severity", "Domain", "Cluster Grade", "Headline")
 UTC = _dt.timezone.utc
@@ -632,7 +633,7 @@ def fetch_history(ysym: str, opener: Callable[..., Any], rng: str, now_ts: float
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             bars = parse_chart(payload)
             if bars:
-                return list(split_open_session(payload, bars, now_ts)[0])
+                return list(split_open_session(payload, bars, now_ts, ysym)[0])
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == 404:
                 return []

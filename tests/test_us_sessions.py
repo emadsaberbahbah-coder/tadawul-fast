@@ -72,6 +72,92 @@ def test_e6c_the_action_pages_close_and_trading_time():
     assert traded(_utc(24, 18, 1), _utc(28, 14, 31))
 
 
+@pytest.mark.parametrize("symbol,is_us", [("QQA", True), ("QQB-B", True), ("QQC-PA", True), ("qqa", True), ("5555.SR", False), ("QQA.L", False), ("^QQV", False),
+                                          ("QQ=F", False), ("QQX-USD", False), ("QQXY-EUR", False), ("", False), (None, False)])
+def test_e8_which_symbols_are_us_stocks(symbol, is_us):
+    assert us.us_stock(symbol) is is_us
+
+
+def _payload(symbol, closes, period=None, off=-18000):
+    """Daily bars {day: close}, each stamped at 09:30 New York; `period` = the provider's own (start, end) or None."""
+    stamps = [int(dt.datetime.fromisoformat(d + "T14:30:00+00:00").timestamp()) for d in closes]
+    q = {k: list(closes.values()) for k in ("open", "high", "low", "close")}
+    meta = {"symbol": symbol, "gmtoffset": off}
+    if period:
+        meta["currentTradingPeriod"] = {"regular": {"start": int(period[0].timestamp()), "end": int(period[1].timestamp())}}
+    return {"chart": {"result": [{"meta": meta, "timestamp": stamps, "indicators": {"quote": [q]}}]}}
+
+
+DAYS = {"2026-12-22": 101.0, "2026-12-23": 100.0, "2026-12-24": 80.0}
+SAID = {"missing": None, "right": (_utc(24, 14, 30), _utc(24, 18)), "16:00": (_utc(24, 14, 30), _utc(24, 21)), "yesterday's": (_utc(23, 14, 30), _utc(23, 21))}
+
+
+@pytest.mark.parametrize("said", sorted(SAID))
+def test_e9_a_half_days_bar_is_a_close_from_13_00_whatever_the_provider_says(said):
+    """ChatGPT P1 on 233c7bc3: at noon without the provider's times the day's price was a close; at 13:02 with a 16:00 end it was not."""
+    p = _payload("QQA", DAYS, SAID[said])
+    bars = ep.parse_chart(p)
+    for ysym in ("QQA", None):                                            # named by the caller, or by the payload itself
+        for now, n, live in ((_utc(24, 14, 29), 2, None), (_utc(24, 14, 30), 2, 80.0), (_utc(24, 17), 2, 80.0), (_utc(24, 17, 59), 2, 80.0),
+                             (_utc(24, 18), 3, None), (_utc(24, 18, 2), 3, None), (_utc(25, 17), 3, None)):
+            done, got = ep.split_open_session(p, bars, now.timestamp(), ysym)
+            assert (len(done), got) == (n, live), (said, now)
+
+
+def test_e9_a_bar_of_a_closed_day_is_no_session_and_other_markets_keep_their_hours():
+    p = _payload("QQA", dict(DAYS, **{"2026-12-25": 60.0, "2026-12-26": 61.0}))
+    assert [b[0].day for b in ep.split_open_session(p, ep.parse_chart(p), _utc(28, 12).timestamp(), "QQA")[0]] == [22, 23, 24]
+    for name in ("5555.SR", "%5EQQV", "QQX-USD"):
+        for said, (n, live) in {"missing": (3, None), "16:00": (2, 80.0), "right": (2, 80.0)}.items():
+            p = _payload(name, DAYS, SAID[said])
+            done, got = ep.split_open_session(p, ep.parse_chart(p), _utc(24, 17).timestamp(), name)
+            assert (len(done), got) == (n, live), (name, said)
+
+
+def _opener(payload):
+    import io
+    import json
+
+    class Answer(io.BytesIO):
+        pass
+    return lambda _req, _timeout: Answer(json.dumps(payload).encode())
+
+
+@pytest.mark.parametrize("said", sorted(SAID))
+def test_e10_every_reader_of_the_bars_takes_the_same_close(said):
+    from core import market_condition as mc
+    from scripts import holding_read as hr
+    from scripts import market_regime as mr
+    p = _payload("SPY", DAYS, SAID[said])
+    for now, n in ((_utc(24, 17), 2), (_utc(24, 18, 2), 3)):
+        ts = now.timestamp()
+        assert len(ep.fetch_bars("SPY", _opener(p), ts)[0]) == n
+        assert len(mr._bars("SPY", _opener(p), ts)) == n and len(hr.fetch_history("SPY", _opener(p), "1y", ts)) == n
+        assert len(mc._fetch(mc.DAILY_PATH.format(sym="SPY"), ts, _opener(p), lambda _s: None, None, "SPY")) == n
+        assert len(mc.series("SPY", ts, _opener(p), lambda _s: None)) == n
+    v = _payload("^VIX", DAYS, SAID["16:00"])                               # an index keeps the provider's times
+    assert len(mc.series("^VIX", _utc(24, 18, 2).timestamp(), _opener(v), lambda _s: None)) == 2
+
+
+def test_e10_without_the_calendar_file_the_market_condition_reads_as_before(monkeypatch):
+    from core import market_condition as mc
+    monkeypatch.setitem(sys.modules, "scripts.us_sessions", None)
+    monkeypatch.delattr(sys.modules["scripts"], "us_sessions", raising=False)
+    p = _payload("SPY", DAYS, SAID["right"])
+    assert mc._us_state("SPY") is None and len(mc._bars(p, _utc(24, 17).timestamp(), "SPY")) == 2
+
+
+def test_e11_the_opening_minute_belongs_to_the_session():
+    """ChatGPT P1 on 233c7bc3: at exactly 09:30 the capture of the last session still counted as untouched by the market."""
+    cap = {"ok": True, "age_h": 92.0, "as_of": _utc(24, 18, 1)}
+    for sec, shut in ((-1, True), (0, False), (1, False)):
+        now = _utc(28, 14, 30) + dt.timedelta(seconds=sec)
+        assert tap.us_shut_since(cap["as_of"], now) is shut and tap.us_traded_between(cap["as_of"], now) is not shut
+        assert ep.us_session_open(now) is not shut
+        assert tap.apply_capture([], {"picks": [], "is_today": False}, cap, 30.0, now)["quiet"] is shut
+    assert tap.us_traded_between(_utc(28, 14, 30), _utc(28, 14, 30)) is False
+
+
 def test_e7_pins_and_lane():
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     for name, module in (("daily_plan", dp), ("exit_plan", ep), ("consistency_check", cc), ("today_action_plan", tap)):

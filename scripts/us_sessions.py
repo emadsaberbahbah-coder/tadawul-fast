@@ -7,12 +7,15 @@ for hours in which nothing traded, and read the 24 Dec half day as open until 16
 WHAT: hours(day) gives a day's opening and closing time in New York, or None on a closed day. The closed days are the
 table of scripts/capture_safety.py by value (a test holds the two together); the half days close at 13:00. A date
 outside the table is read as before, by its weekday alone. Regular exchange hours only; an unscheduled closure is not
-known here. Pure: no read, no write, no setting. Rollback: git revert.
+known here. bar_state(day, now) says whether a daily bar of a US stock is of a finished session; us_stock() says which provider
+symbols are US stocks or funds. Pure: no read, no write, no setting. Rollback: git revert.
 """
 from __future__ import annotations
 
 import datetime as _dt
-from typing import Optional, Tuple
+import re
+from typing import Any, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 __version__ = "1.0.0"
 
@@ -26,6 +29,9 @@ CLOSED = frozenset({
 })
 HALF_DAYS = frozenset({"2025-07-03", "2025-11-28", "2025-12-24", "2026-11-27", "2026-12-24", "2027-11-26"})
 OPEN, CLOSE, HALF_CLOSE = (9, 30), (16, 0), (13, 0)
+NEW_YORK = ZoneInfo("America/New_York")
+_US_STOCK = re.compile(r"^[A-Z][A-Z0-9]{0,5}(?:-[A-Z]{1,2}[A-Z0-9]?)?$")
+_CURRENCY = re.compile(r"-(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|SAR|INR|KRW|CNY)$")
 
 
 def hours(day: _dt.date) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
@@ -38,3 +44,18 @@ def hours(day: _dt.date) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
 
 def is_session(day: _dt.date) -> bool:
     return hours(day) is not None
+
+
+def us_stock(provider_symbol: Any) -> bool:
+    """The provider's symbol is a US-listed stock or fund ('QQA', 'QQB-B'): no exchange suffix, no index, future or currency pair."""
+    s = str(provider_symbol or "").strip().upper()
+    return bool(_US_STOCK.match(s)) and not _CURRENCY.search(s)
+
+
+def bar_state(day: _dt.date, now: _dt.datetime) -> str:
+    """The session of a daily bar dated `day`, at `now`: 'none' (the exchange is closed that day), 'ahead', 'open' or 'done'."""
+    h = hours(day)
+    if h is None:
+        return "none"
+    start, end = (_dt.datetime(day.year, day.month, day.day, *t, tzinfo=NEW_YORK) for t in h)
+    return "ahead" if now < start else "open" if now < end else "done"
