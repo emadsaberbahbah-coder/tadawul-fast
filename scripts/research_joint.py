@@ -271,12 +271,13 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     for r, v in sorted(target.items()):
         if r in locked:
             continue                                              # stays as it is; its share stays in bills (J7)
+        if not funded:
+            continue
         if m.gap[r, t] > 0:
             b.unfilled += 1
             b.unfilled_weight += v / total if total > 0 else 0.0
             continue
-        if funded:
-            new[r] = v
+        new[r] = v
     for r in locked:
         if r not in target:
             b.locked_sales += 1
@@ -286,7 +287,9 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     b.cost += cost
     b.notional += moved
     keep = 1.0 - cost / avail if avail > 0 else 1.0               # C1: the traded book and the bills pay it pro rata
-    rest = (avail - math.fsum(new.values())) * keep
+    # The bills get the shares nobody took, counted and not subtracted: a difference of rounded amounts left 1e-16 of
+    # cash, of either sign, in a book that had invested everything (ChatGPT's review of b8bdc189).
+    rest = (avail / len(chosen) * (len(chosen) - len(new)) if new else avail) * keep
     out = {r: units[r] for r in locked}
     for r, v in new.items():
         out[r] = v * keep / float(m.px[r, t])
@@ -300,6 +303,8 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
 def months_of(wealth: np.ndarray, ends: Sequence[int]) -> np.ndarray:
     """Monthly returns from daily wealth: ends holds the offsets of the month ends, the start's 0 first."""
     w = wealth[np.asarray(ends)]
+    if not (w[:-1] > 0).all() or not (w[1:] >= 0).all():
+        raise Stop("a month starts without wealth: it has no return")
     return w[1:] / w[:-1] - 1.0
 
 

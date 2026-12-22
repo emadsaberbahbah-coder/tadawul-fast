@@ -307,6 +307,37 @@ def test_k4_with_nothing_to_spend_no_purchase_exists():
     assert c.wealth[99] == 0.0 and c.wealth[100] == pytest.approx(0.5) and c.restored == 1
 
 
+def test_k4_a_fully_invested_book_has_no_cash_at_all():
+    """ChatGPT's review of b8bdc189: 60 names, everything invested in 30 that then vanish. The rounded difference of the
+    allocations left 1e-16 of cash (or less than nothing), which bought 30 more names and later showed a fictitious
+    month of 9e15."""
+    for first in (95.02, 95.06, 101.37):
+        px = np.full((60, 260), 100.0)
+        px[0, 2:23] = first
+        px[:30, 23:] = NAN
+        px[30:, 44:] = NAN
+        picks = {0: list(range(30)), 21: list(range(30)), 42: list(range(30, 60))}
+        for sc in ("D0", "D1", "D2"):
+            b = rj.simulate(market(px), picks, np.zeros(260), 0, 259, 0.003, sc)
+            assert (b.provisional, b.unfilled) == (30, 0) and (b.wealth >= 0).all(), (first, sc)
+            if sc == "D2":
+                assert b.wealth[-1] == 0.0
+                with pytest.raises(rj.Stop):
+                    rj.months_of(b.wealth, [0, 60, 120])
+        back = px.copy()
+        back[:30, 100:] = 100.0                                               # the first thirty come back
+        b = rj.simulate(market(back), picks, np.zeros(260), 0, 259, 0.003, "D2")
+        assert b.restored == 30 and b.wealth[99] == 0.0 and 0.98 < b.wealth[100] < 1.0
+
+
+def test_k4_unfunded_targets_are_not_unfilled_purchases():
+    px = np.full((3, 260), 10.0)
+    px[0, 40:] = NAN
+    px[2, 58:62] = NAN
+    b = rj.simulate(market(px), {20: [0], 60: [1, 2]}, np.zeros(260), 0, 259, 0.003, "D2")
+    assert b.unfilled == 0 and b.unfilled_weight == 0.0
+
+
 def test_k5_an_unfilled_purchase_stays_in_bills():
     px = np.full((3, 60), 10.0)
     px[1, 21] = NAN                                                     # chosen at 20, no trade at 21
