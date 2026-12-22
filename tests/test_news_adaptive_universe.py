@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import copy
 import json
+from pathlib import Path
 import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -630,3 +631,48 @@ def test_existing_valid_header_with_case_and_padding_needs_no_write(monkeypatch)
     assert store.is_available() and store.init_error_code is None
     assert created == [] and worksheet.updates == []
     assert worksheet.header == header
+
+
+# --- v1.4.2: the main page waits for a sync ---
+HELD_WORDS = "Decision cockpit: HELD | sync in flight -- Global_Markets | board kept from the last render"
+
+
+def _top_status(pages, status, message):
+    row = [r for r in pages["_Status"].values if r[0] == "Top_10_Investments"][0]
+    row[2:] = [status, message]
+    return row
+
+
+@pytest.mark.parametrize("status,message,want", [("HELD", HELD_WORDS, "sync_in_flight"), ("HELD", "", None), ("HELD", "held by hand", None),
+                                                 ("WITHHELD", HELD_WORDS, None), ("WITHHELD", "source readiness WITHHELD: mixed runs", None)])
+def test_v142_the_cause_is_recognized_from_the_pages_own_words(status, message, want):
+    store, pages = store_with_sources()
+    _top_status(pages, status, message)
+    top = [s for s in store.load_news_source_context()["sources"] if s["page"] == "Top_10_Investments"][0]
+    assert top["publication"].get("deferral") == want and message[:12] not in json.dumps(top["publication"]) or not message
+    assert "'sync in flight -- ' + inflight.detail" in (Path(archive.__file__).resolve().parents[1] / "apps_script/16_Decision_Top10.gs").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("status,message,kept", [("SUCCESS", "source readiness VERIFIED (run 123)", True), ("HELD", HELD_WORDS, False), ("WITHHELD", "x", False)])
+def test_v142_a_board_that_is_not_verified_does_not_vouch_for_its_own_names(status, message, kept):
+    store, pages = store_with_sources()
+    pages["Top_10_Investments"].values.insert(19, [2, "ONLY.US", "Only On The Board"])
+    pages["Top_10_Investments"].row_count += 1
+    _top_status(pages, status, message)
+    got = store.load_news_source_context()
+    assert ("ONLY.US" in got["identities"]) is kept and "ONLY.US" in got["research"]
+    assert got["identities"]["P1.US"] == "Pool Company 1"                # another page gives it too
+
+
+def test_v142_a_cause_that_changes_during_the_read_is_not_stable():
+    store, pages = store_with_sources()
+    row = _top_status(pages, "HELD", HELD_WORDS)
+    original, calls = pages["_Status"].get_values, []
+    def changed(source_range, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            row[3] = "held for another reason"
+        return original(source_range, **kwargs)
+    pages["_Status"].get_values = changed
+    top = [s for s in store.load_news_source_context()["sources"] if s["page"] == "Top_10_Investments"][0]
+    assert top["publication_stable"] is False
