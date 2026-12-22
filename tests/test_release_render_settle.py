@@ -129,6 +129,15 @@ def feed(ctx):
 _WALL_CLOCK_KEYS = {"generated_at_utc"}    # the coverage report stamps real time
 
 
+NEW_IN_160 = ("good_through", "attempted_value")   # v1.6.0 says two things more; everything else is held to the older version
+
+
+def without_new(value):
+    if isinstance(value, dict):
+        return {k: without_new(v) for k, v in value.items() if k not in NEW_IN_160}
+    return [without_new(v) for v in value] if isinstance(value, list) else value
+
+
 def stable(value):
     """The result without wall-clock stamps, for run-to-run comparison."""
     if isinstance(value, dict):
@@ -395,7 +404,7 @@ def case_r11_off_path_identity_against_the_untouched_base(mp, tmp_path):
                     continue          # the gate-on behaviour is R2/R5, not identity
                 out = release(ctx, module, sleeps=Sleeps() if module is R else None)
                 out.pop("script_version", None)
-                results.append(json.dumps(stable(out), sort_keys=True, default=str))
+                results.append(json.dumps(without_new(stable(out)), sort_keys=True, default=str))
                 writes.append(json.dumps(ctx.updates(), sort_keys=True, default=str))
         assert len(set(results)) == 1, name
         assert len(set(writes)) == 1, name

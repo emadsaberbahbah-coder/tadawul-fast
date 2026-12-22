@@ -194,10 +194,10 @@ def test_v4_a_coverage_audit_that_ended_on_a_fatal_is_reported_as_before(monkeyp
 
 # ------------------------------------------------------------------------------- pins
 def test_p1_versions_pins_and_lane():
-    assert coverage.VERSION == "1.3.6" and final.SCRIPT_VERSION == "1.2.2"
+    assert coverage.VERSION == "1.4.0" and final.SCRIPT_VERSION == "1.3.0"
     assert "VERSION 1.3.6 (2026-12-11)" in (coverage.__doc__ or "")
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("audit_full_refresh_coverage", "1.3.6", ' in pins and '("finalize_decision_publication", "1.2.2", ' in pins
+    assert '("audit_full_refresh_coverage", "1.4.0", ' in pins and '("finalize_decision_publication", "1.3.0", ' in pins
     seam = (ROOT / "scripts" / "finalize_decision_publication.py").read_text(encoding="utf-8")
     assert 'if name == "coverage":' in seam and "payload = coverage.public_payload(payload)" in seam
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

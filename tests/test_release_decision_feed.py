@@ -192,6 +192,8 @@ def setup(mp, tmp_path, *, coverage="clean", grids=None, feed=W0_VETO, absent=Fa
 
     async def coverage_run(*args, **kwargs):
         ctx.captured["coverage"].append(kwargs)
+        if kwargs.get("ahead_s"):             # v1.6.0: the coverage audit's own word on how long it holds
+            full.good_through = (ctx.clock["now"] + timedelta(seconds=kwargs["ahead_s"])).isoformat()
         return full
 
     async def live_adapter(spreadsheet_id, reader=None, **kwargs):
@@ -204,7 +206,8 @@ def setup(mp, tmp_path, *, coverage="clean", grids=None, feed=W0_VETO, absent=Fa
             min_fresh_percent=kwargs["min_fresh_percent"],
             expected_source_run=kwargs.get("expected_source_run"),
             approved_scope=kwargs["approved_scope"], source_grids=physical,
-            source_columns={page: symbol_column(grid) for page, grid in physical.items()})
+            source_columns={page: symbol_column(grid) for page, grid in physical.items()},
+            ahead_s=kwargs.get("ahead_s", 0))
 
     mp.setattr(final.coverage, "run", coverage_run)
     mp.setattr(final.freshness, "run_live", live_adapter)
