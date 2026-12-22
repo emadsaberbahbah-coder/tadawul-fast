@@ -2316,6 +2316,7 @@ jobs:
             tests/test_research_news_review_30e27797.py \
             tests/test_research_news_review_47b6fc8d.py \
             tests/test_research_catalyst_edgar.py \
+            tests/test_ensure_table_clustering.py \
             tests/test_research_catalyst_edgar_review_335ae6cc.py \
             tests/test_research_catalyst_edgar_review_5418eba0.py \
             tests/test_research_catalyst_edgar_review_40fa024c.py \
