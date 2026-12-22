@@ -327,6 +327,8 @@ def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dic
             for c, v in row.items():
                 if c not in WORDS and v != v.strip():
                     raise Stop(f"{member} has a {c} with a space around it")
+            if not ACCESSION.fullmatch(row.get("adsh", row.get("ACCESSION_NUMBER", "0000000000-00-000000"))):
+                raise Stop(f"{member} has an accession number that is none")
             yield row
 
 
@@ -381,8 +383,8 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     form: Dict[str, str] = {}
     known: Set[str] = set()
     for r in table(z, "sub.txt", seen):
-        if r["adsh"] in known or not _int(r["cik"]) or not ACCESSION.fullmatch(r["adsh"]):
-            raise Stop("a filing twice, or without an issuer or an accession number")
+        if r["adsh"] in known or not _int(r["cik"]):
+            raise Stop("a filing twice, or without an issuer")
         known.add(r["adsh"])
         if is_one(r["form"], FAMILY, "form"):
             form[r["adsh"]] = r["form"]
@@ -396,6 +398,8 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     wanted: Dict[Tuple[str, str, str], bool] = {}                           # shown by a filing: True when only by its statement of equity
     for r in table(z, "pre.txt", seen):
         adsh, stmt = r["adsh"], r["stmt"]
+        if adsh not in known:
+            raise Stop("a line of a filing that sub.txt does not have")
         report, at = _count(r["report"]), _count(r["line"])
         place = (adsh, report, at)
         if place in places:
@@ -410,6 +414,8 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     values: Dict[Tuple[str, str, str], List[List[Any]]] = {}
     keys: Set[Tuple[Any, ...]] = set()
     for r in table(z, "num.txt", seen):
+        if r["adsh"] not in known:
+            raise Stop("a value of a filing that sub.txt does not have")
         if r["adsh"] not in form or r["coreg"]:
             continue
         adsh, tag, version, segments, qtrs, value = r["adsh"], r["tag"], r["version"], r["segments"], _count(r["qtrs"]), r["value"] or None
@@ -458,8 +464,8 @@ def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str
     known: Set[str] = set()
     for r in table(z, "SUBMISSION.tsv", seen):
         adsh, was = r["ACCESSION_NUMBER"], r["DATE_OF_ORIG_SUB"].strip()
-        if adsh in known or not _int(r["ISSUERCIK"]) or not ACCESSION.fullmatch(adsh) or r["DOCUMENT_TYPE"] not in ("3", "4", "5", "3/A", "4/A", "5/A"):
-            raise Stop("a form twice, none of the forms 3, 4 and 5, or without an issuer or an accession number")
+        if adsh in known or not _int(r["ISSUERCIK"]) or r["DOCUMENT_TYPE"] not in ("3", "4", "5", "3/A", "4/A", "5/A"):
+            raise Stop("a form twice, none of the forms 3, 4 and 5, or without an issuer")
         known.add(adsh)
         try:
             original = _day(was) if was else None
@@ -472,7 +478,8 @@ def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str
             "symbol": r["ISSUERTRADINGSYMBOL"].strip() or None, "original": original, "original_as_filed": was or None,
             "owners": _json([*sorted(o for o in mine if isinstance(o, int)), *unclear]), "owners_unclear": len(unclear), "titles": _json(sorted(titles.get(adsh, ())))}
     seen["SUBMISSION.tsv"]["without_an_owner"] = len(known - set(owners))
-    seen["SUBMISSION.tsv"]["rows_of_no_form"] = len((set(owners) | set(titles)) - known)
+    if (set(owners) | set(titles)) - known:
+        raise Stop("an owner or a security of a form that SUBMISSION.tsv does not have")
 
 
 def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
