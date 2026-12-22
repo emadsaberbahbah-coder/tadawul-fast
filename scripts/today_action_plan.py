@@ -4,6 +4,19 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.18.1 (2026-12-22)
+  1.18.1: [CLOSED-MARKET] A HOLD IS NOT A TASK WHEN THE MARKET HAS NOT OPENED SINCE. Seen live on 22 Dec 2026 at 07:22
+    Riyadh: "4 step(s) on holdings", one "Verify ... at IBKR before acting: Exit_Plan is 6.6 h old" for every US
+    holding, all of them HOLD. The Exit Plan had been written after Monday's close and no US session had opened since,
+    so there was nothing to verify and nothing the page could have missed; this can come back every morning.
+    Now a US-listed holding whose Exit Plan action is HOLD stays a plain HOLD, with no step, when the only thing
+    against it is the age of the Exit_Plan page, the page's time is known, no part of a regular US session lies between
+    then and now, and the IBKR capture is current and agrees with the book on the holding. The page is then not named
+    under OLD SOURCE, and the table of source pages reads "current - no US session since". Everything else keeps its
+    VERIFY as before: a sale or a stop to raise, a holding listed elsewhere, an unknown time, a session or part of one
+    since, no capture or an old one, a quantity that differs.
+    TFB_TAP_CLOSED_MARKET = on (default) | off (= 1.18.0, row for row). Rollback: that, or git revert.
+    Tests: tests/test_tap_v1181_closed_market.py.
 v1.18.0 (2026-12-22)
   1.18.0: [AGREE] DO THE PAGES AGREE ON A NAME, AND IF NOT, IS THE REASON STRONG? (owner, 22 Dec 2026 01:19 Riyadh:
     every investment page should agree on buying the same stock, or a strong reason should explain the difference; a
@@ -596,6 +609,7 @@ ENV
     TFB_TAP_FINAL (on | off; 1.6.0), TFB_TAP_DAY_ORDER (on | off; 1.7.0), TFB_TAP_SOLD_AT_BROKER (on | off; 1.8.0),
     TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0), TFB_TAP_TICKET (on | off; 1.11.0),
     TFB_TAP_STOP_UNDER (on | off; 1.12.0), TFB_TAP_LATE_COPY (on | off; 1.12.1), TFB_TAP_AGREE (on | off; 1.18.0),
+    TFB_TAP_CLOSED_MARKET (on | off; 1.18.1),
     TFB_BQ_PROJECT, TFB_BQ_DATASET.
 ================================================================================
 """
@@ -610,7 +624,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.18.0"
+__version__ = "1.18.1"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -960,6 +974,11 @@ def kept_sale(h: Dict[str, Any]) -> bool:
     owner's manual decision under a cash offer."""
     return bool(h.get("review_reason") and h.get("review_kind") == "age" and h.get("action") in ("SELL", "TAKE PROFIT")
                 and text(h.get("symbol")).upper().endswith(".US") and not offer_manual(h) and keep_decision_on())
+
+
+def closed_market_on() -> bool:
+    """1.18.1 [CLOSED-MARKET]: TFB_TAP_CLOSED_MARKET = on (default; also an unknown word) | off (= 1.18.0)."""
+    return _env("TFB_TAP_CLOSED_MARKET", "on").lower() not in ("off", "0", "false", "no")
 
 
 def custody_differs(h: Dict[str, Any], broker_used: bool) -> bool:
@@ -2761,6 +2780,9 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     # 1.15.0 [STOP-WORD]: the evidence of the capture this page read, and whether it is the Exit Plan's own capture
     stop_ev = x.get("stop_ev") if broker.get("used") else None
     same_cap = bool(stop_ev and stop_ev.get("ok") and stop_ev.get("at") and stop_ev["at"] == x.get("exit_cap_at"))
+    # 1.18.1 [CLOSED-MARKET]: the page is only old, no part of a US session came after it and the capture is current
+    shut_since = (page_old and not custody_reason and ages.get("Exit_Plan") is not None and bool(x.get("exit_shut"))
+                  and closed_market_on())
     for h in holdings:
         h.pop("review_reason", None)
         h.pop("review_kind", None)
@@ -2768,7 +2790,10 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         h.pop("owner", None)
         h["offer_info"] = book.get(h["symbol"])                    # 1.9.0: the registry's standing offer
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
-        if exit_reason:
+        if (shut_since and h.get("action") == "HOLD" and text(h.get("symbol")).upper().endswith(".US")
+                and not custody_differs(h, bool(broker.get("used")))):
+            pass                                                    # 1.18.1: the page still says what is; no check asked
+        elif exit_reason:
             h["review_reason"] = exit_reason
             if only_age and not custody_differs(h, bool(broker.get("used"))):
                 h["review_kind"] = "age"                            # 1.13.0: a sale keeps its decision (kept_sale)
@@ -2901,9 +2926,12 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                       "why": news.get("drivers") or "no driver recorded"})
     steps.sort(key=lambda s: (s["urgency"], s["symbol"]))
     stale = sorted(n for n, a in ages.items() if a is not None and a > stale_limit(n, k))
+    shut_ok = shut_since and not any(h.get("review_reason") and h.get("action") != "NO RULE" for h in holdings)
+    if shut_ok:                                                     # 1.18.1: no holding is held back by the page's age
+        stale = [n for n in stale if n != "Exit_Plan"]
     return {"steps": steps, "holdings": holdings, "picks": picks, "pipeline": (plan["pipeline"] if plan.get("is_today") else []),
             "exit_set": bool(k.get("exit_set")),                    # 1.16.0 [EXIT-SET]
-            "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale,
+            "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale, "shut_ok": shut_ok,
             "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
             "news_live": news_live, "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
@@ -3414,9 +3442,10 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
     for name in sorted(d["ages"]):
         a = d["ages"][name]
         reading = "no time found" if a is None else (
+            "current - no US session since" if name == "Exit_Plan" and d.get("shut_ok") else
             "OLD - refresh it before acting" if a > stale_limit(name, k) else "current")
         pg.add([name, "", "" if a is None else "%.1f" % a, reading],
-               ["cell_b", "", "num", "ok" if reading == "current" else ("bad" if reading.startswith("OLD") else "warn")],
+               ["cell_b", "", "num", "ok" if reading.startswith("current") else ("bad" if reading.startswith("OLD") else "warn")],
                [(0, 2), (3, WIDTH)])
     pg.add(height=10)
     pg.full("How to read: section A is the whole instruction; B to E show where each step comes from. A level on "
@@ -3684,6 +3713,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                          owner_read=bool(more.get(OWNER_TAB)), owner_counts=owner_counts)
         exit_age = ages.get("Exit_Plan")                            # 1.13.0 [KEEP-DECISION]: no US close since the page
         extra["exit_quiet"] = bool(exit_age is not None and not us_close_between(
+            now - _dt.timedelta(hours=exit_age), now))
+        extra["exit_shut"] = bool(exit_age is not None and not us_traded_between(    # 1.18.1 [CLOSED-MARKET]
             now - _dt.timedelta(hours=exit_age), now))
     holdings, broker_note = read_holdings(pages["Exit_Plan"]), broker_unknown(pages["Exit_Plan"])
     if k["stop_word"] and extra is not None:                        # 1.15.0 [STOP-WORD]: the capture it was judged on
