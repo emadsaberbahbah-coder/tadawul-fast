@@ -586,7 +586,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # unverified, the universe frozen, the forward trial's own book, a rehearsal on tables of its own).
     # 2026-12-22: 1.3.0 -> 1.4.0 (the daily bulk tables as the last price source, through the new bulk_bars 1.0.0).
     # 2026-12-22: 1.4.0 -> 1.4.1 (read_weeks() for selection_arms; nothing measured or recorded changes).
-    ("paper_recommendations", "1.4.1", "paper recommendations"),
+    # 2026-12-22: 1.4.1 -> 1.4.2 (a recorded week whose capture is said to have been loaded at another time is flagged).
+    ("paper_recommendations", "1.4.2", "paper recommendations"),
     ("bulk_bars", "1.0.0", "daily bulk bars"),
     # 2026-12-22 (new script, pinned on arrival): four ways to choose from the same weekly names and a diagnostic
     # (config/selection_arms_v1.json, registered before its first return). Read only.

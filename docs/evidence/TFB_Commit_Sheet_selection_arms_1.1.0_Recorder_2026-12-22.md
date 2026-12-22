@@ -1,6 +1,6 @@
 # selection_arms 1.1.0 and selection_arms_capture 1.0.0: the lists of a week, written before its entry open
 
-Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). Registry 1.1.0 is unchanged. ChatGPT accepted the design the same day with four safeguards; each of them is below.
+Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry goes to 1.2.0 by a dated amendment about the forward readings alone (below); arms, books, samples and decision are unchanged. ChatGPT accepted the design the same day with four safeguards; each of them is below.
 
 **Why.** The decision about the four ways to choose rests on 52 weekly lists from 31 Dec 2026, each recorded before its entry open. Lists that are rebuilt later prove nothing.
 
@@ -17,26 +17,31 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). Registry 1.1
 - The forward weeks need score v6's quality inputs at the formation's close. Score v6's own capture reads only two of the 52 closes, because it stays idle outside its registered windows.
 - This script reads the other weeks with score v6's own functions and its definition of complete, into three tables of its own. It writes nothing into score v6's tables and computes no score. In a week that score v6 has read it does nothing.
 - About 6,000 names and 61,000 units of the provider's 400,000 a day, once a week, within the 60 % share that score v6's dry run has too. About 75,000 are reserved, for every listed name, because a listed price can be stale; every attempt is paid from the reservation, and what it cannot carry is not asked.
-- **What counts as a reading:** its manifest carries its own digest, agrees with its row on the capture, its kind, its end and its protocol, and says that it began after that close and that every listed name was read, with nothing limited; at least 1,000 names (score v6's own floor) have both quality inputs; the stored records have the manifest's digest, each under its own symbol. Score v6's collector calls a dry run that was limited to some names complete, so the word "complete" alone is not taken.
+- **What counts as a reading:** its manifest carries its own digest, agrees with its row on the capture, its kind, its end and its protocol, and says that it began after that close and that every listed name was read, with nothing limited; at least 1,000 different issuers, each with its number, have both quality inputs; the stored records have the manifest's digest, each under its own symbol. Score v6's collector calls a dry run that was limited to some names complete, so the word "complete" alone is not taken.
+
+**Registry 1.2.0 (22 Dec, before any week of the confirmation).** Two sentences are added to the forward definition. The same reader, run for the arms at the closes that score v6 does not read, counts equally. And a reading with both inputs for fewer than 1,000 different issuers is none. The figure is score v6's floor for its pool; the condition is the arms' own, because score v6 defines a complete capture without coverage, and its study does not change.
 
 **The verdict (`--reconcile`)**
-- Once the paper ledger has recorded the week, its captures, labels and eligible names must be those of the record, it must have begun before that close, the same reading must still be the first one of both sources, and the lists must come out the same again from the same evidence.
+- Once the paper ledger has recorded the week, its captures with the proof of their loading, its labels and its eligible names must be those of the record, it must have begun before that close, the same reading must still be the first one of both sources, and the lists must come out the same again from the same evidence.
 - Evidence that contradicts itself or cannot be read (a changed or damaged input, a damaged manifest, two records under each other's symbol) loses the week for good, also when the first value comes back. A question that fails is asked again.
 - The verdict, kept or lost with its reason, goes to `selection_arms_verdicts`. A week that is lost once is lost for good, and a week without a record is lost. By the registry one lost week makes the test inconclusive.
 
 **The rehearsal (`rehearse`)** runs all of it on tables of its own and stops if anything names a real table. The weekly reading then reads 60 names. The recorder goes its whole way with that reading and with score v6's: each time the first pass must write and prove a new row, and the second must find that very row and write nothing. An old row never passes, and one reading alone is said to be a rehearsal in part.
 
-**Checked on real evidence (22 Dec, read only, nothing written).** The recorder was run in memory for the formation of 18 Dec as of Monday 05:00 UTC: the pages' capture of 01:58 UTC, and score v6's dry run of 19 Dec (6,029 records, whose digest is its manifest's; 3,154 names with both inputs). Of 3,689 eligible names 793 have no issuer number and stay out, 97 have no peer mark, 4 no sector; 2,795 form the common pool. Every arm holds nine names. The rows' digest is the one that 1.0.0 has for that week.
+**Checked on real evidence (22 Dec, read only, nothing written).** The recorder was run in memory for the formation of 18 Dec as of Monday 05:00 UTC: the pages' capture of 01:58 UTC, and score v6's dry run of 19 Dec (6,029 records, whose digest is its manifest's; 2,985 different issuers with both inputs). Of 3,689 eligible names 793 have no issuer number and stay out, 97 have no peer mark, 4 no sector; 2,795 form the common pool. Every arm holds nine names. The rows' digest is the one that 1.0.0 has for that week.
 
 **ChatGPT's review of 32f1360e (HOLD, accepted).** Five P1 and one P2: symbols of two records swapped under one digest; a manifest's own end, and a reading that turned up later; a week kept after its input had changed and come back; times that proved nothing on a second look, and a rehearsal that passed on an old row; units reserved by stale prices; a rehearsal that read nothing and passed. Each is in the tests.
 
 **And of c04b76f8 (HOLD, accepted).** Three P1 and two P2: a stored record cut off or replaced by `null` stopped the verdict instead of losing the week; the end of a page's loading was not bound; a provider that answered nothing at all made a complete reading; a rehearsal with the weekly reading alone was lost at its verdict; a reading that ended before the close it claimed was taken. Each is in the tests.
 
+**And of 45864c33 (HOLD, accepted).** Three P1 and two P2: a proof of loading that changed after the ledger had frozen the week was not seen; proofs that contradict themselves stopped the run and could heal; quality pairs without issuer numbers counted as a reading; an empty weekly reading passed the rehearsal; a row's start was not held against its manifest. Each is in the tests, the first two with the real paper ledger and only BigQuery stood in for.
+
 **Also**
+- `paper_recommendations` 1.4.2: a recorded week whose capture is now said to have been loaded at another time is flagged `completion_changed`. `read_weeks()` names the weeks whose completion rows contradict themselves; a run of the ledger still stops on them.
 - `archive_symbol_deep` 1.5.3: `load()` can hand back the finished job's id and end. Nothing changes for its other callers.
 - The entries of the 52 weeks are in the calendars. The last cohort ends on 24 Jan 2028, after the last day of the daily tables' calendar (31 Dec 2027). That calendar has to be extended by then; it does not touch any record.
 - The registry binds score v6's protocol 1.0.2 for all 52 weeks. If score v6 moves to another version, the arms need 1.0.2 kept beside it: a reading under another protocol is none here.
 
 **What it needs from the paper ledger.** Its recording must be on before the close of 31 Dec 2026 (21:00 UTC). If it begins later, the first week is lost.
 
-**Tests.** `tests/test_selection_arms_record.py`: 88, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.
+**Tests.** `tests/test_selection_arms_record.py`: 108, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.

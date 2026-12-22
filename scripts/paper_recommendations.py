@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.4.1 (2026-12-22)
+VERSION 1.4.2 (2026-12-22)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -104,6 +104,10 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
+1.4.2 - a recorded week whose capture is now said to have been loaded at another time than it was recorded with is flagged
+  completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
+  instead of stopping on them; a run of the ledger still stops. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
+
 1.4.1 - read_weeks(): the scheduled weeks of a span as this ledger fixed them, for scripts/selection_arms.py, and only when
   it asks for them the returns of their eligible names, the names that a verified halt at the entry kept from being bought,
   and the reading of SPY. It writes nothing and reads no episode. What a run reports and records is unchanged.
@@ -173,7 +177,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -673,7 +677,7 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
     complete Global_Markets capture in its window), unverified (1.3.0: the capture to use was lost or is not proven) or
     no_entry (the calendar has no next session). `frozen`: formation -> the roster the last committed run recorded; it
     is restored as it was, and any difference with what the archive says now is flagged (capture_changed,
-    capture_missing, capture_rewritten, membership_changed). `done` and `proofs`: page -> capture -> its completion
+    capture_missing, capture_rewritten, completion_changed, membership_changed). `done` and `proofs`: page -> capture -> its completion
     (page_capture). `since`: when the first run was recorded; a formation is forward only if that was before its
     close."""
     frozen, done, proofs = frozen or {}, done or {}, proofs or {}
@@ -724,6 +728,9 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
                 row["flags"].append("capture_missing")
             if any(rewritten(t, done.get(pg, {}), proofs.get(pg, {}), deadline) for pg, t in stored.items()):
                 row["flags"].append("capture_rewritten")
+            told = {pg: proofs[pg][t]["completed_at"] if t in proofs.get(pg, {}) else done.get(pg, {}).get(t) for pg, t in stored.items()}
+            if any((_iso(told[pg]) if told[pg] else None) != v.get("completed_at") for pg, v in held["captures"].items()):
+                row["flags"].append("completion_changed")
             now_names = _names(stored, labelled)
             names = [list(x) for x in held.get("names") or []]
             if now_names != names:
@@ -1482,20 +1489,29 @@ SELECT c.source_page, CAST(c.snapshot_date AS STRING) AS partition_day,
 FROM c LEFT JOIN s USING (source_page, snapshot_date, captured_at)"""
 
 
-def completions(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[_dt.datetime, Proof]]:
-    """page -> capture -> its one completion row. Two rows for one capture contradict each other: stop."""
+def completions(rows: Sequence[Dict[str, Any]], broken: Optional[Dict[str, set]] = None) -> Dict[str, Dict[_dt.datetime, Proof]]:
+    """page -> capture -> its one completion row. Two rows for one capture, an end before its beginning, or a row that cannot
+    be read contradict the archive: stop, or, given `broken` (1.4.2), put that page's capture there, without a proof."""
     out: Dict[str, Dict[_dt.datetime, Proof]] = {}
     for x in rows:
-        t, done = _ts(x["captured_at"]), _ts(x["completed_at"])
-        page = out.setdefault(str(x["source_page"]), {})
-        if t in page:
-            raise Stop("a capture has two completion rows: reconcile it; nothing is measured")
-        if done < t:
-            raise Stop("a completion row ends before its capture began: reconcile it; nothing is measured")
-        before = x.get("replaced")
-        page[t] = {"completed_at": done, "day": str(x["partition_day"])[:10], "symbols": _int(x.get("symbols_n")),
-                   "held": str(x["held"]).strip().lower() in ("true", "1"),
-                   "replaced": None if before is None else sorted({_ts(c) for c in json.loads(str(before))} - {t})}
+        t, pg = _ts(x["captured_at"]), str(x["source_page"])
+        page, why = out.setdefault(pg, {}), ""
+        try:
+            done, before = _ts(x["completed_at"]), x.get("replaced")
+            proof: Proof = {"completed_at": done, "day": str(x["partition_day"])[:10], "symbols": _int(x.get("symbols_n")),
+                            "held": str(x["held"]).strip().lower() in ("true", "1"),
+                            "replaced": None if before is None else sorted({_ts(c) for c in json.loads(str(before))} - {t})}
+            why = "a capture has two completion rows" if t in page or t in (broken or {}).get(pg, ()) else \
+                "a completion row ends before its capture began" if done < t else ""
+        except (KeyError, TypeError, ValueError):
+            why = "a completion row cannot be read"
+        if why and broken is None:
+            raise Stop(why + ": reconcile it; nothing is measured")
+        if why:
+            broken.setdefault(pg, set()).add(t)
+            page.pop(t, None)
+        else:
+            page[t] = proof
     return out
 
 
@@ -1898,7 +1914,7 @@ def _in_force(now: _dt.datetime) -> bool:
     return now.astimezone(UTC).date().isoformat() >= EVIDENCE_FROM
 
 
-def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.datetime
+def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.datetime, broken: Optional[Dict[str, set]] = None
               ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     """(captures, done, proofs): page -> capture -> its rows, its partition's last write, its completion row."""
     captures: Dict[str, Dict[_dt.datetime, Optional[int]]] = {}
@@ -1907,7 +1923,7 @@ def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.d
         pg, t = str(r["source_page"]), _ts(r["captured_at"])
         captures.setdefault(pg, {})[t] = _int(r.get("rows_n"))
         done.setdefault(pg, {})[t] = _ts(r["completed_at"]) if r.get("completed_at") else None
-    proofs = completions(ask(sql_completions(io.project, io.dataset))) \
+    proofs = completions(ask(sql_completions(io.project, io.dataset)), broken) \
         if _in_force(now) and io.present(TABLE_COMPLETIONS) else {}
     return captures, done, proofs
 
@@ -2096,9 +2112,13 @@ def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_return
     project, dataset, query = io.project, io.dataset, io.query
     cal, last_day, sessions, exits = _calendar(now)
     frozen, since = _recorded_weeks(io, now)
-    captures, done, proofs = _evidence(query, io, now)
+    broken: Dict[str, set] = {}
+    captures, done, proofs = _evidence(query, io, now, broken)
     labelled, _conflicts = _labels(query, project, dataset)
     rows = memberships([(f, e) for f, e in exits if f <= last_day], cal, captures, labelled, now, frozen, done, proofs, since)
+    for x in rows:
+        if x["entry"] is not None and any(cal.close_at(x["formation"]) < t < cal.open_at(x["entry"]) for ts in broken.values() for t in ts):
+            x["flags"] = sorted({*x["flags"], "completion_contradicted"})
     out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None,
                                            "recorded": x["formation"] in frozen, "eligible": (frozen.get(x["formation"]) or {}).get("eligible")}
                                           for i, x in enumerate(rows) if first <= x["formation"] <= last]}

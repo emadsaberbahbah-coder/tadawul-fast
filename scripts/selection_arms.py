@@ -35,7 +35,7 @@ HOW IT IS READ
   each state of the evidence, to selection_arms_weeks (append only; one row, read back whole):
   evidence      the pages' captures, as the paper ledger chooses them so far; and the first complete reading of the quality
                 inputs whose prices are the formation's close and that ended before 07:30 New York time on the entry day
-                (begun after that close, every listed name read, nothing limited, both inputs for 1,000 names at least, its
+                (begun after that close, every listed name read, nothing limited, both inputs for 1,000 different issuers at least, its
                 row and its manifest in agreement, the records those of its manifest and each under its own name):
                 score v6's own capture in the two weeks that it reads, else that of selection_arms_capture.py, by the same
                 reader. Whichever of the two sources is ready first, the lists are made when both are there.
@@ -50,7 +50,7 @@ HOW IT IS READ
                 before the open, and after all that the row rests on. A run that finds the same lists already there, and proven, writes nothing.
   forward only  the forward definition of quality, and only names with an issuer number (registry 1.1.0).
   verdicts      --reconcile, once the paper ledger has fixed a week: its captures, its labels and its eligible names must be
-                those of the record, it must have begun before that close, the pages' rows must have the recorded
+                those of the record, with the same proof of each page's loading, it must have begun before that close, the pages' rows must have the recorded
                 digest, the same reading must still be the first one, and the lists must come out the same again.
                 Evidence that contradicts itself loses the week; a question that fails is asked again. The verdict (kept, or lost with its reason) goes to selection_arms_verdicts. A week that is lost once
                 is lost for good; a week without a record is lost.
@@ -76,7 +76,7 @@ import sys
 import uuid
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 __version__ = "1.1.0"
 
@@ -87,7 +87,7 @@ import paper_recommendations as pr  # noqa: E402  same folder: the weekly captur
 import score_v6_shadow as v6  # noqa: E402  the peer rules and the percentile, frozen
 
 REGISTRY = ROOT / "config" / "selection_arms_v1.json"
-REGISTRY_SHA256 = "645856a62f060000361222a1d33ee314c862c5f34d6a03fedded7844dff7e895"      # 1.1.0, approved before any return
+REGISTRY_SHA256 = "941c1a1374aa0dff026ae1d210b4497f9904fe8e5afb8c2e5e39eded9ce09708"      # 1.2.0: 1.1.0, approved before any return, and what a forward reading must hold
 # What the first reading rested on, 22 Dec 2026: every archived row of the past weeks' captures and the issuer map of 18 Dec
 ISSUERS_SHA256 = "d71202019925e3edc3a5992f859706563cccfe4ae4ddf5ee5fe2656ee567f5e2"
 ROWS_SHA256 = {
@@ -100,6 +100,7 @@ ROWS_SHA256 = {
     "2026-12-11": "289e826c40a4dba81045449721f9729b73fe95c0304affc2d1cc69f595c83e2f",
     "2026-12-18": "c4c5bfe55fd2a289ae08b4c70c28a8e96dfbcd2edb1d377f6af000948a7ea111",
 }
+PROOFS = ("completion_changed", "completion_contradicted")           # and, for a recorded week, the proof that a page was loaded
 LOST = ("capture_changed", "capture_missing", "capture_rewritten", "membership_changed")          # the paper ledger's flags
 TABLES = ("selection_arms_weeks", "selection_arms_commits", "selection_arms_verdicts")
 REHEARSAL = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits", "selection_arms_rehearsal_verdicts")
@@ -108,6 +109,7 @@ LIMITED = ("selection_arms_rehearsal_captures", "selection_arms_rehearsal_captur
 MODES = {"dry_run": "dry_run", "seal_result": "seal", "weekly": "weekly"}                          # the row's word for a reading, and its manifest's
 SKEW = _dt.timedelta(minutes=5)                   # how far the runner's clock and BigQuery's may be apart
 CODE = ("selection_arms.py", "score_v6_shadow.py", "paper_recommendations.py")                   # what makes the lists; their digests are in the record
+ISSUERS_LEAST = 1000                               # different issuers with both quality inputs, or the week has no reading (registry 1.2.0)
 LISTED_LEAST = 3000                                # score v6's own floor for the list of names
 BEFORE_OPEN = _dt.timedelta(hours=2)              # a reading of the inputs counts when it ended before 07:30 New York
 WELL_PRICED = 0.5            # the weeks with a return for at least half of the eligible names are also read alone (a sensitivity)
@@ -659,7 +661,8 @@ class Weeks(pr.Tables):
 
     def reading(self, formation_: str, before: _dt.datetime, proto: Dict[str, Any], only: Sequence[Tuple[str, str]] = ()) -> Optional[Dict[str, Any]]:
         """The week's reading of the inputs as the tables have it now: the first one that qualifies, of either source. One
-        that gave fewer names both inputs than score v6 asks issuers of (1,000) is none: the provider did not answer."""
+        with both inputs for fewer than 1,000 different issuers is none (registry 1.2.0): the provider did not answer. A
+        rehearsal's few names must give one at least."""
         import portfolio_evidence as pe
         there = [x for x in only if self.present(x[0])] or ([] if only else self.sources())
         rows = self.query(sql_readings(self.project, self.dataset, there, formation_, pr._iso(before))) if there else []
@@ -667,7 +670,8 @@ class Weeks(pr.Tables):
         for r in rows:
             if whole(r, formation_, proto, closed):
                 got = kept(r)
-                if got["table"] == LIMITED[1] or usable(self.inputs(got, proto, formation_)[0]) >= proto["coverage"]["min_issuers"]:
+                inputs, _banks, numbers = self.inputs(got, proto, formation_)
+                if issuers_read((*inputs.get(n["symbol"], (None, None)), n["issuer_number"]) for n in numbers) >= (1 if got["table"] == LIMITED[1] else ISSUERS_LEAST):
                     return got
         return None
 
@@ -698,9 +702,10 @@ def sql_readings(p: str, d: str, sources: Sequence[Tuple[str, str]], formation_:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", formation_) or not re.fullmatch(r"[0-9T:.\-]+Z", before) or not sources or any(x not in (*SOURCES, LIMITED) for x in sources):
         raise Stop("a malformed day or moment, or no table to read")
     each = "\n  UNION ALL ".join(
-        f"SELECT '{names}' AS names_table, mode, capture_id, finished_at, protocol_sha256, manifest_sha256, manifest FROM `{p}.{d}.{attempts}` WHERE complete "
+        f"SELECT '{names}' AS names_table, mode, capture_id, started_at, finished_at, protocol_sha256, manifest_sha256, manifest FROM `{p}.{d}.{attempts}` WHERE complete "
         f"AND mode IN ({', '.join(repr(m) for m in MODES)}) AND price_date = DATE '{formation_}' AND finished_at < TIMESTAMP '{before}'" for attempts, names in sources)
-    return f"""SELECT names_table, mode, capture_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', finished_at, 'UTC') AS finished_at, protocol_sha256, manifest_sha256, manifest
+    return f"""SELECT names_table, mode, capture_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', started_at, 'UTC') AS started_at,
+  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', finished_at, 'UTC') AS finished_at, protocol_sha256, manifest_sha256, manifest
 FROM ({each})
 ORDER BY finished_at, capture_id"""
 
@@ -709,13 +714,13 @@ ORDER BY finished_at, capture_id"""
 def whole(reading: Dict[str, Any], formation_: str, proto: Dict[str, Any], closed: _dt.datetime) -> bool:
     """Whether its manifest says that every listed name was read at that close and that nothing limited it: score v6's
     collector calls a limited dry run complete. The manifest must carry its own digest and agree with its row on the
-    capture, its kind, its end and its protocol, and it began after that close. A rehearsal's weekly reading is limited, and
+    capture, its kind, its start, its end and its protocol, and it began after that close. A rehearsal's weekly reading is limited, and
     must be."""
     text = str(reading.get("manifest") or "")
     if hashlib.sha256(text.encode("utf-8")).hexdigest() != reading["manifest_sha256"]:
         raise Contradiction("a reading's manifest does not carry its own digest")
     m = json.loads(text)
-    if m["capture_id"] != reading["capture_id"] or m["mode"] != MODES[str(reading["mode"])] or pr._ts(m["finished_at"]) != pr._ts(reading["finished_at"]) \
+    if m["capture_id"] != reading["capture_id"] or m["mode"] != MODES[str(reading["mode"])] or any(pr._ts(m[k]) != pr._ts(reading[k]) for k in ("started_at", "finished_at")) \
             or pr._ts(m["started_at"]) > pr._ts(m["finished_at"]) or m["protocol"]["sha256"] != reading["protocol_sha256"]:
         raise Contradiction("a reading's row and its manifest do not say the same")
     n, limited = m["counts"], reading["names_table"] == LIMITED[1]
@@ -762,8 +767,9 @@ def pages(week: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return {pg: {k: v.get(k) for k in ("captured_at", "completed_at")} for pg, v in sorted(week["captures"].items())}
 
 
-def usable(inputs: Dict[str, Tuple[Optional[float], Optional[float]]]) -> int:
-    return sum(a is not None and b is not None for a, b in inputs.values())
+def issuers_read(pairs: Iterable[Tuple[Any, Any, Any]]) -> int:
+    """How many different issuers, each with its number, have both quality inputs; pairs: (input, input, issuer number)."""
+    return len({v6.issuer_key(n) for a, b, n in pairs if a is not None and b is not None and v6.issuer_key(n) is not None})
 
 
 def lists_of(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], week: Dict[str, Any], reading: Dict[str, Any]) -> Dict[str, Any]:
@@ -840,6 +846,8 @@ def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callab
     if reading is None:
         return f"{f}: no complete reading of the quality inputs at this close yet"
     week = pr.read_weeks(io, now, f, f, False)["formations"][0]
+    if "completion_contradicted" in week["flags"]:
+        raise Contradiction("the proof that a page was loaded contradicts itself")
     if week["status"] != "provisional" or pr.PAGES[0] not in week["captures"]:
         return f"{f}: the pages have no complete capture for this week yet"
     if any(v["completed_at"] is None for v in pages(week).values()):
@@ -905,12 +913,14 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
     if why:
         return "lost", why, row
     week = pr.read_weeks(io, now, f, f, False)["formations"][0]
+    if "completion_contradicted" in week["flags"]:                 # not waited for: the paper ledger itself stops on it
+        return "lost", "completion_contradicted", row
     if not week["recorded"]:
         return "waiting", "the paper ledger has not recorded it yet", row
     rec = json.loads(row["payload"])
     pin = {k: v for k, v in (week["eligible"] or {}).items() if k != "run"}
     why = week["status"] if week["status"] != "final" else "ledger_not_prospective" if week["origin"] != "forward" and not io.rehearsal else next(
-        (x for x in LOST if x in week["flags"]), "") or (
+        (x for x in (*LOST, *PROOFS) if x in week["flags"]), "") or (
         "other_captures" if pages(week) != rec["captures"] else
         "other_labels" if week.get("digest") != rec["labels_sha256"] else "other_names" if pin != rec["eligible"] else "")
     if why:
