@@ -15,6 +15,7 @@ Date: 22 Dec 2026. Asked for by ChatGPT in its review of `paper_recommendations`
 - `content_digest_sql()` computes the same digest in BigQuery from the stored rows. The two were compared on three awkward rows (empty row, empty cell, non-Latin text) and on a real header row, and they agree.
 - An end time earlier than the capture's own stamp is refused.
 - The number of symbols is counted as `v_universe` counts it. The two agree on all 53 days since 30 Oct.
+- The row is tried twice, under the same job id.
 - If the row cannot be written, the run prints a warning. The day's copy is already loaded, and the exit code does not change.
 - `TFB_BQ_COMPLETIONS=off` stops the new rows.
 

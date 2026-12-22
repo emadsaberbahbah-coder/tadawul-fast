@@ -539,9 +539,31 @@ def record_completion(session: Any, *, project: str, dataset: str, location: str
            "load_job": str((job.get("jobReference") or {}).get("jobId") or "unknown"), "run_id": run_id or None,
            "script_version": __version__}
     job_id = "tfb_capture_done_%s_%s" % (table_name(tab), re.sub(r"[^0-9]", "", captured_at))
-    _load(session, project, dataset, COMPLETION_TABLE, COMPLETION_TABLE, location, ndjson([row]), job_id,
-          COMPLETION_SCHEMA, "WRITE_APPEND")
+    for again in (False, True):                          # one missing row costs a reader weeks: a fault is tried twice
+        try:
+            _load(session, project, dataset, COMPLETION_TABLE, COMPLETION_TABLE, location, ndjson([row]), job_id,
+                  COMPLETION_SCHEMA, "WRITE_APPEND")
+            return done
+        except Exception as exc:  # noqa: BLE001
+            if again and "already exists" in str(exc).lower():
+                state = _job_state(session, project, location, job_id)
+                if state is True:
+                    return done                          # the first try had been taken: written once, not twice
+                raise RuntimeError("the completion row's load did not succeed") from None
+            if again:
+                raise
+            time.sleep(5.0)
     return done
+
+
+def _job_state(session: Any, project: str, location: str, job_id: str) -> Optional[bool]:
+    """True: the job is done without an error; False: done with one; None: not known."""
+    try:
+        resp = session.get(f"{BQ_API}/projects/{project}/jobs/{job_id}?location={location}", timeout=60)
+        status = ((resp.json() or {}).get("status") or {}) if resp.status_code == 200 else {}
+        return None if status.get("state") != "DONE" else not status.get("errorResult")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def completions_enabled() -> bool:

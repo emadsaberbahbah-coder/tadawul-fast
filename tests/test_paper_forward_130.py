@@ -127,6 +127,35 @@ def test_f2_a_row_after_the_open_does_not_prove_that_nothing_was_there_before():
     assert pick({day_two: 6600}, {}, {day_two: proof(day_two, replaced=[A]), A: proof(A, held=False)}, True)[0] == day_two
 
 
+def test_f2_a_hole_in_the_reference_refuses_whatever_day_it_is_on():
+    """After ChatGPT's HOLD on 686a4088: the range runs from the oldest reference capture, not from the winner's day."""
+    old = [CLOSE - (30 + 24 * k) * H for k in range(5)]
+    counts = {**{t: 6600 for t in old}, A: 6600, B: 6600}
+    good = {t: proof(t) for t in counts}
+    for forward in (False, True):
+        assert pick(counts, {}, good, forward)[0] == B
+        for t in old:
+            assert pick(counts, {}, {**good, t: proof(t, replaced=None)}, forward)[3:] == (["capture_unaccounted"], True)
+            gone = t - H
+            assert pick(counts, {}, {**good, t: proof(t, replaced=[gone])}, forward)[3:] == \
+                ((["capture_unaccounted"], True) if gone >= min(old) else ([], False))
+    without = {k: v for k, v in good.items() if k != old[2]}
+    assert pick(counts, {}, without, True)[3:] == (["capture_unproven"], True)
+    # what is older than the last twenty captures, or later than the deadline's day, bears on nothing
+    long_ago = {CLOSE - 24 * k * H: 6600 for k in range(1, 30)}
+    lp = {t: proof(t) for t in long_ago}
+    lp[min(long_ago)]["replaced"] = None
+    assert pick({**counts, **long_ago}, {}, {**good, **lp}, True)[0] == B
+    far = OPEN + 48 * H
+    assert pick({**counts, far: 6600}, {}, {**good, far: proof(far, replaced=None)}, True)[0] == B
+
+
+def test_f2_an_empty_or_shrunken_choice_is_refused():
+    assert pick({A: 0}, {}, {A: proof(A, symbols=0)}, True)[3:] == (["capture_empty"], True)
+    assert pick({A: 0}, {A: A + H})[3:] == (["capture_empty"], True)
+    assert pick({A: 50}, {}, {A: proof(A)}, True)[3:] == (["capture_mismatch"], True)
+
+
 def test_f2_an_unverified_week_is_frozen_and_counted():
     caps, lab = {GM: {A: 6600}}, {(GM, A): ["ZQ1.US"]}
     proofs = {GM: {A: proof(A), B: proof(B, held=False)}}

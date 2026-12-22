@@ -285,9 +285,9 @@ On 22 Dec 2026 ChatGPT ruled 1.2.3 "NOT READY" for recording, then accepted the 
 
 - The choice is made on what was there at the open. A capture that was lost or altered later still counts in the median, with the number of symbols it had when it was loaded.
 
-**Lost captures.** A second archive run on the same UTC day replaces that day's partition. Each completion row names the captures that its load replaced, so a day can be followed back to its first capture. The week is `unverified` for good (no roster, no episode) in either of these cases:
-- the page to use is no longer stored as it was;
-- the rows of a day that matters do not lead back to its first capture.
+**Lost captures.** A second archive run on the same UTC day replaces that day's partition. Each completion row names the captures that its load replaced, so a lost capture is known. The week is `unverified` for good (no roster, no episode) in any of these cases:
+- the page to use is empty, is no longer stored as it was, or holds another number of symbols than its row says;
+- a capture is not accounted for anywhere in the range that the choice rests on. That range runs from the oldest of the twenty reference captures to the open, because a hole there can move the median and so the choice.
 
 An older capture never takes its place.
 
@@ -310,9 +310,15 @@ An older capture never takes its place.
 
 **The replay had no look-ahead.** For the eight weeks from 30 Oct to 18 Dec, all 48 captures between the close and the open finished 3 to 107 seconds after their stamp. The latest one finished 3.8 hours before its open, and no partition was written after its open.
 
-**ChatGPT's HOLD on de978e8e.** Its six P1 and three P2 findings are fixed, each with its case as a test. Ten of the fixes were also broken on purpose, one at a time, and a test failed each time.
+**Cost of a missing row.** One completion row that could not be written leaves up to about three forward weeks unverified. The archive therefore tries that row twice, under one fixed job id, so it is never written twice.
 
-**Tests.** `tests/test_paper_forward_130.py` (38 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
+**ChatGPT's reviews**
+- HOLD on de978e8e: six P1 and three P2 findings, all fixed, each with its case as a test. Ten of the fixes were also broken on purpose, one at a time, and a test failed each time.
+- HOLD on 686a4088: three more P1 findings, all fixed: a hole before the apparent winner's day, an empty or shrunken page, and commit rows left without any run. Its file `tests/test_paper_review_686a4088.py` is in the repository as sent (SHA-256 starts `9db98e0da342e548`). 7 of its 16 tests failed on 686a4088, and all pass now.
+
+**On the real capture times.** With the archive's own capture list, all eight past weeks stay final. With one capture a day from 23 Dec, 31 Dec becomes the first forward week.
+
+**Tests.** `tests/test_paper_forward_130.py` (40 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
 
 **Order of steps**
 1. Merge.

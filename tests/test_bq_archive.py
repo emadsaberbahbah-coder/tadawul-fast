@@ -407,6 +407,31 @@ def test_a9_what_a_load_replaced_is_kept_and_not_known_is_said(env):
     assert s.done[0]["replaced"] is None and len(s.asked) == 2                   # asked twice, then "not known"
 
 
+@pytest.mark.parametrize("first_was_taken", [True, False])
+def test_a9_a_completion_row_is_tried_twice_and_written_once(env, capsys, first_was_taken):
+    class Flaky(Dated):
+        """The first upload of the completion row gets no answer; its job may have been taken all the same."""
+        tries = 0
+
+        def post(self, url, json=None, **kw):
+            job = ((json or {}).get("jobReference") or {}).get("jobId", "")
+            if job.startswith("tfb_capture_done_"):
+                self.tries += 1
+                if self.tries == 2 and first_was_taken:
+                    return Resp(409, {"error": {"message": f"Already Exists: Job {job}"}})
+            return super().post(url, json=json, **kw)
+
+        def put(self, url, data=None, **kw):
+            if "tfb_capture_done_" in url and self.tries == 1:
+                if first_was_taken:
+                    super().put(url, data=data, **kw)
+                raise ConnectionError("no answer")
+            return super().put(url, data=data, **kw)
+    s = Flaky(sheets=PAGES9)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=NOW9) == 0
+    assert s.tries == 2 and len(s.done) == 1 and "completion NOT recorded" not in capsys.readouterr().err
+
+
 def test_a9_an_end_before_the_capture_is_refused(env, capsys):
     """ChatGPT's P2: a completion earlier than its capture is impossible and is never appended."""
     s = Dated(sheets=PAGES9)
