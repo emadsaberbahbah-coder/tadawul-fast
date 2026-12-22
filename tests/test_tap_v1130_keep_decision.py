@@ -50,7 +50,7 @@ def test_k2_a_sale_keeps_its_decision_only_on_an_age_reason():
     kept = _held(review_reason=OLD_PAGE, review_kind="age")
     assert hd(kept) == ("SELL", "Sell all 10 shares - after verifying it at IBKR: %s." % OLD_PAGE)
     half = _held(action="TAKE PROFIT", qty=95, review_reason=OLD_CAPTURE, review_kind="age")
-    assert hd(half) == ("SELL", "Sell half (47 shares) - after verifying it at IBKR: %s." % OLD_CAPTURE)
+    assert hd(half) == ("SELL", "Sell half (47 shares) and keep the stop on the 48 that remain - after verifying it at IBKR: %s." % OLD_CAPTURE)
     assert hd(_held(qty=0, review_reason=OLD_PAGE, review_kind="age"))[1].startswith("Sell all the position - after")
     # a reason that is not only an age: never a sale on an unverified book (1.12.1 words)
     plain = ("HOLD", "Hold. Verify at IBKR before any change: %s." % OLD_PAGE)
@@ -210,7 +210,7 @@ def test_k7_the_morning_run_keeps_the_sale_as_the_decision(monkeypatch):
     # the other holdings: a hold is a plain hold (1.18.1 [CLOSED-MARKET]; before, a hold to verify), the half sale is kept too
     assert rows["KD2.US"]["Decision"] == "HOLD" and rows["KD2.US"]["Do today"] == "Hold; stop 35.74."
     assert rows["KD3.US"]["Decision"] == "SELL"
-    assert rows["KD3.US"]["Do today"] == ("Sell half of KD3.US (47 shares) - after verifying it at IBKR: Exit_Plan is 7.5 h old; "
+    assert rows["KD3.US"]["Do today"] == ("Sell half of KD3.US (47 shares) and keep the stop on the 48 that remain - after verifying it at IBKR: Exit_Plan is 7.5 h old; "
                                           "refresh it first.")
     # 02:00 Riyadh the next day: a US session has closed since the page was built - its action is not this close's
     after = NOW + dt.timedelta(hours=17)
