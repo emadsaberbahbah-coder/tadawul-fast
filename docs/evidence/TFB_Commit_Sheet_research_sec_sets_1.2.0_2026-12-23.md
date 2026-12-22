@@ -39,9 +39,19 @@ The rows of a load carry its name, and the load's name carries the file's SHA-25
 - It does not compare the forms 3, 4 and 5 accession by accession with the histories that are whole. That is a join for the loader of study Y, which also has to read `research_sec_histories`: an issuer that is absent or left out has missing evidence, and is never an issuer without a contradicting form.
 - The unit of a dividend a share is still not established from the original filings: 334,035 values carry bare USD. The existing restriction stays.
 
+## After the review of the first head (0600089e): HOLD, two P1 and one P2
+
+| Finding | What changed |
+|---|---|
+| A history that is not one could pass as a filer left out | A part has to be named as its own filer's part (`CIK` and the filer's ten digits, `-submissions-`, three digits, `.json`): no name, a number, another filer's part or another spelling refuses the file. A member of the archive whose name begins with `CIK` and is not a history's or a part's refuses the file. A key that is there twice in a history or a part refuses the file |
+| The recorded words on the issuers could be changed afterwards | The lines `issuer, word, cause, named by` are sorted and hashed, and the digest stands in the bulk file's own record. Before a recorded bulk file is relied on, the rows of its load are read back: each issuer once, the named issuers all and no other, and the same digest |
+| Two refusals lost their counts | The counts start before the archive's members are listed; a refusal there has them with `scan partial`. The refusal for no form of a named issuer has them with `scan whole` |
+
+Checked with the limit as it is: a part that is really missing in one filer of 5,000 is accepted, in one of 4,999 it is refused.
+
 ## Tests
 
-`tests/test_research_sec_sets.py`: 124 pass. 13 cases are new: 11 in `test_c15_*`, and two numbers of 25 digits in the test of a documented number. 45 mutations of the new lines: 43 are seen; the two that are left change nothing that can happen (a part that the history does not name already has its cause; the four counts add up by construction, and the check stays as a guard). The frozen registry is unchanged.
+`tests/test_research_sec_sets.py`: 145 pass. 34 cases are new: 32 in `test_c15_*`, and two numbers of 25 digits in the test of a documented number. Mutations of the new lines: 55 of 59 are seen. The four that are left change nothing that can happen: a part that the history does not name already has its cause; the four counts add up by construction; each issuer is written once by construction, and a change of the named issuers is already caught by the digest of the issuers. These checks stay as guards. The frozen registry is unchanged.
 
 ## After the merge
 
