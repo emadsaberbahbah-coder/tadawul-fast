@@ -75,6 +75,9 @@ v1.0.2 (2026-12-17)  ChatGPT's four further corrections to #1277 (merged before 
                      shared session stays 'unproven' even when the switch screen passes: the switch is flagged for
                      review in the evidence and the report and quarantines nothing; (4) a new anchor that would
                      regenerate an incompatible prior id stops the run for review.
+v1.0.3 (2026-12-22)  two queries that BigQuery refuses, found by dry runs before the first run reached them: an
+                     aggregate inside UNNEST (the splits outcomes, which research_volume reads too) and STRUCT(x.*)
+                     (the notices digest). The values they were meant to give are unchanged.
 """
 from __future__ import annotations
 
@@ -95,7 +98,7 @@ import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: the collector's tables
 import research_reconcile as rr      # same folder: the snapshot reader and the split bounds
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "research_identity_v1.json"
@@ -601,11 +604,16 @@ FROM acc JOIN lst USING (symbol)"""
 
 
 def sql_split_outcomes(t: rr.Tables) -> str:
-    return f"""SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(CONCAT(sf.key, ' ', sf.fetch_id, ' ', sf.status, ' ',
-       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', sf.fetched_at, 'UTC')), '\\n' ORDER BY sf.key, sf.fetched_at, sf.fetch_id), '')))
-       AS digest, TO_JSON_STRING(ARRAY(SELECT AS STRUCT s, COUNT(*) AS c FROM UNNEST(ARRAY_AGG(sf.status)) s GROUP BY s
-       ORDER BY s)) AS by_status
-FROM {t.ref(REF_FETCHES, 'sf')} WHERE sf.part = 'splits'"""
+    """The splits fetch outcomes: count, digest and count by status, over one reading of the rows. (1.0.3: an
+    aggregate inside UNNEST is not SQL: "Aggregate function ARRAY_AGG not allowed in UNNEST".)"""
+    return f"""WITH so AS (SELECT sf.key, sf.fetch_id, sf.status, sf.fetched_at FROM {t.ref(REF_FETCHES, 'sf')}
+       WHERE sf.part = 'splits')
+SELECT (SELECT COUNT(*) FROM so) AS n,
+       (SELECT TO_HEX(SHA256(IFNULL(STRING_AGG(CONCAT(so.key, ' ', so.fetch_id, ' ', so.status, ' ',
+        FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', so.fetched_at, 'UTC')), '\\n' ORDER BY so.key, so.fetched_at,
+        so.fetch_id), ''))) FROM so) AS digest,
+       TO_JSON_STRING(ARRAY(SELECT AS STRUCT so.status AS s, COUNT(*) AS c FROM so GROUP BY so.status
+       ORDER BY so.status)) AS by_status"""
 
 
 def _published_episodes(t: rr.Tables) -> str:
@@ -633,9 +641,11 @@ SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(CONCAT(symbol, ' ', securi
        ORDER BY symbol, identity_run, security_id), ''))) AS digest FROM pub"""
 
 
-def sql_digest_of(t: rr.Tables, table: str, cols: str) -> str:
-    return (f"SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(TO_JSON_STRING(STRUCT({cols})), '\\n' "
-            f"ORDER BY TO_JSON_STRING(STRUCT({cols}))), ''))) AS digest FROM {t.ref(table, 'x')}")
+def sql_digest_of(t: rr.Tables, table: str) -> str:
+    """The digest of a whole table, one JSON text a row. (1.0.3: STRUCT(x.*) is a syntax error; the row itself is the
+    struct.)"""
+    return (f"SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(TO_JSON_STRING(x), '\\n' "
+            f"ORDER BY TO_JSON_STRING(x)), ''))) AS digest FROM {t.ref(table, 'x')}")
 
 
 def sql_names(t: rr.Tables, list_id: str) -> str:
@@ -782,7 +792,7 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
     splits = _single(query(sql_split_outcomes(t)), "the splits fetch outcomes")
     prior_d = (_single(query(sql_prior_digest(t)), "prior episodes")
                if present(TABLE_EPISODES) and present(TABLE_RUNS) else {"n": 0, "digest": sha_text("")})
-    notices_d = (_single(query(sql_digest_of(t, TABLE_NOTICES, "x.*")), "notices")
+    notices_d = (_single(query(sql_digest_of(t, TABLE_NOTICES)), "notices")
                  if present(TABLE_NOTICES) else {"n": 0, "digest": sha_text("")})
     bound = {
         "snapshot_at": at, "list_id": list_id,

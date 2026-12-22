@@ -82,6 +82,7 @@ CRIT = {"max_selected": 4, "max_per_sector": 2, "max_per_market": 10, "max_weigh
 PF = {"cash_available_sar": 100000.0}
 FX = {"SAR": 1.0}
 PF = observed_portfolio(PF, FX)
+IMPORT_EVIDENCE = [ROWS, PF]          # given the time of each test (conftest, refresh_observed)
 
 
 def _single(ob, rows=ROWS, crit=CRIT):

@@ -532,7 +532,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
     # nothing, measures no return, reads no live decision and changes none.
-    ("research_reconcile", "1.0.0", "research reconciliation"),
+    ("research_reconcile", "1.0.1", "research reconciliation"),
     # 2026-12-17 (new script, pinned on arrival): the bill series (the Treasury's own feed, primary, and the
     # provider's, a cross-check) and the provider's split events, every answer archived as downloaded, in four
     # research tables (config/research_reference_v1.json). Data only: it ranks nothing, computes no factor or
@@ -543,11 +543,11 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # every list name, bound to the reconcile publication and its exact inputs. Read only on the research tables;
     # it ranks nothing, measures no return, reads no live decision and changes none. 1.0.1 -> 1.0.2 (17 Dec):
     # ChatGPT's four further corrections (calendar coverage and binding, unproven switches, no regenerated id).
-    ("research_identity", "1.0.2", "research identity"),
+    ("research_identity", "1.0.3", "research identity"),
     # 2026-12-18 (new script, pinned on arrival): step 4 of the research programme - dollar volume as traded through
     # each code's confirmed split chain, and the monthly eligibility of MAIN and WIDE (registry 1.0.4, track_b),
     # bound to the newest complete identity publication. Read only on the research tables; recording only when asked.
-    ("research_volume", "1.1.0", "research volume"),
+    ("research_volume", "1.2.0", "research volume"),
     ("research_notices", "1.0.0", "research notices"),
     # 2026-12-18 (new script, pinned on arrival): catalyst programme step 2 - the provider's earnings calendar archived
     # as it arrived, twice a day, so a pre-release consensus can be proven later (config/research_catalysts_v1.json
@@ -663,7 +663,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-03 (pin only): 1.3.0 -> 1.3.1 (a lot sold before the book starts is not read for prices; the note).
     # 2026-12-03: 1.3.1 -> 1.4.0 (each arm on the market's rising and falling days; arm K: A's orders with the idle
     # cash in the index; observe only).
-    ("paper_book", "1.8.0", "paper book"),   # 2026-12-08: 1.8.0 [TRIAL] arms L and M - the plan at an upside of 15 % and of 30 %, every session counted (registered 8 Dec); 1.7.0 [STATUS-TIME][AFFORD] a pick withdrawn after its session's open is still an order; a buy is the most shares the cash pays for (CG-33, CG-29); 1.6.0 [FEE-SCHEDULE] each order pays the broker's schedule (0.0199 a share, 1.99 at least, + 15 % VAT); 1.5.0 [REAL] a stop on the day of the buy; dividends as the account keeps them (CG-3, CG-7)
+    ("paper_book", "1.9.0", "paper book"),   # 2026-12-22: 1.9.0 [SIZE] arms P, Q and R - the plan's picks at 10 % of the arm each, 1.00 %, 1.25 % or no ceiling on the loss at the stop, observe only (owner, 22 Dec); 1.8.0 [TRIAL] arms L and M - the plan at an upside of 15 % and of 30 %, every session counted (registered 8 Dec); 1.7.0 [STATUS-TIME][AFFORD] a pick withdrawn after its session's open is still an order; a buy is the most shares the cash pays for (CG-33, CG-29); 1.6.0 [FEE-SCHEDULE] each order pays the broker's schedule (0.0199 a share, 1.99 at least, + 15 % VAT); 1.5.0 [REAL] a stop on the day of the buy; dividends as the account keeps them (CG-3, CG-7)
     # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
     # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
     ("rebound_watch", "1.3.0", "rebound watch"),   # 2026-12-08: 1.3.0 [EARN-UNKNOWN] a name whose own last report was not read is left out (CG-21); 1.2.1 an unread last-report calendar leaves the names out (CG-10);   # 2026-12-08: 1.2.0 [EARN-DROP] a name 10 % or more under its close before a report of the last 20 days is left out;   # 2026-12-07: 1.1.0 [EARN-LAST] a name that reported in the last 60 days reads "reported <date>"; the page says how the Daily Plan uses the list (daily_plan 1.31.0)

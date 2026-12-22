@@ -1,4 +1,4 @@
-"""scripts/research_volume.py 1.1.0 - step 4: dollar volume as traded and the monthly eligibility of MAIN and WIDE.
+"""scripts/research_volume.py 1.2.0 - step 4: dollar volume as traded and the monthly eligibility of MAIN and WIDE.
 
 V1  the ratio: exact fraction from the text, equal to the stored numbers; anything else is unreadable
 V2  the plan of a code: coverage unknown, applied, future, same day, unconfirmed, unreadable, several events
@@ -20,6 +20,7 @@ import datetime as dt
 import hashlib
 from decimal import Decimal
 import json
+import math
 import re
 import sys
 from fractions import Fraction
@@ -63,7 +64,8 @@ def test_v2_plan_complete_without_events_is_resolved():
 def test_v2_plan_treatments():
     evs = [ev("2010-01-04", "2/1"), ev("2015-06-01", "1/20"), ev("2018-03-01", "1.05/1"),
            ev("2020-05-01", "3/2", raw_ok=False), ev("2026-12-17", "2/1"), ev("2027-01-15", "4/1")]
-    p = rv.plan_code(evs, "complete", "2026-12-17", confirmed={"2010-01-04", "2015-06-01", "2020-05-01"})
+    p = rv.plan_code(evs, "complete", "2026-12-17", confirmed={"2010-01-04", "2015-06-01", "2020-05-01"},
+                     verified={"2010-01-04", "2015-06-01", "2020-05-01"})
     assert p["treatments"] == {"2010-01-04": "applied", "2015-06-01": "applied", "2018-03-01": "review",
                                "2020-05-01": "unreadable", "2026-12-17": "same_day", "2027-01-15": "future"}
     assert p["steps"] == [("2010-01-04", F(2)), ("2015-06-01", F(1, 20))]
@@ -72,7 +74,7 @@ def test_v2_plan_treatments():
 
 def test_v2_plan_unconfirmed_event_opens_only_the_sessions_before_it():
     p = rv.plan_code([ev("2010-01-04", "2/1"), ev("2018-03-01", "3/2")], "complete", "2026-12-17",
-                     confirmed={"2010-01-04"})
+                     confirmed={"2010-01-04"}, verified={"2010-01-04"})
     assert p["treatments"]["2018-03-01"] == "unconfirmed" and p["unresolved_before"] == "2018-03-01"
     assert rv.factor_at(p["steps"], "2019-01-02") == 1 and rv.factor_at(p["steps"], "2009-12-31") == 2
 
@@ -83,7 +85,7 @@ def test_v2_spin_offs_in_the_split_field_go_to_review():
     assert rv.split_like(F(2)) and rv.split_like(F(3, 2)) and rv.split_like(F(1, 20)) and rv.split_like(F(11, 10))
     assert not rv.split_like(F(104, 100)) and not rv.split_like(F(1281, 1000)) and not rv.split_like(F(101, 100))
     p = rv.plan_code([ev("2019-02-26", "104/100"), ev("2021-08-02", "1/8")], "complete", "2026-12-17",
-                     confirmed={"2019-02-26", "2021-08-02"})
+                     confirmed={"2019-02-26", "2021-08-02"}, verified={"2019-02-26", "2021-08-02"})
     assert p["treatments"] == {"2019-02-26": "review", "2021-08-02": "applied"}
     assert p["unresolved_before"] == "2019-02-26" and p["steps"] == [("2021-08-02", F(1, 8))]
 
@@ -167,7 +169,7 @@ def test_v5_volume_diagnostic_is_reported_and_never_decides():
     assert d["looks"] == "as_traded" and d["log_change"] == pytest.approx(0.693147, abs=1e-6)
     # the same pattern from genuinely doubled activity in an adjusted series: the plan still applies the documented
     # chain - the diagnostic is not a classifier (ChatGPT, 18 Dec, item B)
-    p = rv.plan_code([ev(sessions[30], "2/1")], "complete", "2026-12-17", confirmed={sessions[30]})
+    p = rv.plan_code([ev(sessions[30], "2/1")], "complete", "2026-12-17", confirmed={sessions[30]}, verified={sessions[30]})
     assert p["treatments"][sessions[30]] == "applied"
     small = rv.volume_diagnostic(rows, sessions[30], F(5, 4))
     assert small["looks"] in ("ambiguous", "as_traded", "adjusted")
@@ -436,7 +438,7 @@ class Archive:
         if "ep.role, ep.status, ep.combined, ls.tier" in sql:
             return [dict(e) for e in self.eps]
         if "SELECT cov.symbol, cov.bars_day" in sql:
-            return [dict(c) for c in self.cov]
+            return [dict({"bars_fetch": "bf-" + str(c["symbol"])}, **c) for c in self.cov]
         if "FROM evs ORDER BY symbol, date" in sql:
             return [dict(e) for e in self.events]
         if "rw.body_b64" in sql:
@@ -448,13 +450,29 @@ class Archive:
                 days = [dt.date.fromisoformat(e["date"]) for e in self.events if e["symbol"] == s_]
                 if not days:
                     continue
-                valid = [r for r in sorted(rs, key=lambda r: r["date"]) if r["close"] > 0 and r["volume"] > 0]
+                valid = [r for r in sorted(rs, key=lambda r: r["date"]) if r["close"] > 0 and r["volume"] > 0
+                         and r["date"] in SESSIONS]                             # 1.2.0: exchange sessions only
                 for i, r in enumerate(valid):
                     prev = valid[i - 1] if i else None
                     if any(abs((dt.date.fromisoformat(r["date"]) - d).days) <= rv.NEAR_DAYS for d in days):
                         out.append(dict(r, symbol=s_, prev_date=prev["date"] if prev else None,
                                         prev_close=prev["close"] if prev else None,
                                         prev_adj=prev["adj_close"] if prev else None))
+            return out
+        if "AS before_a" in sql:                                                # 1.2.0: the event evidence
+            out = []
+            for e in self.events:
+                valid = [r for r in sorted(self.rows.get(e["symbol"], []), key=lambda r: r["date"])
+                         if r["close"] > 0 and r["volume"] > 0 and r["date"] in SESSIONS]
+                k = rv.EVIDENCE_SESSIONS
+                b4 = [r for r in valid if r["date"] < e["date"]][-k:]
+                af = [r for r in valid if r["date"] >= e["date"]][:k]
+                vb, va = (sorted(float(r["volume"]) for r in x) for x in (b4, af))
+                mid = lambda v: (v[k // 2 - 1], v[k // 2]) if len(v) == k else (None, None)  # noqa: E731
+                out.append({"symbol": e["symbol"], "event": e["date"], "n_before": len(b4), "n_after": len(af),
+                            "d0": (b4 + af)[0]["date"] if b4 + af else None,
+                            "d1": (b4 + af)[-1]["date"] if b4 + af else None, "before_a": mid(vb)[0],
+                            "before_b": mid(vb)[1], "after_a": mid(va)[0], "after_b": mid(va)[1]})
             return out
         if "FROM UNNEST([STRUCT(DATE" in sql:
             want = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})' AS f, '([A-Za-z0-9]+)' AS security_id", sql)
@@ -534,7 +552,29 @@ def world():
     return Archive(eps, cov, events, raw, rows)
 
 
+def verified_of(arc):
+    """Every readable event of the archive as a verified entry, bound to the archive's own fetches."""
+    cov = {str(c["symbol"]): c for c in arc.cov}
+    out = {}
+    for e in arc.events:
+        r = rv.parse_ratio(e.get("split"), e.get("new_shares"), e.get("old_shares"))
+        if r is not None and e["symbol"] in cov:
+            c = cov[e["symbol"]]
+            out[(e["symbol"], e["date"])] = {"symbol": e["symbol"], "date": e["date"], "ratio": rv.frac_text(r), "evidence": "test",
+                                             "bars_fetch": c.get("bars_fetch") or "bf-" + e["symbol"], "split_fetch": str(c.get("split_fetch"))}
+    return list(out.values())
+
+
+def verify_events(monkeypatch, arc):
+    """1.2.0: the suites written before it test what an applied split does; they verify every event of their archive.
+    An archive with .verified = None runs with the shipped file, which verifies nothing."""
+    if getattr(arc, "verified", "all") == "all":
+        sha = rv.load_verified()[1]
+        monkeypatch.setattr(rv, "load_verified", lambda *a, **k: (verified_of(arc), sha))
+
+
 def run(monkeypatch, arc, tmp_path, *args):
+    verify_events(monkeypatch, arc)
     monkeypatch.setenv("TFB_BQ_PROJECT", "p")
     monkeypatch.setenv("TFB_BQ_DATASET", "d")
     monkeypatch.setattr(rv.cs, "query_all", lambda session, project, location, sql, label=None: arc.query(sql))
@@ -642,8 +682,8 @@ def test_v10_switch_off(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- V11
 def test_v11_registry_pin_workflow_and_ci():
     assert re.fullmatch(r"[0-9a-f]{64}", rv.check_registry())
-    assert rv.__version__ == "1.1.0"
-    assert '("research_volume", "1.1.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    assert rv.__version__ == "1.2.0"
+    assert '("research_volume", "1.2.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
     wf = (ROOT / ".github" / "workflows" / "research_volume.yml").read_text()
     assert "TFB_RESEARCH_VOLUME: ${{ vars.TFB_RESEARCH_VOLUME || 'on' }}" in wf
     assert "vars.TFB_RESEARCH_VOLUME_WRITE == 'on'" in wf and "contents: read" in wf and "contents: write" not in wf
@@ -766,3 +806,135 @@ def test_v12_rest_text_reads_back_as_written():
     back = [{k: ("true" if v is True else v) for k, v in mine[0].items()}]
     assert rv.rows_digest(back, rv.ELIG_FIELDS) == rv.rows_digest(mine, rv.ELIG_FIELDS)
     assert rv.rows_digest([dict(back[0], clear="false")], rv.ELIG_FIELDS) != rv.rows_digest(mine, rv.ELIG_FIELDS)
+
+
+# --------------------------------------------------------------------------- V13 (1.2.0)
+def test_v13_a_confirmed_split_is_not_a_confirmed_adjustment():
+    """ChatGPT's reproduction, 22 Dec 2026: an unadjusted 1 for 10 reverse split turned a dollar volume of 1 M USD into
+    10 M USD. Without a verified adjustment the sessions before it are unresolved."""
+    e = [ev("2015-06-01", "1/10")]
+    p = rv.plan_code(e, "complete", "2026-12-17", confirmed={"2015-06-01"})
+    assert p == {"unresolved_before": "2015-06-01", "steps": [], "treatments": {"2015-06-01": "unverified"}}
+    p = rv.plan_code(e, "complete", "2026-12-17", confirmed={"2015-06-01"}, verified={"2015-06-01"})
+    assert p["treatments"] == {"2015-06-01": "applied"} and p["steps"] == [("2015-06-01", F(1, 10))]
+    p = rv.plan_code(e, "complete", "2026-12-17", confirmed=set(), verified={"2015-06-01"})
+    assert p["treatments"] == {"2015-06-01": "unconfirmed"} and p["steps"] == []      # verified alone applies nothing
+
+
+def test_v13_the_shipped_file_verifies_nothing_and_is_pinned(tmp_path):
+    got, sha = rv.load_verified()
+    assert got == [] and sha == rv.VERIFIED_SHA256
+    other = tmp_path / "v.json"
+    other.write_text(rv.VERIFIED_PATH.read_text(encoding="utf-8").replace('"events": []', '"events": [1]'), encoding="utf-8")
+    with pytest.raises(rv.Stop):
+        rv.load_verified(other)
+
+
+def test_v13_a_whole_run_with_the_shipped_file(monkeypatch, tmp_path):
+    arc = world()
+    arc.verified = None
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and rep["events"]["treatment"] == {"unverified": 1} and rep["clear"] is False
+    assert rep["verified_sha256"] == rv.VERIFIED_SHA256 and rep["events"]["evidence"]["full"] in (0, 1)
+    rows = [r for t, rs in arc.loads if t == rv.TABLE_SPLITS for r in rs]
+    e = json.loads(rows[0]["evidence"])
+    assert set(e) == {"n", "median", "span", "isolated", "log_change"} and e["n"][0] <= 40 and e["n"][1] <= 40
+
+
+def evidence_row(**kw):
+    return dict({"n_before": 40, "n_after": 40, "d0": "2015-04-01", "d1": "2015-07-28", "before_a": 100.0,
+                 "before_b": 102.0, "after_a": 10.0, "after_b": 10.2}, **kw)
+
+
+def test_v13_the_evidence_of_an_event():
+    d = "2015-06-01"
+    e = rv.event_evidence(evidence_row(), d, [d])
+    assert e["median"] == ["101/1", "101/10"] and e["isolated"] is True and e["n"] == [40, 40]
+    assert e["log_change"] == pytest.approx(math.log(0.1), abs=1e-9)
+    assert rv.event_evidence(evidence_row(), d, [d, "2015-07-28"])["isolated"] is False        # any class, edge included
+    assert rv.event_evidence(evidence_row(), d, [d, "2015-07-29"])["isolated"] is True
+    short = rv.event_evidence(evidence_row(n_after=39, after_a=None, after_b=None), d, [d])
+    assert short["median"] == ["101/1", None] and short["log_change"] is None
+    empty = evidence_row(n_before=0, n_after=0, d0=None, d1=None, before_a=None, before_b=None, after_a=None, after_b=None)
+    assert rv.event_evidence(empty, d, [d]) == {"n": [0, 0], "median": [None, None], "span": [None, None],
+                                                "isolated": False, "log_change": None}
+
+
+@pytest.mark.parametrize("bad", [{"n_before": 41}, {"n_after": -1}, {"after_a": None}, {"n_after": 39}, {"before_a": 0.0, "before_b": 0.0}])
+def test_v13_impossible_evidence_stops_the_run(bad):
+    with pytest.raises(rv.Stop):
+        rv.event_evidence(evidence_row(**bad), "2015-06-01", ["2015-06-01"])
+
+
+def test_v13_the_evidence_query_reads_forty_valid_sessions_and_never_decides():
+    t = rv.rr.Tables("p-1", "d", AT)
+    sql = rv.sql_event_evidence(t)
+    assert "BETWEEN nth.nb - 39 AND nth.nb + 40" in sql and "INTERVAL" not in sql and sql.count("LEFT JOIN ser") == 2
+    assert sql.count("OFFSET(19)") == 2 and sql.count("OFFSET(20)") == 2
+    src = (ROOT / "scripts" / "research_volume.py").read_text(encoding="utf-8")
+    body = src[src.index("def plan_code("):src.index("def as_traded(")] + src[src.index("def decide_formation("):src.index("def sql_identity_run(")]
+    assert "evidence" not in body.replace("dup_evidence", "").replace("evidence.append", "").replace("evidence:", "")
+
+
+def test_v13_an_entry_holds_only_for_its_ratio_and_its_two_fetches():
+    e = [ev("2015-06-01", "1/10")]
+    ok = {"symbol": "ZQA.US", "date": "2015-06-01", "ratio": "1/10", "bars_fetch": "b1", "split_fetch": "s1", "evidence": "x"}
+    assert rv.verified_dates([ok], e, "b1", "s1") == {"2015-06-01"}
+    for change in ({"ratio": "1/8"}, {"bars_fetch": "b2"}, {"split_fetch": "s2"}, {"date": "2015-06-02"}):
+        assert rv.verified_dates([dict(ok, **change)], e, "b1", "s1") == set()
+    assert rv.read_verified([ok]) == [ok]
+    for bad in ([dict(ok, ratio="0.1")], [dict(ok, evidence=" ")], [{k: v for k, v in ok.items() if k != "bars_fetch"}],
+                [ok, ok], [dict(ok, date="2015-6-1")], {"a": 1}):
+        with pytest.raises(rv.Stop):
+            rv.read_verified(bad)
+
+
+def test_v13_a_saturday_bar_does_not_hide_a_split(monkeypatch, tmp_path):
+    """ChatGPT's case on 00bdd8be: a stray Saturday bar at the new price stood between the Friday and the Monday."""
+    arc = world()
+    split = arc.events[0]["date"]
+    day = next(d for d in SESSIONS if d > split and dt.date.fromisoformat(d).weekday() == 0)
+    arc.events[0]["date"] = day
+    arc.raw[0] = page_of("ZQA.US", "sp-ZQA.US", [{"date": day, "split": "2/1"}])
+    for c in arc.cov:
+        if c["symbol"] == "ZQA.US":
+            c.update(cov_receipt(receipt_of("ZQA.US", [arc.raw[0]])))
+    rows = series(SESSIONS, split_at=day)
+    saturday = (dt.date.fromisoformat(day) - dt.timedelta(days=2)).isoformat()
+    arc.rows["ZQA.US"] = rows + [dict(next(r for r in rows if r["date"] == day), date=saturday)]
+    arc.verified = None
+    rc, rep = run(monkeypatch, arc, tmp_path)
+    assert rc == 0 and rep["events"]["treatment"] == {"unverified": 1}            # the close confirms it
+
+
+def test_v13_only_exchange_sessions_enter_the_series_before_lag():
+    sql = " ".join(rv.sql_event_rows(rv.rr.Tables("p-1", "d", AT)).split())
+    ser = sql[sql.index("ser AS ("):sql.index("SELECT DISTINCT ser.symbol")]
+    assert "LAG(b.date)" in ser and "JOIN cal ON cal.date = b.date" in ser and "'SPY.US'" in sql
+    monday, friday, saturday = "2024-06-10", "2024-06-07", "2024-06-08"
+    rows = [{"date": friday, "close": 20.0, "adj_close": 10.0}, {"date": saturday, "close": 10.0, "adj_close": 10.0},
+            {"date": monday, "close": 10.0, "adj_close": 10.0}]
+    days = ["2024-06-05", "2024-06-06", friday, monday, "2024-06-11"]
+    assert rv.confirmed_dates(rows, [ev(monday, "2/1")], days) == set()           # why the query must leave it out
+    assert rv.confirmed_dates([rows[0], rows[2]], [ev(monday, "2/1")], days) == {monday}
+
+
+@pytest.mark.parametrize("fault", ["foreign_date", "missing", "twice"])
+def test_v13_the_evidence_covers_exactly_the_accepted_events(monkeypatch, tmp_path, capsys, fault):
+    arc = world()
+    plain = arc.query
+
+    def query(sql):
+        rows = plain(sql)
+        if "AS before_a" in sql:
+            if fault == "foreign_date":
+                rows[0]["event"] = "2001-01-02"
+            elif fault == "missing":
+                rows = rows[1:]
+            else:
+                rows = rows + rows
+        return rows
+
+    arc.query = query
+    rc, _ = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 1 and not arc.loads and "evidence" in capsys.readouterr().err

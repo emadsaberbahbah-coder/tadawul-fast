@@ -42,7 +42,7 @@ from decision_evidence_fixtures import observed_price_fields
 ob = importlib.import_module("core.analysis.opportunity_builder")
 
 from decision_evidence_fixtures import (build_with_observed_inputs, held_clock, held_layers, hold_clock,
-                                        observed_portfolio, one_instant)
+                                        observed_portfolio, one_instant, refresh_observed)
 
 FX = {"USD": 3.7576, "SAR": 1.0}
 CRIT = ob.make_criteria({"period_months": 3, "required_roi_pct": 12,
@@ -76,6 +76,7 @@ ROWS = [_row("CRC.US", 54.07, 72.72, "Energy"),
 
 PF = {"cash_available_sar": 30000.0, "portfolio_value_sar": 60000.0}
 PF = observed_portfolio(PF, FX)
+IMPORT_EVIDENCE = [ROWS, PF]          # given the time of each test (conftest, refresh_observed)
 
 
 def _env(pct=None, mode=None, abs_sar=None):
@@ -310,6 +311,57 @@ def test_t7d_after_a_test_that_installed_its_own_clock_the_real_one_is_back():
     every later test would read a clock that stopped at T7c."""
     assert held_layers(ob.datetime) == 1                                       # this test's own hold, nothing under it
     assert abs((datetime.now(timezone.utc) - ob.datetime.now(timezone.utc)).total_seconds()) < 60
+
+
+def _aged(**more):
+    """A row whose every time is 20 minutes old, as a module's rows are when a long run reaches it late."""
+    old = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+    row = {**_row("ZQA.US", 50.0, 65.0), "last_updated_utc": old, "acquisition_acquired_at": old,
+           "acquisition_quote_asof": old, "Last Updated (UTC)": old}
+    return {**row, **more}
+
+
+def test_t7e_a_late_test_does_not_see_the_age_of_its_module():
+    """What a module names in IMPORT_EVIDENCE is given the time of the test, and only its times change."""
+    late = types.ModuleType("zq_late")
+    late.ROWS = [_aged(), _aged(data_provider="history", acquisition_provider="history")]
+    late.PF = observed_portfolio({"cash_available_sar": 7.0, "portfolio_value_sar": 9.0}, FX)
+    evidence = late.PF["reconciliation_evidence"]
+    evidence["captured_at"] = evidence["fx_rates"][0]["asof"] = late.ROWS[0]["last_updated_utc"]
+    late.IMPORT_EVIDENCE = [late.ROWS, late.PF]
+    before = copy.deepcopy(late.ROWS)
+    assert refresh_observed(late) == {"rows": 2, "portfolios": 1}
+    now = late.ROWS[0]["acquisition_quote_asof"]
+    assert (datetime.now(timezone.utc) - datetime.fromisoformat(now)).total_seconds() < 60
+    times = {"last_updated_utc", "acquisition_acquired_at", "acquisition_quote_asof", "Last Updated (UTC)"}
+    for was, row in zip(before, late.ROWS):
+        assert {k for k in row if row[k] != was[k]} == times and {row[k] for k in times} == {now}
+    assert late.ROWS[1]["data_provider"] == late.ROWS[1]["acquisition_provider"] == "history"     # never made "yahoo"
+    account = evidence["accounts"][0]
+    assert {evidence["captured_at"], account["positions_asof"], account["cash_asof"],
+            evidence["fx_rates"][0]["asof"]} == {now}
+    assert account["cash"][0]["settled_cash"] == 7.0
+
+
+def test_t7f_what_a_module_does_not_name_stays_as_old_as_it_was(monkeypatch):
+    """A row a test made stale on purpose, all of its times equally old, is still refused by the builder after the
+    refresh; the same row named in IMPORT_EVIDENCE is accepted."""
+    monkeypatch.setitem(sys.modules, "exchange_calendars", None)              # as the lean lane: no venue calendar
+    late = types.ModuleType("zq_late")
+    late.ROWS, late.STALE = [_aged()], [_aged()]
+    late.OTHER = {"reconciliation_evidence": {"source_ref": "zq://another-source", "captured_at": "2026-01-02"}}
+    late.IMPORT_EVIDENCE = [late.ROWS]
+    before = copy.deepcopy((late.STALE, late.OTHER))
+    assert refresh_observed(late) == {"rows": 1, "portfolios": 0}
+    assert (late.STALE, late.OTHER) == before
+    assert refresh_observed(types.ModuleType("zq_names_nothing")) == {"rows": 0, "portfolios": 0}
+
+    def funded(rows):
+        out = build_with_observed_inputs(ob, copy.deepcopy(rows), criteria=dict(CRIT),
+                                         portfolio={"cash_available_sar": 30000.0}, fx_rates=dict(FX))
+        return [t["symbol"] for t in out["selected"] if float(t["suggested_sar"] or 0) > 0]
+    assert funded(late.ROWS) == ["ZQA.US"]
+    assert funded(late.STALE) == []
 
 
 # ---- T8 wiring --------------------------------------------------------------------

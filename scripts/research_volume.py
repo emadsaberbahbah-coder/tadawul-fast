@@ -40,7 +40,7 @@ THE RECONSTRUCTION (items 2 and 3, as amended; R3)
   chain       S(d) = the product of the ratios of the code's applied events dated after d and before the accepted bar
               fetch's UTC day. An event dated after that day is a future event: the stored volume cannot carry it,
               so it is left out. An event on that day is ambiguous: the sessions before it are unresolved.
-  verified    an event is applied only when the close confirms it: identity's implied factor
+  verified    (1.2.0: and only when its volume adjustment is verified too) the close confirms an event: identity's implied factor
               close(prev)/close(d) x adj(d)/adj(prev) within 2% of new/old, within three exchange sessions, one to one
               - and only when the evidence can tell the event from no adjustment (|ln factor| above the 2% band, a
               valid observation on each side of the event's session). The effective date stays the provider's.
@@ -85,6 +85,17 @@ Always: the report (counts only) as JSON at --out; 'recorded' says whether a ver
 
 SWITCH: repository Variable TFB_RESEARCH_VOLUME=off reads nothing (default on).
 
+v1.2.0 (2026-12-22)  A CONFIRMED SPLIT IS NOT A CONFIRMED VOLUME ADJUSTMENT (ChatGPT, 22 Dec 2026, on 283980c2; before
+                     the first run). The provider left the volume of many codes that were later delisted as traded, so
+                     dividing by every split the close confirms multiplied a dead name's earlier dollar volume by ten
+                     after an unadjusted 1 for 10 reverse split, and published it as resolved. An event is now applied
+                     only when its own volume treatment is verified (config/research_volume_verified_v1.json, SHA-256
+                     pinned, empty at 1.0.0); a confirmed event without that is 'unverified' and leaves the sessions
+                     before it unresolved. Evidence for every event, published beside it and never used here: the
+                     medians of the 40 valid observations before and from its date, their span, whether another event
+                     falls inside it, and the log change. Who infers from it states its own thresholds
+                     (research_exploratory). All 263 formations are read by one query of each kind instead of eleven: 3
+                     scans of the bars a run, not 33.
 v1.1.0 (2026-12-18)  THE DUPLICATE SCREEN (build 2; config/research_duplicates_v1.json 1.0.0, SHA-256 pinned,
                      ChatGPT's freeze of 18 Dec 2026, D1-D6, query sequence C). At each formation and separately for
                      MAIN and WIDE, among the candidates: the pairs with the same close and stored volume on the
@@ -114,7 +125,7 @@ import sys
 import uuid
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Container, Dict, List, Optional, Sequence, Set, Tuple
 
 import archive_market_series as ams  # same folder: the BigQuery session
 import archive_symbol_deep as asd    # same folder: table and load helpers
@@ -123,7 +134,7 @@ import research_history as rh        # same folder: the collector's tables
 import research_identity as ri       # same folder: the identity publication and the split matching
 import research_reconcile as rr      # same folder: the snapshot reader
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 QUERY_LABEL = "research-volume"
 UTC = _dt.timezone.utc
@@ -131,9 +142,11 @@ REGISTRY_PATH = Path(__file__).resolve().parents[1] / "config" / "research_regis
 REGISTRY_SHA256 = "139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84"   # 1.0.4, literal (R2)
 DUPLICATES_PATH = Path(__file__).resolve().parents[1] / "config" / "research_duplicates_v1.json"
 DUPLICATES_SHA256 = "915d076d499e24bed3c83ad611e674fae5f268d00c79432451ec22b8ed089977"   # 1.0.0, frozen, literal
+VERIFIED_PATH = Path(__file__).resolve().parents[1] / "config" / "research_volume_verified_v1.json"
+VERIFIED_SHA256 = "3fa65e7c0228f38129566bc681601ab31b54bbec90805e5aa8420e99efc6ea39"   # 1.0.0, literal
 DUP_MIN_SHARED = 37            # an exact duplicate candidate shares at least 37 of the 63 sessions
 DUP_HIGH = 50                  # 50 to 63 shared: high priority; 37 to 49: review
-FORM_BATCH = 24               # formations a candidates query (each scans the bars once: ~4.3 GB)
+FORM_BATCH = 264              # formations a candidates query: all 263 at once (1.2.0; each query scans the bars once, 4 to 7 GB)
 DETAIL_BATCH = 1500           # windows a detail query
 NEAR_DAYS = 40                # calendar days around an event read for its price check and diagnostic
 
@@ -157,8 +170,9 @@ SPLIT_LIKE_MAX = 10            # min(p, q) of a reduced split-like ratio (R3: sp
 # the diagnostic windows (ChatGPT item B: never a classifier)
 DIAG_SESSIONS = 10
 DIAG_BAND = math.log(1.5)
+EVIDENCE_SESSIONS = 40         # valid observations on each side of an event (1.2.0: published evidence, never used here)
 UNRESOLVED_ALL = "9999-12-31"
-TREATMENTS = ("applied", "future", "same_day", "unconfirmed", "review", "unreadable")
+TREATMENTS = ("applied", "unverified", "future", "same_day", "unconfirmed", "review", "unreadable")
 
 _S, _I, _B, _F = "STRING", "INTEGER", "BOOLEAN", "FLOAT"
 _f = rh._f
@@ -169,10 +183,12 @@ SCHEMA_SPLITS = [
     _f("split", _S, "NULLABLE", "the ratio as given"),
     _f("ratio", _S, "NULLABLE", "the exact ratio new/old, when it parses and agrees everywhere"),
     _f("coverage", _S, "REQUIRED", "complete or unknown: the code's split list"),
-    _f("treatment", _S, "REQUIRED", "applied, future, same_day, unconfirmed, review or unreadable"),
+    _f("treatment", _S, "REQUIRED", "applied, unverified, future, same_day, unconfirmed, review or unreadable"),
     _f("price_match", _B, "NULLABLE", "the close confirms the event (identity's rule, distinguishable from none)"),
     _f("bars_day", "DATE", "NULLABLE", "the UTC day of the code's accepted bar fetch (the bar vintage)"),
     _f("diagnostic", _S, "REQUIRED", "the volume windows as JSON (diagnostic only)"),
+    _f("evidence", _S, "REQUIRED", "the 40 valid observations before and from the event as JSON: counts, medians, span, "
+       "isolation, log change (evidence, never used by this script)"),
     _f("decided_at", "TIMESTAMP", "REQUIRED", "when the run decided (UTC)"),
 ]
 SCHEMA_ELIG = [
@@ -230,7 +246,8 @@ SPECS = {
     TABLE_RUNS: (SCHEMA_RUNS, None, ["identity_run"], "Research volume: one row a run, written last; append-only"),
 }
 # the fields a read-back digest covers (decided_at and volume_run are checked apart)
-SPLIT_FIELDS = ("symbol", "date", "split", "ratio", "coverage", "treatment", "price_match", "bars_day", "diagnostic")
+SPLIT_FIELDS = ("symbol", "date", "split", "ratio", "coverage", "treatment", "price_match", "bars_day", "diagnostic",
+                "evidence")
 ELIG_FIELDS = ("formation_date", "universe", "members", "members_sha256", "counts", "clear")
 DUP_FIELDS = ("formation_date", "universe", "s1", "s2", "shared", "equal", "mismatch", "indeterminate", "f_shared",
               "classification", "priority", "component")
@@ -287,6 +304,39 @@ def check_duplicates(path: Path = DUPLICATES_PATH) -> str:
 # --------------------------------------------------------------------- exact numbers (R4)
 _NUM = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+VERIFIED_KEYS = {"symbol", "date", "ratio", "bars_fetch", "split_fetch", "evidence"}
+
+
+def load_verified(path: Path = VERIFIED_PATH) -> Tuple[List[Dict[str, str]], str]:
+    """The events whose volume adjustment is verified, and the file's SHA-256 (1.2.0). An entry is bound to its ratio
+    and to the two accepted fetches it was verified on (ChatGPT, 22 Dec 2026, on 00bdd8be)."""
+    raw = path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != VERIFIED_SHA256:
+        raise Stop("config/research_volume_verified_v1.json is not the file this script was built against")
+    return read_verified(json.loads(raw)["events"]), sha
+
+
+def read_verified(entries: Any) -> List[Dict[str, str]]:
+    seen = set()
+    for e in entries if isinstance(entries, list) else [None]:
+        if not isinstance(e, dict) or set(e) != VERIFIED_KEYS or not all(isinstance(v, str) and v.strip() for v in e.values()) \
+                or not _valid_date(e["date"]) or not re.fullmatch(r"[1-9]\d*/[1-9]\d*", e["ratio"]):
+            raise Stop("a verified event needs its code, date, exact ratio, both fetches and its evidence")
+        if (e["symbol"], e["date"]) in seen:
+            raise Stop("an event is verified twice")
+        seen.add((e["symbol"], e["date"]))
+    return [dict(e) for e in entries]
+
+
+def verified_dates(entries: Sequence[Dict[str, str]], events: Sequence[Dict[str, Any]], bars_fetch: str,
+                   split_fetch: str) -> Set[str]:
+    """The dates among one code's events that an entry verifies as they stand: the same exact ratio and both fetches."""
+    ratio = {str(e["date"])[:10]: parse_ratio(e.get("split"), e.get("new_shares"), e.get("old_shares")) for e in events}
+    return {v["date"] for v in entries if v["bars_fetch"] == bars_fetch and v["split_fetch"] == split_fetch
+            and ratio.get(v["date"]) is not None and ratio[v["date"]] == Fraction(v["ratio"])}
 
 
 def stored_number(x: Any) -> Fraction:
@@ -487,9 +537,10 @@ def factor_at(steps: Sequence[Tuple[str, Fraction]], day: str) -> Fraction:
     return f
 
 
-def plan_code(events: Sequence[Dict[str, Any]], coverage: str, bars_day: str, confirmed: Set[str]) -> Dict[str, Any]:
+def plan_code(events: Sequence[Dict[str, Any]], coverage: str, bars_day: str, confirmed: Set[str],
+              verified: Container[str] = ()) -> Dict[str, Any]:
     """The reconstruction plan of one code. events: {date, split, new_shares, old_shares, raw_ok}; confirmed: the
-    dates of the events the close confirms. Returns {unresolved_before, steps, treatments}: every session before
+    dates of the events the close confirms; verified: those of them whose volume adjustment is verified too (1.2.0). Returns {unresolved_before, steps, treatments}: every session before
     unresolved_before is unresolved; steps are the applied events (date, exact ratio) in date order."""
     if coverage != "complete":
         return {"unresolved_before": UNRESOLVED_ALL, "steps": [], "treatments": {}}
@@ -512,6 +563,9 @@ def plan_code(events: Sequence[Dict[str, Any]], coverage: str, bars_day: str, co
             before = max(before, d)
         elif d not in confirmed:
             treatments[d] = "unconfirmed"
+            before = max(before, d)
+        elif d not in verified:
+            treatments[d] = "unverified"                 # 1.2.0: the close shows the split, not what the volume holds
             before = max(before, d)
         else:
             treatments[d] = "applied"
@@ -539,6 +593,32 @@ def volume_diagnostic(rows: Sequence[Dict[str, Any]], day: str, ratio: Optional[
     adj, raw = abs(delta) <= DIAG_BAND, abs(delta - math.log(ratio)) <= DIAG_BAND
     looks = "ambiguous" if adj == raw else ("adjusted" if adj else "as_traded")
     return {"windows": [len(before), len(after)], "log_change": round(delta, 6), "looks": looks}
+
+
+def event_evidence(row: Dict[str, Any], day: str, others: Sequence[str]) -> Dict[str, Any]:
+    """What the stored volume does around one event (1.2.0): the counts and exact medians of the EVIDENCE_SESSIONS valid
+    observations before its date and from it, the dates they span, whether another event of the code (any class) falls
+    inside that span, and the change of ln(median) when both sides are full. Evidence: this script decides nothing with
+    it, because trading itself can change after a split."""
+    n = [_int(row.get("n_before")) or 0, _int(row.get("n_after")) or 0]
+    if not (0 <= n[0] <= EVIDENCE_SESSIONS and 0 <= n[1] <= EVIDENCE_SESSIONS):
+        raise Stop("an event's evidence counts more observations than its windows hold")
+    med: List[Optional[Fraction]] = []
+    for side, k in (("before", 0), ("after", 1)):
+        mid = [row.get(f"{side}_a"), row.get(f"{side}_b")]
+        full = n[k] == EVIDENCE_SESSIONS
+        if full != all(x is not None for x in mid):
+            raise Stop("an event's evidence medians do not agree with its counts")
+        med.append((stored_number(mid[0]) + stored_number(mid[1])) / 2 if full else None)
+    span = [str(row["d0"])[:10] if row.get("d0") else None, str(row["d1"])[:10] if row.get("d1") else None]
+    alone = bool(span[0] and span[1]) and not any(span[0] <= o <= span[1] for o in others if o != day)
+    change = None
+    if med[0] is not None and med[1] is not None:
+        if med[0] <= 0 or med[1] <= 0:
+            raise Stop("an event's evidence holds a volume that is not above zero")
+        change = round(math.log(float(med[1])) - math.log(float(med[0])), 9)
+    return {"n": n, "median": [frac_text(m) if m is not None else None for m in med], "span": span, "isolated": alone,
+            "log_change": change}
 
 
 def _median(xs: Sequence[float]) -> float:
@@ -690,7 +770,8 @@ sp AS (SELECT sf.key AS symbol, ARRAY_AGG(STRUCT(sf.fetch_id, sf.status, sf.fetc
               sf.fetch_id DESC LIMIT 1)[OFFSET(0)] AS f
        FROM {t.ref(ri.REF_FETCHES, 'sf')} WHERE sf.part = 'splits' AND sf.status IN ('ok', 'no_data', 'quarantined')
        GROUP BY sf.key),
-cov AS (SELECT acc.symbol, FORMAT_DATE('%F', DATE(acc.f.fetched_at, 'UTC')) AS bars_day, sp.f.fetch_id AS split_fetch,
+cov AS (SELECT acc.symbol, FORMAT_DATE('%F', DATE(acc.f.fetched_at, 'UTC')) AS bars_day, acc.f.fetch_id AS bars_fetch,
+               sp.f.fetch_id AS split_fetch,
                sp.f.status AS split_status,
                IFNULL(sp.f.status = 'ok' AND sp.f.fetched_at >= acc.f.fetched_at, FALSE) AS complete
         FROM acc LEFT JOIN sp USING (symbol)),
@@ -701,7 +782,7 @@ evs AS (SELECT ev.symbol, ev.date, ev.split, ev.new_shares, ev.old_shares, ev.fe
 
 def sql_coverage(t: rr.Tables) -> str:
     """Every code's coverage and, for a complete list, its fetch receipt (R3)."""
-    return (f"WITH {_cov_cte(t)}\nSELECT cov.symbol, cov.bars_day, cov.split_fetch, cov.split_status, cov.complete, "
+    return (f"WITH {_cov_cte(t)}\nSELECT cov.symbol, cov.bars_day, cov.bars_fetch, cov.split_fetch, cov.split_status, cov.complete, "
             f"rf.status AS r_status, rf.part AS r_part, rf.key AS r_key, rf.http AS r_http, rf.rows AS r_rows, "
             f"rf.pages AS r_pages, rf.answer_bytes AS r_bytes, rf.answer_sha256 AS r_sha "
             f"FROM cov LEFT JOIN {t.ref(ri.REF_FETCHES, 'rf')} ON cov.complete AND rf.fetch_id = cov.split_fetch "
@@ -722,15 +803,23 @@ def sql_raw(t: rr.Tables) -> str:
             "ORDER BY rw.fetch_id, rw.page, rw.attempt")
 
 
+def _session_cte(t: rr.Tables) -> str:
+    """cal: the exchange sessions (SPY's stored bars of its accepted fetch)."""
+    return (f"{ri._calendar_cte(t)}, cal AS (SELECT fb.date FROM {t.ref(rh.TABLE_FUND_BARS, 'fb')} "
+            "JOIN a ON fb.fetch_id = a.fetch_id WHERE fb.symbol = 'SPY.US' AND fb.close > 0)")
+
+
 def sql_event_rows(t: rr.Tables) -> str:
     """Valid observations within NEAR_DAYS of each accepted event (date, close, adjusted close, volume), each with
     its PRECEDING valid observation taken on the code's complete ordered series of the accepted fetch BEFORE the
     date filter (R3, review of 7e57754f: two disjoint slices must never make a jump), for the price check and the
-    diagnostic."""
-    return f"""WITH {_cov_cte(t)},
+    diagnostic. 1.2.0 (ChatGPT, on 00bdd8be): only exchange sessions enter that series, so that a stray Saturday bar
+    never stands between the Friday and the Monday of a split."""
+    return f"""WITH {_cov_cte(t)}, {_session_cte(t)},
 ser AS (SELECT b.symbol, b.date, b.close, b.adj_close, b.volume,
                LAG(b.date) OVER w AS prev_date, LAG(b.close) OVER w AS prev_close, LAG(b.adj_close) OVER w AS prev_adj
         FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
+        JOIN cal ON cal.date = b.date
         WHERE b.close > 0 AND b.volume > 0 AND b.symbol IN (SELECT symbol FROM evs)
         WINDOW w AS (PARTITION BY b.symbol, b.fetch_id ORDER BY b.date))
 SELECT DISTINCT ser.symbol, CAST(ser.date AS STRING) AS date, ser.close, ser.adj_close, ser.volume,
@@ -738,6 +827,34 @@ SELECT DISTINCT ser.symbol, CAST(ser.date AS STRING) AS date, ser.close, ser.adj
 FROM ser JOIN evs ON evs.symbol = ser.symbol AND ser.date BETWEEN DATE_SUB(evs.date, INTERVAL {NEAR_DAYS} DAY)
                                                             AND DATE_ADD(evs.date, INTERVAL {NEAR_DAYS} DAY)
 ORDER BY symbol, date"""
+
+
+def sql_event_evidence(t: rr.Tables) -> str:
+    """Per accepted event, its EVIDENCE_SESSIONS valid observations before its date and from it, on the code's complete
+    series of the accepted fetch and on exchange sessions only: the counts, the two middle volumes of each full side
+    (their mean is the median of an even count) and the first and last date read. Every event has its row; one without
+    a bar has zero counts."""
+    k = EVIDENCE_SESSIONS
+    def mid(side: str, o: int) -> str:
+        return f"IF({side}.n = {k}, {side}.v[OFFSET({o})], NULL)"
+    return f"""WITH {_cov_cte(t)}, {_session_cte(t)},
+ser AS (SELECT b.symbol, b.date, b.volume, ROW_NUMBER() OVER (PARTITION BY b.symbol ORDER BY b.date) AS n
+        FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
+        JOIN cal ON cal.date = b.date
+        WHERE b.close > 0 AND b.volume > 0 AND b.symbol IN (SELECT symbol FROM evs)),
+ed AS (SELECT DISTINCT symbol, date FROM evs),
+nth AS (SELECT ed.symbol, ed.date, COUNTIF(ser.date < ed.date) AS nb FROM ed LEFT JOIN ser ON ser.symbol = ed.symbol
+        GROUP BY ed.symbol, ed.date),
+w AS (SELECT nth.symbol, nth.date AS event, ser.date, ser.volume, ser.n <= nth.nb AS pre
+      FROM nth LEFT JOIN ser ON ser.symbol = nth.symbol AND ser.n BETWEEN nth.nb - {k - 1} AND nth.nb + {k}),
+g AS (SELECT symbol, event, MIN(date) AS d0, MAX(date) AS d1,
+             STRUCT(COUNTIF(pre) AS n, ARRAY_AGG(IF(pre, volume, NULL) IGNORE NULLS ORDER BY volume) AS v) AS b4,
+             STRUCT(COUNTIF(NOT pre) AS n, ARRAY_AGG(IF(pre, NULL, volume) IGNORE NULLS ORDER BY volume) AS v) AS af
+      FROM w GROUP BY symbol, event)
+SELECT symbol, CAST(event AS STRING) AS event, b4.n AS n_before, af.n AS n_after, CAST(d0 AS STRING) AS d0,
+       CAST(d1 AS STRING) AS d1, {mid('b4', k // 2 - 1)} AS before_a, {mid('b4', k // 2)} AS before_b,
+       {mid('af', k // 2 - 1)} AS after_a, {mid('af', k // 2)} AS after_b
+FROM g ORDER BY symbol, event"""
 
 
 def _exact_dv(close: str, volume: str) -> str:
@@ -1059,7 +1176,7 @@ def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tupl
 
 
 def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
-           forms_override: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+           forms_override: Optional[Sequence[str]] = None, verified: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
     run, list_id = bound["identity"]["run"], bound["list_id"]
     tier_of, label_of, quarantined, codes_of = check_episodes(query(sql_episodes(t, run, list_id)), bound)
     cov_rows = query(sql_coverage(t))
@@ -1067,6 +1184,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     if len(coverage) != len(cov_rows):
         raise Stop("a code has two coverage rows")
     bars_day = {str(r["symbol"]): str(r["bars_day"]) for r in cov_rows}
+    bars_fetch = {str(r["symbol"]): str(r["bars_fetch"]) for r in cov_rows}
     fetch_of = {str(r["symbol"]): str(r["split_fetch"]) for r in cov_rows if coverage[str(r["symbol"])] == "complete"}
     receipts = {str(r["split_fetch"]): {"status": r.get("r_status"), "part": r.get("r_part"), "key": r.get("r_key"),
                                         "http": r.get("r_http"), "rows": r.get("r_rows"), "pages": r.get("r_pages"),
@@ -1096,23 +1214,39 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
                 "date": str(r["date"]), "close": ri._num(r.get("close")), "adj_close": ri._num(r.get("adj_close")),
                 "volume": ri._num(r.get("volume")), "prev_date": str(r["prev_date"]) if r.get("prev_date") else None,
                 "prev_close": ri._num(r.get("prev_close")), "prev_adj": ri._num(r.get("prev_adj"))})
+    seen: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    if events:
+        for r in query(sql_event_evidence(t)):
+            key = (str(r["symbol"]), str(r["event"])[:10])
+            if key in seen:
+                raise Stop("an event's evidence is read twice")
+            seen[key] = r
+    if set(seen) != {(sym, str(e["date"])[:10]) for sym, evs in events.items() for e in evs}:
+        raise Stop("the evidence does not hold exactly the accepted events")          # a missing or a foreign key (1.2.0)
     sessions = [str(r["date"]) for r in query(ri.sql_sessions(t))]
     if len(sessions) != int(bound["calendar"]["n"]) or ri.sessions_digest(sessions) != bound["calendar"]["digest"]:
         raise Stop("the exchange calendar read is not the bound one")
     ri.check_calendar(sessions, None)
+    # every code's coverage with its two fetches, an empty list apart from a missing one (ChatGPT, on 001286ed: X3)
+    cov_digest = sha_text("\n".join(sorted(f"{s} {bars_fetch[s]} {bars_day[s]} {fetch_of.get(s, '-')} {coverage[s]} "
+                                           f"{len(events.get(s, []))}" for s in coverage)))
     plans: Dict[str, Dict[str, Any]] = {}
     split_rows: List[Dict[str, Any]] = []
     for sym, cov in coverage.items():
         evs = [dict(e, raw_ok=sym in raw_good) for e in events.get(sym, [])]
         confirmed = confirmed_dates(rows.get(sym, []), evs, sessions)
-        plans[sym] = plan_code(evs, cov, bars_day[sym], confirmed)
+        plans[sym] = plan_code(evs, cov, bars_day[sym], confirmed,
+                               verified_dates([v for v in verified if v["symbol"] == sym], evs, bars_fetch[sym],
+                                              fetch_of.get(sym, "")))
+        days = [str(e["date"])[:10] for e in evs]
         for e in evs:
             d = str(e["date"])[:10]
             r = parse_ratio(e.get("split"), e.get("new_shares"), e.get("old_shares"))
             split_rows.append({"symbol": sym, "date": d, "split": e.get("split"),
                                "ratio": frac_text(r) if r is not None else None, "coverage": cov,
                                "treatment": plans[sym]["treatments"].get(d, "unreadable"), "price_match": d in confirmed,
-                               "bars_day": bars_day[sym], "diagnostic": volume_diagnostic(rows.get(sym, []), d, r)})
+                               "bars_day": bars_day[sym], "diagnostic": volume_diagnostic(rows.get(sym, []), d, r),
+                               "evidence": event_evidence(seen[(sym, d)], d, days)})
     forms = list(forms_override) if forms_override is not None else formations(sessions)
     if not forms or any(f not in sessions for f in forms) or len(set(forms)) != len(forms):
         raise Stop("the formation dates are not distinct exchange sessions")
@@ -1193,7 +1327,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     calendar = calendar_coverage(sessions, forms)
     return {"plans": plans, "split_rows": split_rows, "formations": out_f, "coverage": coverage,
             "quarantined": len(quarantined), "raw_mismatch": raw_mismatch, "forms": list(forms),
-            "raw_receipts": {"n": len(raw_rows), "digest": raw_digest}, "calendar": calendar,
+            "coverage_digest": cov_digest, "raw_receipts": {"n": len(raw_rows), "digest": raw_digest}, "calendar": calendar,
             "range_ok": all(calendar.values())}
 
 
@@ -1302,9 +1436,11 @@ def make_report(res: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
         "unresolved_codes": {"all_history": sum(1 for p in plans.values() if p["unresolved_before"] == UNRESOLVED_ALL),
                              "before_an_event": sum(1 for p in plans.values() if "" < p["unresolved_before"] < UNRESOLVED_ALL)},
         "events": {"total": len(res["split_rows"]), "treatment": dict(sorted(tr.items())),
-                   "volume_diagnostic": dict(sorted(looks.items()))},
+                   "volume_diagnostic": dict(sorted(looks.items())),
+                   "evidence": {"full": sum(1 for s in res["split_rows"] if s["evidence"]["log_change"] is not None),
+                                "isolated": sum(1 for s in res["split_rows"] if s["evidence"]["isolated"])}},
         "quarantined_securities": res["quarantined"],
-        "raw_receipts": res.get("raw_receipts"),
+        "raw_receipts": res.get("raw_receipts"), "coverage_sha256": res.get("coverage_digest"),
         "formations": len(set(dates)),
         "universes": {u: {"formations": len(xs), "clear": sum(1 for x in xs if x["clear"]),
                           "with_contenders": sum(1 for x in xs if x["contenders"]),
@@ -1367,15 +1503,17 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
     try:
         reg_sha = check_registry()
         dup_sha = check_duplicates()
+        verified, verified_sha = load_verified()
         session = session if session is not None else ams.make_session()
         query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
         present = lambda table: cs.table_present(session, project, dataset, table)  # noqa: E731
         t, bound = bind_inputs(query, project, dataset, present)
-        res = decide(t, bound, query)
+        res = decide(t, bound, query, verified=verified)
         report = make_report(res, bound)
         decided = now_fn().astimezone(UTC)
         report.update({"decided_at": decided.strftime("%Y-%m-%dT%H:%M:%SZ"), "snapshot_at": bound["snapshot_at"],
-                       "registry_sha256": reg_sha, "duplicates_sha256": dup_sha, "script_version": __version__})
+                       "registry_sha256": reg_sha, "duplicates_sha256": dup_sha, "verified_sha256": verified_sha,
+                       "script_version": __version__})
         text = json.dumps(report, sort_keys=True, separators=(",", ":"))
         Path(args.out).write_text(json.dumps(dict(report, recorded=False), sort_keys=True) + "\n", encoding="utf-8")
         for line in summary(report):
@@ -1454,7 +1592,8 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     rq = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
     for table, spec in SPECS.items():
         asd.ensure_table(session, project, dataset, table, spec=spec)
-    srows = [dict(s, volume_run=run, diagnostic=json.dumps(s["diagnostic"], sort_keys=True), decided_at=stamp)
+    srows = [dict(s, volume_run=run, diagnostic=json.dumps(s["diagnostic"], sort_keys=True),
+                  evidence=json.dumps(s["evidence"], sort_keys=True), decided_at=stamp)
              for s in res["split_rows"]]
     if srows:
         asd.load(session, project, dataset, location, TABLE_SPLITS, None, srows, run_id, schema=SCHEMA_SPLITS,

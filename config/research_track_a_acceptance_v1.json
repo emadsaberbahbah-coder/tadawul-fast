@@ -2,5 +2,5 @@
   "file": "TFB research track A acceptance",
   "registry_1_0_4": "config/research_registry_v1_0_4.json",
   "note": "Step 2 of the registry's staging section: the SHA-256 of the published check report that was reviewed and accepted, written by a dated commit. Null until then: the run refuses.",
-  "accepted": null
+  "accepted": "419950de5dd48ac4fff04aabc0e421caf09ddb8eba2eebc85af776a704f08bcd"
 }
