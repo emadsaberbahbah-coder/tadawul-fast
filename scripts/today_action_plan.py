@@ -1964,6 +1964,15 @@ PAPER_PLACED = (" New buys are on paper: this page asks for no real purchase. Ke
                 "your decision.")
 
 
+def paper_placed_text(p: Dict[str, Any]) -> str:
+    """1.19.0 [PAPER-MODE]: what is added to the words of an order already at the broker; "" outside the paper mode."""
+    if not p.get("paper_placed"):
+        return ""
+    ex = p.get("paper_excess")
+    return PAPER_PLACED + (" Verify it: IBKR shows %s shares in %d order(s) and the paper size is %s. This page asks for no change "
+                           "of an order at IBKR." % (fmt(ex[0], 0), len(p["placed"]), fmt(ex[1], 0)) if ex else "")
+
+
 def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
     """(decision, what it means today) for a pick of today's plan - the buy rule of record."""
     st = p.get("status") or ""
@@ -1976,7 +1985,7 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
             return "WATCH" if p.get("paper_placed") else "BUY", "The buy order is working at IBKR (%s shares); nothing new to place.%s%s" % (
                 fmt(sum(q for _, q in p["placed"]), 0),
                 " The plan's checks under test say wait or not ready (%s)." % caution_text(p) if caution_text(p) else "",
-                PAPER_PLACED if p.get("paper_placed") else "")
+                paper_placed_text(p))
         if p.get("paper"):                                          # 1.19.0 [PAPER-MODE]
             return "WATCH", paper_text(p)
         if p.get("review_reason"):
@@ -2004,6 +2013,8 @@ def _holding_control(h: Dict[str, Any]) -> str:
     if h.get("sold_at_broker"):                                     # 1.8.0
         return "VERIFY: sold at IBKR today - %sthe ledger still holds it" % (
             "a sell order is still working and " if open_sells_text(h) else "")
+    if one_share_half(h) and not h.get("review_reason"):            # 1.19.0 [SALE-QTY]
+        return "VERIFY: a half sale is due on a position without a half"
     return "VERIFY: %s" % h["review_reason"] if h.get("review_reason") else "OK"
 
 
@@ -2673,7 +2684,7 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
     if one_share_half(h):                                           # 1.19.0 [SALE-QTY]: no half to sell, no order
         step(1, "%s: %s" % (sym, ONE_SHARE % (fmt(qty, 0), fmt(stop))), "last %s" % fmt(h.get("last")))
         steps[-1]["kind"] = "verify"
-        return steps
+        act = "HOLD"                                                # the share stays: its protection is checked as a hold's
     if act == "SELL":
         step(0, "Sell all %s of %s." % (shares, sym), "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
     elif act == "TAKE PROFIT":
@@ -2897,7 +2908,7 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
                                         placed_stop_text(p, plan_qty),
                                         " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                                             fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
-                                        _placed_caution(said) + (PAPER_PLACED if p.get("paper_placed") else "")),   # 1.17.0, 1.19.0
+                                        _placed_caution(said) + paper_placed_text(p)),   # 1.17.0, 1.19.0
                 "levels": "plan: %s shares · limit %s - %s · the order at IBKR: %s shares at %s%s" % (
                     fmt(plan_qty, 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(o_qty, 0), o_px,
                     _CAUTION_LEVEL if said else ""),
@@ -2913,7 +2924,7 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
                     p["symbol"], fmt(o_qty, 0), o_px, placed_stop_text(p, o_qty),
                     " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                         fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
-                    _placed_caution(said) + (PAPER_PLACED if p.get("paper_placed") else "")),   # 1.17.0 [PLAN-CAUTION], 1.19.0
+                    _placed_caution(said) + paper_placed_text(p)),   # 1.17.0 [PLAN-CAUTION], 1.19.0
                 "levels": "plan: %s shares · limit %s - %s · %s%s" % (
                     fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")),
                     exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-"),      # 1.16.0 [EXIT-SET]
@@ -3048,6 +3059,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("placed_stop", None)
         p.pop("placed_stale", None)
         p.pop("order_excess", None)
+        p.pop("paper_excess", None)
         p.pop("ticket_problem", None)
         if k.get("ticket", True) and p["status"] == "OPEN" and p.get("qty"):     # 1.11.0 [TICKET]
             tp = ticket_problem(p)
@@ -3060,11 +3072,13 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             # 1.7.0: every working buy on it is a day order, and a US session has closed since the capture
             day_q = (broker.get("day_buys") or {}).get(p["symbol"]) or 0.0
             if (k.get("day_order", True) and broker.get("us_closed") and day_q > 0
-                    and day_q >= sum(q for _, q in p["placed"]) - 1e-6):
+                    and (k.get("paper") or day_q >= sum(q for _, q in p["placed"]) - 1e-6)):   # 1.19.0: any day part is to be verified
                 p["placed_stale"] = True
             if k.get("order_size") and not p.get("placed_stale") and not p.get("ticket_problem"):  # 1.10.0 [ORDER-SIZE]
                 ex = order_excess(p["placed"], p.get("qty"))
-                if ex:
+                if ex and k.get("paper"):                           # 1.19.0: a paper size changes no order at the broker
+                    p["paper_excess"] = ex
+                elif ex:
                     p["order_excess"] = ex
         p["stop_tol"] = k["stop_tol"]
         day_reason = ("the day order read at IBKR at %s Riyadh was for a US session that has since closed - confirm "
