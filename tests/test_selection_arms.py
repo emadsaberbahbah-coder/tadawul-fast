@@ -607,7 +607,7 @@ def test_s7_the_counts_ask_for_no_price(store, recorded):  # noqa: F811
     if recorded:
         assert store.go() == 0
     got = a_reading(store, returns=False)
-    assert set(got) == {"formations"} and "2026-12-04" in [f["formation"] for f in got["formations"]]
+    assert set(got) == {"formations", "since"} and "2026-12-04" in [f["formation"] for f in got["formations"]]
     assert store.asked and not any(PRICES.search(q) for q in store.asked), [q[:90] for q in store.asked if PRICES.search(q)]
     assert store.loads == ([] if not recorded else store.loads) and (len(store.tables[pr.TABLE_RUNS]) == recorded)
 

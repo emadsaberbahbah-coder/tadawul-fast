@@ -222,6 +222,11 @@ class Stop(RuntimeError):
     pass
 
 
+class Contradiction(Stop):
+    """1.4.2: what this ledger has recorded says two things. A run stops on it as on any Stop; read_weeks()' caller can tell it
+    from a question that failed."""
+
+
 def _out(msg: str) -> None:
     print(msg, flush=True)
 
@@ -1498,12 +1503,15 @@ def completions(rows: Sequence[Dict[str, Any]], broken: Optional[Dict[str, set]]
         page, why = out.setdefault(pg, {}), ""
         try:
             done, before = _ts(x["completed_at"]), x.get("replaced")
+            others = [] if before is None else json.loads(str(before))
+            if not isinstance(others, list) or not all(isinstance(c, str) for c in others):
+                raise ValueError("not a list of captures")
             proof: Proof = {"completed_at": done, "day": str(x["partition_day"])[:10], "symbols": _int(x.get("symbols_n")),
                             "held": str(x["held"]).strip().lower() in ("true", "1"),
-                            "replaced": None if before is None else sorted({_ts(c) for c in json.loads(str(before))} - {t})}
+                            "replaced": None if before is None else sorted({_ts(c) for c in others} - {t})}
             why = "a capture has two completion rows" if t in page or t in (broken or {}).get(pg, ()) else \
                 "a completion row ends before its capture began" if done < t else ""
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             why = "a completion row cannot be read"
         if why and broken is None:
             raise Stop(why + ": reconcile it; nothing is measured")
@@ -1767,7 +1775,7 @@ def commit_times(rows: Sequence[Dict[str, Any]], runs: Sequence[Dict[str, Any]])
     for x in rows:
         run, t = str(x["run"]), _ts(x["committed_at"])
         if run not in made or str(x["content_sha256"]) != str(made[run].get("content_sha256")) or t < _ts(made[run]["made_at"]):
-            raise Stop("a commit row does not match its run: reconcile it; nothing is measured")
+            raise Contradiction("a commit row does not match its run: reconcile it; nothing is measured")
         out[run] = min(t, out.get(run, t))
     return out
 
@@ -2099,14 +2107,15 @@ def _recorded_weeks(io: Tables, now: _dt.datetime) -> Tuple[Dict[str, Dict[str, 
     last = max(runs, key=lambda r: (_ts(r["made_at"]), str(r["run"])))
     mine = list(query(f"SELECT membership FROM `{p}.{d}.{io.names[0]}` WHERE run = '{_rid(str(last['run']))}'"))
     if len(mine) != 1 or _sha(str(mine[0]["membership"])) != last["membership_sha256"]:
-        raise Stop("the last recorded run's weeks do not carry their own digest: reconcile it; nothing is measured on top of it")
+        raise Contradiction("the last recorded run's weeks do not carry their own digest: reconcile it; nothing is measured on top of it")
     return json.loads(mine[0]["membership"]), since
 
 
 def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_returns: bool) -> Dict[str, Any]:
     """1.4.1: the scheduled weeks from `first` to `last`, each with its exit, as one_run() fixes them; a recorded week as it
     was recorded (`recorded`, with the pin of its frozen names in `eligible`), with the flags of whatever the archive says
-    otherwise now. Nothing is written. Only with_returns asks for
+    otherwise now. since: when the first run was seen recorded, by its commit row as it is now. Nothing is written. Only
+    with_returns asks for
     a price: returns (formation -> eligible name -> its return over the two opens), unfilled (formation -> names with a
     verified day without trading at the entry) and benchmark (SPY between two opens)."""
     project, dataset, query = io.project, io.dataset, io.query
@@ -2121,7 +2130,8 @@ def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_return
             x["flags"] = sorted({*x["flags"], "completion_contradicted"})
     out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None,
                                            "recorded": x["formation"] in frozen, "eligible": (frozen.get(x["formation"]) or {}).get("eligible")}
-                                          for i, x in enumerate(rows) if first <= x["formation"] <= last]}
+                                          for i, x in enumerate(rows) if first <= x["formation"] <= last],
+                           "since": _iso(since) if since else None}
     if not with_returns:
         return out
     daily = Daily(io, [d for d in sessions if d <= last_day], list(BENCHMARKS), now)

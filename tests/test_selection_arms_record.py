@@ -50,6 +50,7 @@ class Lake:
 
     def __init__(self, names):
         self.names, self.tables, self.asked, self.now, self.late, self.ended = names, {}, [], SUNDAY, None, None
+        self.since = "2026-12-29T07:40:00.000000Z"
         self.week = {"captures": PAGES, "digest": "d" * 64, "flags": [], "recorded": False, "eligible": None, "status": None, "origin": "forward"}
         self.roa = {s: random.Random(s).uniform(-0.05, 0.2) for s in names}
         self.numbers = {s: "%010d" % (1000 + i) for i, s in enumerate(names)}
@@ -74,7 +75,7 @@ class Lake:
         assert returns is False and first == last
         names = [(s, "GM") for s, n in sorted(self.names.items()) if x.labelled(n, RULE)]
         status = self.week["status"] or ("provisional" if now < OPEN else "final")
-        return {"formations": [{"formation": first, "entry": ENTRY, "exit": "2027-02-01", "names": names, **self.week, "status": status}]}
+        return {"formations": [{"formation": first, "entry": ENTRY, "exit": "2027-02-01", "names": names, **self.week, "status": status}], "since": self.since}
 
     def query(self, _session, _project, _location, sql, label=None, **_kw):
         self.asked.append(sql)
@@ -264,15 +265,15 @@ def test_r2_a_reading_counts_until_half_past_seven(lake):
 @pytest.mark.parametrize("over", [{"complete": False}, {"mode": "reserved"}, {"price_date": "2026-12-30"}, {"manifest": {"reason": "limited to 60 names"}},
                                   {"manifest": {"counts": {"listed": 3240, "read": 3239}}}, {"manifest": {"counts": {"listed": 2999, "read": 2999}}},
                                   {"manifest": {"price_date": "2026-12-30"}}, {"manifest": {"complete": False}},
-                                  {"manifest": {"started_at": "2026-12-31T20:59:59Z"}, "started_at": "2026-12-31T20:59:59Z"}, {"names": 49}, {"numbers": 49},
+                                  {"manifest": {"started_at": "2026-12-31T20:59:59Z"}, "started_at": "2026-12-31T20:59:59Z"}, {"names": 49}, {"numbers": 49}, {"numbers": 49, "rest": "N/A"}, {"numbers": 49, "rest": "0000000000"}, {"numbers": 49, "rest": "12345678901"},
                                   {"protocol_sha256": "0" * 64, "manifest": {"protocol": {"version": "1.0.3", "sha256": "0" * 64}}}])
 def test_r2_what_is_no_reading_of_the_week(lake, over):
     """ChatGPT's among them: a reading that began before that close and one that found next to nothing (c04b76f8), and one whose
     pairs were all there without the issuer numbers (45864c33)."""
     over = dict(over)
-    few, numbered = over.pop("names", 999), over.pop("numbers", 999)
+    few, numbered, rest = over.pop("names", 999), over.pop("numbers", 999), over.pop("rest", None)      # 49 real ones and N/A or a zero: on 1b79f062
     lake.roa = {s: v if i < few else None for i, (s, v) in enumerate(lake.roa.items())}
-    lake.numbers = {s: v if i < numbered else None for i, (s, v) in enumerate(lake.numbers.items())}
+    lake.numbers = {s: v if i < numbered else rest for i, (s, v) in enumerate(lake.numbers.items())}
     lake.reading(**over)
     assert "no complete reading" in look(lake, SUNDAY) and lake.weeks() == []
 
@@ -358,14 +359,15 @@ def test_r3_what_a_record_binds(lake):
     assert set(rec["chosen"]) == {s for kind in ("matched", "floor") for v in rec[kind].values() for s in v} | set(rec["reference"])
 
 
-def test_r3_names_without_a_number_or_with_another_kind_stay_out(lake):
+@pytest.mark.parametrize("none", [None, "N/A", "0000000000", "-7", "12.5"])
+def test_r3_names_without_a_number_or_with_another_kind_stay_out(lake, none):
     lake.reading()
     look(lake, SUNDAY)
     first = json.loads(lake.weeks()[0]["payload"])["matched"]["B0"][0]
     bank = next(s for s in lake.names if s.startswith("KB") and s != first)
     lake.tables.pop("v6_capture_names"), lake.tables.pop("v6_capture_attempts")
     page, lake.names = lake.names, {**lake.names, bank: {**lake.names[bank], "industry": "Asset Management"}}      # a bank for the page, none for the provider: no input
-    lake.numbers[first] = None
+    lake.numbers[first] = none                                                              # ChatGPT on 1b79f062, P1-2: what is no number is none
     lake.reading()
     lake.names = page
     look(lake, SUNDAY + hours(1))
@@ -402,7 +404,8 @@ def test_r4_a_week_that_comes_out_the_same_is_kept_once(lake, capsys):
 @pytest.mark.parametrize("what,why", [
     ("the ledger took another capture", "other_captures"), ("its loading ended later", "other_captures"), ("other labels", "other_labels"), ("other names", "other_names"), ("no frozen names", "other_names"),
     ("rewritten", "capture_rewritten"), ("changed", "capture_changed"), ("proof changed", "completion_changed"), ("proof contradicted", "completion_contradicted"), ("no capture", "no_capture"), ("a restated row", "not_the_same_again:rows_sha256"),
-    ("the ledger began too late", "ledger_not_prospective"), ("no record", "no_record")])
+    ("the ledger began too late", "ledger_not_prospective"), ("its first commit is gone", "ledger_not_prospective"), ("its first commit is of 21:00", "ledger_not_prospective"),
+    ("no record", "no_record")])
 def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
     if what != "no record":
         lake.reading()
@@ -427,6 +430,8 @@ def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
         lake.week["status"] = "no_capture"
     elif what == "a restated row":
         lake.names["KB5.US"]["pb"] = 1.23                                                    # after the open, a figure that moves no label
+    elif what.startswith("its first commit"):                                                # ChatGPT on 1b79f062, P1-1
+        lake.since = None if what.endswith("gone") else "2026-12-31T21:00:00.000000Z"
     elif what == "the ledger began too late":
         lake.week["origin"] = "replay"                                                       # it was first recorded after this week's close
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: f"lost ({why})"}
@@ -581,7 +586,8 @@ def test_r8_a_ledger_that_began_after_the_close_loses_its_first_week(archive):
 
 @pytest.mark.parametrize("frozen", [True, False])
 @pytest.mark.parametrize("what,why", [("another end", "completion_changed"), ("two rows", "completion_contradicted"), ("before its capture", "completion_contradicted"),
-                                      ("cut off", "completion_contradicted"), ("not held", "capture_changed"), ("no row", "capture_changed")])
+                                      ("cut off", "completion_contradicted"), ("no list", "completion_contradicted"), ("no moments", "completion_contradicted"),
+                                      ("a number too large", "completion_contradicted"), ("not held", "capture_changed"), ("no row", "capture_changed")])
 def test_r8_a_proof_of_loading_that_changes_loses_the_week_for_good(archive, what, why, frozen):
     """ChatGPT on 45864c33, P1-1 and P1-2: the ledger had frozen the week, and the row that proves its capture's end changed from
     02:35 to 07:00: kept. And two rows, an end before the capture, or a list cut off stopped the run, and the week was kept later."""
@@ -596,12 +602,31 @@ def test_r8_a_proof_of_loading_that_changes_loses_the_week_for_good(archive, wha
         archive.done.pop()
     else:
         row.update({"another end": {"completed_at": "2027-01-03T07:00:00.000000Z"}, "before its capture": {"completed_at": "2027-01-03T02:00:00.000000Z"},
-                    "cut off": {"replaced": '["2027-01-0'}, "not held": {"held": "false"}}[what])
+                    "cut off": {"replaced": '["2027-01-0'}, "no list": {"replaced": "{}"}, "no moments": {"replaced": '["yesterday"]'},
+                    "a number too large": {"replaced": "[1e99]"}, "not held": {"held": "false"}}[what])
     if not frozen and why != "completion_contradicted":                                      # the ledger judges it when it records the week
         assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: "waiting (the paper ledger has not recorded it yet)"}
         return
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: f"lost ({why})"}
     archive.done[:] = before
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(24)) == {}
+
+
+@pytest.mark.parametrize("what,why", [("gone", "ledger_not_prospective"), ("later", "ledger_not_prospective"),
+                                      ("of another text", "the paper ledger: a commit row does not match its run: reconcile it; nothing is measured")])
+def test_r8_the_commit_that_proves_the_ledgers_beginning_must_still_be_there(archive, what, why):
+    """ChatGPT on 1b79f062, P1-1: without the one commit row of before the close, or with it moved to 22:00 UTC, the week was kept."""
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
+    commits = archive.tables[pr.TABLE_COMMITS]
+    assert len(commits) == 2 and commits[0]["committed_at"] < "2026-12-31T21:00"
+    before = [dict(c) for c in commits]
+    if what == "gone":
+        del commits[0]
+    else:
+        commits[0].update({"committed_at": "2026-12-31T22:00:00.000000Z"} if what == "later" else {"content_sha256": "0" * 64})
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: f"lost ({why})"}
+    commits[:] = before
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(24)) == {}
 
 
@@ -835,6 +860,9 @@ def test_r6_answers_without_anything_in_them_are_no_reading(provider, monkeypatc
         f["General"]["CIK"] = "0000000123"
     assert provider.go(SATURDAY + hours(2), fake=FakeSource(provider.bars, funds)) == 1
     assert provider.go(SATURDAY + hours(6)) == 0 and [r["complete"] for r in provider.tables[sac.TABLES[0]]] == [False] * 3 + [True]
+    for f in funds.values():
+        f["General"]["CIK"] = "N/A"
+    assert provider.go(SATURDAY, rehearsal=True, limit=20, fake=FakeSource(provider.bars, funds)) == 1 and "fewer than 1 different" in capsys.readouterr().out
     # a rehearsal too must have found something: ChatGPT's P2-1 on 45864c33
     assert provider.go(SATURDAY, rehearsal=True, limit=20, fake=FakeSource({}, {})) == 1 and "fewer than 1 different issuers" in capsys.readouterr().out
 

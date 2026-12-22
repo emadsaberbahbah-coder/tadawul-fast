@@ -50,7 +50,8 @@ HOW IT IS READ
                 before the open, and after all that the row rests on. A run that finds the same lists already there, and proven, writes nothing.
   forward only  the forward definition of quality, and only names with an issuer number (registry 1.1.0).
   verdicts      --reconcile, once the paper ledger has fixed a week: its captures, its labels and its eligible names must be
-                those of the record, with the same proof of each page's loading, it must have begun before that close, the pages' rows must have the recorded
+                those of the record, with the same proof of each page's loading, a commit row must still prove that it had begun
+                before that close, the pages' rows must have the recorded
                 digest, the same reading must still be the first one, and the lists must come out the same again.
                 Evidence that contradicts itself loses the week; a question that fails is asked again. The verdict (kept, or lost with its reason) goes to selection_arms_verdicts. A week that is lost once
                 is lost for good; a week without a record is lost.
@@ -503,9 +504,17 @@ def rows_digest(rows: Sequence[Dict[str, Any]]) -> Dict[str, str]:
     return {f: hashlib.sha256(b"\n".join(sorted(v))).hexdigest() for f, v in out.items()}
 
 
-def issuer_map(rows: Sequence[Dict[str, Any]]) -> Tuple[Dict[str, str], str]:
-    """(symbol -> its issuer number in score v6's one form, the map's digest). A name with two numbers stops."""
-    found = {(str(r["symbol"]).upper(), v6.issuer_key(r["issuer_number"])) for r in rows}
+def issuer_number(v: Any) -> Optional[str]:
+    """An issuer's number as the SEC gives them, in score v6's one form: digits alone, above zero, ten at most; else none."""
+    key = v6.issuer_key(v)
+    return key if key is not None and re.fullmatch(r"[1-9][0-9]{0,9}", key) else None
+
+
+def issuer_map(rows: Sequence[Dict[str, Any]], strict: bool = False) -> Tuple[Dict[str, str], str]:
+    """(symbol -> its issuer number in score v6's one form, the map's digest). A name with two numbers stops. strict (the
+    forward weeks): what is no number is none, and its name stands without one."""
+    form = issuer_number if strict else v6.issuer_key
+    found = {(str(r["symbol"]).upper(), form(r["issuer_number"])) for r in rows}
     out = {s: n for s, n in found if n is not None}
     if len(out) != sum(n is not None for _s, n in found):
         raise Contradiction("a name with two issuer numbers")
@@ -758,7 +767,7 @@ def forward_inputs(rows: Sequence[Dict[str, Any]], proto: Dict[str, Any], day: s
             vals, _why = v6.raw_inputs(rec, proto, day)
             inputs[s], banks[s] = (vals["Q1"], vals["Q2"]), v6.is_bank(rec, proto)
     numbers = [{"symbol": s, "issuer_number": rec.get("issuer_number")} for s, rec in records.items()]
-    issuer_map(numbers)                                                          # two numbers for one name stop here
+    issuer_map(numbers, strict=True)                                             # two numbers for one name stop here
     return inputs, banks, numbers, v6.records_digest([{**rec, "capture_id": capture} for rec in records.values()])
 
 
@@ -769,14 +778,14 @@ def pages(week: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 def issuers_read(pairs: Iterable[Tuple[Any, Any, Any]]) -> int:
     """How many different issuers, each with its number, have both quality inputs; pairs: (input, input, issuer number)."""
-    return len({v6.issuer_key(n) for a, b, n in pairs if a is not None and b is not None and v6.issuer_key(n) is not None})
+    return len({issuer_number(n) for a, b, n in pairs if a is not None and b is not None} - {None})
 
 
 def lists_of(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], week: Dict[str, Any], reading: Dict[str, Any]) -> Dict[str, Any]:
     """The private record of one week: from the ledger's captures and labels (`week`) and one reading of the inputs."""
     f = week["formation"]
     inputs, banks, numbers = io.inputs(reading, proto, f)
-    issuers, issuers_sha = issuer_map(numbers)
+    issuers, issuers_sha = issuer_map(numbers, strict=True)
     captures = pages(week)
     rows = io.query(sql_rows(io.project, io.dataset, [(f, pg, v["captured_at"]) for pg, v in captures.items()]))
     names = weekly_names(rows, issuers, proto).get(f) or {}
@@ -897,7 +906,7 @@ def untimely(io: Weeks, row: Dict[str, Any], opened: _dt.datetime) -> str:
     return "times_out_of_order" if evidence >= min(ended, seen, made) or ended < made - SKEW or seen < ended - SKEW else ""
 
 
-def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.datetime, f: str, opened: _dt.datetime
+def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.datetime, f: str, closed: _dt.datetime, opened: _dt.datetime
             ) -> Tuple[str, str, Optional[Dict[str, Any]]]:
     """('kept' | 'lost' | 'waiting', why, the week's row). A week is held against what the paper ledger has recorded of it."""
     rows = io.rows(io.weeks, f)
@@ -912,14 +921,20 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
     why = untimely(io, row, opened)
     if why:
         return "lost", why, row
-    week = pr.read_weeks(io, now, f, f, False)["formations"][0]
+    try:
+        ledger = pr.read_weeks(io, now, f, f, False)
+    except pr.Contradiction as exc:                                # its own runs and commits, on which every week rests
+        return "lost", "the paper ledger: " + str(exc), row
+    week = ledger["formations"][0]
     if "completion_contradicted" in week["flags"]:                 # not waited for: the paper ledger itself stops on it
         return "lost", "completion_contradicted", row
     if not week["recorded"]:
         return "waiting", "the paper ledger has not recorded it yet", row
     rec = json.loads(row["payload"])
     pin = {k: v for k, v in (week["eligible"] or {}).items() if k != "run"}
-    why = week["status"] if week["status"] != "final" else "ledger_not_prospective" if week["origin"] != "forward" and not io.rehearsal else next(
+    # the frozen origin says that it had begun; the commit row that proves it must still say so
+    begun = week["origin"] == "forward" and ledger["since"] is not None and pr._ts(ledger["since"]) < closed
+    why = week["status"] if week["status"] != "final" else "ledger_not_prospective" if not (begun or io.rehearsal) else next(
         (x for x in (*LOST, *PROOFS) if x in week["flags"]), "") or (
         "other_captures" if pages(week) != rec["captures"] else
         "other_labels" if week.get("digest") != rec["labels_sha256"] else "other_names" if pin != rec["eligible"] else "")
@@ -944,7 +959,7 @@ def reconcile(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Cal
     for f, entry in scheduled(reg, exits, io.rehearsal):
         if cal.open_at(entry) > now or io.rehearsal and not io.rows(io.weeks, f) or io.rows(io.verdicts, f):
             continue
-        word, why, row = verdict(io, reg, proto, now, f, cal.open_at(entry))
+        word, why, row = verdict(io, reg, proto, now, f, cal.close_at(f), cal.open_at(entry))
         out[f] = f"{word} ({why})"
         if word != "waiting":
             new = _row(now_fn(), f, verdict=word, reason=why, record_run=row["run"] if row else None, payload_sha256=row["payload_sha256"] if row else None)

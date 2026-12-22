@@ -22,7 +22,7 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 **Registry 1.2.0 (22 Dec, before any week of the confirmation).** Two sentences are added to the forward definition. The same reader, run for the arms at the closes that score v6 does not read, counts equally. And a reading with both inputs for fewer than 1,000 different issuers is none. The figure is score v6's floor for its pool; the condition is the arms' own, because score v6 defines a complete capture without coverage, and its study does not change.
 
 **The verdict (`--reconcile`)**
-- Once the paper ledger has recorded the week, its captures with the proof of their loading, its labels and its eligible names must be those of the record, it must have begun before that close, the same reading must still be the first one of both sources, and the lists must come out the same again from the same evidence.
+- Once the paper ledger has recorded the week, its captures with the proof of their loading, its labels and its eligible names must be those of the record, the ledger's first commit row must still prove that it had begun before that close, the same reading must still be the first one of both sources, and the lists must come out the same again from the same evidence.
 - Evidence that contradicts itself or cannot be read (a changed or damaged input, a damaged manifest, two records under each other's symbol) loses the week for good, also when the first value comes back. A question that fails is asked again.
 - The verdict, kept or lost with its reason, goes to `selection_arms_verdicts`. A week that is lost once is lost for good, and a week without a record is lost. By the registry one lost week makes the test inconclusive.
 
@@ -36,6 +36,8 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **And of 45864c33 (HOLD, accepted).** Three P1 and two P2: a proof of loading that changed after the ledger had frozen the week was not seen; proofs that contradict themselves stopped the run and could heal; quality pairs without issuer numbers counted as a reading; an empty weekly reading passed the rehearsal; a row's start was not held against its manifest. Each is in the tests, the first two with the real paper ledger and only BigQuery stood in for.
 
+**And of 1b79f062 (HOLD, accepted; registry 1.2.0 approved and frozen).** Three P1: the commit row that proves the ledger's beginning could vanish or move past the close; `N/A` or a zero counted as an issuer; a list of replaced captures that was no list was read as empty, or stopped the run. An issuer's number is now digits alone and above zero. Each is in the tests.
+
 **Also**
 - `paper_recommendations` 1.4.2: a recorded week whose capture is now said to have been loaded at another time is flagged `completion_changed`. `read_weeks()` names the weeks whose completion rows contradict themselves; a run of the ledger still stops on them.
 - `archive_symbol_deep` 1.5.3: `load()` can hand back the finished job's id and end. Nothing changes for its other callers.
@@ -44,4 +46,4 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **What it needs from the paper ledger.** Its recording must be on before the close of 31 Dec 2026 (21:00 UTC). If it begins later, the first week is lost.
 
-**Tests.** `tests/test_selection_arms_record.py`: 108, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.
+**Tests.** `tests/test_selection_arms_record.py`: 126, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.
