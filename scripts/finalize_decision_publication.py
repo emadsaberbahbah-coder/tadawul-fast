@@ -31,7 +31,7 @@ from scripts.approved_universe_scope import (
 )
 from scripts.workflow_validation_scope import SOURCE_PAGES, strict_json
 
-SCRIPT_VERSION = "1.2.2"   # 1.2.2 (2026-12-11): the verdict carries the coverage audit in its public form (no holding in the uploaded file or the run summary). # 1.2.1 (2026-12-09): an audit that ended on a fatal says so in the log (audit_fatals). # 1.2.0 (2026-11-25): a red verdict names its findings (failing_codes). # 1.1.3 (2026-11-05): Mutual_Funds baseline 2422 = the approved fund scope v2
+SCRIPT_VERSION = "1.3.0"   # 1.3.0 (2026-12-23): run(ahead_s=N) says until when both audits still pass (good_through). # 1.2.2 (2026-12-11): the verdict carries the coverage audit in its public form (no holding in the uploaded file or the run summary). # 1.2.1 (2026-12-09): an audit that ended on a fatal says so in the log (audit_fatals). # 1.2.0 (2026-11-25): a red verdict names its findings (failing_codes). # 1.1.3 (2026-11-05): Mutual_Funds baseline 2422 = the approved fund scope v2
 KEY = "TFB Decision Feed"
 KEY_RANGE = "'_Status'!L1:M60"
 SELF_CHECK_KEYS = {"backend url", "last global update", "token loaded"}
@@ -246,8 +246,10 @@ def decision_structure(path: str | Path, spreadsheet_id: str, run_id: str) -> di
 
 async def run(spreadsheet_id: str, *, reader=None, registry=None,
               service=None, publish=False, max_rows=20000, run_id="local",
-              decision_structure_report=None) -> dict:
-    """Reuse the actual audits; warning-only results never upgrade the feed."""
+              decision_structure_report=None, ahead_s=0) -> dict:
+    """Reuse the actual audits; warning-only results never upgrade the feed.
+    1.3.0: with ahead_s, "good_through" is the last second, at most ahead_s after each audit, at which both would still
+    pass on what they read; None when one of them did not pass clean or did not say."""
     if not spreadsheet_id:
         raise ValueError("spreadsheet ID is missing")
     if type(max_rows) is not int or max_rows != 20000:
@@ -260,10 +262,11 @@ async def run(spreadsheet_id: str, *, reader=None, registry=None,
         rules, policy = final_policy(approved_scope=scope)
         if publish or str(run_id) != "local":
             policy["expected_source_run"] = str(run_id)
+        later = {"ahead_s": int(ahead_s)} if ahead_s else {}
         reports = await asyncio.gather(
             coverage.run(spreadsheet_id, max_rows, reader=reader, registry=registry,
-                         policy_rules=rules, approved_scope=scope),
-            freshness.run_live(spreadsheet_id, reader=reader, approved_scope=scope, **policy),
+                         policy_rules=rules, approved_scope=scope, **later),
+            freshness.run_live(spreadsheet_id, reader=reader, approved_scope=scope, **policy, **later),
             return_exceptions=True,
         )
     except Exception as exc:
@@ -344,6 +347,9 @@ async def run(spreadsheet_id: str, *, reader=None, registry=None,
               "audits": audit_payloads, "audit_exit_codes": codes,
               "blockers": reasons, "feed_promoted": False,
               "blocker_published": False, "exit_code": max(codes)}
+    if ahead_s:                                         # 1.3.0
+        said = [getattr(report, "good_through", None) for report in reports]
+        result["good_through"] = min(said, key=datetime.fromisoformat) if max(codes) == 0 and all(said) else None
     if reasons and publish:
         try:
             if service is None:

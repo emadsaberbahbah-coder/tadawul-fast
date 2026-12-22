@@ -14,6 +14,7 @@ run's first read waits that answer out, the read just before the write did not.
   W10 after a wait the source run is looked up again, with the same attempt
   W11 in automatic mode the comparison read still names the same single source, on every try
   W12 a run that starts during the new audits defers
+  W13 the last look is not after the last second at which both audits would still pass; W14 a failed write reports what it tried
   W7 a run with no fault reads and writes as before; version, pins, CI
 
 Offline fakes only. Run: pytest -q tests/test_release_write_reread_v160.py
@@ -134,6 +135,7 @@ def test_w4_a_window_that_ended_meanwhile_is_refused(ctx):
 @pytest.mark.parametrize("retry", [False, True])
 def test_w8_the_clock_is_read_again_after_the_comparison_read(ctx, ahead, writes, retry):
     """ChatGPT P1-3 on 62044994: the comparison read may end after the expiry. On the first try as on a later one."""
+    ctx.clock["now"] = T.ANCHOR + timedelta(minutes=R.RELEASE_TTL_MIN, seconds=-60)
     service = LateFault(quota(), 1 if retry else 0)
     plain = service.get
 
@@ -152,6 +154,74 @@ def test_w8_the_clock_is_read_again_after_the_comparison_read(ctx, ahead, writes
         assert R.sweep_reason(cell, ctx.clock["now"]) is None
     else:
         assert out["reasons"] == ["release_window_ended"] and out["exit_code"] == 3 and service.rows[3][12] == T.W0_VETO
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("late,writes", [(0, 1), (1, 0), (2, 0)])
+def test_w13_the_evidence_may_not_pass_its_age_before_the_write(ctx, late, writes, retry):
+    """ChatGPT P1 on 84fa5a21: accepted a second before a market page is 30 hours old, written a second after."""
+    edge = T.NOW + timedelta(seconds=5 + (65 if retry else 0))                             # its last good second
+
+    def grids():
+        sources, portfolio, top10 = T.current_publication_grids()
+        row = next(r for r in sources if r[0] == "Global_Markets")
+        row[1] = (edge - timedelta(hours=30)).astimezone(T.RIYADH).strftime("%Y-%m-%d %H:%M:%S")
+        return sources, portfolio, top10
+    ctx.grids = grids
+    service = LateFault(quota(), 1 if retry else 0)
+    plain = service.get
+
+    def slow(**kwargs):
+        got = plain(**kwargs)
+        if kwargs["range"] == T.final.KEY_RANGE and service.asked == (3 if retry else 2):
+            ctx.clock["now"] = edge + timedelta(seconds=late)
+        return got
+    service.get = slow
+    out, _ = release(ctx, service)
+    assert len(ctx.updates(service)) == writes, out["reasons"]
+    assert out["reasons"] == ([] if writes else ["evidence_expired"]) or writes
+
+
+@pytest.mark.parametrize("said,why", [(None, "evidence_deadline_unknown"), ("not a time", "evidence_deadline_unknown"), ("past", "evidence_expired")])
+def test_w13_an_audit_that_does_not_say_is_refused(ctx, said, why, monkeypatch):
+    plain = T.final.run
+
+    async def run(*a, **k):
+        assert k["ahead_s"] == R.EVIDENCE_AHEAD_S
+        got = await plain(*a, **k)
+        assert got["good_through"] == (T.NOW + timedelta(seconds=900)).isoformat()
+        return dict(got, good_through=(T.NOW - timedelta(seconds=1)).isoformat() if said == "past" else said)
+    monkeypatch.setattr(T.final, "run", run)
+    service = LateFault(quota(), 0)
+    out, _ = release(ctx, service)
+    assert out["outcome"] == "refused" and out["reasons"] == [why] and ctx.updates(service) == [] and out["value"] is None
+
+
+def test_w14_a_failed_write_reports_what_it_tried(ctx):
+    """ChatGPT P2 on 84fa5a21: after a wait the report still gave the value composed before it."""
+    service = LateFault(quota())
+    service.write_error = True
+
+    def later():
+        ctx.clock["now"] = ctx.clock["now"] + timedelta(seconds=65)
+    out, _ = release(ctx, service, on_wait=later)
+    sent = [u["body"]["values"][0][1] for u in ctx.updates(service)]
+    assert out["outcome"] == "release_unconfirmed" and out["attempted_value"] == sent[0] and out["value"] is None
+    assert "issued=" + R.t_stamp(T.NOW + timedelta(seconds=65)) in sent[0]
+
+
+def test_w15_the_deadline_is_the_last_second_that_passes():
+    from datetime import datetime, timezone
+    from scripts.audit_full_refresh_coverage import deadline
+    t0 = datetime(2026, 7, 31, tzinfo=timezone.utc)
+    for last in (0, 1, 59, 449, 450, 451, 899, 900, 5000):
+        asked = []
+
+        def passes(at):
+            asked.append(at)
+            return at <= t0 + timedelta(seconds=last)
+        assert deadline(passes, t0, 900) == t0 + timedelta(seconds=min(last, 900)) and len(asked) <= 12
+    assert deadline(lambda at: False, t0, 0) == t0
 
 
 def test_w9_the_strict_audits_are_passed_again_after_a_wait(ctx):
