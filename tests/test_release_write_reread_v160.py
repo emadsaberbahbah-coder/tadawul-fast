@@ -15,6 +15,7 @@ run's first read waits that answer out, the read just before the write did not.
   W11 in automatic mode the comparison read still names the same single source, on every try
   W12 a run that starts during the new audits defers
   W13 the last look is not after the last second at which both audits would still pass; W14 a failed write reports what it tried
+  W16 a name that is stamped too far ahead at the audit does not extend it: the first break counts
   W7 a run with no fault reads and writes as before; version, pins, CI
 
 Offline fakes only. Run: pytest -q tests/test_release_write_reread_v160.py
@@ -351,3 +352,46 @@ def test_w7_no_fault_no_change_and_the_pins(ctx):
     assert R.SCRIPT_VERSION == "1.6.0" and "VERSION 1.6.0 (2026-12-23)" in R.__doc__ and "VERSION 1.5.1 (2026-12-12)" in R.__doc__
     assert '("release_decision_feed", "1.6.0", ' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_release_write_reread_v160.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def _coverage(ages, monkeypatch, min_fresh=95, ahead=900):
+    """The real coverage audit of one page whose names were acquired `ages` seconds ago (below zero: ahead)."""
+    from datetime import datetime, timezone
+    from scripts import audit_full_refresh_coverage as cov
+    now = datetime(2026, 7, 30, 8, 0, 0, tzinfo=timezone.utc)
+    head = ["Symbol", "Name", "Current Price", "Last Updated (UTC)", "Data Provider"]
+    grid = [head, *[["QQ%05d.US" % i, "Name", 50, (now - timedelta(seconds=a)).isoformat(), "eodhd"] for i, a in enumerate(ages)]]
+    rule = cov.Rule("Global_Markets", len(ages), 30, min_fresh, 99, 95)
+
+    async def read(_reader, _sid, page, _limit):
+        return grid if page == "Global_Markets" else []
+    monkeypatch.setattr(cov, "read", read)
+    registry = SimpleNamespace(SCHEMA_VERSION="t", get_sheet_headers=lambda _p: head)
+    go = lambda at, ahead_s: asyncio.run(cov.run("sheet-id-long-enough", reader=object(), registry=registry, now=at, policy_rules=[rule], ahead_s=ahead_s))  # noqa: E731
+    first = go(now, ahead)
+    good = (datetime.fromisoformat(first.good_through) - now).total_seconds() if first.good_through else None
+    return first.code, good, lambda s: go(now + timedelta(seconds=s), 0).code
+
+
+def test_w16_a_name_stamped_ahead_does_not_extend_the_audit(monkeypatch):
+    h = 3600
+    code, good, later = _coverage([0] * 6186 + [30 * h - 5] + [-970] + [31 * h] * 324, monkeypatch)
+    assert (code, good) == (0, 5.0) and later(5) == 0 and later(6) != 0 and later(70) == 0          # it would pass again: not one interval
+
+
+def test_w16_against_every_second(monkeypatch):
+    import random
+    rng, seen = random.Random(16), set()
+    for _n in range(25):
+        n = 20
+        ages = [rng.choice([0, 30 * 3600 - rng.randrange(0, 60), 30 * 3600 - rng.randrange(0, 60), -900 - rng.randrange(1, 60), 40 * 3600]) for _ in range(n)]
+        code, good, later = _coverage(ages, monkeypatch, min_fresh=rng.choice([30, 50, 60]), ahead=60)
+        if code:
+            assert good is None
+            continue
+        first_break = next((s for s in range(61) if later(s)), 61)
+        assert good <= first_break - 1
+        if not any(a < -900 for a in ages):
+            assert good == first_break - 1
+        seen.add(good == 60)
+    assert seen == {True, False}
