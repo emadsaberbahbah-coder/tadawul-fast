@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.3.0 (2026-12-22)
+VERSION 1.4.0 (2026-12-22)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -104,6 +104,13 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
+1.4.0 - the daily bulk tables are read (scripts/bulk_bars.py). The research history stops on the day each name was
+  read: on 22 Dec none of the names eligible on 14 Dec had a bar of 21 Dec or later there, so no week that ends from
+  then on could be ranked. A session counts only when it is committed, and a price joins two days only when every
+  session between them is, with its splits and dividends. The new source comes last: it gives an episode's or a
+  universe name's prices only where the deep set and the history do not hold every date that is needed. A day without
+  volume in it is a verified halt, as in the other sources.
+
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
   1. Formations: the last NYSE session of each calendar week from 30 Oct 2026 (portfolio_evidence's calendar).
   2. The label at a final formation: the page's own INVESTABLE label (Global_Markets or Market_Leaders), US listings,
@@ -137,10 +144,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import bulk_bars  # noqa: E402  same folder: the daily tables as adjusted bars
 
 FIRST_FORMATION = "2026-10-30"
 FORWARD_START: Optional[str] = "2026-12-31"  # the first formation of the forward trial (agreed 22 Dec 2026)
@@ -150,6 +159,7 @@ LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
 COMPLETE_SHARE = 0.95                       # a complete capture holds this share of the reference rows at least
 REFERENCE_CAPTURES = 20                     # the reference: the median rows of the page's last 20 captures by the deadline
+BULK_TOLERANCE = 1e-4                       # against a source whose adjusted closes the provider rounds to four decimals
 CONFLICT_TOLERANCE = 1e-6                   # two sources (or a stored and a recomputed outcome) differ beyond this
 PAGES = ("Global_Markets", "Market_Leaders")
 BENCHMARKS = ("SPY.US", "RSP.US")
@@ -375,6 +385,15 @@ def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day
     if any(abs((c / x - 1.0) - g) > CONFLICT_TOLERANCE for _n, _d, x, c in best[1:]):
         flags.append("source_conflict")
     return n0, {"state": "open", "entry_px": p0, "mark_px": c0, "marked_on": d0, "gross": g}, flags
+
+
+def settles(b: "Bars", entry: str, exit_day: Optional[str], last_day: str) -> bool:
+    """One source alone answers every date needed now: both opens of a due holding, or the entry and the last session."""
+    if b.status(entry) == "missing":
+        return False
+    if exit_day is not None and exit_day <= last_day:
+        return b.status(exit_day) != "missing"
+    return b.close_status(last_day) != "missing"
 
 
 def bench_return(sources: Sequence[Tuple[str, Optional["Bars"]]], start: str, end: str,
@@ -714,8 +733,8 @@ def _typed(k: str, v: Any) -> Any:
 
 def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: str,
                   exits: Sequence[Tuple[str, Optional[str]]], stored: Optional[Dict[str, Dict[str, Any]]] = None,
-                  cost: float = COST_PER_SIDE) -> Callable[[Dict[str, Any]], None]:
-    stored = stored or {}
+                  cost: float = COST_PER_SIDE, bulk: Optional[Dict[str, Bars]] = None) -> Callable[[Dict[str, Any]], None]:
+    stored, bulk = stored or {}, bulk or {}
     fdates = [f for f, _e in exits]
 
     def resolve(r: Dict[str, Any]) -> None:
@@ -727,6 +746,13 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         # veto an endpoint, never supply a price, and is left out of the report's flag counts.
         def sources(symbol: str, role: str) -> Tuple[list, set]:
             current = [("deep", deep.get(symbol)), ("research", research.get(symbol))]
+            daily = bulk.get(symbol)                       # 1.4.0: prices where the two others fall short, halts always
+            if daily is not None:
+                if any(b is not None and settles(b, r["entry"], r["exit"], last_day) for _n, b in current):
+                    only = Bars([])
+                    only.halts = set(daily.halts)
+                    daily = only
+                current.append(("bulk", daily))
             prefix = "halt_day_" + role + "_"
             prior = Bars([])
             prior.halts = {x[len(prefix):] for x in old_flags if x.startswith(prefix)}
@@ -798,12 +824,13 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                     flags.update(("entry_carried", "carried"))
                 else:
                     # the fresh single-source result must agree with the stored evidence where the two overlap
-                    src = {"deep": deep, "research": research}.get(r["source"], {}).get(r["symbol"])
+                    src = {"deep": deep, "research": research, "bulk": bulk}.get(r["source"], {}).get(r["symbol"])
+                    near = BULK_TOLERANCE if "bulk" in (r["source"], old.get("source")) else CONFLICT_TOLERANCE
                     old_mark, old_gross = _day(old.get("marked_on")), _num(old.get("gross"))
                     if r["source"] == old.get("source") and abs(r["entry_px"] / old_entry - 1.0) > CONFLICT_TOLERANCE:
                         flags.add("stored_conflict")       # the same source restated the entry
                     elif src is not None and old_mark and old_gross is not None and src.close_at(old_mark) is not None \
-                            and abs((src.close_at(old_mark) / r["entry_px"] - 1.0) - old_gross) > CONFLICT_TOLERANCE:
+                            and abs((src.close_at(old_mark) / r["entry_px"] - 1.0) - old_gross) > near:
                         flags.add("stored_conflict")       # a different basis over the stored span
                     if old_state == "open" and old_mark and r["state"] in ("open", "open_unpriced") and \
                             (r.get("marked_on") is None or r["marked_on"] < old_mark):
@@ -1023,7 +1050,7 @@ r AS (
   GROUP BY u.formation, u.symbol)
 SELECT CAST(formation AS STRING) AS formation, symbol,
   CASE WHEN halted THEN NULL WHEN d0 IS NOT NULL AND d1 IS NOT NULL THEN d1 / d0 - 1
-       WHEN h0 IS NOT NULL AND h1 IS NOT NULL THEN h1 / h0 - 1 END AS ret
+       WHEN h0 IS NOT NULL AND h1 IS NOT NULL THEN h1 / h0 - 1 END AS ret, IFNULL(halted, FALSE) AS halted
 FROM r"""
 
 
@@ -1354,7 +1381,7 @@ SCHEMA_EPISODES = [
     _f("entry", "DATE", "NULLABLE", "the entry session (its open)"),
     _f("exit", "DATE", "NULLABLE", "the exit session (its open); null beyond the calendar"),
     _f("state", _S, "REQUIRED", "pending, no_bars, unfilled, open, open_unpriced, exit_unpriced or closed"),
-    _f("source", _S, "REQUIRED", "deep, research or none"),
+    _f("source", _S, "REQUIRED", "deep, research, bulk or none"),
     _f("weeks_held", _I, "NULLABLE", "formations passed since the formation, to the exit at most"),
     _f("reselected", _I, "REQUIRED", "times labelled again while held"),
     _f("blocked", _I, "REQUIRED", "times labelled again while its outcome was unknown"),
@@ -1705,7 +1732,7 @@ def _freeze(io: Tables, names: Dict[str, set], run: str, run_id: Optional[str]) 
 
 
 def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]], last_day: str,
-             pinned: Dict[str, Dict[str, Any]], frozen: Dict[str, Dict[str, Any]]
+             pinned: Dict[str, Dict[str, Any]], frozen: Dict[str, Dict[str, Any]], daily: "Daily"
              ) -> Tuple[Dict[str, Dict[str, Optional[float]]], List[str]]:
     """(formation -> its eligible names' returns, the formations without a usable list). A formation with frozen names
     is read from them alone, and they must still be all there. One that was recorded without its names never gets a
@@ -1722,10 +1749,24 @@ def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[s
     never = sorted({x[0] for x in spans if x[0] in frozen and x[0] not in run_of})
     loose = [x for x in spans if x[0] not in run_of and x[0] not in frozen]
     returns: Dict[str, Dict[str, Optional[float]]] = {}
+    halted: set = set()
     for part, source in ((fixed, (io.names[2], run_of)), (loose, None)):
         if part:
             for r in io.query(sql_universe(io.project, io.dataset, part, source)):
                 returns.setdefault(str(r["formation"])[:10], {})[str(r["symbol"])] = _num(r.get("ret"))
+                if str(r.get("halted")).strip().lower() in ("true", "1"):
+                    halted.add((str(r["formation"])[:10], str(r["symbol"])))
+    # 1.4.0: the daily tables price what the two others do not, over the same two opens; their halt vetoes as any other
+    windows = sorted({(f, run_of[f], e, x) for f, _pg, _t, e, x in fixed if bulk_bars.whole(daily.calendar, daily.done, e, x)})
+    if windows:
+        for r in io.query(bulk_bars.sql_pool(io.project, io.dataset, io.names[2], windows)):
+            f, sym = str(r["formation"])[:10], str(r["symbol"])
+            pool = returns.setdefault(f, {})
+            ret, stopped = bulk_bars.pool_return(r)
+            if stopped:
+                pool[sym] = None
+            elif pool.get(sym) is None and (f, sym) not in halted:
+                pool[sym] = ret
     if any(eligible_pin(list(returns.get(f, {}))) != {k: v for k, v in pinned[f].items() if k != "run"}
            for f in {x[0] for x in fixed}):
         raise Stop("a frozen universe was not answered whole: reconcile it")
@@ -1738,6 +1779,31 @@ def _commit(io: Tables, run: Dict[str, Any], clock: Callable[[], _dt.datetime], 
            "content_sha256": run["content_sha256"], "run_id": run_id}
     if io.load(io.names[3], [row], SCHEMA_COMMITS, run_id) != 1:
         raise Stop("commit row: not loaded; the next run writes it")
+
+
+class Daily:
+    """The daily bulk tables as one run sees them: the NYSE calendar to its last session, the committed sessions, and
+    the named shares' adjusted bars."""
+
+    def __init__(self, io: Tables, calendar: Sequence[str], symbols: Sequence[str], now: _dt.datetime) -> None:
+        self.calendar = list(calendar)
+        self.done: set = set()
+        self.bars: Dict[str, Bars] = {}
+        if not (_in_force(now) and io.present(bulk_bars.TABLES[3])):
+            return
+        known = bulk_bars.committed(io.query(bulk_bars.sql_sessions(io.project, io.dataset)), now)
+        self.done = {d for d in known if d in set(self.calendar)}
+        names = sorted({s for s in symbols if _SYM.match(s)})
+        if not self.done or not names:
+            return
+        days = sorted(self.done)
+        rows: Dict[str, List[Dict[str, Any]]] = {}
+        for x in io.query(bulk_bars.sql_bars(io.project, io.dataset, names, days)):
+            rows.setdefault(str(x["symbol"]), []).append(x)
+        events: Dict[str, List[Dict[str, Any]]] = {}
+        for x in io.query(bulk_bars.sql_events(io.project, io.dataset, names, days)):
+            events.setdefault(str(x["symbol"]), []).append(x)
+        self.bars = {s: Bars(bulk_bars.adjusted(v, events.get(s, []), self.done, self.calendar)) for s, v in rows.items()}
 
 
 def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.datetime,
@@ -1799,7 +1865,8 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
         research = group(query(sql_research_bars(project, dataset, symbols + list(BENCHMARKS))), last_day)
     else:
         deep, research = {}, {}
-    recs = ledger(rows, exits, make_resolver(deep, research, last_day, exits, stored))
+    daily = Daily(io, [d for d in sessions if d <= last_day], symbols + list(BENCHMARKS) if symbols else [], now)
+    recs = ledger(rows, exits, make_resolver(deep, research, last_day, exits, stored, bulk=daily.bars))
     ids = [r["episode_id"] for r in recs]
     if len(ids) != len(set(ids)):
         raise Stop("duplicate episode ids")
@@ -1812,12 +1879,13 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     if with_universe:
         if write:
             pinned.update(_freeze(io, names, run, run_id))
-        returns, never = _returns(io, rows, exits, last_day, pinned, frozen)
+        returns, never = _returns(io, rows, exits, last_day, pinned, frozen, daily)
         for o in ("replay", "forward"):
             mine = {x["formation"] for x in rows if x["origin"] == o}
             ranks[o] = universe_rank([r for r in recs if r["origin"] == o],
                                      {f: v for f, v in returns.items() if f in mine}, never=never)
     rep = report(rows, recs, last_day, ranks.get("replay"), ranks.get("forward"))
+    rep["daily_sessions"] = {"committed": len(daily.done), "last": max(daily.done, default=None)}
     if conflicts:
         rep["archive_label_conflicts"] = conflicts                 # of every capture read, in neither side's figures
     text = json.dumps(rep, sort_keys=True, separators=(",", ":"))
