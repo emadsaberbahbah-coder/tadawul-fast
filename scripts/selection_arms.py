@@ -47,6 +47,7 @@ import random
 import re
 import statistics
 import sys
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -111,6 +112,11 @@ def labelled(n: Name, rule: Dict[str, Any]) -> bool:
     return passes(n, rule) and n["overall_score"] is not None and n["overall_score"] >= rule["overall_least"]
 
 
+def has_label(n: Name, rule: Dict[str, Any]) -> bool:
+    """Today's label by the rule. Where a name's rows disagree every one of them must have it, as in the paper ledger."""
+    return all(labelled(x, rule) for x in n["copies"]) if n["conflict"] else labelled(n, rule)
+
+
 def rebuilt(n: Name, weights: Dict[str, float]) -> Optional[Tuple[float, float]]:
     """(the overall score from its parts, what one point of quality adds to it). None without a quality mark, a part or
     a penalty: the weights of missing parts are shared out among the others, as the scorer does."""
@@ -137,8 +143,13 @@ def archived_quality(n: Name) -> Tuple[Optional[float], Optional[float]]:
     return _over(income, capital), n["operating_margin_pct"] if has else None
 
 
-def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], Optional[float]]], proto: Dict[str, Any]) -> Dict[str, float]:
-    """symbol -> the mean of its two percentiles among its peers. One class an issuer is ranked (the higher dollar
+def exact(places: Dict[str, float]) -> Dict[str, Fraction]:
+    """Score v6's percentiles as the fractions that they are: (average rank - 0.5) / count is a whole number of 1 / 2n."""
+    return {s: Fraction(round(v * 2 * len(places)), 2 * len(places)) for s, v in places.items()}
+
+
+def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], Optional[float]]], proto: Dict[str, Any]) -> Dict[str, Fraction]:
+    """symbol -> the mean of its two percentiles among its peers, exactly: two means that are equal stay equal. One class an issuer is ranked (the higher dollar
     volume); another class of it takes the same place. Score v6 forms the groups, input by input, before both are required."""
     lead: Dict[str, str] = {}
     for s in sorted(names, key=lambda s: (-names[s]["dollars"], s)):
@@ -147,18 +158,18 @@ def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[fl
     ranked = {s: {"bank": names[s]["bank"], "industry": alone(s, "industry"), "sector": alone(s, "sector"), "peer": {},
                   "inputs": {**dict.fromkeys(v6.INPUTS), "Q1": inputs[s][0], "Q2": inputs[s][1]}} for s in lead.values()}
     groups = v6.assign_peers(ranked, proto)
-    found: Dict[str, List[float]] = {}
+    found: Dict[str, List[Fraction]] = {}
     for key in ("Q1", "Q2"):
         for group, members in groups[key].items():
-            table = v6.percentiles({s: ranked[s]["inputs"][key] for s in members})
+            table = exact(v6.percentiles({s: ranked[s]["inputs"][key] for s in members}))
             for s in members:
                 if ranked[s]["peer"][key] == group:
                     found.setdefault(s, []).append(table[s])
-    both = {names[s]["issuer"]: sum(v) / 2.0 for s, v in found.items() if len(v) == 2}
+    both = {names[s]["issuer"]: sum(v, Fraction(0)) / 2 for s, v in found.items() if len(v) == 2}
     return {s: both[n["issuer"]] for s, n in names.items() if n["issuer"] in both}
 
 
-def redistributed(pool: Dict[str, Name], place: Dict[str, float]) -> Dict[str, float]:
+def redistributed(pool: Dict[str, Name], place: Dict[str, Fraction]) -> Dict[str, float]:
     """The pool's own marks, handed out again in the order of `place`; names of one place share the mean of theirs."""
     marks, order = sorted(n["quality_score"] for n in pool.values()), sorted(pool, key=lambda s: (place[s], s))
     out: Dict[str, float] = {}
@@ -206,12 +217,13 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
             "no_peer_mark" if s not in place else ""
         if why:
             out["left_out"][why] = out["left_out"].get(why, 0) + 1
-            if labelled(n, rule):
+            if has_label(n, rule):
                 out["left_out"]["labelled_today"] = out["left_out"].get("labelled_today", 0) + 1
             continue
         pool[s], adds[s] = n, r[1]
-    today = {s: n["overall_score"] for s, n in names.items() if labelled(n, rule)}
-    out.update(labels=sorted(today), reference=book(today, names, most, None))
+    labels = sorted(s for s, n in names.items() if has_label(n, rule))
+    today = {s: names[s]["overall_score"] for s in labels if not names[s]["conflict"]}      # rows that disagree buy nothing, for any book
+    out.update(labels=labels, reference=book(today, names, most, None))
     if not pool:
         none: Dict[str, List[str]] = {a: [] for a in reg["arms"]}
         return {**out, "pool": 0, "matched": none, "floor": none, "fill": dict.fromkeys(reg["arms"], 0), "risk_share": None, "risk_passed": {}}
@@ -220,11 +232,11 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
               "peers": {s: round(n["overall_score"] + adds[s] * (marks[s] - n["quality_score"]), 2) for s, n in pool.items()}}
     # B4: the same share of names passes the risk line in every sector as passes it over all
     risky = {s: n["risk_score"] for s, n in pool.items() if n["risk_score"] is not None}
-    share = sum(v < rule["risk_under"] for v in risky.values()) / len(risky) if risky else 0.0
+    share = Fraction(sum(v < rule["risk_under"] for v in risky.values()), len(risky)) if risky else Fraction(0)
     inside: Dict[str, Dict[str, float]] = {}
     for s, v in risky.items():
         inside.setdefault(pool[s]["sector"], {})[s] = v
-    calm = {s for v in inside.values() for s, p in v6.percentiles(v).items() if p <= share}
+    calm = {s for v in inside.values() for s, p in exact(v6.percentiles(v)).items() if p <= share}
     passed = {sec: [sum(s in calm for s in v), len(v)] for sec, v in sorted(inside.items())}
     gate = {s for s, n in pool.items() if passes(n, rule)}
     loose = {s for s, n in pool.items() if passes(n, rule, risk=False)} & calm
@@ -232,7 +244,7 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
     limit = {a: x["sector_most"] for a, x in reg["arms"].items()}
     full = {a: book(cands[a], pool, most, limit[a]) for a in cands}
     n_matched = min(len(full[a]) for a in MATCHED)
-    out.update(pool=len(pool), risk_share=share, risk_passed=passed, fill={a: len(v) for a, v in full.items()}, scores=scores, marks=marks,
+    out.update(pool=len(pool), risk_share=float(share), risk_passed=passed, fill={a: len(v) for a, v in full.items()}, scores=scores, marks=marks,
                matched={a: v[:n_matched] for a, v in full.items()},
                floor={a: book({s: v for s, v in cands[a].items() if v >= rule["overall_least"]}, pool, most, limit[a]) for a in cands})
     return out
@@ -443,11 +455,11 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
     """formation -> its eligible names (the paper ledger's rule), one row a name, the first page before the second. As in the
     ledger, a page that gives a name twice with another kind, price or volume does not count for it. Two rows that differ
     in anything else leave the name eligible, as a `conflict`: what they disagree on is unknown, whichever came first, and
-    the name is neither ranked nor drawn."""
+    the name is neither ranked nor drawn; its label is read from its `copies`."""
     seen: Dict[str, Dict[str, Dict[str, List[Name]]]] = {}
     for r in rows:
         n: Name = {k: pr._num(r.get(k)) for k in FIELDS}               # BigQuery's answers are text
-        n.update(symbol=str(r["symbol"]).upper(), sector=str(r.get("sector") or "none"), industry=str(r.get("industry") or "none"), asset=r.get("asset_class"))
+        n.update(symbol=str(r["symbol"]).upper(), sector=str(r.get("sector") or "").strip() or "none", industry=str(r.get("industry") or "").strip() or "none", asset=r.get("asset_class"))
         n["dollars"] = (n["avg_volume_30d"] or 0.0) * (n["current_price"] or 0.0)
         n["ok"] = n["asset"] == "EQUITY" and (n["current_price"] or 0.0) > 0 and n["dollars"] >= pr.LIQUIDITY_USD
         n["bank"] = v6.is_bank(n, proto)
@@ -461,7 +473,7 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
                 got = pages.get(pg, [])
                 if got and all(x["ok"] for x in got) and len({(x["asset"], x["current_price"], x["avg_volume_30d"]) for x in got}) == 1:
                     split = [k for k in got[0] if any(x[k] != got[0][k] for x in got)]
-                    out.setdefault(f, {})[s] = {**got[0], **{k: "none" if k in ("sector", "industry") else None for k in split}, "conflict": bool(split)}
+                    out.setdefault(f, {})[s] = {**got[0], **{k: "none" if k in ("sector", "industry") else None for k in split}, "conflict": bool(split), **({"copies": got} if split else {})}
                     break
     return out
 
@@ -470,6 +482,8 @@ def lost(week: Dict[str, Any], digest: Optional[str]) -> str:
     """Why a scheduled week cannot be read as it stood; empty when it can."""
     if week["status"] != "final":
         return str(week["status"])
+    if week["recorded"] and not week["eligible"]:                  # the paper ledger has the week without its eligible names, for good
+        return "not_frozen"
     changed = [x for x in LOST if x in week["flags"]]
     if changed or week["formation"] not in ROWS_SHA256:           # a week without its digest here waits for a version that has it
         return changed[0] if changed else "not_pinned"
@@ -498,8 +512,7 @@ def measure(ledger: Dict[str, Any], ask: Callable[[str], Sequence[Dict[str, Any]
         names = by_week.get(f) or {}
         if not names:
             raise Stop("a formation without one eligible name")
-        agree = lambda these: {s for s in these if s not in names or not names[s]["conflict"]}  # noqa: E731
-        if f >= reg["live_rule"]["in_force_since"] and agree(s for s, n in names.items() if labelled(n, reg["live_rule"])) != agree(s for s, _p in x["names"]):
+        if f >= reg["live_rule"]["in_force_since"] and {s for s, n in names.items() if has_label(n, reg["live_rule"])} != {s for s, _pages in x["names"]}:
             raise Stop("the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")
         week: Dict[str, Any] = {"formation": f, "names": names, "books": formation(names, {s: archived_quality(n) for s, n in names.items()}, reg, proto)}
         returns = (ledger.get("returns") or {}).get(f)

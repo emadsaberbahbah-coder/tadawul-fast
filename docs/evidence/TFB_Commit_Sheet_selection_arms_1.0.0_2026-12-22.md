@@ -24,8 +24,9 @@ Date: 22 Dec 2026. Asked by the owner the same day: focus more on selecting the 
 - **Cohorts.** One a week, each on its own, from the open after the formation to the open four formations later, 0.30 % a side. The mean four-week return is reported, never compounded.
 - **No return.** A verified halt at the entry is no purchase, and its tenth stays in cash. Any other place without a return is kept, counted as unresolved, and takes the mean of its sector.
 - **Parts.** Allocation, selection, interaction, cash and costs against the equal-weighted eligible names. They must add up, or the run stops.
-- **The same rows or none.** The script holds the digests of every archived row of the eight past weeks, and of the issuer map, as the first reading had them. A week whose rows are not the same, or that the paper ledger flags as changed, missing or rewritten, is lost and is named with its reason. A later week waits until its digest is fixed.
-- **Rows that disagree.** Two different rows of one name leave it eligible, but it is neither ranked nor drawn, whichever row came first. So far there is none.
+- **The same rows or none.** The script holds the digests of every archived row of the eight past weeks, and of the issuer map, as the first reading had them. A week whose rows are not the same, or that the paper ledger flags as changed, missing or rewritten, is lost and is named with its reason; so is a week that the ledger recorded without its eligible names (`not_frozen`). A later week waits until its digest is fixed.
+- **Rows that disagree.** Two different rows of one name leave it eligible, but it is neither ranked nor drawn, for any book, whichever row came first. Its label is still checked: every row must have it, as in the ledger. So far there is none.
+- **Exact ties.** A percentile is a whole number of 1 / 2n and is kept as that fraction. Two names with the same mean of two percentiles share their marks; floats told some of them apart.
 - **Unknown industry or sector.** Such names never form a peer group with each other. Issuer numbers have score v6's one form (00123 is 123). Every book takes one class an issuer, today's label too.
 
 **Two definitions of quality.** The archive's pages hold no return on assets, so the past weeks use a proxy from the page's own fields. The confirmation will use score v6's definition from its daily capture. The two are never pooled. The issuer numbers are those of score v6's capture of 18 Dec, for every past week: a retrospective map, so the result is called a reconstruction, and the share of names with a number is given for each week.
@@ -55,10 +56,12 @@ Date: 22 Dec 2026. Asked by the owner the same day: focus more on selecting the 
 
 **ChatGPT's review of def2ff29 (HOLD, accepted).** The registry and the figures stood. Corrected before this change was opened: a frozen week could be ranked from rewritten rows; two rows of one name gave the figures of whichever came first; names without an industry were peers of each other; issuer numbers were compared as text; `--counts` ran the whole ledger; the tolerance of 0.02 failed at its edge; filled-in returns counted as losses. None of the figures above changed.
 
+**And of 3382bc12 (HOLD, accepted).** Equal means of two percentiles were told apart by floating-point rounding, which changed a book in 3 of 100 invented weeks; a name whose rows disagree was left out of the label check, and today's book could still buy it; a week recorded without its names looked open for ever; an industry of spaces counted as one. With exact ties every figure above is the same.
+
 The counts in "Why" were made on the Saturday captures of those weeks; the ledger reads the last one before the Monday open.
 
 **What it is not.** No live rule, page or order changes from it. B3 against B0 tells whether the choice among names is better at the same exposure; it does not tell whether the live buying rule with its floor would be.
 
 **Workflow.** Selection Arms, Tuesday 11:17 UTC, read only. Kill switch `TFB_SELECTION_ARMS=off`.
 
-**Tests.** `tests/test_selection_arms.py`: 41, offline, with invented names.
+**Tests.** `tests/test_selection_arms.py`: 48, offline, with invented names.
