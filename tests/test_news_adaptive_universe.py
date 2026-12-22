@@ -685,7 +685,8 @@ def test_v142_a_ranked_name_without_a_caption_is_still_answered_for(caption):
 
 
 @pytest.mark.parametrize("rank", [2, 2.0, "2", "\u2014"])
-@pytest.mark.parametrize("seat", [["", ""], ["", "Some Corp"], ["\u2014", "\u2014"], ["BAD SYMBOL", "Some Corp"]])
+@pytest.mark.parametrize("seat", [["", ""], ["", "Some Corp"], ["\u2014", "\u2014"], ["BAD SYMBOL", "Some Corp"], ["Symbol", "Name"], ["TICKER", "Some Corp"],
+                                  ["Rank", "x"], ["A&B.US", "Some Corp"]])
 def test_v142_a_seat_that_cannot_be_named_ends_the_exception(rank, seat):
     store, pages = store_with_sources()
     pages["Top_10_Investments"].values[19:19] = [[rank] + seat, [3, "ONLY.US", "Only Co"]]
@@ -694,6 +695,16 @@ def test_v142_a_seat_that_cannot_be_named_ends_the_exception(rank, seat):
     got = store.load_news_source_context()
     top = [s for s in got["sources"] if s["page"] == "Top_10_Investments"][0]
     assert top["status"] == "INCOMPLETE" and not got["source_read_complete"] and not archive._only_a_held_page(got)
+
+
+def test_v142_one_test_of_a_symbol_and_a_true_header_still_ends_the_table():
+    assert archive._valid_symbol("PE&OLES.MX") and not any(map(archive._valid_symbol, ["", "SYMBOL", "TICKER", "A&B.US", "—", "-", "A B"]))
+    head = ["Rank", "Symbol", "Name"]
+    for rank in (2, "—"):
+        seen = []
+        pairs = archive._identity_pairs([head, [1, "P1.US", "Pool Company 1"], [rank, "PE&OLES.MX", "Penoles"], head, [1, "X.US", "Other Corp"]],
+                                        research=True, damaged=seen)
+        assert pairs == ([("P1.US", "Pool Company 1"), ("PE&OLES.MX", "Penoles")], True, True) and seen == []
 
 
 def test_v142_an_empty_board_and_a_whole_one_are_not_damaged():
