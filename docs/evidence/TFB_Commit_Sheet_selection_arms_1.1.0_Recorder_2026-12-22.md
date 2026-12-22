@@ -46,6 +46,8 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **And of f616f03e (HOLD, accepted).** Two P1: a completion row that contradicts itself was waited for, or hidden by another page that waited; and the archive's guard asked the partition twice and could go by two answers. A contradiction now comes before any waiting, and one answer serves both. Three P2: a page loaded long after a slow look began is waited for too, and one whose last write is not known by its own stamp; a lost calendar no longer lets the capture go; a page named in another spelling is refused.
 
+**And of 3c677e3a (HOLD, accepted).** One P1: a page that waited still hid the other losses. The week is now read and judged to the end as if that page were not there. What is wrong without it is lost; only a week that would be kept waits.
+
 **Also**
 - `paper_recommendations` 1.4.2: a recorded week whose capture is now said to have been loaded at another time is flagged `completion_changed`. `read_weeks()` names the weeks whose completion rows contradict themselves; a run of the ledger still stops on them.
 - `archive_symbol_deep` 1.5.3: `load()` can hand back the finished job's id and end. Nothing changes for its other callers.
@@ -54,4 +56,4 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **What it needs from the paper ledger.** Its recording must be on before the close of 31 Dec 2026 (21:00 UTC). If it begins later, the first week is lost.
 
-**Tests.** `tests/test_selection_arms_record.py`: 138, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.
+**Tests.** `tests/test_selection_arms_record.py`: 145, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.

@@ -108,7 +108,7 @@ time must agree with its id before the latest is chosen.
   completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
   instead of stopping on them; a run of the ledger still stops. A page loaded less than COMPLETION_GRACE ago whose
   completion row is not there yet stops a run that writes (Pending) instead of leaving the week unverified for good, and
-  read_weeks() flags the week completion_pending; after that time the missing row counts as before. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
+  read_weeks() reads the week without that page and flags it completion_pending; after that time the missing row counts as before. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
 
 1.4.1 - read_weeks(): the scheduled weeks of a span as this ledger fixed them, for scripts/selection_arms.py, and only when
   it asks for them the returns of their eligible names, the names that a verified halt at the entry kept from being bought,
@@ -1945,16 +1945,16 @@ def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.d
 
 
 def awaiting(now: _dt.datetime, done: Dict[str, Dict[_dt.datetime, Optional[_dt.datetime]]], proofs: Dict[str, Dict[_dt.datetime, Proof]],
-             broken: Optional[Dict[str, set]] = None) -> List[_dt.datetime]:
-    """1.4.2: the captures whose completion row may still come. The archive loads a page and then writes that row: between the
+             broken: Optional[Dict[str, set]] = None) -> set:
+    """1.4.2: the captures, each with its page, whose completion row may still come. The archive loads a page and then writes that row: between the
     two, or when the page was loaded after `now`, no row is not yet a missing proof. The partition's last write decides; when it
     is not known, the capture's own stamp, with the time that a run of the archive may take. A row that contradicts itself is
     there, and nothing waits for it."""
     if not _in_force(now):
-        return []
+        return set()
     late = lambda t, wrote: wrote > now - COMPLETION_GRACE if wrote is not None else t > now - COMPLETION_GRACE - ARCHIVE_LIMIT  # noqa: E731
-    return sorted({t for pg, byt in done.items() for t, wrote in byt.items() if t >= FORWARD_EVIDENCE and late(t, wrote)
-                   and t not in proofs.get(pg, {}) and t not in (broken or {}).get(pg, ())})
+    return {(pg, t) for pg, byt in done.items() for t, wrote in byt.items() if t >= FORWARD_EVIDENCE and late(t, wrote)
+            and t not in proofs.get(pg, {}) and t not in (broken or {}).get(pg, ())}
 
 
 def _settled(now: _dt.datetime, done: Dict[str, Any], proofs: Dict[str, Any]) -> None:
@@ -2152,12 +2152,15 @@ def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_return
     broken: Dict[str, set] = {}
     captures, done, proofs = _evidence(query, io, now, broken)
     labelled, _conflicts = _labels(query, project, dataset)
+    # a week is first read as if a page that still waits for its row were not there: what is wrong without it is wrong
+    waits = awaiting(now, done, proofs, broken)
+    captures, done = ({pg: {t: v for t, v in byt.items() if (pg, t) not in waits} for pg, byt in x.items()} for x in (captures, done))
     rows = memberships([(f, e) for f, e in exits if f <= last_day], cal, captures, labelled, now, frozen, done, proofs, since)
     for x in rows:
         if x["entry"] is not None and any(cal.close_at(x["formation"]) < t < cal.open_at(x["entry"]) for ts in broken.values() for t in ts):
             x["flags"] = sorted({*x["flags"], "completion_contradicted"})
-        # such a page can move the choice of every week whose entry day is not over before it
-        if x["entry"] is not None and any(_iso(t)[:10] <= _iso(cal.open_at(x["entry"]))[:10] for t in awaiting(now, done, proofs, broken)):
+        # and it can still move every week whose entry day is not over before it
+        if x["entry"] is not None and any(_iso(t)[:10] <= _iso(cal.open_at(x["entry"]))[:10] for _pg, t in waits):
             x["flags"] = sorted({*x["flags"], "completion_pending"})
     out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None,
                                            "recorded": x["formation"] in frozen, "eligible": (frozen.get(x["formation"]) or {}).get("eligible")}

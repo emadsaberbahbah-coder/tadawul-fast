@@ -931,8 +931,6 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
     week = ledger["formations"][0]
     if "completion_contradicted" in week["flags"]:                 # not waited for: the paper ledger itself stops on it
         return "lost", "completion_contradicted", row
-    if "completion_pending" in week["flags"]:
-        return "waiting", AWAITED, row
     if not week["recorded"]:
         return "waiting", "the paper ledger has not recorded it yet", row
     rec = json.loads(row["payload"])
@@ -954,7 +952,10 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
         return "lost", str(exc), row
     causes = ("rows_sha256", "issuers_sha256", "peers_sha256")                  # what the others follow from comes first
     differs = [k for k in (*causes, *(k for k in rec if k not in (*causes, "code"))) if json.loads(v6.canonical(again[k])) != rec[k]]
-    return ("lost", "not_the_same_again:" + differs[0], row) if differs else ("kept", "the same", row)
+    if differs:
+        return "lost", "not_the_same_again:" + differs[0], row
+    # all of the above was asked without the page that still waits for its row: it may yet lose the week, never save it
+    return ("waiting", AWAITED, row) if "completion_pending" in week["flags"] else ("kept", "the same", row)
 
 
 def reconcile(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callable[[], _dt.datetime]) -> Dict[str, str]:

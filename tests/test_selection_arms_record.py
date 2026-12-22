@@ -701,6 +701,35 @@ def test_r8_nothing_waits_for_a_row_that_contradicts_itself(archive, what, why):
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {}
 
 
+@pytest.mark.parametrize("what,why", [("another end", "completion_changed"), ("not held", "capture_changed"), ("the first commit is gone", "ledger_not_prospective"),
+                                      ("two rows after the open", "capture_changed"), ("other labels", "membership_changed"), ("a value of a page", "not_the_same_again:rows_sha256"),
+                                      ("an earlier reading", "another_reading_was_first")])
+def test_r8_a_page_that_waits_hides_no_other_loss(archive, what, why):
+    """ChatGPT on 3c677e3a: a week that was lost by itself was only waiting, and then kept once that was put right."""
+    the_year_turns(archive)
+    lake = archive.lake
+    assert look(lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
+    archive.page(*MONDAY_PM)
+    if what == "two rows after the open":
+        archive.done.append(dict(archive.done[-1]))
+        archive.caps.append(dict(archive.caps[-1], source_page="Market_Leaders"))                # and the other page waits
+    else:
+        archive.done.pop()
+    if what == "another end":
+        archive.done[-1]["completed_at"] = "2027-01-03T02:36:00.000000Z"
+    elif what == "not held":
+        archive.done[-1]["held"] = "false"
+    elif what == "the first commit is gone":
+        del archive.tables[pr.TABLE_COMMITS][0]
+    elif what == "other labels":
+        archive.labels[:] = [r for r in archive.labels if r["symbol"] != archive.labels[-1]["symbol"]]
+    elif what == "a value of a page":
+        lake.names = {s: dict(n, sector="Another") if i == 5 else n for i, (s, n) in enumerate(lake.names.items())}
+    elif what == "an earlier reading":
+        lake.reading(capture=V6ID[:-1] + "0", finished="2027-01-02T03:00:00Z")
+    assert x.reconcile(shelf(), REG, PROTO, lambda: pr._ts(MONDAY_PM[1]) + dt.timedelta(minutes=1)) == {F: f"lost ({why})"}
+
+
 def test_r8_after_a_quarter_of_an_hour_a_missing_completion_row_counts(archive):
     the_year_turns(archive)
     assert look(archive.lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
