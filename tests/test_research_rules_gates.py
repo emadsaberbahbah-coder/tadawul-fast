@@ -14,7 +14,7 @@ from test_research_rules_facts import SH, G, fact, filing  # noqa: E402
 
 D = dt.date
 REG = json.loads((ROOT / "config" / "research_published_rules_coverage_v1.json").read_text(encoding="utf-8"))
-FULL = x.Closes(37, True)
+FULL = x.Closes(37, True, True)
 
 
 def months(first, n):
@@ -46,7 +46,9 @@ def test_g1_the_needs_are_the_registers():
     for rule in ("Y1", "Y2", "Y3", "Y4", "Y5"):
         assert [mine.get(n, n) for n in x.NEEDS[rule]] == [word(s) for s in REG["R7_rules"][rule]["needs"]] or \
             {mine.get(n, n) for n in x.NEEDS[rule]} == {word(s) for s in REG["R7_rules"][rule]["needs"]}, rule
-    assert set(x.NEEDS["Y6"]) == {*x.NEEDS["Y4"], "closes_13"}
+    assert set(x.NEEDS["Y6"]) == {*x.NEEDS["Y4"], "b1_closes"} and REG["R7_rules"]["Y6"]["needs"] == ["Y4's needs", "B1's closes"]
+    parent = json.loads((ROOT / REG["parents"]["registry"]).read_text(encoding="utf-8"))
+    assert parent["rules"]["B1"]["definition"].startswith("Score: P(d-21) / P(d-252) - 1.") and x.B1_BACK == 252 and "carried over a session it did not trade" in parent["track_b"]["lags"]
     said = {r: [s for s in REG["R7_rules"][r]["excluded"]] for r in x.RULES}
     assert said == {r: [f"SIC {a} to {b}" for a, b in x.SIC_OUT[r]] for r in x.RULES}
 
@@ -63,10 +65,20 @@ def test_g2_one_field_takes_its_rules_with_it():
     lost = lambda *tags, closes=FULL, **k: [r for r in x.RULES if not x.complete(x.inputs(company(**dict.fromkeys(tags)), D(2012, 6, 29), [], closes)[0], r)]  # noqa: E731
     assert lost("GrossProfit") == ["Y3", "Y4", "Y6"] and lost("DebtCurrent") == ["Y1", "Y2"] and lost("PreferredStockValue") == ["Y1", "Y2", "Y3"]
     assert lost("StockIssuedDuringPeriodValueNewIssues") == ["Y3"] and lost("CommonStockDividendsPerShareDeclared") == ["Y5"] and lost("shares") == ["Y1", "Y2", "Y3", "Y5"]
-    assert lost(closes=x.Closes(36, True)) == ["Y5"] and lost(closes=x.Closes(12, True)) == ["Y5", "Y6"] and lost(closes=x.Closes(37, False)) == ["Y1", "Y2", "Y3"]
+    assert lost(closes=x.Closes(36, True, True)) == ["Y5"] and lost(closes=x.Closes(12, True, True)) == ["Y5"] and lost(closes=x.Closes(37, False, True)) == ["Y1", "Y2", "Y3"]
+    assert lost(closes=x.Closes(37, True, False)) == ["Y6"] == lost(closes=x.Closes(37, True))                                # B1's own two prices, not month ends
     states = [x.inputs(company(**dict.fromkeys(t)), D(2012, 6, 29), [], FULL)[0] for t in ((), ("DebtCurrent",), ("PreferredStockValue", "MinorityInterest"))]
     got = x.losses(states, "Y2")
     assert got["preferred"] == {"alone": 0, "among_others": 1} == got["minority"] and got["debt_total"] == {"alone": 1, "among_others": 0} and got["cash"] == {"alone": 0, "among_others": 0}
+
+
+def test_g2_b1_reads_two_prices_counted_in_sessions():
+    """ChatGPT, 22 Dec 2026, on b65d70bc: thirteen month ends are not the parent's P(d-21) and P(d-252)."""
+    sessions = [D(2011, 1, 3) + dt.timedelta(days=n) for n in range(400)]
+    d = sessions[300]
+    assert x.b1_closes(sessions[48], sessions, d) and x.b1_closes(sessions[0], sessions, d) and not x.b1_closes(sessions[49], sessions, d)
+    assert not x.b1_closes(None, sessions, d) and not x.b1_closes(sessions[0], sessions, sessions[251]) and x.b1_closes(sessions[0], sessions, sessions[252])
+    assert not x.b1_closes(sessions[0], sessions, d + dt.timedelta(days=1000)) and not x.b1_closes(sessions[0], sessions[:300] + sessions[301:], d)      # no session of the calendar
 
 
 def test_g3_monthly_share_counts_are_carried_forward_and_never_back():
@@ -162,21 +174,57 @@ def test_g6_few_exits_are_counted_over_the_year():
     assert not x.judge(mixed, set(mixed))[D(2012, 6, 28)].pooled
 
 
+def test_g6_a_security_is_a_member_once():
+    """ChatGPT, on b65d70bc: one leaving security told twice among 19 made a month of 20 exits."""
+    nineteen = rows((100, 60), (19, 12))
+    assert one(nineteen).word == "unassessed"
+    import pytest
+    with pytest.raises(ValueError, match="twice among the members"):
+        one(nineteen + [nineteen[-1]])
+
+
 def test_g7_the_start_of_a_rule_and_the_common_one():
     w = lambda word: x.Month(word, x.Tally(0, 0), x.Tally(0, 0), False, 0, 0)  # noqa: E731
     fs = months(D(2010, 1, 1), 140)
     line = lambda text: {f: w({"p": "pass", "f": "fail", "u": "unassessed"}[c]) for f, c in zip(fs, text)}  # noqa: E731
     good = line("f" * 5 + "p" * 130 + "u" * 5)
-    assert x.start(good, good) == fs[5] and x.start(good, line("f" * 9 + "p" * 126 + "u" * 5)) == fs[9]
-    assert x.start(line("p" * 50 + "u" + "p" * 84 + "u" * 5), good) == fs[51] and x.start(line("p" * 134 + "f" + "u" * 5), good) is None
-    assert x.start(line("u" * 140), good) is None
+    start = lambda a, b: x.start(a, b, fs)  # noqa: E731
+    assert start(good, good) == fs[5] and start(good, line("f" * 9 + "p" * 126 + "u" * 5)) == fs[9]
+    assert start(line("p" * 50 + "u" + "p" * 84 + "u" * 5), good) == fs[51] and start(line("p" * 134 + "f" + "u" * 5), good) is None
+    assert start(line("u" * 140), good) is None
     late = line("f" * 14 + "p" * 121 + "u" * 5)
-    got = x.common({"A": x.start(good, good), "B": x.start(late, late)}, {"A": (good, good), "B": (late, late)})
+    six = lambda other: {r: (other, other) if r == "Y2" else (good, good) for r in x.RULES}  # noqa: E731
+    starts = lambda judged: {r: start(*u) for r, u in judged.items()}  # noqa: E731
+    got = x.common(starts(six(late)), six(late), fs)
     assert got["all"] == {"start": fs[14], "months": 121, "enough": True} and got["never"] == []
     later = line("f" * 16 + "p" * 119 + "u" * 5)
-    assert x.common({"A": fs[5], "B": fs[16]}, {"A": (good, good), "B": (later, later)})["all"]["enough"] is False
-    none = x.common({"A": fs[5], "B": None}, {"A": (good, good), "B": (later, later)})
-    assert none["all"]["start"] is None and none["never"] == ["B"] and none["those_that_start"] == {"start": fs[5], "months": 130, "enough": True}
+    assert x.common(starts(six(later)), six(later), fs)["all"] == {"start": fs[16], "months": 119, "enough": False}
+    never = line("f" * 140)
+    none = x.common(starts(six(never)), six(never), fs)
+    assert none["all"]["start"] is None and none["never"] == ["Y2"] and none["those_that_start"] == {"start": fs[5], "months": 130, "enough": True}
+
+
+def test_g7_the_months_are_the_registered_ones_and_the_rules_are_six():
+    """ChatGPT, on b65d70bc: 121 months with one left out still counted 120 in a row; one rule alone was enough for all."""
+    import pytest
+    w = x.Month("pass", x.Tally(0, 0), x.Tally(0, 0), False, 0, 0)
+    fs = months(D(2010, 1, 1), 121)
+    whole = {f: w for f in fs}
+    holed = {f: w for f in fs if f != fs[60]}                                                # one month is not there
+    six = lambda u: {r: (u, u) for r in x.RULES}  # noqa: E731
+    assert x.start(whole, whole, fs) == fs[0] and x.common(dict.fromkeys(x.RULES, fs[0]), six(whole), fs)["all"] == {"start": fs[0], "months": 121, "enough": True}
+    assert x.start(holed, holed, fs) == fs[61] and x.start(whole, holed, fs) == fs[61]
+    assert x.common(dict.fromkeys(x.RULES, fs[0]), six(holed), fs)["all"] == {"start": fs[0], "months": 60, "enough": False}
+    one_holed = {**six(whole), "Y4": (whole, holed)}
+    assert x.common(dict.fromkeys(x.RULES, fs[0]), one_holed, fs)["all"]["months"] == 60
+    for bad in (fs[:60] + fs[61:], fs + [fs[5]], [D(2010, 1, 29), D(2010, 1, 31)]):          # the list itself with a hole, a month twice
+        with pytest.raises(ValueError, match="one a calendar month in a row"):
+            x.start(whole, whole, bad)
+    with pytest.raises(ValueError, match="not registered"):
+        x.start({**whole, D(2030, 1, 31): w}, whole, fs)
+    for starts, judged in (({"Y1": fs[0]}, {"Y1": (whole, whole)}), (dict.fromkeys(x.RULES, fs[0]), {"Y1": (whole, whole)}), ({**dict.fromkeys(x.RULES, fs[0]), "Y7": fs[0]}, six(whole))):
+        with pytest.raises(ValueError, match="all six rules"):
+            x.common(starts, judged, fs)
 
 
 def test_g8_the_lines_are_the_registers():

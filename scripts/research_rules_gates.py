@@ -9,6 +9,7 @@ or it is not. Every share is compared in whole numbers.
 """
 from __future__ import annotations
 
+import bisect
 import datetime as _dt
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
@@ -30,6 +31,18 @@ class Closes(NamedTuple):
     """Only whether the closes are there; none is read."""
     month_ends: int                                                           # in a row to the formation, that one included
     formation: bool                                                           # a close as traded on the formation day
+    b1: bool = False                                                          # the two prices that B1 of the parent registry reads: b1_closes()
+
+
+B1_BACK = 252                                                                 # B1: P(d-21) / P(d-252) - 1, counted in sessions of the calendar
+
+
+def b1_closes(first_seen: Optional[Date], sessions: Sequence[Date], formation: Date) -> bool:
+    """Whether B1 has its two prices at a formation. The parent registry counts its lags in sessions of the calendar and carries a name's
+    last price over a session it did not trade: so both prices are there when the name had a valid observation by the session 252
+    before the formation, and not otherwise, however many month ends it has."""
+    n = bisect.bisect_right(sessions, formation)
+    return first_seen is not None and n > B1_BACK and sessions[n - 1] == formation and first_seen <= sessions[n - 1 - B1_BACK]
 
 
 NEEDS: Dict[str, Tuple[str, ...]] = {
@@ -39,7 +52,7 @@ NEEDS: Dict[str, Tuple[str, ...]] = {
            "equity_issued", "gross_profit_2", "revenue_2"),
     "Y4": ("gross_profit", "assets"),
     "Y5": ("closes_37", "dividends_per_share", "shares_25"),
-    "Y6": ("gross_profit", "assets", "closes_13")}
+    "Y6": ("gross_profit", "assets", "b1_closes")}
 INPUTS = tuple(dict.fromkeys(n for r in RULES for n in NEEDS[r]))
 
 
@@ -62,7 +75,7 @@ def inputs(issuer: rf.Issuer, formation: Date, splits: Sequence[rf.Split], close
     """Input -> its state, of an issuer that is proven. Without a report in force the accounting inputs are missing."""
     out = dict.fromkeys(INPUTS, rf.MISSING)
     out["closes_37"] = rf.VALUE if closes.month_ends >= 37 else rf.MISSING
-    out["closes_13"] = rf.VALUE if closes.month_ends >= 13 else rf.MISSING
+    out["b1_closes"] = rf.VALUE if closes.b1 else rf.MISSING
     b = issuer.books(formation)
     if b is None:
         return out, None
@@ -167,7 +180,11 @@ class Month(NamedTuple):
 
 def judge(by_month: Dict[Date, Sequence[Member]], observed: Set[Date]) -> Dict[Date, Month]:
     """One rule in one universe. observed: the formations with 12 months of sessions after them. A month with fewer than 20 exits
-    counts both groups over the observed months of its calendar year; that pool needs 20 different leaving securities."""
+    counts both groups over the observed months of its calendar year; that pool needs 20 different leaving securities. A security is a
+    member of a formation once."""
+    for f, rows in by_month.items():
+        if len({m.security for m in rows}) != len(rows):
+            raise ValueError(f"a security is twice among the members of {f}")
     out: Dict[Date, Month] = {}
     pools: Dict[int, Tuple[Tally, Tally, int]] = {}
     for year in {f.year for f in by_month}:
@@ -191,25 +208,42 @@ def judge(by_month: Dict[Date, Sequence[Member]], observed: Set[Date]) -> Dict[D
     return out
 
 
-def start(wide: Dict[Date, Month], main: Dict[Date, Month]) -> Optional[Date]:
+def in_a_row(formations: Sequence[Date]) -> List[Date]:
+    """The registered formations, one a calendar month and none left out."""
+    months = sorted(formations)
+    if any(12 * b.year + b.month != 12 * a.year + a.month + 1 for a, b in zip(months, months[1:])):
+        raise ValueError("the formations are not one a calendar month in a row")
+    return months
+
+
+NOT_THERE = Month("unassessed", Tally(0, 0), Tally(0, 0), False, 0, 0)        # a registered formation that nobody judged
+
+
+def start(wide: Dict[Date, Month], main: Dict[Date, Month], formations: Optional[Sequence[Date]] = None) -> Optional[Date]:
     """The first month of the last unbroken run in which the rule passes in both universes, up to the last month that can be
-    assessed. A month that fails or is not assessed breaks it."""
-    months = sorted(wide)
-    if months != sorted(main):
-        raise ValueError("the two universes do not have the same formations")
-    known = [f for f in months if "unassessed" not in (wide[f].word, main[f].word)]
+    assessed. A month that fails or is not assessed breaks it, and so does a registered formation that is not there. Without the list of
+    the registered formations the months that were judged have to be one a calendar month in a row themselves."""
+    months = in_a_row(formations if formations is not None else sorted(set(wide) | set(main)))
+    if (set(wide) | set(main)) - set(months):
+        raise ValueError("a formation that is not registered")
+    word = lambda f: (wide.get(f, NOT_THERE).word, main.get(f, NOT_THERE).word)  # noqa: E731
+    known = [f for f in months if "unassessed" not in word(f)]
     if not known:
         return None
     first = None
     for f in reversed([f for f in months if f <= known[-1]]):
-        if (wide[f].word, main[f].word) != ("pass", "pass"):
+        if word(f) != ("pass", "pass"):
             break
         first = f
     return first
 
 
-def common(starts: Dict[str, Optional[Date]], assessed: Dict[str, Tuple[Dict[Date, Month], Dict[Date, Month]]]) -> Dict[str, Any]:
-    """The latest start of the rules, and the months in a row from it that every one of them passes in both universes."""
+def common(starts: Dict[str, Optional[Date]], assessed: Dict[str, Tuple[Dict[Date, Month], Dict[Date, Month]]], formations: Optional[Sequence[Date]] = None) -> Dict[str, Any]:
+    """The latest start of the six rules, and the registered months in a row from it that every one of them passes in both universes.
+    The verdict for all is one on all six: with fewer rules there is none."""
+    if set(starts) != set(RULES) or set(assessed) != set(RULES):
+        raise ValueError("the common start is one of all six rules")
+    months = in_a_row(formations if formations is not None else sorted({f for pair in assessed.values() for u in pair for f in u}))
     never = sorted(r for r, s in starts.items() if s is None)
     some = {r: s for r, s in starts.items() if s is not None}
 
@@ -217,8 +251,8 @@ def common(starts: Dict[str, Optional[Date]], assessed: Dict[str, Tuple[Dict[Dat
         if not rules:
             return {"start": None, "months": 0, "enough": False}
         begin, n = max(some[r] for r in rules), 0
-        for f in sorted(f for f in assessed[rules[0]][0] if f >= begin):
-            if any(assessed[r][u][f].word != "pass" for r in rules for u in (0, 1)):
+        for f in (f for f in months if f >= begin):
+            if any(assessed[r][u].get(f, NOT_THERE).word != "pass" for r in rules for u in (0, 1)):
                 break
             n += 1
         return {"start": begin, "months": n, "enough": n >= RUN_LEAST}

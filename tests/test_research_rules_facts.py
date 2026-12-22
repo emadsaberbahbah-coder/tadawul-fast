@@ -429,17 +429,17 @@ def test_f10_every_class_and_every_column_has_to_say_so():
     common = (held(100, "20101231", tag="SharesIssued"), held(100, tag="SharesIssued"))
     own = lambda was, bought, now: (held(was, "20101231", OWN, "TreasuryStockShares"), moved(bought, seg=OWN), held(now, seg=OWN, tag="TreasuryStockShares"))  # noqa: E731
     assert issued(eq=common + own(5, 3, 8)).state == x.PROVEN and issued(eq=common + own(5, 3, 7)) == x.NONE == issued(eq=own(5, 3, 8))
-    assert issued(SH(90, "20101231"), SH(95), eq=common) == x.NONE                            # the balance sheet has more of them at the end
+    assert issued(SH(90, "20101231"), SH(95), eq=common).state == x.AMBIGUOUS                 # the balance sheet has more of them at the end
     assert issued(SH(95), eq=common) == x.NONE and issued(SH(95), SH(95, "20101231"), eq=common + own(5, 0, 5)).state == x.PROVEN          # 100 less 5 in the treasury
     assert issued(SH(92), IN_ISSUE(100), eq=common + own(5, 3, 8)).state == x.PROVEN and issued(SH(93), eq=common + own(5, 3, 8)) == x.NONE
     # ChatGPT, 22 Dec 2026, on 8be57ea9: the sheet's issued shares go from 100 to 110; a class of it grows; a line of the filer's own
     flat = (held(100, "20101231"), held(100))
     assert issued(eq=flat).state == x.PROVEN == issued(IN_ISSUE(100), IN_ISSUE(100, "20101231"), eq=flat).state
-    assert issued(IN_ISSUE(110), IN_ISSUE(100, "20101231"), eq=flat) == x.NONE == issued(IN_ISSUE(110), eq=flat) == issued(IN_ISSUE(110), IN_ISSUE(110, "20101231"), eq=flat)
-    assert issued(CLASS("A", 110), CLASS("A", 100, "20101231"), eq=one) == x.NONE == issued(CLASS("A", 90), CLASS("A", 90, "20101231"), eq=one)
+    assert issued(IN_ISSUE(110), IN_ISSUE(100, "20101231"), eq=flat).state == x.AMBIGUOUS and issued(IN_ISSUE(110), eq=flat) == x.NONE == issued(IN_ISSUE(110), IN_ISSUE(110, "20101231"), eq=flat)
+    assert issued(CLASS("A", 110), CLASS("A", 100, "20101231"), eq=one).state == x.AMBIGUOUS and issued(CLASS("A", 90), CLASS("A", 90, "20101231"), eq=one) == x.NONE
     assert issued(CLASS("A", 100), CLASS("A", 100, "20101231"), eq=one).state == x.PROVEN
     round_ = (held(100000, "20101231"), held(100000))                                        # told in thousands
-    assert issued(IN_ISSUE(99900), IN_ISSUE(100200, "20101231"), eq=round_).state == x.PROVEN and issued(IN_ISSUE(100200), IN_ISSUE(99900, "20101231"), eq=round_) == x.NONE
+    assert issued(IN_ISSUE(99900), IN_ISSUE(100200, "20101231"), eq=round_).state == x.PROVEN and issued(IN_ISSUE(100200), IN_ISSUE(99900, "20101231"), eq=round_).state == x.AMBIGUOUS
     # ChatGPT, on 7ba332b2: classes of 100 and 40 against a company of 150; class A found in class AA; an issue in the last quarter
     both = one + (two[0], held(40, seg=b))
     assert issued(SH(150), SH(150, "20101231"), eq=both) == x.NONE and issued(SH(140), SH(140, "20101231"), eq=both).state == x.PROVEN
@@ -453,7 +453,7 @@ def test_f10_every_class_and_every_column_has_to_say_so():
     pay, buy = q4(10, "StockIssuedDuringPeriodSharesShareBasedCompensation"), q4(10, "StockRepurchasedDuringPeriodShares")
     less_ = (held(100, "20101231"), moved(10), held(90))
     assert issued(eq=flat + (pay, buy)) == x.NONE and issued(eq=flat + (pay._replace(value=N(0)),)).state == x.PROVEN == issued(eq=flat + (pay._replace(ddate="20101231"),)).state
-    assert issued(eq=less_ + (buy,)).state == x.PROVEN and issued(eq=flat + (buy,)) == x.NONE == issued(eq=less_ + (buy._replace(value=N(11)),))              # a part of the year with more than all of it
+    assert issued(eq=less_ + (buy,)).state == x.PROVEN and issued(eq=flat + (buy,)).state == x.AMBIGUOUS == issued(eq=less_ + (buy._replace(value=N(11)),)).state      # a part of the year with more than all of it
     line = x.Statement("EQ", 5, (x.Line(1, "OwnAdjustment", "own", False),), flat)
     assert books(YEAR._replace(statements=(line,))).issued() == x.NONE
     # a part of the year in which some were issued
@@ -474,12 +474,12 @@ def test_f10_every_class_and_every_column_has_to_say_so():
     odd = lambda v, qtrs: fact("ConversionOfStockSharesIssued1", v, "20111231", qtrs, "shares", STOCK)  # noqa: E731
     assert issued(eq=flat + (odd(0, 2),)).state == x.PROVEN and issued(eq=flat + (odd(4, 2),)) == x.NONE
     assert issued(eq=(held(100, "20101231"), odd(10, 4), held(90))) == x.NONE == issued(eq=(held(100, "20101231"), moved(10, "StockIssuedDuringPeriodSharesShareBasedCompensation"), held(90)))        # ten fewer at the end, by a line that is an issue
-    assert issued(eq=less_ + (buy, buy._replace(value=N(9)))) == x.NONE
+    assert issued(eq=less_ + (buy, buy._replace(value=N(9)))).state == x.AMBIGUOUS
     # class A in two columns, 100 and 60: the sheet agrees with one of them, and nobody knows which one counts
     again = (held(60, "20101231", "ClassOfStock=CommonClassA;"), held(60, seg="ClassOfStock=CommonClassA;"))
     for n in (100, 60):
         for eq in (one + again + (two[0], held(40, seg=b)), again + one + (two[0], held(40, seg=b))):
-            assert issued(SH(n + 40), SH(n + 40, "20101231"), eq=eq) == x.NONE
+            assert issued(SH(n + 40), SH(n + 40, "20101231"), eq=eq).state == x.AMBIGUOUS
     # two classes and one treasury: nobody says of which class its shares are
     of = lambda c, tag, v: tuple(held(v, d, f"ClassOfStock=CommonClass{c};", tag) for d in ("20101231", "20111231"))  # noqa: E731
     in_issue = tuple(held(v, d, c, "SharesIssued") for c, v in ((a, 100), (b, 40)) for d in ("20101231", "20111231"))
@@ -490,6 +490,58 @@ def test_f10_every_class_and_every_column_has_to_say_so():
     first = YEAR._replace(statements=(x.Statement("EQ", 5, (), common),))
     fix = filing(7, "10-K/A", "20111231", D(2012, 4, 2), statements=(x.Statement("EQ", 5, (), (common[0], held(101, tag="SharesIssued"))),))
     assert books(first).issued().state == x.PROVEN and books(first, fix).issued() == x.NONE == books(first, fix._replace(statements=(), facts=(held(101, tag="SharesIssued"),))).issued()
+
+
+def why(*facts, eq=(), own=()):
+    st = x.Statement("EQ", 5, tuple(x.Line(n, f.tag, "own" if f.tag in own else G, False) for n, f in enumerate(eq, 1)), tuple(eq))
+    b = books(YEAR._replace(facts=YEAR.facts + tuple(facts), statements=(st,)))
+    return x.roll(b.annual).why, b.issued().state
+
+
+def test_f10_every_refusal_has_one_reason_and_its_state():
+    """ChatGPT, 22 Dec 2026, on b65d70bc: a narrow list of accepted reconciliations; what is not enough is missing, what contradicts is
+    ambiguous, and each refusal is counted by its reason."""
+    a = "ClassOfStock=CommonClassA;EquityComponents=CommonStock;"
+    old, back, flat = held(100, "20101231"), moved(10), (held(100, "20101231"), held(100))
+    grant = moved(10, "StockIssuedDuringPeriodSharesShareBasedCompensation")
+    common = tuple(held(100, d, tag="SharesIssued") for d in ("20101231", "20111231"))
+    kept = lambda n=5: tuple(held(n, d, OWN, "TreasuryStockShares") for d in ("20101231", "20111231"))  # noqa: E731
+    one = (held(100, "20101231", a), held(100, seg=a))
+    both_ends = lambda make, *v: tuple(make(n, d) for n, d in zip(v, ("20101231", "20111231")))  # noqa: E731
+    part = lambda v, qtrs, ddate="20111231": moved(v)._replace(qtrs=qtrs, ddate=ddate)  # noqa: E731
+    months = ("20110331", "20110430", "20110531", "20110630", "20110731", "20110831", "20110930", "20111031", "20111130", "20111231")
+    cases = {
+        "no statement": (x.roll(books(YEAR).annual).why, books(YEAR).issued().state),
+        "a line of the filer's own": why(eq=(old, back, held(90)), own={"StockRepurchasedDuringPeriodShares"}),
+        "another movement of shares": why(eq=(*flat, grant, back)),
+        "a column without its counts": why(eq=(*flat, moved(0, seg=a))),
+        "the lines do not explain the change": why(eq=(old, held(90))),
+        "no column of common stock": why(eq=kept()),
+        "a class that no column tells of": why(*both_ends(lambda n, d: CLASS("B", n, d), 40, 40), eq=one),
+        "the balance sheet cannot be read with the columns": why(SH(95), eq=common),
+        "too many parts of the year": why(eq=(old, back, held(90), *(part(0, 1, d) for d in months), part(0, 2, "20110630"))),
+        "a treasury that no column tells of": why(*both_ends(IN_ISSUE, 100, 100), *both_ends(SH, 95, 95), *both_ends(HELD, 5, 5), eq=common),
+        "two numbers for one thing": why(eq=(old, back, held(90), part(4, 1), part(5, 1))),
+        "a movement below zero": why(eq=(old, back, held(90), part(-2, 1))),
+        "the parts of the year are not the year": why(eq=(old, back, held(90), part(9, 1), part(9, 3, "20110930"))),
+        "a class in two columns": why(eq=one + (held(60, "20101231", "ClassOfStock=CommonClassA;"), held(60, seg="ClassOfStock=CommonClassA;"))),
+        "the balance sheet has more shares at the end": why(*both_ends(SH, 90, 95), eq=common),
+        "the balance sheet contradicts itself": why(*both_ends(IN_ISSUE, 100, 100), *both_ends(SH, 95, 95), *both_ends(HELD, 9, 9), eq=common + kept()),
+        "the treasury of the balance sheet is not the statement's": why(*both_ends(IN_ISSUE, 100, 100), *both_ends(HELD, 9, 9), eq=common + kept())}
+    assert set(cases) == set(x.WHY) and set(x.WHY.values()) == {x.MISSING, x.AMBIGUOUS}
+    for reason, got in cases.items():
+        assert got == (reason, x.WHY[reason]), reason
+    assert why(eq=(old, back, held(90), part(9, 3, "20110930"), part(1, 1))) == ("", x.PROVEN) == why(*both_ends(IN_ISSUE, 100, 100), *both_ends(SH, 95, 95), *both_ends(HELD, 5, 5), eq=common + kept())
+    # parts that overlap are not added up; three quarters are never more than the year; a year told in thousands
+    assert why(eq=(old, back, held(90), part(6, 2, "20110630"), part(9, 3, "20110930"), part(1, 1)))[1] == x.PROVEN
+    assert why(eq=(old, back, held(90), part(6, 1, "20110331"), part(6, 1, "20110930")))[0] == "the parts of the year are not the year"
+    assert why(eq=(old, back, held(90), part(5, 3, "20110930"), part(3, 1)))[0] == "the parts of the year are not the year"          # eight in the parts that make up a year of ten
+    assert why(eq=(*flat, fact("ZqSharesGranted", 5, qtrs=4, uom="shares", segments=STOCK, version="own")))[0] == "a line of the filer's own"      # a number under a tag of its own
+    big = (held(100000, "20101231"), moved(10000), held(90000), part(3000, 1, "20110331"), part(3000, 1, "20110630"), part(2000, 1, "20110930"))
+    assert why(eq=big + (part(3000, 1),))[1] == x.PROVEN and why(eq=big + (part(5000, 1),))[0] == "the parts of the year are not the year"
+    # an explicit zero of new issues beside shares issued under another name is no zero
+    zero = fact(NEW, 0, qtrs=4, uom="shares")
+    assert issued(zero, eq=flat).state == x.ZERO and issued(zero, eq=(*flat, grant, back)).state == x.AMBIGUOUS == issued(zero, moved(3, "StockIssuedDuringPeriodSharesAcquisitions")).state
 
 
 def test_f11_every_tag_of_the_registry_is_here_and_no_other():
@@ -683,6 +735,7 @@ def test_s6_the_change_in_the_shares_of_several_classes():
     assert ends(two(60, 41), (CLASS("A", 60, "20101231"), CLASS("C", 40, "20101231"), SH(100, "20101231"))) == x.AMBIGUOUS       # other classes
     turned = fact("StockIssuedDuringPeriodSharesConversionOfConvertibleSecurities", 5, qtrs=4, uom="shares", segments="ClassOfStock=CommonClassA;EquityComponents=CommonStock;")
     assert ends(two(60, 41), two(60, 40, "20101231") + (turned,)) == x.AMBIGUOUS and ends((SH(101),), (SH(100, "20101231"), turned)) == [101, 100]
+    assert ends((SH(101), CLASS("A", 101)), (SH(100, "20101231"),)) == [101, 100]            # one class, named at one end and not at the other
     later = Q1._replace(facts=two(60, 42, "20120331"))                                        # the next report shows two classes: nobody says what the year's totals held
     assert ends((SH(101),), (SH(100, "20101231"),), later) == x.MISSING and ends((SH(101),), (SH(100, "20101231"),), later._replace(facts=(SH(102, "20120331"),))) == [101, 100]
     # by the month: the same company, and one that shows its classes for the first time in the last report

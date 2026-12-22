@@ -117,7 +117,7 @@ NOTHING = {n: rf.MISSING for n in rg.INPUTS}
 def place(w: World, s: rl.Security, formation: Date, closes: rg.Closes) -> Place:
     start = w.since(s.code, formation)
     v = w.forms.verdict(rid.code_of(s.code), start, formation) if start and start <= formation else rid.Verdict("unverified", None, 0)
-    bars = {"closes_37": rf.VALUE if closes.month_ends >= 37 else rf.MISSING, "closes_13": rf.VALUE if closes.month_ends >= 13 else rf.MISSING}
+    bars = {"closes_37": rf.VALUE if closes.month_ends >= 37 else rf.MISSING, "b1_closes": rf.VALUE if closes.b1 else rf.MISSING}
     if v.word != "proven" or v.cik is None:                                   # it stays in the denominator, with nothing but its bars
         return Place(v.word, v.before, None, False, None, dict.fromkeys(rg.RULES), {**NOTHING, **bars})
     issuer = w.issuers.get(v.cik)
@@ -146,10 +146,10 @@ def judged(places: Dict[Date, Dict[str, Place]], members: Dict[Tuple[Date, str],
     return out
 
 
-def summary(verdicts: Dict[str, Dict[str, Dict[Date, rg.Month]]]) -> Dict[str, Any]:
-    """The first month of each rule and the common one."""
-    starts = {r: rg.start(u["WIDE"], u["MAIN"]) for r, u in verdicts.items()}
-    return {"starts": starts, "common": rg.common(starts, {r: (u["WIDE"], u["MAIN"]) for r, u in verdicts.items()})}
+def summary(verdicts: Dict[str, Dict[str, Dict[Date, rg.Month]]], formations: Sequence[Date]) -> Dict[str, Any]:
+    """The first month of each rule and the common one, over the registered formations."""
+    starts = {r: rg.start(u["WIDE"], u["MAIN"], formations) for r, u in verdicts.items()}
+    return {"starts": starts, "common": rg.common(starts, {r: (u["WIDE"], u["MAIN"]) for r, u in verdicts.items()}, formations)}
 
 
 def month_counts(places: Dict[str, Place], sids: Sequence[str], group: Dict[str, str]) -> Dict[str, Any]:

@@ -373,8 +373,11 @@ class Books:
         if any(v is CLASH or v < 0 for _k, v in found) or self.within(y.period, lambda tag, uom: (tag, uom) in ISSUED):
             return Got(AMBIGUOUS)                                             # or a part of the year has some
         if any(k[0] != ISSUED[0][0] and (k[4] is None or k[4] == "EquityComponents=CommonStock;" and not several(y)) for k, _v in found):
+            if other_movement(y):                                             # a zero of new issues beside shares issued under another name
+                return Got(AMBIGUOUS)
             return Got(ZERO, Decimal(0), ISSUED[2][0])                        # the shares or the value issued, of the whole company, not the cash
-        return Got(PROVEN, Decimal(0)) if shares_roll(y) else NONE
+        told = roll(y)
+        return Got(PROVEN, Decimal(0)) if told.ok else Got(AMBIGUOUS) if WHY[told.why] == AMBIGUOUS else NONE
 
     def within(self, period: str, about: Callable[[str, str], bool]) -> bool:
         """Whether any report states an amount of this kind, of common stock, for any part of the year that ends then."""
@@ -586,83 +589,158 @@ def several(r: Report) -> bool:
     return any(seg and "Preferred" not in seg and re.search(r"ClassOfStock=|Class[A-Z]+(Member)?;", seg) for (_t, _d, _q, uom, seg) in r.at if uom == "shares")
 
 
-def shares_roll(r: Report) -> bool:
-    """The statement of equity with its amendments has standard lines only; every column of common and of treasury stock goes from the
-    opening to the closing count of the year by lines that are no issue, and no part of the year has another movement; the balance
-    sheet's shares issued and outstanding, of the company and of each class, are those of the columns before and after the treasury's,
-    and do not grow; and the classes together are the company."""
+class Roll(NamedTuple):
+    """Whether a year's shares are reconciled without an issue, and if not, the one reason why."""
+    ok: bool
+    why: str = ""
+
+
+# Why a statement of equity proves no zero, and what that makes of the item: nothing is known (missing), or the filing says two things
+# (ambiguous). A narrow list: whatever is not of the ordinary form gives no proof (ChatGPT, 22 Dec 2026, on b65d70bc). The coverage
+# report counts the members lost to each.
+WHY = {
+    "no statement": MISSING, "a line of the filer's own": MISSING, "another movement of shares": MISSING, "a column without its counts": MISSING,
+    "the lines do not explain the change": MISSING, "no column of common stock": MISSING, "a class that no column tells of": MISSING,
+    "the balance sheet cannot be read with the columns": MISSING, "too many parts of the year": MISSING, "a treasury that no column tells of": MISSING,
+    "two numbers for one thing": AMBIGUOUS, "a movement below zero": AMBIGUOUS, "the parts of the year are not the year": AMBIGUOUS,
+    "a class in two columns": AMBIGUOUS, "the balance sheet has more shares at the end": AMBIGUOUS, "the balance sheet contradicts itself": AMBIGUOUS,
+    "the treasury of the balance sheet is not the statement's": AMBIGUOUS}
+PARTS_MOST = 10
+
+
+def _is_a_part(r: Report, ddate: str, qtrs: int) -> bool:
+    """A duration inside the fiscal year that the report is of, the year itself included."""
+    end = month(r.period)
+    return qtrs > 0 and end - 12 <= month(ddate) - 3 * qtrs and month(ddate) <= end
+
+
+def other_movement(r: Report) -> bool:
+    """Whether anything in force says that shares of common stock moved in the year, or in a part of it, otherwise than by being bought
+    back: a line of the statement of equity under any tag, or a value beside it under a tag of issues. Such a year has no zero of issues,
+    explicit or reconciled."""
+    stated = {(x.tag, x.ddate, x.qtrs, x.uom, x.segments) for f in r.filings for s in f.statements if s.stmt == "EQ" for x in s.facts
+              if x.uom == "shares" and "Preferred" not in (x.segments or "") and x.version not in ("own", f.adsh)}
+    for k, v in r.at.items():
+        tag, ddate, qtrs, uom, seg = k
+        if uom != "shares" or "Preferred" in (seg or "") or tag in BOUGHT_BACK or not _is_a_part(r, ddate, qtrs) or v is not CLASH and not v:
+            continue
+        if k in stated or re.search(r"^(Stock|Shares|CommonStock|PartnersCapitalAccountUnits)", tag):
+            return True
+    return False
+
+
+def _parts_fit(parts: Sequence[Tuple[int, int, Decimal]], year: Decimal, end: int, unit: Decimal) -> bool:
+    """Movements of parts of a year against the year's: parts that do not overlap never have more than the year, and parts that make up
+    the whole year have exactly its number."""
+    for mask in range(1, 1 << len(parts)):
+        some = sorted(p for n, p in enumerate(parts) if mask >> n & 1)
+        if any(a[1] > b[0] for a, b in zip(some, some[1:])):                  # they overlap: nothing to add up
+            continue
+        total = sum((v for _lo, _hi, v in some), Decimal(0))
+        whole = some[0][0] == end - 12 and some[-1][1] == end and all(a[1] == b[0] for a, b in zip(some, some[1:]))
+        slack = unit * min(len(some), 4) / 2 if unit > 1 else Decimal(0)
+        if total > year + slack or whole and abs(total - year) > slack:
+            return False
+    return True
+
+
+def roll(r: Report) -> Roll:
+    """R6, the third way to a zero, for shares issued. The statement of equity of the report, by the values in force (an amendment replaces
+    what it states, R5): standard lines only; no movement but shares bought back; every column of common and of treasury stock goes from
+    its opening to its closing count by what was bought back; the parts of the year fit the year; the classes are told one by one; and the
+    balance sheet's shares issued, outstanding and in treasury are the columns' own numbers, read one way, and do not grow."""
     was, end = back(r.period, 12), month(r.period)
     printed = [s for f in r.filings for s in f.statements if s.stmt == "EQ"]
+    if not printed:
+        return Roll(False, "no statement")
     if any(ln.version == "own" and not ln.brackets for s in printed for ln in s.lines):
-        return False
-    columns: Dict[str, Set[Fact]] = {}
-    parts_of: Dict[str, Dict[str, Decimal]] = {}                              # what was bought back in parts of the year, by column and tag
-    for x in {x for s in printed for x in s.facts if x.uom == "shares" and "Preferred" not in (x.segments or "") and x.value is not None}:
-        within = x.qtrs > 0 and end - 12 <= month(x.ddate) - 3 * x.qtrs and month(x.ddate) <= end
-        if within and x.tag not in BOUGHT_BACK and x.value != 0:
-            return False                                                      # an issue, or what may be one, in the year or a part of it, in any filing
-        if x.version == "own" or not r.in_force(x):
-            if (x.ddate, x.qtrs) in ((was, 0), (r.period, 0)) or within:
-                if x.version == "own" or r.at.get((x.tag, x.ddate, x.qtrs, x.uom, x.segments)) is CLASH:
-                    return False
-            continue                                                          # an amendment has another number: that one is looked at
-        name = x.segments or ""
-        if (x.ddate, x.qtrs) in ((was, 0), (r.period, 0), (r.period, 4)):
-            columns.setdefault(name, set()).add(x)
-        elif within:
-            parts_of.setdefault(name, {})[x.tag] = max(x.value, parts_of.get(name, {}).get(x.tag, Decimal(0)))
-    if any(v and k[2] > 0 and k[3] == "shares" and "Preferred" not in (k[4] or "") and end - 12 <= month(k[1]) - 3 * k[2] and month(k[1]) <= end
-           and k[0] not in BOUGHT_BACK and re.search(r"^(Stock|Shares|CommonStock|PartnersCapitalAccountUnits)", k[0]) for k, v in r.at.items()):
-        return False                                                          # nor may a value beside the statement say so
+        return Roll(False, "a line of the filer's own")
+    force: Dict[Key, Decimal] = {}
+    for f in r.filings:
+        for x in (x for s in f.statements if s.stmt == "EQ" for x in s.facts):
+            if x.uom != "shares" or "Preferred" in (x.segments or "") or x.value is None:
+                continue
+            key = (x.tag, x.ddate, x.qtrs, x.uom, x.segments)
+            if not ((x.ddate, x.qtrs) in ((was, 0), (r.period, 0)) or _is_a_part(r, x.ddate, x.qtrs)):
+                continue
+            if x.version in ("own", f.adsh):
+                return Roll(False, "a line of the filer's own")
+            if r.at[key] is CLASH:
+                return Roll(False, "two numbers for one thing")
+            force[key] = r.at[key]                                            # the last filing's word, whichever statement printed it first
+    if any(v < 0 for (_t, _d, q, _u, _s), v in force.items() if q > 0):
+        return Roll(False, "a movement below zero")
+    if other_movement(r):
+        return Roll(False, "another movement of shares")
+    unit = _unit([v for (_t, _d, q, _u, _s), v in force.items() if q == 0]) if any(q == 0 for (_t, _d, q, _u, _s) in force) else Decimal(1)
     rolled: Dict[str, List[Tuple[str, Decimal, Decimal]]] = {}
-    kept = [Decimal(0), Decimal(0)]                                           # in treasury at both ends
-    for name in {*columns, *parts_of}:
-        facts = columns.get(name, set())
-        flows = [x for x in facts if x.qtrs == 4]
-        if any(x.value < 0 for x in flows) or len({x.tag for x in flows}) != len(flows):
-            return False
-        if any(v > next((x.value for x in flows if x.tag == tag), Decimal(0)) or v < 0 for tag, v in parts_of.get(name, {}).items()):
-            return False                                                      # a part of the year with more than the whole of it
-        bought, treasury = sum((x.value for x in flows), Decimal(0)), "TreasuryStock" in name
-        ends = {tag: [[x.value for x in facts if (x.tag, x.ddate, x.qtrs) == (tag, d, 0)] for d in (was, r.period)] for tag in (IN_TREASURY if treasury else SHARES_HELD)}
-        ends = {tag: e for tag, e in ends.items() if any(e)}
-        if not ends and not name:                                             # the column of the total, without a count of its own
-            continue
-        if not ends or any(len(a) != 1 or len(b) != 1 or ((abs(b[0]) - abs(a[0])) if treasury else a[0] - b[0]) != bought for a, b in ends.values()):
-            return False
+    kept = [Decimal(0), Decimal(0)]                                           # in treasury at both ends, by the statement
+    treasuries = 0
+    for name in sorted({k[4] or "" for k in force}):
+        mine = {k: v for k, v in force.items() if (k[4] or "") == name}
+        year = {k[0]: v for k, v in mine.items() if (k[1], k[2]) == (r.period, 4) and k[0] in BOUGHT_BACK}
+        for tag in {k[0] for k in mine if k[2] > 0 and k[0] in BOUGHT_BACK}:
+            parts = [(month(k[1]) - 3 * k[2], month(k[1]), v) for k, v in mine.items() if k[0] == tag and k[2] > 0 and (k[1], k[2]) != (r.period, 4)]
+            if len(parts) > PARTS_MOST:
+                return Roll(False, "too many parts of the year")
+            if not _parts_fit(parts, year.get(tag, Decimal(0)), end, unit):
+                return Roll(False, "the parts of the year are not the year")
+        bought, treasury = sum(year.values(), Decimal(0)), "TreasuryStock" in name
+        ends = {tag: [mine.get((tag, d, 0, "shares", name or None)) for d in (was, r.period)] for tag in (IN_TREASURY if treasury else SHARES_HELD)}
+        ends = {tag: e for tag, e in ends.items() if any(v is not None for v in e)}
+        if not ends:
+            if name:
+                return Roll(False, "a column without its counts")
+            continue                                                          # the column of the total, without a count of its own
+        if any(a is None or b is None or ((abs(b) - abs(a)) if treasury else a - b) != bought for a, b in ends.values()):
+            return Roll(False, "the lines do not explain the change")
         if treasury:
             a, b = next(iter(ends.values()))
-            kept = [kept[0] + abs(a[0]), kept[1] + abs(b[0])]
+            kept, treasuries = [kept[0] + abs(a), kept[1] + abs(b)], treasuries + 1
         else:
-            rolled[name] = [(tag, a[0], b[0]) for tag, (a, b) in ends.items()]
+            rolled[name] = [(tag, a, b) for tag, (a, b) in ends.items()]
     if not rolled:
-        return False
-    unit = _unit([v for pairs in rolled.values() for _t, a, b in pairs for v in (a, b)])
+        return Roll(False, "no column of common stock")
     classes = {c: pairs for name, pairs in rolled.items() for c in _members(name) - {"CommonStock", "TreasuryStock"}} if several(r) else {}
     if sum(len(_members(name) & set(classes)) for name in rolled) != len(classes):
-        return False                                                          # a class in two columns
+        return Roll(False, "a class in two columns")
     if {_class_of(k[4]) for k, v in r.at.items() if k[0] in (OUTSTANDING, IN_ISSUE, COVER) and k[3] == "shares" and _class_of(k[4]) and v} - set(classes):
-        return False                                                          # a class that no column tells of
+        return Roll(False, "a class that no column tells of")
     if classes:                                                               # the company is the sum of its classes, each by its first count
         whole = [("SharesIssued" if all("Issued" in p[0][0] for p in classes.values()) else "SharesOutstanding", sum((p[0][1] for p in classes.values()), Decimal(0)),
                   sum((p[0][2] for p in classes.values()), Decimal(0)))]
     else:
         whole = [pair for pairs in rolled.values() for pair in pairs]
-    for seg in {None, *(k[4] for k in r.at if k[0] in (OUTSTANDING, IN_ISSUE) and k[1] in (was, r.period) and k[3] == "shares" and _class_of(k[4]))}:
-        sheet = {tag: [r.value(tag, d, 0, "shares", seg) for d in (was, r.period)] for tag in (OUTSTANDING, IN_ISSUE)}
-        if any(AMBIGUOUS in (old.state, new.state) or old.there and new.there and new.value > old.value for old, new in sheet.values()):
-            return False
+    for seg in [None, *sorted({k[4] for k in r.at if k[0] in (OUTSTANDING, IN_ISSUE, HELD) and k[1] in (was, r.period) and k[3] == "shares" and _class_of(k[4])})]:
+        sheet = {tag: [r.value(tag, d, 0, "shares", seg) for d in (was, r.period)] for tag in (OUTSTANDING, IN_ISSUE, HELD)}
+        if any(g.state == AMBIGUOUS for ends_ in sheet.values() for g in ends_):
+            return Roll(False, "two numbers for one thing")
+        if any(old.there and new.there and new.value > old.value for old, new in (sheet[OUTSTANDING], sheet[IN_ISSUE])):
+            return Roll(False, "the balance sheet has more shares at the end")
+        for n in (0, 1):                                                      # issued less treasury is outstanding, where the sheet gives all three
+            out, all_, held = sheet[OUTSTANDING][n], sheet[IN_ISSUE][n], sheet[HELD][n]
+            if out.there and all_.there and held.there and abs(all_.value - abs(held.value) - out.value) >= unit:
+                return Roll(False, "the balance sheet contradicts itself")
         mine = whole if seg is None else classes.get(_class_of(seg) or "", [])
-        off = kept if seg is None or len(classes) == 1 else [Decimal(0), Decimal(0)]         # nobody says of which class the treasury's shares are
+        alone = seg is None or len(classes) == 1                              # nobody says of which class the treasury's shares are
+        off = kept if alone else [Decimal(0), Decimal(0)]
+        if alone and not treasuries and any(g.there and g.value for g in sheet[HELD]):
+            return Roll(False, "a treasury that no column tells of")          # shares may have left it, and nothing would show that
+        if alone and treasuries and any(g.there and abs(abs(g.value) - k) >= unit for g, k in zip(sheet[HELD], kept)):
+            return Roll(False, "the treasury of the balance sheet is not the statement's")
 
         def fits(gross: Sequence[Decimal], net: Sequence[Decimal]) -> bool:
             return all(not g.there or abs(g.value - v) < unit for tag, want in ((IN_ISSUE, gross), (OUTSTANDING, net)) for g, v in zip(sheet[tag], want))
         # a column of shares issued is the number before the treasury's; one of shares outstanding may be either, and then both numbers of
         # the sheet have to be read one way
-        if any(g.there for ends_ in sheet.values() for g in ends_) and not any(
+        if any(g.there for tag in (OUTSTANDING, IN_ISSUE) for g in sheet[tag]) and not any(
                 fits((a, b), (a - off[0], b - off[1])) or "Issued" not in tag and fits((a + off[0], b + off[1]), (a, b)) for tag, a, b in mine):
-            return False
-    return True
+            return Roll(False, "the balance sheet cannot be read with the columns")
+    return Roll(True)
+
+
+def shares_roll(r: Report) -> bool:
+    return roll(r).ok
 
 
 class Part(NamedTuple):
@@ -698,7 +776,8 @@ def _classes(r: Report, ddate: str, tags: Sequence[str]) -> Tuple[FrozenSet[str]
     there: Dict[str, Dict[str, Any]] = {}
     for k, v in r.at.items():
         if k[0] in tags and k[1:4] == (ddate, 0, "shares") and _class_of(k[4]) and v:
-            there.setdefault(k[0], {})[_class_of(k[4]) or ""] = v
+            by, name = there.setdefault(k[0], {}), _class_of(k[4]) or ""
+            by[name] = v if by.get(name, v) == v else CLASH                  # one class under two spellings with two numbers
     sums = [CLASH not in by.values() and sum(by.values(), Decimal(0)) == r.value(tag, ddate, 0, "shares").value for tag, by in there.items()]
     return frozenset(c for by in there.values() for c in by), bool(sums) and all(sums) and len({frozenset(by) for by in there.values()}) == 1
 
@@ -743,10 +822,10 @@ def told_by_class(reports: Sequence[Report]) -> List[Count]:
 
 def one_class(reports: Sequence[Report]) -> bool:
     """Whether everything that was told by class of the latest such date, by any filing and on the sheet or the cover, has one class with
-    all the shares. Time alone does not end a class (ChatGPT, 22 Dec 2026)."""
+    all the shares, and the same one. Time alone does not end a class (ChatGPT, 22 Dec 2026)."""
     there = told_by_class(reports)
     last = max((c.ddate for c in there), default="")
-    return all(c.one for c in there if c.ddate == last)
+    return all(c.one for c in there if c.ddate == last) and len({c.classes for c in there if c.ddate == last}) <= 1
 
 
 def counts(reports: Sequence[Report]) -> List[Count]:
@@ -763,13 +842,19 @@ def counts(reports: Sequence[Report]) -> List[Count]:
 
 def comparable(some: Sequence[Count], reports: Sequence[Report]) -> bool:
     """Whether the change between these counts is one in the number of shares: everything that was told by class since the first of them,
-    also where it gives no count, has the same classes and adds up, and no share of one class was turned into another."""
+    also where it gives no count, has the same classes and adds up, and no share of one class was turned into another. One class at each
+    end is not enough: it has to be the same one (ChatGPT, 22 Dec 2026, on b65d70bc)."""
     first = min(c.ddate for c in some)
     since = [c for c in told_by_class(reports) if c.ddate >= first]
-    several_ = [c for c in (*some, *since) if not c.one]
-    if not several_:
+    told = {c.classes for c in (*some, *since) if c.classes}
+    if not told:                                                              # nothing is told by class: one kind of share throughout
         return True
-    if len({c.classes for c in (*some, *since)}) > 1 or any(not c.whole for c in since):
+    if len(told) > 1 or any(not c.whole for c in since):                      # class B at one end and class A at the other are two things
+        return False
+    (classes,) = told
+    if len(classes) == 1:                                                     # one class, named or not
+        return True
+    if any(c.classes != classes for c in some):                               # nobody says what a total without its classes held
         return False
     return not any(v and q > 0 and uom == "shares" and "Conver" in tag and month(d) > month(first) for r in reports for (tag, d, q, uom, _seg), v in r.at.items())
 
@@ -794,19 +879,21 @@ class Basis:
         self.day = day
         self.splits = sorted({s for s in splits if s.day <= day and s.ratio != 1})
         # what each filing said of a date when it came, by its report, and what of it still stands; None: two numbers
-        self.said: Dict[Tuple[str, str], List[Tuple[str, Date, Optional[Decimal], int]]] = {}
-        self.stands: Dict[Tuple[str, str], List[Tuple[str, Date, Optional[Decimal]]]] = {}
+        # by tag, date and class: a class of common stock has to tell of a split what the company's total tells (ChatGPT, on b65d70bc)
+        self.said: Dict[Tuple[str, str, Optional[str]], List[Tuple[str, Date, Optional[Decimal], int]]] = {}
+        self.stands: Dict[Tuple[str, str, Optional[str]], List[Tuple[str, Date, Optional[Decimal]]]] = {}
         for r in reports if self.splits else ():
             for f in r.filings:
-                seen: Dict[Tuple[str, str], Set[Optional[Decimal]]] = {}
+                seen: Dict[Tuple[str, str, Optional[str]], Set[Optional[Decimal]]] = {}
                 for x in (*f.facts, *(x for st in f.statements for x in st.facts)):
-                    if x.tag in (OUTSTANDING, IN_ISSUE, HELD) and x.version not in ("own", f.adsh) and (x.qtrs, x.uom, x.segments) == (0, "shares", None) and x.value is not None:
-                        seen.setdefault((x.tag, x.ddate), set()).add(x.value)
+                    if x.tag in (OUTSTANDING, IN_ISSUE, HELD) and x.version not in ("own", f.adsh) and (x.qtrs, x.uom) == (0, "shares") and x.value is not None \
+                            and (x.segments is None or _class_of(x.segments)):
+                        seen.setdefault((x.tag, x.ddate, _class_of(x.segments)), set()).add(x.value)
                 for key, v in seen.items():
                     self.said.setdefault(key, []).append((f.accepted, r.accepted[f.adsh], v.pop() if len(v) == 1 else None, id(r)))
             for (tag, d, q, uom, seg), v in r.at.items():
-                if tag in (OUTSTANDING, IN_ISSUE, HELD) and (q, uom, seg) == (0, "shares", None):
-                    self.stands.setdefault((tag, d), []).append((r.of[tag, d, q, uom, seg], r.accepted[r.of[tag, d, q, uom, seg]], None if v is CLASH else v))
+                if tag in (OUTSTANDING, IN_ISSUE, HELD) and (q, uom) == (0, "shares") and (seg is None or _class_of(seg)):
+                    self.stands.setdefault((tag, d, _class_of(seg)), []).append((r.of[tag, d, q, uom, seg], r.accepted[r.of[tag, d, q, uom, seg]], None if v is CLASH else v))
         for rows in self.said.values():
             rows.sort(key=lambda x: x[0])
         self._words: Dict[Split, List[Tuple[str, str]]] = {}

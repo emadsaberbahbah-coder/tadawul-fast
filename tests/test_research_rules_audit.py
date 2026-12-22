@@ -62,7 +62,7 @@ def test_a4_one_member():
     for w, s in ((world(since=lambda c, f: None), A), (world(since=lambda c, f: D(2012, 7, 2)), A), (world(since=lambda c, f: D(2012, 2, 1)), A), (world(), A._replace(code="ZQB.US"))):
         q = x.place(w, s, AT, FULL)
         assert (q.word, q.cik, q.filing) == ("unverified", None, False) and set(q.out.values()) == {None}
-        assert q.states["closes_37"] == rf.VALUE and {v for n, v in q.states.items() if not n.startswith("closes")} == {rf.MISSING}
+        assert q.states["closes_37"] == rf.VALUE and q.states["b1_closes"] == rf.VALUE and {v for n, v in q.states.items() if "closes" not in n} == {rf.MISSING}
     assert x.place(world(issuers={}), A, AT, FULL)[:4] == ("proven", False, 1, False)         # proven, and it has filed no report
     assert set(x.place(world(titles={1: [(D(2012, 3, 1), ("American Depositary Shares",))]}), A, AT, FULL).out.values()) == {"depositary"}
     assert x.place(world(titles={1: [(D(2012, 7, 2), ("American Depositary Shares",))]}), A, AT, FULL).out["Y1"] is None
@@ -70,12 +70,19 @@ def test_a4_one_member():
 
 
 def test_a4_who_has_the_symbol_at_a_formation():
+    """ChatGPT, 22 Dec 2026, on b65d70bc: a suspension of ten sessions gave the symbol, and with it a proven issuer, to the other code."""
     f, k = D(2012, 6, 29), CAL.index(D(2012, 6, 29))
-    since = lambda **seen: (lambda get: [get(c, f) for c in ("ZQA.US", "ZQA_OLD.US")])(x.holders({f"{c}.US": days for c, days in seen.items()}, CAL))  # noqa: E731
+    at = lambda day, **seen: (lambda get: [get(c, day) for c in ("ZQA.US", "ZQA_OLD.US")])(x.holders({f"{c}.US": days for c, days in seen.items()}, CAL))  # noqa: E731
+    since = lambda **seen: at(f, **seen)  # noqa: E731
     assert since(ZQA=CAL) == [CAL[0], None]
-    assert since(ZQA=CAL, ZQA_OLD=CAL[: k - 9]) == [CAL[k - 10] + dt.timedelta(days=1), None] and since(ZQA=CAL, ZQA_OLD=CAL[: k - 8]) == [None, None]            # ten sessions without a bar
+    assert since(ZQA=CAL, ZQA_OLD=CAL[: k - 9]) == [None, None] == since(ZQA=CAL, ZQA_OLD=CAL[: k - 300])                     # they were there together: silence hands nothing over
     assert since(ZQA=CAL, ZQA_OLD=CAL) == [None, None] and since(ZQA=CAL[k + 1:], ZQA_OLD=CAL) == [None, CAL[0]]              # the other one has not begun
     assert since(ZQA=CAL, ZQA_OLD=CAL[: k - 9] + CAL[k + 5:]) == since(ZQA=CAL, ZQA_OLD=CAL[: k - 9])                          # what trades later changes nothing
+    assert since(ZQA=CAL[101:], ZQA_OLD=CAL[:101]) == [CAL[101], None] and since(ZQA=CAL[100:], ZQA_OLD=CAL[:101]) == [None, None]      # one after the other; one day together
+    assert since(ZQA=CAL, ZQA_OLD=CAL[k + 1:]) == [CAL[0], None] and at(CAL[k + 1], ZQA=CAL, ZQA_OLD=CAL[k + 1:]) == [None, None]       # an overlap seen later touches no earlier formation
+    halted = CAL[: k - 9] + CAL[k + 1:]                                                      # no bar in the ten sessions to 29 June, back on 2 July
+    for day in (CAL[k - 1], f, CAL[k + 1]):
+        assert at(day, ZQA=halted, ZQA_OLD=CAL) == [None, None]
 
 
 def test_a5_the_months_and_their_counts():
@@ -88,7 +95,7 @@ def test_a5_the_months_and_their_counts():
     members = {(AT, u): sids for u in x.UNIVERSES}
     got = x.judged(places, members, group, table, [AT])
     assert {m[AT].word for u in got.values() for m in u.values()} == {"pass"} and got["Y1"]["WIDE"][AT].exits == (20, 15) and got["Y1"]["MAIN"][AT].stays == (40, 30)
-    assert x.summary(got)["starts"]["Y3"] == AT and x.summary(got)["common"]["all"] == {"start": AT, "months": 1, "enough": False}
+    assert x.summary(got, [AT])["starts"]["Y3"] == AT and x.summary(got, [AT])["common"]["all"] == {"start": AT, "months": 1, "enough": False}
     count = x.month_counts(places[AT], sids, {s: group[AT, s] for s in sids})
     assert (count["members"], count["issuers"], count["filing_in_force"], count["groups"]) == (60, {"proven": 45, "unverified": 15}, 45, {"stays": 40, "exits": 20, "censored": 0})
     assert count["inputs"]["assets"] == {"missing": 15, "value": 45} and count["complete"]["Y4"] == {"stays": [40, 30], "exits": [20, 15]} and count["excluded"]["Y1"] == {}

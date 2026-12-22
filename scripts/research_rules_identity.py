@@ -55,15 +55,14 @@ def sole_holder(claims: Dict[str, Tuple[Date, Date]], trading: Date) -> Dict[str
     the last valid observation up to the formation, nothing later; trading: the first of the last ten sessions.
 
     The provider keeps the whole history of a renamed company under its present symbol, also for the years in which another company had
-    it; the other one's code then has _OLD behind it. Of two codes with one symbol that both trade nobody can say by then whose it is:
-    neither is proven. Once the others have stopped, the one that trades has it for itself from the day after their last observation,
-    and only forms filed since then can prove its issuer."""
-    live = [c for c, (_first, last) in claims.items() if last >= trading]
+    it; the other one's code then has _OLD behind it. A code has the symbol for itself, from its first observation, when it trades and
+    every other code's last observation lies before that first one. Two codes whose observations overlap are both unverified, however
+    long one of them then stays silent: a suspension is no handing over, and only dated evidence of one could say whose the symbol is
+    (ChatGPT, 22 Dec 2026, on b65d70bc). An overlap that is seen later touches no earlier formation."""
     out: Dict[str, Optional[Date]] = dict.fromkeys(claims)
-    if len(live) == 1:
-        (code,) = live
-        others = [last for c, (_first, last) in claims.items() if c != code]
-        out[code] = max([claims[code][0], *(d + _dt.timedelta(days=1) for d in others)])
+    for code, (first, last) in claims.items():
+        if last >= trading and all(theirs < first for c, (_f, theirs) in claims.items() if c != code):
+            out[code] = first
     return out
 
 

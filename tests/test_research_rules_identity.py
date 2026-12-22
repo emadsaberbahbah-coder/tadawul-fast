@@ -27,18 +27,23 @@ def test_i1_symbols_codes_and_names():
 
 def test_i1_a_symbol_is_proven_only_for_the_one_that_has_it_alone():
     """The provider writes a renamed company's whole history under its present symbol, over the years of the one that had it before.
-    ChatGPT, 22 Dec 2026, on 25c5952f: only what had traded by the formation may decide, or a later bar changes an earlier match."""
+    ChatGPT, 22 Dec 2026, on 25c5952f: only what had traded by the formation may decide, or a later bar changes an earlier match.
+    On b65d70bc: ten sessions of silence hand no symbol over; after an overlap both stay unverified."""
     a, b, now, trading = D(2005, 1, 3), D(2012, 6, 29), D(2012, 7, 31), D(2012, 7, 18)
     claims = {"ZQA.US": (a, now), "ZQA_OLD.US": (a, b)}
-    assert x.sole_holder(claims, trading) == {"ZQA.US": D(2012, 6, 30), "ZQA_OLD.US": None}   # the other one has stopped
-    assert x.sole_holder({**claims, "ZQA_OLD.US": (a, trading)}, trading) == {"ZQA.US": None, "ZQA_OLD.US": None}             # both trade: nobody can say
-    assert x.sole_holder({"ZQA.US": (a, now)}, trading) == {"ZQA.US": a} and x.sole_holder({"ZQA.US": (D(2012, 7, 10), now), "ZQA_OLD.US": (a, b)}, trading)["ZQA.US"] == D(2012, 7, 10)
-    assert x.sole_holder({"ZQA.US": (a, b), "ZQA_OLD.US": (a, b)}, trading) == {"ZQA.US": None, "ZQA_OLD.US": None}
-    three = {"ZQA.US": (a, now), "ZQA_OLD.US": (a, b), "ZQA_OLD1.US": (a, D(2012, 7, 2))}
-    assert x.sole_holder(three, trading)["ZQA.US"] == D(2012, 7, 3)
+    nobody = {"ZQA.US": None, "ZQA_OLD.US": None}
+    assert x.sole_holder(claims, trading) == nobody == x.sole_holder({**claims, "ZQA_OLD.US": (a, D(2009, 1, 2))}, trading)       # they overlapped: the other's silence proves nothing
+    assert x.sole_holder({**claims, "ZQA_OLD.US": (a, trading)}, trading) == nobody                                                # both trade
+    assert x.sole_holder({"ZQA.US": (a, now)}, trading) == {"ZQA.US": a} and x.sole_holder({"ZQA.US": (a, b)}, trading) == {"ZQA.US": None}
+    after = {"ZQA.US": (D(2012, 7, 10), now), "ZQA_OLD.US": (a, b)}                                                               # one after the other, never together
+    assert x.sole_holder(after, trading) == {"ZQA.US": D(2012, 7, 10), "ZQA_OLD.US": None}
+    assert x.sole_holder({**after, "ZQA.US": (b, now)}, trading) == nobody                                                         # one day together
+    assert x.sole_holder({"ZQA.US": (a, b), "ZQA_OLD.US": (a, b)}, trading) == nobody
+    three = {**after, "ZQA_OLD1.US": (a, D(2012, 7, 2))}
+    assert x.sole_holder(three, trading)["ZQA.US"] == D(2012, 7, 10) and x.sole_holder({**three, "ZQA_OLD1.US": (a, D(2012, 7, 10))}, trading)["ZQA.US"] is None
     # forms of the first holder prove the second one's issuer no more
     forms = [form(n, D(2012, m, 10), cik=9) for n, m in ((1, 1), (2, 5))]
-    assert ask(forms, start=a, at=now)[:2] == ("proven", 9) and ask(forms, start=x.sole_holder(claims, trading)["ZQA.US"], at=now)[0] == "unverified"
+    assert ask(forms, start=a, at=now)[:2] == ("proven", 9) and ask(forms, start=x.sole_holder(after, trading)["ZQA.US"], at=now)[0] == "unverified"
 
 
 def test_i2_a_filing_is_known_from_the_first_session_after_both_days():
