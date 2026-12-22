@@ -15,13 +15,13 @@
 # WRITES (only when asked): research_volume_splits, research_eligibility, then
 #       research_volume_runs (written last) - all append only - and always the
 #       counts-only report as an artifact.
-# SCHEDULE: once a day from 18 to 31 Dec 2026 at 07:37 UTC, an hour after the
-#       identity step, and on 1 Jan 2027 at 05:37 UTC. The first step closes
-#       every other date.
+# TRIGGER (2026-12-22): a successful run of 🪪 Research Identity on main, until
+#       1 Jan 2027 (before, a cron of its own an hour later; see that file). The
+#       first step closes every other date.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User.
 # GATES: reading is armed (TFB_RESEARCH_VOLUME defaults to on; kill with
-#       TFB_RESEARCH_VOLUME=off). Recording is OFF by default: a scheduled run
+#       TFB_RESEARCH_VOLUME=off). Recording is OFF by default: a run of the chain
 #       records only with the repository Variable TFB_RESEARCH_VOLUME_WRITE=on,
 #       and a manual dispatch only with write=true (ChatGPT, 18 Dec: publication
 #       explicitly controlled).
@@ -30,9 +30,10 @@ name: 📊 Research Volume
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
 
 on:
-  schedule:
-    - cron: "37 7 18-31 12 *"
-    - cron: "37 5 1 1 *"
+  workflow_run:
+    workflows: ["🪪 Research Identity"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       write:
@@ -60,6 +61,7 @@ env:
 jobs:
   volume:
     name: 📊 Rebuild the volume as traded and decide the eligibility
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -68,8 +70,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # A cron line has no year: without this the schedule would fire every December and January.
-          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
+          # A cron line has no year: without this the chain would run every December and January.
+          if [[ "${EVENT_NAME}" != "workflow_dispatch" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
             echo "open=false" >> "$GITHUB_OUTPUT"
             echo "The schedule was for 18 Dec 2026 to 1 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -110,7 +112,7 @@ jobs:
           ARGS=(--out research_volume.json)
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" == "true" ]]; then
             ARGS+=(--write)
-          elif [[ "${EVENT_NAME}" == "schedule" && "${WRITE_ARMED}" == "true" ]]; then
+          elif [[ "${EVENT_NAME}" == "workflow_run" && "${WRITE_ARMED}" == "true" ]]; then
             ARGS+=(--write)
           else
             echo "No write — the report is kept as an artifact only (TFB_RESEARCH_VOLUME_WRITE=on, or write=true on a dispatch)."

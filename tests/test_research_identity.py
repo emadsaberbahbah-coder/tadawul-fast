@@ -455,9 +455,68 @@ def test_i7_check_report_refuses_parts_that_disagree():
 
 
 # --------------------------------------------------------------------------- I8 the workflow and the wiring
+def _chain():
+    """name -> (trigger, the job's condition, the steps that decide the date and the writing)."""
+    yaml = pytest.importorskip("yaml")
+    out = {}
+    for step in ("reconcile", "identity", "volume", "exploratory"):
+        wf = yaml.safe_load((ROOT / ".github" / "workflows" / f"research_{step}.yml").read_text(encoding="utf-8"))
+        job = next(iter(wf["jobs"].values()))
+        out[wf["name"]] = (wf[True], job.get("if"), job["steps"])
+    return out
+
+
+def test_i8_each_step_follows_the_one_it_rests_on():
+    """2026-12-22: crons started five to eight hours late, each by another delay. Only the first step has one now."""
+    chain = _chain()
+    names = list(chain)
+    assert "schedule" in chain[names[0]][0] and "workflow_run" not in chain[names[0]][0]
+    for before, name in zip(names, names[1:]):                               # three steps after the first: GitHub's own limit
+        on, condition, _ = chain[name]
+        assert on["workflow_run"] == {"workflows": [before], "types": ["completed"], "branches": ["main"]} and "schedule" not in on
+        assert condition == "github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'"
+
+
+@pytest.mark.parametrize("step", ["identity", "volume", "exploratory"])
+def test_i8_the_chain_writes_and_ends(step, tmp_path):
+    """The two shell steps, run as they are: the date window, and whether a run of the chain records."""
+    import os
+    import subprocess
+    name = {"identity": "🪪 Research Identity", "volume": "📊 Research Volume", "exploratory": "🧭 Study X"}[step]
+    steps = _chain()[name][2]
+    window = next(s["run"] for s in steps if s.get("id") == "window")
+    work = next(s["run"] for s in steps if f"python scripts/research_{step}" in str(s.get("run")))
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+
+    def sh(script, **env):
+        out = tmp_path / "out"
+        out.write_text("")
+        e = {"PATH": f"{bin_}:/usr/bin:/bin", "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(tmp_path / "sum"), "HOME": str(tmp_path), **env}
+        got = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=e, cwd=tmp_path, capture_output=True, text=True)
+        assert got.returncode == 0, got.stderr
+        return out.read_text() + got.stdout
+
+    def clock(day):
+        (bin_ / "date").write_text(f"#!/bin/sh\nexec /bin/date -u -d {day} \"$(echo \"$2\")\"\n")
+        os.chmod(bin_ / "date", 0o755)
+
+    for day, event, opened in (("2026-12-23", "workflow_run", True), ("2027-12-23", "workflow_run", False), ("2027-12-23", "workflow_dispatch", True)):
+        clock(day)
+        assert ("open=true" in sh(window, EVENT_NAME=event)) is opened, (day, event)
+    (bin_ / "python").write_text('#!/bin/sh\ncase "$1" in scripts/*) echo "ARGS: $*";; *) echo "";; esac\n')
+    os.chmod(bin_ / "python", 0o755)
+    armed = {"WRITE_ARMED": "true", "INPUT_WRITE": "", "INPUT_FRESH": ""}
+    assert "--write" in sh(work, EVENT_NAME="workflow_run", **armed)
+    assert "--write" not in sh(work, EVENT_NAME="workflow_dispatch", **armed)
+    assert "--write" in sh(work, EVENT_NAME="workflow_dispatch", **dict(armed, INPUT_WRITE="true"))
+    if step == "volume":
+        assert "--write" not in sh(work, EVENT_NAME="workflow_run", **dict(armed, WRITE_ARMED="false"))
+
+
 def test_i8_workflow_ci_and_pin():
     wf = (ROOT / ".github" / "workflows" / "research_identity.yml").read_text(encoding="utf-8")
-    assert 'cron: "37 6 18-31 12 *"' in wf and 'cron: "37 4 1 1 *"' in wf
+    assert "cron:" not in wf and 'workflows: ["🧾 Research Reconcile"]' in wf                    # 2026-12-22: it follows the step it rests on
     assert "python scripts/research_identity.py" in wf and "TFB_RESEARCH_IDENTITY: ${{ vars.TFB_RESEARCH_IDENTITY || 'on' }}" in wf
     assert "persist-credentials: false" in wf and "contents: read" in wf
     assert '"$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01"' in wf
