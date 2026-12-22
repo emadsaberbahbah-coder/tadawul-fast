@@ -1,0 +1,107 @@
+"""scripts/research_rules_identity.py 1.0.0 - R4 and R5 of study Y's registry on invented companies."""
+import datetime as dt
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts")]
+
+import research_rules_identity as x  # noqa: E402
+
+D = dt.date
+DAYS = [d for d in (D(2011, 1, 3) + dt.timedelta(days=n) for n in range(1300)) if d.weekday() < 5]
+
+
+def test_i1_symbols_codes_and_names():
+    assert {x.symbol_of(s) for s in ("zq.b", "ZQ/B", "ZQ B", " zq-b ", "ZQ - B")} == {"ZQ-B"} and x.symbol_of("zqa") == "ZQA" and x.symbol_of(None) == ""
+    assert x.symbol_of("ZQ AB") == "ZQAB"                                                  # a class mark is one letter
+    assert (x.code_of("ZQ-B.US"), x.code_of("ZQA_old.US"), x.code_of("zqa_old1.US")) == ("ZQ-B", "ZQA", "ZQA")
+    for n in ("Zq One, Inc.", "ZQ ONE INCORPORATED", "Zq One Holdings Corp", "ZQ ONE L.P.", "Zq One Holdings, Ltd."):
+        assert x.name_of(n) == "ZQ ONE"
+    assert x.name_of("Incyte Zq") == "INCYTE ZQ" and x.name_of("Company") == "COMPANY"
+
+
+def test_i2_a_filing_is_known_from_the_first_session_after_both_days():
+    k = x.known_from(D(2012, 2, 28), "2012-02-28 17:31:00.0", DAYS)                        # a Tuesday, New York's own time
+    assert k == (D(2012, 2, 29), D(2012, 2, 29)) and k.sure
+    assert x.known_from(D(2012, 2, 29), "2012-02-28 21:00:00.0", DAYS).at == D(2012, 3, 1)  # accepted in the evening, dated the next day
+    assert x.known_from(D(2012, 3, 2), "2012-03-02 09:00:00", DAYS).at == D(2012, 3, 5)     # a Friday
+    # 00:06 with a Z: UTC, then it was 19:06 the evening before; or New York's own night
+    k = x.known_from(D(2012, 2, 28), "2012-02-29T00:06:26.000Z", DAYS)
+    assert (k.early, k.at, k.sure) == (D(2012, 2, 29), D(2012, 3, 1), False)
+    assert x.known_from(D(2012, 2, 28), "2012-02-28T21:40:11.000Z", DAYS).sure
+    assert x.known_from(DAYS[-1], f"{DAYS[-1]} 09:00:00", DAYS).at is None
+    with pytest.raises(ValueError):
+        x.known_from(D(2012, 2, 28), "yesterday", DAYS)
+
+
+def form(n, filed, symbol="ZQA", cik=1, kind="4", original=None, owners=(7,), accepted=None, **k):
+    known = x.known_from(filed, accepted or f"{filed} 12:00:00", DAYS) if accepted != "none" else None
+    return x.Form(f"a{n:03d}", kind, filed, original, cik, symbol, frozenset(owners), known)
+
+
+def ask(forms, symbol="ZQA", start=D(2011, 1, 3), at=D(2012, 6, 29), **k):
+    got, counts = x.originals(forms, **k)
+    return x.Forms(got).verdict(symbol, start, at)
+
+
+ONE, TWO = form(1, D(2012, 1, 10)), form(2, D(2012, 5, 10))
+
+
+def test_i3_two_original_forms_of_different_days_prove_the_issuer():
+    assert ask([ONE, TWO]) == ("proven", 1, 2)
+    assert ask([ONE])[0] == "unverified" and ask([ONE, form(3, D(2012, 1, 10), owners=(8,))])[0] == "unverified"      # one day is one piece
+    assert ask([ONE, TWO], start=D(2012, 2, 1))[0] == "unverified"                         # the first is of another episode of the symbol
+    assert ask([ONE, TWO], at=D(2012, 5, 10))[0] == "unverified" and ask([ONE, TWO], at=D(2012, 5, 11))[0] == "proven"        # known the day after
+    assert ask([ONE, TWO], at=D(2013, 6, 14))[0] == "proven" and ask([ONE, TWO], at=D(2013, 6, 17))[0] == "unverified"        # 400 and 403 days
+    assert ask([form(0, D(2011, 2, 1)), TWO])[0] == "proven"                               # only the later one has to be recent
+    assert ask([ONE, TWO._replace(known=None)])[0] == "unverified"                         # no acceptance time: no evidence
+
+
+def test_i4_another_issuer_with_the_symbol_is_a_conflict_within_400_days():
+    other = form(5, D(2012, 3, 1), cik=2)
+    assert ask([ONE, TWO, other])[0] == "conflict"
+    assert ask([ONE, TWO, other._replace(filed=D(2011, 5, 2), known=x.known_from(D(2011, 5, 2), "2011-05-02 12:00:00", DAYS))])[0] == "proven"
+    assert ask([ONE, TWO, other], at=D(2012, 3, 1))[0] == "unverified"                     # neither is known yet
+    later = form(6, D(2012, 7, 2), cik=2)
+    assert ask([ONE, TWO, later]) == ask([ONE, TWO])                                       # nothing later touches it
+
+
+def test_i5_an_amended_form_takes_the_place_of_its_original():
+    fix = form(9, D(2012, 6, 1), symbol="ZQB", kind="4/A", original=D(2012, 5, 10))
+    assert ask([ONE, TWO, fix])[0] == "unverified" and ask([ONE, TWO, fix], at=D(2012, 6, 1))[0] == "proven"          # from its own availability on
+    assert ask([ONE, TWO, fix._replace(symbol="ZQA")]) == ("proven", 1, 2)                 # it is no third piece, and no second one either
+    assert ask([ONE, fix._replace(symbol="ZQA", original=D(2012, 1, 10))])[0] == "unverified"
+    # into being: the original had another symbol
+    assert ask([ONE, TWO._replace(symbol="ZQB"), fix._replace(symbol="ZQA")]) == ("proven", 1, 2)
+    # of the same day and kind there are two of that owner: none of them is evidence from then on
+    twin = form(3, D(2012, 5, 10))
+    assert ask([ONE, TWO, twin])[0] == "proven" and ask([ONE, TWO, twin, fix._replace(symbol="ZQA")])[0] == "unverified"
+    assert ask([ONE, TWO, twin._replace(owners=frozenset({8})), fix._replace(symbol="ZQA")])[0] == "proven"            # another owner's
+    assert ask([ONE, TWO, twin._replace(form="3"), fix._replace(symbol="ZQA")])[0] == "proven"                         # another kind
+    assert ask([ONE, TWO, twin._replace(owners=frozenset({"7x"})), fix._replace(symbol="ZQA")])[0] == "unverified"     # an owner nobody can read
+    _got, counts = x.originals([ONE, TWO, fix._replace(original=None), fix._replace(adsh="a010", original=D(2012, 4, 1))])
+    assert counts["amended_without_an_original"] == 2 and counts["amended"] == 2
+
+
+def test_i6_an_unsure_clock_never_decides_which_amendment_is_the_later():
+    a = form(8, D(2012, 6, 4), symbol="ZQB", kind="4/A", original=D(2012, 5, 10))
+    b = form(9, D(2012, 6, 6), symbol="ZQA", kind="4/A", original=D(2012, 5, 10))
+    assert ask([ONE, TWO, a, b]) == ("proven", 1, 2) and ask([ONE, TWO, a, b], at=D(2012, 6, 5))[0] == "unverified"    # the last word counts
+    night = b._replace(filed=D(2012, 6, 4), known=x.known_from(D(2012, 6, 4), "2012-06-05T00:30:00.000Z", DAYS))
+    assert not night.known.sure and ask([ONE, TWO, a, night])[0] == "unverified"
+    _got, counts = x.originals([ONE, TWO, a, night])
+    assert (counts["amended_in_no_order"], counts["amended_applied"], counts["clock_not_sure"]) == (2, 0, 1)
+    assert ask([ONE, TWO, a._replace(symbol="ZQA"), night]) == ("proven", 1, 2)            # both say the same: the order does not matter
+    # the later reading stands, and the other one shows what depends on it
+    edge = TWO._replace(filed=D(2012, 6, 28), known=x.known_from(D(2012, 6, 28), "2012-06-29T00:30:00.000Z", DAYS))
+    assert ask([ONE, edge])[0] == "unverified" and ask([ONE, edge], late=False)[0] == "proven"
+
+
+def test_i7_the_registry_is_the_frozen_one():
+    import hashlib
+    reg = (ROOT / "config" / "research_published_rules_coverage_v1.json").read_bytes()
+    assert hashlib.sha256(reg).hexdigest() == "9564e584459507c1b13b93ff73bb44c263fd974f2b8bf44a90f038d8ec9417c6"
+    assert x.RECENT == 400 and b"at most 400 days before the formation" in reg
