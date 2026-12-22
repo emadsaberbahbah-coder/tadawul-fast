@@ -474,7 +474,7 @@ def test_k10_a_price_from_a_second_code_is_ranked_exactly():
     product = raw * bridge
     exact = F(repr(raw)) * F(repr(bridge))
     assert exact == F("3.3") and rj.exact(product) != exact
-    px = np.full((3, 300), 3.0)
+    px = np.full((3, 330), 3.0)
     px[0, 280], px[1, 280], px[2, 280] = product, 3.3, 2.9
     plain = market(px)
     held = rj.Market(plain.sessions, plain.codes, px, [0.3] * 3, {0: {280: exact}})
