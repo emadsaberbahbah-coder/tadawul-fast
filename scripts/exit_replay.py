@@ -83,10 +83,11 @@ LOOKBACK = 20                               # traded days before the entry: the 
 HALF_UNIT = 1e-4                            # an adjusted close has four decimals; twice its half unit, for one made anew
 SOURCES = ("deep", "research")              # the paper book's order; the daily tables have no days before the entry
 NEVER = ("unfilled", "contradicted", "withdrawn", "pending")       # recommendations that were never a holding
+HELD = ("open", "closed", "exit_unpriced", "open_unpriced")        # the book's own words for a buy that was filled
 WITHHELD = ("price_conflict", "outcome_withdrawn", "halt_contradicts")          # the book's own doubts about its prices
 _SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,19}\.US$")
 
-Row = Tuple[_dt.date, float, float, float, float, float]          # day, open, high, low, close as traded; adjusted / close
+Row = Tuple[_dt.date, Optional[float], float, float, float, float]          # day, open, high, low, close as traded; adjusted / close
 
 
 class Unresolved(Exception):
@@ -102,19 +103,42 @@ class Event(NamedTuple):
     day: Optional[_dt.date] = None          # as listed
 
 
-def rows_of(raw: Sequence[Dict[str, Any]], halts: Collection[_dt.date] = ()) -> List[Row]:
-    """The usable days of one name, oldest first: finite prices above zero, a volume, and no day in `halts`. The open and the
-    close are trades, so a low or a high that misses one of them by a hair (0.01 %) is put there; by more, the bar is none."""
+def rows_of(raw: Sequence[Dict[str, Any]], halts: Collection[_dt.date] = (), whole: bool = True) -> List[Row]:
+    """The usable days of one name, oldest first, without those in `halts`: finite prices above zero and a volume. The open and
+    the close are trades, so a low or a high that misses one of them by a hair (0.01 %) is put there; by more, the bar is none.
+    whole=False: what a holding needs that no stop watches, the close and its adjustment; the open is None where it is missing."""
     out: Dict[_dt.date, Row] = {}
+    good = lambda *v: all(math.isfinite(q) and q > 0 for q in v)  # noqa: E731
     for r in raw:
         try:
             d = _dt.date.fromisoformat(str(r["date"])[:10])
-            o, h, l, c, a, v = (float(r[k]) for k in ("open", "high", "low", "close", "adj_close", "volume"))
+            c, a, v = (float(r[k]) for k in ("close", "adj_close", "volume"))
+            if not good(c, a, v) or d in halts:
+                continue
+            if whole:
+                o, h, l = (float(r[k]) for k in ("open", "high", "low"))
+                if good(o, h, l) and l <= min(o, c) * 1.0001 and h >= max(o, c) * 0.9999:
+                    out[d] = (d, o, max(h, o, c), min(l, o, c), c, a / c)
+                continue
         except (KeyError, TypeError, ValueError):
             continue
-        if all(math.isfinite(q) and q > 0 for q in (o, h, l, c, a, v)) and l <= min(o, c) * 1.0001 and h >= max(o, c) * 0.9999 and d not in halts:
-            out[d] = (d, o, max(h, o, c), min(l, o, c), c, a / c)
+        o = _open(r)
+        out[d] = (d, o, max(o or c, c), min(o or c, c), c, a / c)
     return [out[d] for d in sorted(out)]
+
+
+def _open(r: Dict[str, Any]) -> Optional[float]:
+    try:
+        o = float(r["open"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return o if math.isfinite(o) and o > 0 else None
+
+
+def traded(price: Optional[float]) -> float:
+    if price is None:
+        raise Unresolved("no open on a day of a purchase or a sale")
+    return price
 
 
 def registry(path: Path = REGISTRY) -> Dict[str, Any]:
@@ -157,7 +181,7 @@ def events_of(dividends: Any, splits: Any, reg: Dict[str, Any]) -> Dict[str, Dic
     for r in splits:
         day = _dt.date.fromisoformat(str(r["date"])[:10])
         try:
-            new, old = (float(v) for v in str(r["split"]).split("/"))
+            new, old = (float(v) for v in str(r.get("split")).split("/"))
             ratio: Optional[float] = new / old if all(math.isfinite(v) and v > 0 for v in (new, old)) else None
         except ValueError:
             ratio = None
@@ -182,7 +206,7 @@ def happened(before: Row, now: Row, events: Dict[str, Dict[_dt.date, Any]], abov
         ratio = events["splits"][day]
         if ratio is None:
             raise Unresolved("a split that cannot be read")
-        if abs(step * ratio - 1.0) > blur + 1e-4 or abs(ratio - 1.0) <= 2 * blur + 2e-4:
+        if abs(step - 1.0) <= blur or abs(step * ratio - 1.0) > blur + 1e-4 or abs(ratio - 1.0) <= 2 * blur + 2e-4:
             raise Unresolved("a split that the prices do not show")
         return Event(0.0, ratio, "split", 1.0 / ratio, day)
     paid = events["dividends"][day]
@@ -190,7 +214,7 @@ def happened(before: Row, now: Row, events: Dict[str, Dict[_dt.date, Any]], abov
         raise Unresolved("a dividend without an amount in dollars")
     total, close = sum((a for a, _k in paid), Decimal(0)), Decimal(repr(before[4]))
     cash, seen = float(total), before[4] * (1.0 - step)
-    if cash >= before[4] or cash <= 2 * blur * before[4] or abs(seen - cash) > max(min(0.005, cash / 2), 0.02 * cash) + blur * before[4]:
+    if seen <= blur * before[4] or cash >= before[4] or cash <= 2 * blur * before[4] or abs(seen - cash) > max(min(0.005, cash / 2), 0.02 * cash) + blur * before[4]:
         raise Unresolved("a dividend that the prices do not show")
     kinds = {k for _a, k in paid}
     over = total > Decimal(repr(above)) * close                                   # 3 % itself is not above it
@@ -209,7 +233,7 @@ def held(rows: Sequence[Row], events: Dict[str, Dict[_dt.date, Any]], entry: _dt
     for m in range(i + 1, n + 1):
         e = happened(rows[m - 1], rows[m], events, how["cancel"])
         cash, shares = cash + shares * e.cash * how["keep"], shares * e.ratio
-    return (cash + shares * rows[n][1 if due else 4] * (1.0 - how["cost"])) / (rows[i][1] * (1.0 + how["cost"])) - 1.0
+    return (cash + shares * traded(rows[n][1 if due else 4]) * (1.0 - how["cost"])) / (traded(rows[i][1]) * (1.0 + how["cost"])) - 1.0
 
 
 def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: Dict[str, Dict[_dt.date, Any]], entry: _dt.date, end: _dt.date,
@@ -219,9 +243,9 @@ def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: 
     "first_stop_pct", "cancelled": {kind: orders the broker dropped}, "sales": [(day, part of the position, open | close)]}."""
     from scripts import exit_plan as ep  # noqa: PLC0415 - the live rule itself
     at = {r[0]: n for n, r in enumerate(rows)}
-    if entry not in at or end not in at:
-        raise Unresolved("no bar at the entry" if entry not in at else "no bar at the end")
-    i, stop_at = at[entry], at[end]
+    if entry not in at:
+        raise Unresolved("no bar at the entry")
+    i = at[entry]
     if i < LOOKBACK:
         raise Unresolved("too few days before the entry")
     base, open_days = i - LOOKBACK, set(sessions)
@@ -269,13 +293,15 @@ def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: 
         out["sales"].append((day, left * part, when))
         shares, left = shares * (1.0 - part), left * (1.0 - part)
 
-    for n in range(i, stop_at + 1):
+    for n in range(i, len(rows)):
+        if rows[n][0] > end:
+            break
         day, o, _h, low, close, _f = rows[n]
         e = arrive(n) if n > i else Event()
         if e.kind and e.day != day:
             raise Unresolved("an event on a day without trading")
         cash, shares = cash + shares * e.cash * how["keep"], shares * e.ratio        # whoever held at the close before is paid
-        if due and n == stop_at:
+        if due and day == end:
             break                                                  # the four weeks end at this open
         if plan == "all":
             take(1.0, o, day, "open")
@@ -305,7 +331,9 @@ def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: 
         prev = {"StopNorm": stop / res["basis"], "Stop": stop, "TP1 Before": "yes" if done else "no"}
         plan = {"SELL": "all", "TAKE PROFIT": "" if out["half"] else "half"}.get(res["action"], "")
     if left > 1e-12:
-        take(1.0, rows[stop_at][1 if due else 4], end, "open" if due else "close")
+        if end not in at:
+            raise Unresolved("no bar at the end")
+        take(1.0, rows[at[end]][1 if due else 4], end, "open" if due else "close")
     out["net"] = cash / (fill * (1.0 + how["cost"])) - 1.0
     return out
 
@@ -322,8 +350,8 @@ def index(spy: Sequence[Row], events: Dict[str, Dict[_dt.date, Any]], entry: _dt
         cash, shares = cash + shares * left * e.cash * how["keep"], shares * e.ratio
         for d, part, when in sales:
             if at[d] == n:
-                cash, left = cash + shares * part * (spy[n][1] if when == "open" else spy[n][4]), left - part
-    return cash / spy[i][1] - 1.0
+                cash, left = cash + shares * part * traded(spy[n][1 if when == "open" else 4]), left - part
+    return cash / traded(spy[i][1]) - 1.0
 
 
 def compare(r: Dict[str, Any], raw: Dict[Tuple[str, str], Sequence[Dict[str, Any]]], events: Dict[str, Dict[str, Any]], sessions: Sequence[_dt.date],
@@ -369,10 +397,13 @@ def compare(r: Dict[str, Any], raw: Dict[Tuple[str, str], Sequence[Dict[str, Any
     own = (r["entry_px"], r["marked_on"], "o" if closed else "c", r["exit_px" if closed else "mark_px"], r["gross"])
     if pr.reading(pr.Bars(mine), r["entry"], own, [d.isoformat() for d in halts]) != "same":
         return every("not the prices that the paper book recorded")
-    rows, main, lists = rows_of(mine, halts), hows["primary"], events.get(symbol)
+    plain, main, lists = rows_of(mine, halts, whole=False), hows["primary"], events.get(symbol)
     if lists is None:
         return every("no list of dividends and splits")
-    out["held"] = tell("held", lambda: held(rows, lists, entry, end, closed, main))
+    # the four weeks end at an open: nothing of that day after it is asked
+    rows = [r_ for r_ in rows_of(mine, halts) if not closed or r_[0] != end] + [r_ for r_ in plain if closed and r_[0] == end]
+    rows.sort(key=lambda r_: r_[0])
+    out["held"] = tell("held", lambda: held(plain, lists, entry, end, closed, main))
     found = {n: tell("rules" if n == "primary" else n, lambda how=how: walk(symbol, rows, halts, lists, entry, end, closed, sessions, states, k, how))
              for n, how in hows.items()}
     rule = found["primary"]
@@ -385,7 +416,7 @@ def compare(r: Dict[str, Any], raw: Dict[Tuple[str, str], Sequence[Dict[str, Any
         bars = raw.get((src, "SPY.US")) if src in SOURCES else None
         if not bars or r.get("spy") is None:
             raise Unresolved("no SPY in the paper book")
-        b, got = pr.Bars(bars), rows_of(bars, halted("SPY.US", "spy"))
+        b, got = pr.Bars(bars), rows_of(bars, halted("SPY.US", "spy"), whole=False)
         a, z = b.open_at(r["entry"]), b.open_at(r["marked_on"]) if closed else b.close_at(r["marked_on"])
         if a is None or z is None or abs(z / a - 1.0 - r["spy"]) > pr.rounding((b, r["entry"], r["marked_on"])):
             raise Unresolved("not the SPY that the paper book recorded")
@@ -448,7 +479,7 @@ def report(rows: Sequence[Dict[str, Any]], weeks: Sequence[Dict[str, Any]], last
         for w in listed:
             by[w["status"]] = by.get(w["status"], 0) + 1
         real = [r for r in eps if r["state"] not in NEVER]
-        named, bought = {r["formation"] for r in eps}, {r["formation"] for r in real}
+        named, bought = {r["formation"] for r in eps}, {r["formation"] for r in eps if r["state"] in HELD}
         why: Dict[str, Dict[str, int]] = {}
         for r in real:
             for key, cause in r["why"].items():
@@ -456,7 +487,8 @@ def report(rows: Sequence[Dict[str, Any]], weeks: Sequence[Dict[str, Any]], last
         side: Dict[str, Any] = {"weeks": len(listed), "weeks_by_status": by,
                                 **{f"weeks_without_a_{what}": sum(w["status"] == "final" and w["formation"] not in those for w in listed)
                                    for what, those in (("recommendation", named), ("holding", bought))},
-                                "recommendations": len(eps), "never_held": len(eps) - len(real), "unresolved": why,
+                                "recommendations": len(eps), "holdings": sum(r["state"] in HELD for r in eps), "never_held": len(eps) - len(real),
+                                "entry_not_known": sum(r["state"] not in HELD for r in real), "unresolved": why,
                                 "states": {q: sum(r["state"] == q for r in real) for q in sorted({r["state"] for r in real})}}
         if name == "exploratory":
             others = [n for n in ways(reg) if n != "primary"]
@@ -473,8 +505,8 @@ def lines(rep: Dict[str, Any], reg: Dict[str, Any]) -> List[str]:
     for name, note in (("exploratory", "a description"), ("sealed", "counts only; the confirmation has not begun")):
         side = rep[name]
         out.append(f"exit rules, {name} ({note}): {side['recommendations']} recommendations of {side['weeks']} weeks ({counts(side['weeks_by_status'])}; "
-                   f"{side['weeks_without_a_recommendation']} without one, {side['weeks_without_a_holding']} without a holding), never a holding "
-                   f"{side['never_held']}; {counts(side['states'])}")
+                   f"{side['weeks_without_a_recommendation']} without one, {side['weeks_without_a_holding']} without a holding), {side['holdings']} holdings, "
+                   f"never one {side['never_held']}, entry not known {side['entry_not_known']}; {counts(side['states'])}")
         for state in ("closed", "open"):
             f = side.get(state) or {"n": 0}
             if not f["n"]:

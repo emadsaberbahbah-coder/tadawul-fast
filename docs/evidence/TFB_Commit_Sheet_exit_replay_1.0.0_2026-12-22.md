@@ -59,6 +59,8 @@ What cannot be told is unresolved and counted by its cause. Held, sold by the ru
 | 6. The ledger's summary in this log | Silenced for this caller |
 | Weeks with only unfilled recommendations; other ways without a primary pair | Counted apart; always listed |
 
+**ChatGPT's third review, of a186f50b (HOLD, three findings).** Each has its case as a test: a missing high on the last day erased an earlier sale (each comparison now asks for its own fields only); a split without its terms erased the whole list (now it counts on its own day); two roundings of one price passed for a dividend of 0.0005 (the step itself must be above the rounding). Holdings, unfilled recommendations and entries that are not known are counted apart.
+
 **What it is not.** News, forecasts, tender offers and the owner's holds are not replayed. There is no cash limit and no size. No live rule changes from it.
 
 **Workflow.** `exit_replay.yml`, Saturday 10:53 UTC. It reads the archive and the provider's lists of dividends and splits (two requests a name) and writes no table. Kill switch: `TFB_EXIT_REPLAY=off`.
@@ -66,7 +68,7 @@ What cannot be told is unresolved and counted by its cause. Held, sold by the ru
 **Also changed.** `paper_recommendations` 1.4.3: one run hands its recommendations, its scheduled weeks and the daily tables' days without trading to its caller. What it reads, reports and records is the same.
 
 **Checks**
-- 62 tests on invented prices.
+- 64 tests on invented prices.
 - On real prices, before the first run: 129 walks against an earlier separate script. 124 agree within 0.2 points. The other 5 hold a dividend, which the registered rule treats another way (paid in cash, the order left as traded). None was unresolved.
 
 **Rollback.** Delete the workflow, or set `TFB_EXIT_REPLAY=off`. Nothing else depends on it.
