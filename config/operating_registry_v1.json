@@ -1,10 +1,10 @@
 {
   "registry": "tfb-operating",
   "id": "O1",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "status": "draft",
   "frozen_on": null,
-  "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's.",
+  "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.2.0 takes in the reviewer's ruling of 22 Dec 2026 on 0.1.0 (CHANGE before freeze).",
   "authority": {
     "owner": [
       "22 Dec 2026 16:47 Riyadh: from the start of the new year the system issues investment decisions and learns from its choices and buy orders, executed or not; it learns from the past and by simulation.",
@@ -23,7 +23,22 @@
       "the reconciliation of 28 Dec 2026 passes"
     ],
     "if_a_prerequisite_fails": "paper mode, whatever mode the owner has named, until it passes and he names the mode again",
-    "not_a_reason": "The date is no reason to buy. A day without a pick that passes every rule in force is a day of NO BUY, and that is a valid decision."
+    "not_a_reason": "The date is no reason to buy. A day without a pick that passes every rule in force is a day of NO BUY, and that is a valid decision.",
+    "freeze_what": [
+      "this registry",
+      "the SHA-256 of every parent",
+      "every setting in force with its value",
+      "the universe of decisions"
+    ],
+    "delivery_before_the_freeze": [
+      "the rehearsal of 24 Dec and the reconciliation of 28 Dec",
+      "the registry, the parents' digests, the settings in force and the universe, frozen",
+      "the daily receipt of decisions that cannot be changed afterwards, with rejected names, empty days and technical failures",
+      "paper reservations that can be executed, and the append-only ledger of outcomes",
+      "proof of replay from frozen inputs, of no decision twice, and of recovery after a write that was cut short",
+      "funded operation only after the owner's separate word, reviewed controls and a rehearsal that passed"
+    ],
+    "if_the_last_is_not_done": "Paper operation goes on. Evidence that is not whole on its day is never rebuilt later as forward evidence."
   },
   "modes": {
     "in_force": "paper",
@@ -49,14 +64,29 @@
         "an automatic restart after a suspension or a termination",
         "a rise of the limits at the look of 13 weeks",
         "a first exposure of 20 %",
-        "an automatic switch to a picker that did well in history"
+        "an automatic switch to a picker that did well in history",
+        "funding a pick of the rebound list"
       ],
-      "holdings": "Outside the pilot's allocation and inside every account-wide check."
+      "holdings": "Outside the pilot's allocation and inside every account-wide check.",
+      "route": "An experimental pilot that the owner authorizes before proof. It is not the restricted pilot that follows a pass of O8, and neither raises its limits by itself."
     },
     "owner_limits": {
       "needs": "limits that the owner names himself, each as a number, for the same six lines and the count of open positions",
       "review": "Shown to the reviewer before use, by the owner's standing rule. The reviewer's Stage 0 stays its recommendation.",
       "unchanged": "The three records, the suspensions and the two never-rules on averaging down and automatic restart."
+    },
+    "funded_eligibility": {
+      "applies_to": "stage_0 and owner_limits",
+      "all_of": [
+        "whole and verified evidence of the main page from the same cut",
+        "a seat that is qualified and sized",
+        "positive agreement of the pages and a final BUY that can be acted on",
+        "no holding and no working purchase of the same name",
+        "every check of capital and of protection passed"
+      ],
+      "a_weak_difference": "May stay on the page as information. It never authorizes funding.",
+      "one_page_only": "Not funded, and no waiting for a second seat: an agreement on a later day is a new decision of that day.",
+      "controls": "Reviewed and rehearsed before a funded mode is switched on."
     }
   },
   "records": {
@@ -66,9 +96,15 @@
     "rule": "An owner's fill never stands in for a simulated outcome, and a simulated outcome never for a fill. Where they differ the difference is listed: not ordered, not filled, another price, another size, another day."
   },
   "O1_decision_identity": {
-    "a_decision": "One a day for each name: BUY with its limit, size and stop; HOLD; or NO BUY with what it waits for. HOLD and NO BUY are decisions and are recorded with their reasons, as the page ONE DECISION PER STOCK shows them.",
+    "a_decision": "One for each name and each US trading session, frozen before that session: BUY with its limit, size and stop; HOLD; NO BUY with what it waits for; SELL; SELL HALF; RAISE STOP; VERIFY. HOLD and NO BUY are decisions. A session without any decision is recorded as that.",
+    "recorded_with": [
+      "the raw action as the plan words it",
+      "the quantity it touches and the quantity that remains",
+      "the protection in place: the stop of record and the broker's stop",
+      "every working order of the name"
+    ],
     "picker": "scripts/daily_plan.py at the commit of the freeze, with every script and page it reads. Holdings follow scripts/exit_plan.py.",
-    "settings": "Every TFB_PLAN_ setting as in force on the day: the repository Variable where the owner has set one, else the default of .github/workflows/daily_plan.yml. The freeze lists each name with its value.",
+    "settings": "Every setting in force on the day, by name and value: TFB_PLAN_, TFB_EXIT_, TFB_PAPER_, and those of the rebound list, the calendar, the broker's capture and the action plan. The repository Variable where the owner has set one, else the default of the workflow.",
     "frozen_with": [
       "the commit",
       "the SHA-256 of each parent file",
@@ -76,7 +112,7 @@
       "this registry's version"
     ],
     "a_change_after_the_freeze": "Starts a new version of this registry from the next session. Each record names the version that made it. Nothing is applied backwards.",
-    "pages_agree": "The plan is the order of record. Where another investment page does not seat the name, the record carries the table's reading: agree, a strong reason, a weak reason, or one page only. In stage_0 and owner_limits a BUY that reads one page only is recorded and simulated and is not funded."
+    "pages_agree": "The record carries the table's reading for each name: agree, a strong reason, a weak reason, or one page only. Funding follows modes.funded_eligibility."
   },
   "O2_evidence": {
     "bound_to_the_decision": [
@@ -85,36 +121,76 @@
       "the earnings and ex-dividend dates read",
       "the reading of the news and macro gate, which is observe-only"
     ],
+    "receipt": "Append-only. It counts when it was read back whole after writing, and when that was before the open it is for.",
     "complete_before_execution": "The cut is whole and frozen before the US open of the session it is for. What arrives later changes no decision of that day; a status that the plan refreshes during the session is recorded with its time.",
-    "stale_or_failed": "No new entry that day: a recorded NO BUY with the cause. Evidence is never filled in afterwards."
+    "two_kinds_of_no_buy": {
+      "economic": "The picker saw whole evidence and bought nothing. A valid observation of the picker.",
+      "technical": "Evidence was stale, a capture failed or a write was not read back. No observation of the picker; counted apart.",
+      "both": "No new funding that day."
+    },
+    "never": "Evidence is never filled in afterwards."
   },
   "O3_execution": {
-    "simulated_by": "scripts/paper_book.py, arm A: a DAY limit at the plan's limit on the first US session after the cut, the plan's stop, the book's horizon, floor, fees by the broker's schedule, entry-day stop and dividend rule.",
-    "written_out_before_the_freeze": [
-      "an order that does not fill",
-      "a partial fill",
-      "a gap through the limit or through the stop",
-      "a halt on the entry day",
-      "splits and other corporate actions",
-      "dividends and the tax withheld on them",
-      "commissions on both sides"
-    ],
-    "unfunded_and_rejected": "Simulated by the same rules at the plan's own size, in O5's ledger."
+    "arm_A": "scripts/paper_book.py's arm A stays as it is, as the historical reference. It decides a session's cash with what the session's later prices were, and it has a fixed stop and a horizon of 21 sessions: it is not O1's simulation.",
+    "reservations": "Before the open, in the frozen order of priority, each order reserves its cash, its exposure, its seat and its risk. An order that does not fill keeps its reservation for the session. A sale at that open pays for no purchase at that open.",
+    "conventions": {
+      "entry": "a DAY limit, whole shares, frozen quantity and priority",
+      "limit_missed": "no fill, and no carry to the next session by itself",
+      "open_below_the_limit": "the opening price, while the order is valid as separately defined",
+      "open_below_the_stop": "a resting limit may still fill; the adverse fill and what the protection then does are modelled, unless a verified conditional order prevents the entry",
+      "partial_fill": "the quantity in the broker's record for the actual record; a frozen assumption of liquidity for paper, with a sensitivity apart",
+      "entry_day_stop": "conservative: the stop executes when the session's low reaches it",
+      "stop_gap": "the opening price with adverse slippage",
+      "slippage_on_stops_pct": {
+        "primary": 0.2,
+        "sensitivities": [
+          0.0,
+          0.5
+        ]
+      },
+      "exits": "the Exit Plan's full sale, half sale, trailing stop and changes of protection, each from its effective time",
+      "halt": "no execution on a verified day without trading; missing evidence stays unresolved",
+      "corporate_actions": "the conventions of config/exit_replay_v1.json for confirmed events and cancelled orders",
+      "dividends": "cash on the shares actually held, less the registered withholding",
+      "costs": "the frozen tariff of the broker with its minimum, the tax on it, spread, slippage and currency costs"
+    },
+    "two_distinctions": "A limit order does not promise a fill, and a stop does not promise its price.",
+    "unfunded_and_rejected": "In O5's ledger, never in the returns of the executable portfolio."
   },
   "O4_capital": {
     "paper": "The plan's own size, and the registered size arms beside it.",
     "funded_modes": "The mode's limits hold on the account as the last broker capture has it. A pick that would break one is recorded, simulated and not funded.",
+    "authorized_quantity": "A number of its own beside the recommended one. It can only be smaller. Example of stage_0: with a stop 10 % under the entry, a planned loss of 0.25 % allows at most 2.5 % of the account before costs. Where the smallest ticket does not fit, nothing is funded.",
     "risk_in_all": "Counts commissions, slippage and every open buy reservation. The risk of an overnight gap is reported apart.",
     "reported_beside": [
       "concentration by sector",
       "the effective number of bets",
       "the average share invested"
     ],
-    "pilot_drawdown": "From the pilot's own highest value, after costs, in account currency; the holdings are not in it."
+    "pilot_drawdown": "From the pilot's highest value, with realized and unrealized results and costs, adjusted for cash that comes in or goes out. The equity that is the denominator is named before the first funded day.",
+    "holdings": "Outside the pilot's allocation and inside every account-wide check of risk."
   },
   "O5_counterfactuals": {
-    "ledger": "Every recommendation in one ledger with its first reason: funded, unfunded, rejected by a rule, withdrawn, not filled.",
-    "measured": "As scripts/paper_recommendations.py has it: each over four weeks, against the eligible names at equal weights, SPY and RSP, after costs; and to the plan's own exit as the paper book has it.",
+    "ledger": "Every recommendation in one append-only ledger with its first reason: funded, unfunded, rejected by a rule, withdrawn, not filled.",
+    "hypothetical_ticket": "A name of the pipeline has no quantity, zone or stop in the plan's ledger today. It gets a ticket by a fixed rule from what was known at the cut; where that cannot be done it is counted as not measurable.",
+    "horizons_sessions": {
+      "measured": [
+        1,
+        5,
+        20,
+        60
+      ],
+      "longer_diagnostics": [
+        90,
+        180,
+        365
+      ]
+    },
+    "also": [
+      "four weeks as scripts/paper_recommendations.py has it, against the eligible names at equal weights, SPY and RSP, after costs",
+      "to the exit that the rules themselves give"
+    ],
+    "apart": "These counterfactuals stand each for itself and are never part of the executable portfolio's return.",
     "past": "The rules in force are also replayed on the stored history. A replay is a description: its outcomes were known when the rules were written, and it supports no funded step."
   },
   "O6_evaluation": {
@@ -137,7 +213,7 @@
     "a_lesson_is": "A challenger promoted by O8, or a new challenger registered. Nothing else changes a rule."
   },
   "O8_promotion": {
-    "by": "A separate registered forward test, frozen before its first formation.",
+    "by": "A separate registered forward test, frozen before its first formation, with the number of candidates accounted for, inference that respects dependence, paired benchmarks and validation by simulation. The frozen selection arms keep their own decision at 52 weeks. Nothing is promoted early through O1.",
     "looks_closed_weeks": {
       "13": {
         "alpha": 0.0,
@@ -171,6 +247,7 @@
       "a holding has no broker stop",
       "the broker's capture and the workbook disagree",
       "evidence is stale or a capture failed",
+      "a receipt was not read back whole before the open",
       "a reconciliation has failed",
       "a limit of the mode is reached",
       "a prerequisite of the start is not met"
@@ -184,17 +261,40 @@
     "scripts/paper_book.py": null,
     "scripts/paper_recommendations.py": null,
     "scripts/today_action_plan.py": null,
+    "scripts/rebound_watch.py": null,
+    "scripts/pre_open_check.py": null,
+    "scripts/ibkr_capture.py": null,
+    "scripts/exit_replay.py": null,
     ".github/workflows/daily_plan.yml": null,
+    ".github/workflows/exit_plan.yml": null,
+    ".github/workflows/paper_book.yml": null,
+    ".github/workflows/paper_recommendations.yml": null,
+    ".github/workflows/today_action_plan.yml": null,
+    ".github/workflows/rebound_watch.yml": null,
+    ".github/workflows/pre_open_check.yml": null,
+    ".github/workflows/exit_replay.yml": null,
+    "config/exit_replay_v1.json": null,
     "config/selection_arms_v1.json": null,
     "config/project_wide_execution_learning_policy_v1.json": null,
     "config/investment_decision_policy_v1.yaml": null
   },
   "parents_note": "The SHA-256 of each file is written here at the freeze, and a test holds the files to them from then on.",
   "open_for_the_reviewer": [
-    "Whether one page only stops funding in stage_0, as written, or needs a second seat within a number of sessions.",
-    "The horizons of O5 beside four weeks.",
-    "Whether the plan's second source, the rebound list, is inside the frozen picker or a challenger of its own.",
-    "The exact list of O3, to be written from the paper book's code before the freeze.",
-    "What code has to exist by 31 Dec: the receipt of O1 with each day's plan, the ledger of O5, and the mode's limits for the funded modes."
+    "The fixed rule of the hypothetical ticket in O5.",
+    "The frozen assumption of liquidity for paper fills in O3, and its sensitivity.",
+    "The validity of an order that opens below its limit, as O3 leaves it to a separate definition.",
+    "Which equity is the denominator of the pilot's drawdown in O4.",
+    "The broker's capture (scripts/ibkr_capture.py) has no workflow of its own in the repository: where it runs and what binds its settings is to be written down before the freeze."
+  ],
+  "scope": {
+    "securities": "Eligible US-listed equities, bought in US dollars. Nothing else is a decision of O1.",
+    "sources": {
+      "primary": "the Daily Plan's own merit list",
+      "rebound_list": "A paper challenger of its own. Its recommendations are kept exactly as issued, with the engine's own rating of the name at that cut. It is never funded through the primary picker."
+    }
+  },
+  "found_in_the_code_by_the_reviewer": [
+    "scripts/today_action_plan.py: agreement() can read AGREE where the main page qualifies a name without sizing its seat, also on a reading of the main page that is not whole; _pick_decision() can say BUY while an order of the broker is already working. Both are information today; neither may authorize funding.",
+    "scripts/paper_book.py, arm A: of two orders that compete for cash, the second one's fill at the open depends on the first one's later low of that day. Arm A stays for comparability; O1's simulation reserves before the open."
   ]
 }

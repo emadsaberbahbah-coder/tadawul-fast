@@ -19,7 +19,24 @@ def test_o1_paper_unless_the_owner_names_another_mode():
     modes = REG["modes"]
     assert modes["in_force"] == "paper" and modes["paper"]["real_money_for_new_picks"] == "none"
     assert "The owner alone" in modes["set_by"] and "reads as paper" in modes["set_by"] and "No code, default or workflow sets it" in modes["set_by"]
-    assert set(modes) == {"in_force", "set_by", "paper", "stage_0", "owner_limits"}
+    assert set(modes) == {"in_force", "set_by", "paper", "stage_0", "owner_limits", "funded_eligibility"}
+
+
+def test_o1_what_the_reviewer_changed_on_0_1_0():
+    """ChatGPT, 22 Dec 2026, CHANGE before freeze: agreement is needed for funding, the rebound list is a paper challenger, the horizons, a
+    simulation that reserves before the open, two kinds of NO BUY, and an authorized quantity that can only be smaller."""
+    funded = REG["modes"]["funded_eligibility"]
+    assert len(funded["all_of"]) == 5 and "never authorizes funding" in funded["a_weak_difference"] and "new decision" in funded["one_page_only"]
+    assert "never funded through the primary picker" in REG["scope"]["sources"]["rebound_list"] and "funding a pick of the rebound list" in REG["modes"]["stage_0"]["never"]
+    assert REG["O5_counterfactuals"]["horizons_sessions"] == {"measured": [1, 5, 20, 60], "longer_diagnostics": [90, 180, 365]}
+    run = REG["O3_execution"]
+    assert "pays for no purchase at that open" in run["reservations"] and run["conventions"]["slippage_on_stops_pct"] == {"primary": 0.2, "sensitivities": [0.0, 0.5]}
+    assert "stays as it is" in run["arm_A"] and len(run["conventions"]) == 13
+    assert set(REG["O2_evidence"]["two_kinds_of_no_buy"]) == {"economic", "technical", "both"} and "can only be smaller" in REG["O4_capital"]["authorized_quantity"]
+    said = REG["O1_decision_identity"]["a_decision"]
+    assert all(word in said for word in ("BUY", "HOLD", "NO BUY", "SELL HALF", "RAISE STOP", "VERIFY")) and "US-listed equities" in REG["scope"]["securities"]
+    assert len(REG["starts"]["delivery_before_the_freeze"]) == 6 and len(REG["found_in_the_code_by_the_reviewer"]) == 2
+    assert "Nothing is promoted early through O1" in REG["O8_promotion"]["by"] and "not the restricted pilot" in REG["modes"]["stage_0"]["route"]
 
 
 def test_o1_stage_0_is_the_reviewers_and_no_wider():
