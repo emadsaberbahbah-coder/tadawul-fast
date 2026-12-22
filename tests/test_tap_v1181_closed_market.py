@@ -42,8 +42,11 @@ def _exit(*rows):
     return out + [list(r) for r in EXIT[-3:]]
 
 
-def _run(now, rows=(("KD2.US", "HOLD", 79, "35.74"),), held=None, orders=None, head=None, cap_at=None):
+def _run(now, rows=(("KD2.US", "HOLD", 79, "35.74"),), held=None, orders=None, head=None, cap_at=None, last=None):
     page = _exit(*rows)
+    if last is not None:                                             # the page's last close, and no live price
+        for r in page[7:7 + len(rows)]:
+            r[4], r[5] = last, ""
     if head is not None:
         page[1] = [head]
     book = _final_book(Exit_Plan=Sheet(page))
@@ -138,6 +141,9 @@ def test_c1_a_holding_that_must_be_checked_keeps_the_page_old():
     ("a stop price not read", {"h": _safe(broker_stop=None, broker_unread=10.0), "ev": _ev(price=None)}),
     ("a stop not confirmed", {"h": _safe(broker_unsure=[(83.88, 10.0, "its status reads HELD")])}),
     ("the price at the stop", {"h": _safe(last=83.88)}),
+    ("no price known", {"h": _safe(last=None)}),
+    ("the price between the plan's stop and the broker's", {"h": _safe(last=84.0, broker_stop=84.3), "ev": _ev(price=84.3)}),
+    ("no trigger in the evidence", {"ev": {**_ev(), "stops": {"KD1": [(None, 10.0)]}}}),
     ("no evidence by the Exit Plan's rule", {"ev": {"ok": False, "why": "no IBKR capture was read"}}),
     ("the Exit Plan's rule sees another cover", {"ev": _ev(cover=6.0)}),
     ("the page's own word is not ALIGNED", {"h": _safe(stop_check="BROKER TIGHTER"), "ev": {**_ev(), "at": "2026-11-12 07:31"}}),
@@ -201,6 +207,30 @@ def test_c3_a_take_profit_beside_the_stop_is_no_matter():
     orders = [ib_order("Sell 79 KD2", "STOP", "SELL", "STP 35.74, GTC", 79),
               ib_order("Sell 79 KD2", "LIMIT", "SELL", "Limit 41.96, GTC", 79, limit=41.96)]
     assert _run(LATE, orders=orders)[1]["KD2.US"]["Do today"] == "Hold; stop 35.74."
+
+
+@pytest.mark.parametrize("last,orders", [
+    ("", [(79, "35.74")]), ("35.80", [(79, "35.95")]), ("35.80", [(40, "35.74"), (39, "35.95")]),
+])
+def test_c3_the_price_is_known_and_above_every_trigger(last, orders):
+    """ChatGPT's P1-1 on 7cd84c60: the tolerance between two stops never says that a price between them is above both."""
+    page, rows = _run(LATE, last=last, orders=[ib_order("Sell %d KD2" % q, "STOP", "SELL", "STP %s, GTC" % p, q) for q, p in orders])
+    assert rows["KD2.US"]["Do today"].startswith("Verify KD2.US") and rows["KD2.US"]["Control status"] != "OK"
+    assert _run(LATE, last="36.00", orders=[ib_order("Sell %d KD2" % q, "STOP", "SELL", "STP %s, GTC" % p, q) for q, p in orders]
+                )[1]["KD2.US"]["Do today"] == "Hold; stop 35.74."
+
+
+@pytest.mark.parametrize("head", ["As of unknown", "As of 2026-11-11 07:31 Riyadh · daily bars to 2026-11-10"])
+def test_c3_a_new_capture_does_not_make_an_old_page_new(monkeypatch, head):
+    """P1-2 on 7cd84c60: read at 14:55, five minutes ago, with no stop working. The page itself is of unknown age, or older
+    than yesterday's session: no order is made from it."""
+    text = head + " · broker orders from the IBKR capture of 2026-11-12 14:55 Riyadh"
+    page, rows = _run(LATE, head=text, orders=[])
+    do = rows["KD2.US"]["Do today"]
+    assert do.startswith("Verify KD2.US at IBKR before acting: Exit_Plan ") and "lace " not in do
+    assert ("update time is unknown" in do) is (head == "As of unknown") and rows["KD2.US"]["Control status"] != "OK"
+    monkeypatch.setenv("TFB_TAP_CLOSED_MARKET", "off")               # 1.18.0's reading, row for row
+    assert "place one at 35.74" in _run(LATE, head=text, orders=[])[1]["KD2.US"]["Do today"]
 
 
 CAP = "broker orders from the IBKR capture of 2026-11-12 14:55 Riyadh"

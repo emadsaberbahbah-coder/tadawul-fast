@@ -11,17 +11,20 @@ Date: 22 Dec 2026.
 - no part of a regular US session lies between that time and now, nor between the IBKR capture and now, the opening minute included;
 - the capture is current and holds the same number of shares;
 - one confirmed stop cover stands at IBKR on exactly those shares, at the plan's stop within the tolerance on either side, and the Exit Plan's own rule calls it ALIGNED on this capture;
-- nothing is uncertain: no order without a symbol, no stop that is not confirmed or not priced, no price at or under the stop, no tender offer, no decision of the owner's;
+- the price is known, and it is above the plan's stop and above every trigger at IBKR;
+- nothing is uncertain: no order without a symbol, no stop that is not confirmed or not priced, no tender offer, no decision of the owner's;
 - the holding, taken alone, would ask for no step.
 
 If no holding then has to be verified, the page is not named under OLD SOURCE. The table of source pages reads "current - no US session since".
 
 **What does not change.** Everything else keeps its VERIFY step, word for word. An old page never turns into an order: with a stop that is missing, on part of the shares, lower, or on more shares than are held, the step stays "Verify".
 
-**Review.** ChatGPT held 0aa8eaac with two P1 findings and one P2. The first version looked at the number of shares only, it could take the capture's time for the page's, and it read the opening minute as closed. Its ten cases are in the tests and its probe gives the expected result in each.
+**Review.** ChatGPT held 0aa8eaac with two P1 findings and one P2. The first version looked at the number of shares only, it could take the capture's time for the page's, and it read the opening minute as closed. Its ten cases are in the tests and its probe gives the expected result in each. It held 7cd84c60 with two more P1 findings: a price that is unknown or lies between the plan's stop and a higher trigger at IBKR, and the capture's time taken for the page's age. Both are fixed, with its cases as tests.
+
+**The page's age.** The age of the Exit_Plan page now comes from its own "As of" time in every rule of this page. Before, the time of the capture named in the same line could make a page of unknown or older age look fresh, and an order could be asked from it. This is older than 1.18.1.
 
 **Display only.** No decision, level, order, size or gate changes.
 
 **Off switch.** `TFB_TAP_CLOSED_MARKET=off` gives 1.18.0, row for row.
 
-**Tests.** `tests/test_tap_v1181_closed_market.py` (52 tests). One expected line of the 1.13.0 suite changed, because the hold in it no longer asks for a check. The other edits in older suites are version pins.
+**Tests.** `tests/test_tap_v1181_closed_market.py` (60 tests). One expected line of the 1.13.0 suite changed, because the hold in it no longer asks for a check. The other edits in older suites are version pins.
