@@ -2,8 +2,21 @@
 # scripts/archive_to_bigquery.py
 """
 ================================================================================
-TFB BigQuery Archive - v1.3.0 (program register C8, Phase 1)
+TFB BigQuery Archive - v1.4.0 (program register C8, Phase 1)
 ================================================================================
+v1.4.0 (22 Dec 2026): WHEN A CAPTURE WAS FINISHED IS RECORDED (ChatGPT's ruling
+of 22 Dec on scripts/paper_recommendations.py). captured_at is stamped once,
+before the first tab is read, and a second run of the same day replaces the
+day's partition: neither the stamp nor the partition proves later that a page
+had been read before a market opened. After the load of each tab in
+COMPLETION_TABS is done, one row is appended to capture_completions: the page,
+the partition, captured_at, the end of BigQuery's own load job, the row count
+and a digest of every cell (content_digest; content_digest_sql() is the same
+digest computed by BigQuery from the stored rows). Rows are only ever appended,
+with a job id fixed by the capture, so none is written twice. A completion that
+cannot be recorded is printed as a warning and changes nothing else: the day's
+copy is loaded, the run's exit code is as before, and a reader that needs the
+proof finds none and says so. TFB_BQ_COMPLETIONS=off writes no completion row.
 v1.3.0 (12 Dec 2026): A TAB THE WORKBOOK DID NOT ANSWER IS READ AGAIN. Run
 48931287178 (12 Dec 04:32 UTC) started with about twenty other jobs in the three
 minutes after the morning sync. Sixteen of its eighteen tabs met HTTP 429 "Read
@@ -87,6 +100,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -96,7 +110,7 @@ import uuid
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 # (tab, header_row): header_row is the 1-based row holding column names, 0 when
 # the tab is a multi-zone layout (title rows, several tables) - cells only.
@@ -122,6 +136,20 @@ TABS: Tuple[Tuple[str, int], ...] = (
     # v1.2.0: the language model's reading of the gate's headlines
     ("_News_LLM", 1),
 )
+# v1.4.0: the pages whose captures a reader has to date (paper_recommendations)
+COMPLETION_TABS = ("Market_Leaders", "Global_Markets")
+COMPLETION_TABLE = "capture_completions"
+COMPLETION_SCHEMA: List[Dict[str, str]] = [
+    {"name": "source_page", "type": "STRING", "mode": "REQUIRED", "description": "workbook tab name"},
+    {"name": "snapshot_date", "type": "DATE", "mode": "REQUIRED", "description": "the daily partition the capture was loaded into"},
+    {"name": "captured_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "the capture's stamp (before the page was read)"},
+    {"name": "completed_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "the end of BigQuery's own load job"},
+    {"name": "rows_n", "type": "INTEGER", "mode": "REQUIRED", "description": "archive rows loaded"},
+    {"name": "content_sha256", "type": "STRING", "mode": "REQUIRED", "description": "digest of every cell (content_digest)"},
+    {"name": "load_job", "type": "STRING", "mode": "REQUIRED", "description": "the load job whose end is completed_at"},
+    {"name": "run_id", "type": "STRING", "mode": "NULLABLE", "description": "GitHub Actions run id of the capture"},
+    {"name": "script_version", "type": "STRING", "mode": "REQUIRED", "description": "version of this script"},
+]
 MAX_ROWS_PER_TAB = 250_000
 MAX_COLS = 400
 SCOPES = ("https://www.googleapis.com/auth/spreadsheets.readonly",
@@ -229,6 +257,22 @@ def build_rows(tab: str, values: Sequence[Sequence[Any]], header_row: int,
         cells_total += len(cells)
         rows.append(rec)
     return rows, {"rows": len(rows), "cells": cells_total, "truncated": truncated}
+
+
+def content_digest(rows: Sequence[Dict[str, Any]]) -> str:
+    """v1.4.0: SHA-256 over the SHA-256 of each row (its sheet row, its number of cells and the cells), in row order."""
+    def one(row: Dict[str, Any]) -> str:
+        cells = list(row["cells"])
+        text = "\x1f".join([str(row["row_num"]), str(len(cells))] + cells)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256("\n".join(one(r) for r in sorted(rows, key=lambda r: r["row_num"])).encode("utf-8")).hexdigest()
+
+
+def content_digest_sql() -> str:
+    """The same digest as a BigQuery aggregate over the stored rows (columns row_num and cells)."""
+    return ("TO_HEX(SHA256(STRING_AGG(TO_HEX(SHA256(CONCAT(CAST(row_num AS STRING), '\\x1f', "
+            "CAST(ARRAY_LENGTH(cells) AS STRING), IF(ARRAY_LENGTH(cells) > 0, '\\x1f', ''), "
+            "ARRAY_TO_STRING(cells, '\\x1f')))), '\\n' ORDER BY row_num)))")
 
 
 def ndjson(rows: Iterable[Dict[str, Any]]) -> bytes:
@@ -365,15 +409,22 @@ def load_partition(session: Any, project: str, dataset: str, table: str, day: st
     job_id = "tfb_archive_%s_%s_%s_%s" % (table, day.replace("-", ""),
                                           re.sub(r"[^0-9A-Za-z_-]", "", run_id or "local") or "local",
                                           uuid.uuid4().hex[:8])
+    return _load(session, project, dataset, table, f"{table}${day.replace('-', '')}", location, data, job_id,
+                 SCHEMA, "WRITE_TRUNCATE", poll_s, timeout_s)
+
+
+def _load(session: Any, project: str, dataset: str, table: str, target: str, location: str, data: bytes,
+          job_id: str, schema: List[Dict[str, str]], disposition: str, poll_s: float = 2.0,
+          timeout_s: float = 600.0) -> Dict[str, Any]:
     config = {
         "jobReference": {"projectId": project, "jobId": job_id, "location": location},
         "configuration": {"load": {
             "destinationTable": {"projectId": project, "datasetId": dataset,
-                                 "tableId": f"{table}${day.replace('-', '')}"},
+                                 "tableId": target},
             "sourceFormat": "NEWLINE_DELIMITED_JSON",
-            "writeDisposition": "WRITE_TRUNCATE",
+            "writeDisposition": disposition,
             "createDisposition": "CREATE_NEVER",
-            "schema": {"fields": SCHEMA},
+            "schema": {"fields": schema},
             "maxBadRecords": 0,
         }},
     }
@@ -406,6 +457,55 @@ def load_partition(session: Any, project: str, dataset: str, table: str, day: st
         if resp.status_code != 200:
             raise RuntimeError(f"load {table}: poll {_err(resp)}")
         job = resp.json() or {}
+
+
+def job_end(job: Dict[str, Any]) -> Optional[str]:
+    """The end of a finished job as BigQuery records it (statistics.endTime, milliseconds), or None."""
+    try:
+        ms = int(str((job.get("statistics") or {}).get("endTime")))
+    except (TypeError, ValueError):
+        return None
+    if ms <= 0:
+        return None
+    return (_dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc) + _dt.timedelta(milliseconds=ms)
+            ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def ensure_completion_table(session: Any, project: str, dataset: str) -> None:
+    base = f"{BQ_API}/projects/{project}/datasets/{dataset}/tables"
+    resp = session.get(f"{base}/{COMPLETION_TABLE}", timeout=60)
+    if resp.status_code == 200:
+        return
+    if resp.status_code != 404:
+        raise RuntimeError(f"table {COMPLETION_TABLE}: {_err(resp)}")
+    resp = session.post(base, json={
+        "tableReference": {"projectId": project, "datasetId": dataset, "tableId": COMPLETION_TABLE},
+        "schema": {"fields": COMPLETION_SCHEMA},
+        "description": ("When each capture of the market pages was finished: one row a capture, appended after its load "
+                        "job is done, never changed (scripts/archive_to_bigquery.py).")}, timeout=60)
+    if resp.status_code not in (200, 201, 409):
+        raise RuntimeError(f"create {COMPLETION_TABLE}: {_err(resp)}")
+
+
+def record_completion(session: Any, *, project: str, dataset: str, location: str, tab: str, snapshot_date: str,
+                      captured_at: str, rows: Sequence[Dict[str, Any]], job: Dict[str, Any], run_id: str) -> str:
+    """v1.4.0: one appended row that says when this capture of `tab` was finished; its completed_at."""
+    done = job_end(job)
+    if done is None:
+        raise RuntimeError("the load job gave no end time")
+    ensure_completion_table(session, project, dataset)
+    row = {"source_page": tab, "snapshot_date": snapshot_date, "captured_at": captured_at, "completed_at": done,
+           "rows_n": len(rows), "content_sha256": content_digest(rows),
+           "load_job": str((job.get("jobReference") or {}).get("jobId") or "unknown"), "run_id": run_id or None,
+           "script_version": __version__}
+    job_id = "tfb_capture_done_%s_%s" % (table_name(tab), re.sub(r"[^0-9]", "", captured_at))
+    _load(session, project, dataset, COMPLETION_TABLE, COMPLETION_TABLE, location, ndjson([row]), job_id,
+          COMPLETION_SCHEMA, "WRITE_APPEND")
+    return done
+
+
+def completions_enabled() -> bool:
+    return _env("TFB_BQ_COMPLETIONS", "on").lower() in ("on", "1", "true", "yes")
 
 
 # ----------------------------------------------------------------------------- #
@@ -441,6 +541,14 @@ def run(session: Any, *, sid: str, project: str, dataset: str, location: str,
                                      ndjson(rows), run_id)
                 stats = ((job.get("statistics") or {}).get("load") or {})
                 loaded = stats.get("outputRows", str(n["rows"]))
+                if tab in COMPLETION_TABS and completions_enabled():
+                    try:
+                        note += " | finished " + record_completion(
+                            session, project=project, dataset=dataset, location=location, tab=tab,
+                            snapshot_date=snapshot_date, captured_at=captured_at, rows=rows, job=job, run_id=run_id)
+                    except Exception as exc:  # the copy is loaded: a missing proof is said, never a failed archive
+                        note += " | completion NOT recorded"
+                        _out(f"WARNING {tab}: completion not recorded: {str(exc)[:300]}")
             else:
                 loaded = "0 (nothing to load; the day's partition left as it was)"
             _out(f"{tab} -> {target}: {n['rows']} rows ({n['cells']} cells){note} | loaded {loaded}"
