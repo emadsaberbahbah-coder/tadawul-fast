@@ -304,6 +304,8 @@ class Daily(Store):
         if "research_bulk_" not in sql:
             return super().query(session, project, location, sql, label=label, **kw)
         self.asked.append(sql)
+        moments = re.findall(r"research_bulk_[a-z]+`(?: [a-z])? FOR SYSTEM_TIME AS OF TIMESTAMP '([^']+)'", sql)
+        assert len(moments) == len(re.findall(r"`[^`]+research_bulk_[a-z]+`", sql)) and set(moments) == {"2026-12-22T06:31:15.493768Z"}
         if "u AS (" in sql:                                          # the pool: the names in the text, every window
             names = re.findall(r"'([A-Z0-9.]+\.US)'", sql)
             windows = re.findall(r"DATE '([\d-]+)' AS formation, DATE '([\d-]+)' AS entry, DATE '([\d-]+)' AS exit_day", sql)
@@ -341,11 +343,11 @@ def store(monkeypatch, tmp_path):
     monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
     monkeypatch.setattr(asd, "load", st.load)
     st.out = tmp_path / "p.json"
-    st.runs = 0
+    st.runs, st.now = 0, NOW
 
     def go(*a):                                                       # each run a minute after the one before
         st.runs += 1
-        now = NOW + dt.timedelta(minutes=st.runs - 1)
+        now = st.now + dt.timedelta(minutes=st.runs - 1)
         return pr.main([*(a or ("--write",)), "--universe", "--out", str(st.out)], session=object(), now_fn=lambda: now)
     st.go = go
     return st
@@ -537,8 +539,11 @@ def test_b6_a_dividend_is_no_restatement(why, entry, mark, factor, flagged, clos
         r = one()
         pr.make_resolver(b if source == "deep" else {}, {}, last, FORMS, old, bulk=b if source == "bulk" else None)(r)
         assert ("stored_conflict" in r["flags"]) is flagged, (why, source)
-        assert r["entry_px"] == (100.0 if closed else entry)
-        if closed or not flagged:
+        assert ("price_conflict" in r["flags"]) is flagged
+        # the entry that was recorded stands against a small restatement, and the return is measured from it
+        small = abs(entry - 100.0) < 1.0
+        assert r["entry_px"] == (100.0 if closed or small else entry)
+        if closed or small and mark == 105.0 or not flagged:
             assert r["gross"] == pytest.approx(0.05, abs=3e-6)
 
 
@@ -634,6 +639,108 @@ def test_b6_a_halt_committed_later_takes_the_outcome_out_of_every_figure(store, 
     assert store.go() == 0 and len(store.tables[pr.TABLE_RUNS]) == 2
 
 
+def runs(resolvers, weeks=FORMS[:14], labels=("2026-11-20", "2026-12-24")):
+    """The ledger run after run, each on what the one before recorded: [(state and return by formation, blocked, flags)]."""
+    out, stored_, decided = [], {}, []
+    for deep, bulk, last, upto in resolvers:
+        rows = [{"formation": f, "entry": e, "status": "final", "origin": "replay", "names": [("ZQ1.US", "GM")] if f in labels else [],
+                 "new": 0, "reselected": 0, "blocked": 0, "flags": []} for f, e in weeks if f <= upto]
+        recs = pr.ledger(rows, weeks, pr.make_resolver(deep, {}, last, weeks, stored_, bulk=bulk), decided, list(stored_))
+        out.append(({r["formation"]: (r["state"], r.get("gross")) for r in recs}, {x["formation"]: x["blocked"] for x in rows if x["blocked"]},
+                    sorted(f for x in rows for f in x["flags"])))
+        stored_ = {e["episode_id"]: e for e in pr.episode_rows(recs, "pr-20261222T000000Z-00000000")}
+        decided = [x["formation"] for x in rows]
+    return out
+
+
+def test_b6_a_late_halt_never_makes_a_buy_in_a_recorded_week():
+    """ChatGPT's P1-1 on 10d05982: entry 23 November filled, exit 21 December without a price, so the label of 24 December
+    was blocked. Then the entry's day is committed without trading: a buy of 28 December at +15 % appeared."""
+    deep = {"ZQ1.US": series("ZQ1.US", {d: 100.0 if d <= "2026-12-28" else 115.0 for d in sorted(DONE) if d != "2026-12-21"})}
+    halt = pr.Bars([])
+    halt.halts = {"2026-11-23"}
+    now = ("2027-01-05", "2026-12-31")
+    one_, two, three = runs([(deep, None, *now)] + [(deep, {"ZQ1.US": halt}, *now)] * 2)
+    assert one_ == ({"2026-11-20": ("exit_unpriced", None)}, {"2026-12-24": 1}, [])
+    assert two == ({"2026-11-20": ("contradicted", None)}, {"2026-12-24": 1}, ["late_fill_withheld"]) and three == two
+    # a price that arrives late closes the first holding, and still makes no second one in the recorded week
+    late = {"ZQ1.US": series("ZQ1.US", {d: 100.0 for d in sorted(DONE)})}
+    _one, two = runs([(deep, None, *now), (late, None, *now)])
+    assert two == ({"2026-11-20": ("closed", 0.0)}, {"2026-12-24": 1}, ["late_fill_withheld"])
+    # a week that was not recorded yet is free: the name is bought there
+    _one, two = runs([(deep, None, "2027-01-05", "2026-12-18"), (deep, {"ZQ1.US": halt}, *now)])
+    assert two[0]["2026-12-24"][0] == "open" and two[1] == {}
+
+
+@pytest.mark.parametrize("first", ["open", "open_unpriced", "exit_unpriced"])
+@pytest.mark.parametrize("source", ["deep", "bulk"])
+def test_b6_the_recorded_entry_and_its_conflict_stay(first, source):
+    """ChatGPT's P1-2 on 10d05982: recorded at 100; the run that closes it reads 100.005 in the same source."""
+    kept = {"state": first, "source": source, "entry_px": "100", "flags": ""}
+    if first == "open":
+        kept.update(mark_px="102", marked_on="2026-12-14", gross="0.02", net="0.0139")
+    old, out = {one()["episode_id"]: kept}, []
+    b = {"ZQ1.US": series("ZQ1.US", {"2026-12-07": 100.005, "2026-12-14": 102.0, "2027-01-04": 105.0})}
+    for last in ("2026-12-14", "2027-01-05", "2027-01-05")[first == "exit_unpriced":]:
+        r = one()
+        pr.make_resolver(b if source == "deep" else {}, {}, last, FORMS, old, bulk=b if source == "bulk" else None)(r)
+        assert r["entry_px"] == 100.0 and {"stored_conflict", "price_conflict"} <= set(r["flags"])
+        out.append((r["state"], round(r["gross"], 9)))
+        assert pr.universe_rank([r], {r["formation"]: {"ZQ1.US": r["gross"], "ZQ2.US": 0.0}})["closed_ranked"] == 0
+        assert r.get("universe_percentile") is None
+        old = {r["episode_id"]: pr.episode_rows([r], "pr-20261222T000000Z-00000000")[0]}
+    assert out[-2:] == [("closed", 0.05), ("closed", 0.05)] and (first == "exit_unpriced" or out[0] == ("open", 0.02))
+
+
+def test_b6_a_source_that_comes_back_is_held_against_its_own_entry():
+    """The deep set lags a day, the daily tables mark it at their own open (a cent higher), and the deep set comes back:
+    the difference between two providers is no restatement; a change of the deep set's own entry is one."""
+    d0, d1, d2 = "2026-12-07", "2026-12-14", "2026-12-15"
+    daily = {"ZQ1.US": series("ZQ1.US", {d0: 100.01, d1: 102.0, d2: 103.0})}
+    for back, conflict in ((100.0, False), (100.005, True)):
+        old, seen = {}, []
+        for deep, last in (({d0: 100.0, d1: 102.0}, d1), ({d0: 100.0, d1: 102.0}, d2), ({d0: back, d1: 102.0, d2: 103.0}, d2),
+                           ({d0: back, d1: 102.0, d2: 103.0, "2027-01-04": 105.0}, "2027-01-05")):
+            r = one()
+            pr.make_resolver({"ZQ1.US": series("ZQ1.US", deep)}, {}, last, FORMS, old, bulk=daily)(r)
+            seen.append((r["source"], r["entry_px"]))
+            old = {r["episode_id"]: pr.episode_rows([r], "pr-20261222T000000Z-00000000")[0]}
+        assert seen == [("deep", 100.0), ("bulk", 100.01), ("deep", 100.0), ("deep", 100.0)]
+        assert ("price_conflict" in r["flags"]) is conflict and "entry_first_bulk_100.01" in r["flags"]
+        assert r["state"] == "closed" and r["gross"] == pytest.approx(0.05)
+        rank = pr.universe_rank([r], {r["formation"]: {"ZQ1.US": 105 / back - 1, "ZQ2.US": 0.0}})
+        assert rank["closed_ranked"] == (0 if conflict else 1)
+    assert "entry_first" not in json.dumps(pr.report([], [dict(r, origin="replay")], "2027-01-05"))
+
+
+def test_b6_a_benchmark_conflict_alone_takes_no_rank():
+    """stored_conflict is also raised for SPY or RSP; only a price of the holding itself keeps it from a rank."""
+    r = dict(one(), state="closed", gross=0.05, flags=["benchmark_conflict", "stored_conflict"])
+    assert pr.universe_rank([r], {r["formation"]: {"ZQ1.US": 0.05, "ZQ2.US": 0.0}})["closed_ranked"] == 1
+    r["flags"] = "price_conflict"
+    assert pr.universe_rank([r], {r["formation"]: {"ZQ1.US": 0.05, "ZQ2.US": 0.0}})["closed_ranked"] == 0 and r["universe_status"] == "conflicting"
+
+
+def test_b6_a_restated_entry_gets_no_percentile_through_three_writes(store):
+    store.sessions, store.daily, store.events = [], [], []
+    store.returns = {"ZQ1.US": 0.05, "ZQ2.US": 0.04998, "ZQ3.US": 0.04996}
+
+    def deep(entry):
+        rows = deep_flat(105.0)
+        for r in rows:
+            if r["symbol"] == "ZQ1.US" and r["date"] == "2026-12-07":
+                r.update(open=entry, close=entry, adj_close=entry)
+        return rows
+    store.now, store.deep = dt.datetime(2026, 12, 29, 7, 37, tzinfo=UTC), deep(100.0)
+    assert store.go() == 0 and newest(store)["state"] == "open"
+    store.now, store.deep, store.returns["ZQ1.US"] = NOW, deep(100.005), 105 / 100.005 - 1
+    for _n in range(2):
+        assert store.go() == 0
+        ep = newest(store)
+        assert ep["state"] == "closed" and ep["entry_px"] == 100.0 and ep["gross"] == pytest.approx(0.05)
+        assert ep["universe_status"] == "conflicting" and ep["universe_percentile"] is None and "price_conflict" in ep["flags"]
+
+
 @pytest.mark.parametrize("day,states", [("2026-12-07", ["contradicted", "open"]), ("2027-01-04", ["exit_unpriced"])])
 def test_b6_a_contradicted_exit_releases_nothing(day, states):
     """The name is labelled again at the formation of its exit. A contradicted exit was no sale: no second holding. A
@@ -649,6 +756,13 @@ def test_b6_a_contradicted_exit_releases_nothing(day, states):
     quiet_.halts = {day}
     recs = pr.ledger(rows, weeks, pr.make_resolver({"ZQ1.US": b}, {}, "2027-01-05", weeks, old, bulk={"ZQ1.US": quiet_}))
     assert [r["state"] for r in recs] == states and recs[0]["reselected"] == 1
+    # recorded already: the buy after the contradicted exit is counted as withdrawn, never dropped in silence
+    for row in rows:
+        row.update(new=0, reselected=0, blocked=0, flags=[])
+    made = [pr.episode_id(f, "ZQ1.US") for f in ("2026-12-04", "2026-12-31")]
+    recs = pr.ledger(rows, weeks, pr.make_resolver({"ZQ1.US": b}, {}, "2027-01-05", weeks, old, bulk={"ZQ1.US": quiet_}), [f for f, _e in weeks], made)
+    assert [r["state"] for r in recs] == states
+    assert [f for x in rows for f in x["flags"]] == ([] if len(states) == 2 else ["recorded_buy_withdrawn"])
     assert sum(r["blocked"] for r in rows) == (0 if len(states) == 2 else 1)
 
 
@@ -735,13 +849,32 @@ def test_b7_queries_pins_and_lane():
             bb.sql_rows("p", "d", *bad)
 
 
+def test_b7_every_question_of_a_run_is_about_one_moment():
+    """ChatGPT's P2 on 10d05982: rows corrected between the check of their digest and their use changed a return."""
+    at = "2026-12-22T06:31:15.493768Z"
+    said = f" FOR SYSTEM_TIME AS OF TIMESTAMP '{at}'"
+    for q, n in ((bb.sql_manifests("p", "d"), 1), (bb.sql_commits("p", "d"), 1), (bb.sql_stored("p", "d"), 3),
+                 (bb.sql_rows("p", "d", rb.TABLE_BARS, "2026-12-01", ["a"]), 1), (bb.sql_bars("p", "d", ["ZQ1.US"], ["2026-12-01"]), 2),
+                 (bb.sql_events("p", "d", ["ZQ1.US"], ["2026-12-01"]), 2),
+                 (bb.sql_pool("p", "d", ["ZQ1.US"], [("2026-12-04", "2026-12-07", "2027-01-04")]), 3)):
+        b = bb.bound(q, at)
+        assert b.count(said) == n == len(re.findall(r"`p\.d\.\w+`", q)) and b.replace(said, "") == q
+        assert not re.search(r"` FOR SYSTEM_TIME[^']*'[^']*' [a-z] ", b)       # an alias comes before the moment
+    for bad in ("", "2026-12-22", at + "' --"):
+        with pytest.raises(bb.Stop):
+            bb.bound(bb.sql_commits("p", "d"), bad)
+    with pytest.raises(bb.Stop):
+        bb.bound("SELECT 1", at)
+
+
 def test_b7_the_digest_of_the_query_is_the_collectors_own():
     """rows_digest() joins a row's fields with 0x1f and the sorted rows with 0x1e. The query's text was run on BigQuery on
-    22 Dec 2026 over 1,659 stored rows of one session and gave Python's digest of the same rows."""
+    22 Dec 2026: over 1,659 stored rows of one session, and over a dividend and a split with their empty fields. Both gave
+    Python's digest of the same rows. FORMAT('%t', NULL) is the word NULL there, so each field is asked first."""
     q = bb.sql_stored("p", "d")
     for t in (rb.TABLE_BARS, rb.TABLE_EVENTS):
         line = bb._line(t)
-        assert line in q and [c for c in re.findall(r"IFNULL\((?:CAST\()?(?:FORMAT\('%t', )?(\w+)", line)] == [f["name"] for f in rb.TABLES[t][0]]
+        assert line in q and re.findall(r"IF\((\w+) IS NULL, '~', ", line) == [f["name"] for f in rb.TABLES[t][0]]
         assert line.count("|| '\\x1f' ||") == len(rb.TABLES[t][0]) - 1 and line.count("'~'") == len(rb.TABLES[t][0])
         for f in rb.TABLES[t][0]:
             assert (f"FORMAT('%t', {f['name']})" in line) is (f["type"] == "FLOAT")

@@ -14,7 +14,8 @@ RULES (agreed order of evidence: a session counts only when it is committed)
              manifest a session, whose digest binds its fields; at most one commit row, with its own digest, naming
              that manifest and not dated before it was made. The stored bars and events must give the manifest's own
              digests, every field of every row, no name twice. Anything else stops the run. A session is used when
-             its commit row is there and not later than the caller's clock.
+             its commit row is there and not later than the caller's clock. A run reads these tables as they were at
+             one moment (bound()), so that the rows it measures are the rows it verified.
   halts      a fact about one share and one day, read from every committed row on its own, before and apart from any
              price chain: a bar with no volume is a verified day without trading. It vetoes an entry, an exit or a
              mark on that day, whatever happened on any other. A day without a bar is not known, not a halt.
@@ -72,6 +73,18 @@ def _ts(v: Any) -> _dt.datetime:
 
 
 # --------------------------------------------------------------------- queries
+SQL_NOW = "SELECT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', CURRENT_TIMESTAMP(), 'UTC') AS read_at"
+_TABLE = re.compile(r"(`[^`]+\.research_bulk_[a-z]+`(?: [a-z](?=[\s,)]|$))?)")
+
+
+def bound(sql: str, read_at: str) -> str:
+    """The same query on the daily tables as they were at one moment (BigQuery's own clock, SQL_NOW): what a run verified
+    and what it then reads are the same rows, whatever is written in between."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z", str(read_at)) or not _TABLE.search(sql):
+        raise Stop("no moment to read the daily tables at, or no table of theirs")
+    return _TABLE.sub(rf"\1 FOR SYSTEM_TIME AS OF TIMESTAMP '{read_at}'", sql)
+
+
 def sql_manifests(p: str, d: str) -> str:
     return f"SELECT {rdb.LiveStore._cols(rdb.TABLE_MANIFEST)} FROM `{p}.{d}.{rdb.TABLE_MANIFEST}`"
 
@@ -82,8 +95,8 @@ def sql_commits(p: str, d: str) -> str:
 
 def _line(table: str) -> str:
     """One row as research_daily_bulk.rows_digest() writes it: every field by its type, in the order of the schema."""
-    text = {"STRING": "{c}", "DATE": "CAST({c} AS STRING)", "FLOAT": "FORMAT('%t', {c})"}
-    return " || '\\x1f' || ".join(f"IFNULL({text[f['type']].format(c=f['name'])}, '~')" for f in rdb.TABLES[table][0])
+    text = {"STRING": "{c}", "DATE": "CAST({c} AS STRING)", "FLOAT": "FORMAT('%t', {c})"}    # FORMAT writes a missing one as NULL
+    return " || '\\x1f' || ".join(f"IF({f['name']} IS NULL, '~', {text[f['type']].format(c=f['name'])})" for f in rdb.TABLES[table][0])
 
 
 def sql_stored(p: str, d: str) -> str:

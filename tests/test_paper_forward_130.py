@@ -308,6 +308,8 @@ class Store(_Store):
         self.asked.append(sql)
         if "research_bulk_" in sql:                                   # 1.4.0: the daily tables hold nothing here
             return []
+        if "CURRENT_TIMESTAMP()" in sql:
+            return [{"read_at": "2026-12-22T06:31:15.493768Z"}]
         text = lambda rows: [{k: (None if v is None else str(v)) for k, v in r.items()} for r in rows]  # noqa: E731
         if "eligible_name" in sql:
             return [{"formation": f, "eligible_name": s} for f in re.findall(r"STRUCT\(DATE '([\d-]+)' AS formation", sql)

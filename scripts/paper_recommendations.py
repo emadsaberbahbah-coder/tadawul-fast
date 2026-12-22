@@ -117,8 +117,12 @@ time must agree with its id before the latest is chosen.
                before the order of the sources is asked; SPY and RSP are read on the holding's own two dates.
   records      an episode keeps its prices as traded; its return is the total return. A later dividend moves neither
                price, so a price that did move was restated: it is flagged, and the outcome gets no rank.
+               The entry that was recorded stands.
   later halts  a halt committed after an outcome was recorded contradicts it: the recorded run stays as written, and
                from then on the outcome is in no figure. An exit that is contradicted releases nothing.
+  past weeks   a recorded week keeps its decisions: a name that was blocked in it is never bought in it later, whatever
+               evidence arrives (late_fill_withheld). A buy that was recorded after an exit now contradicted leaves the
+               figures and is counted (recorded_buy_withdrawn); the run that recorded it stays.
   dry run      a formation that was never recorded is read by the same rules as a recorded one.
 
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
@@ -169,6 +173,7 @@ LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
 COMPLETE_SHARE = 0.95                       # a complete capture holds this share of the reference rows at least
 REFERENCE_CAPTURES = 20                     # the reference: the median rows of the page's last 20 captures by the deadline
+ENTRY_STEP = 0.01                           # a recorded entry stands against a restatement up to this
 ADJUSTED_TOLERANCE = 1e-4                   # two adjustments of one price never differ by more (rounding(), below it)
 CONFLICT_TOLERANCE = 1e-6                   # one source on one basis, stored and recomputed, differ beyond this
 PAGES = ("Global_Markets", "Market_Leaders")
@@ -189,7 +194,7 @@ CONTRADICTED = "contradicted"               # 1.4.0: recorded as filled, and its
 FINAL = ("unfilled", "closed")              # outcomes later runs carry from the archive
 HOLDING = ("open", "closed", "open_unpriced", "exit_unpriced")   # an entry that was filled
 HISTORY_FLAGS = ("source_conflict", "benchmark_conflict", "halt_conflict", "stored_conflict", "exit_halt",
-                 "entry_carried", "halt_contradicts")   # kept by a carried episode, run after run
+                 "entry_carried", "halt_contradicts", "price_conflict")   # kept by a carried episode, run after run
 
 
 class Stop(RuntimeError):
@@ -712,15 +717,18 @@ def frozen_membership(rows: Sequence[Dict[str, Any]], pinned: Optional[Dict[str,
 
 # --------------------------------------------------------------------- the ledger
 def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]],
-           resolve: Callable[[Dict[str, Any]], None]) -> List[Dict[str, Any]]:
+           resolve: Callable[[Dict[str, Any]], None], decided: Sequence[str] = (), made: Sequence[str] = ()) -> List[Dict[str, Any]]:
     """The recommendations of the final formations, in order. `exits`: the calendar's formations (they reach past the
     data). `resolve(rec)` fills a recommendation's state and result as it is made. A name stays blocked until its
     episode is resolved: a verified unfilled entry releases it at once; a filled one only by an evidenced exit (closed)
     once its exit formation is reached; an unresolved entry or exit never by elapsed time. A later signal for a held
     name inside its four weeks is a re-selection; any other while it is blocked is recorded as blocked. 1.3.0: the
     replay and the forward trial each have a book of their own. 1.4.0: a filled entry found contradicted later was no
-    holding; the name stays taken until its recorded exit all the same, so that no past week is filled again."""
+    holding; the name stays taken until its recorded exit all the same. And a week that was recorded keeps its
+    decisions: decided - the formations of the last recorded run, made - the episodes it held. In such a week a name
+    without an episode was blocked, and evidence found later never makes a buy of it."""
     recs: List[Dict[str, Any]] = []
+    past, there = set(decided), set(made)
     books: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for i, row in enumerate(rows):
         if row["status"] != "final":
@@ -731,6 +739,9 @@ def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]
                 del active[sym]                       # an evidenced exit at (or before) this formation's entry open
         for sym, pages in row["names"]:
             held = active.get(sym)
+            if held is not None and episode_id(row["formation"], sym) in there:
+                # recorded as a buy when the exit before it still stood; that exit is contradicted now
+                row["flags"] = sorted(set(row.get("flags") or []) | {"recorded_buy_withdrawn"})
             if held is not None:
                 if held["state"] in HOLDING + (CONTRADICTED,) and held["exit_formation_index"] > i:
                     held["reselected"] += 1
@@ -740,6 +751,10 @@ def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]
                     row["blocked"] += 1
                 continue
             j = i + HOLD_FORMATIONS
+            if row["formation"] in past and episode_id(row["formation"], sym) not in there:
+                row["blocked"] += 1
+                row["flags"] = sorted(set(row.get("flags") or []) | {"late_fill_withheld"})
+                continue
             rec = {"episode_id": episode_id(row["formation"], sym), "symbol": sym, "pages": pages,
                    "origin": row["origin"], "formation": row["formation"], "formation_index": i,
                    "entry": row["entry"], "exit_formation_index": j,
@@ -783,6 +798,9 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         flags: set = set(r.get("flags") or [])
         old = stored.get(r["episode_id"])
         old_flags = _flags((old or {}).get("flags"))
+        # 1.4.0: the entry each other source gave when it was first recorded (entry_first_<source>_<price>, private like the
+        # halts): a source that comes back is held against its own price, not against another's
+        first_entry = {x.split("_")[2]: float(x.split("_")[3]) for x in old_flags if x.startswith("entry_first_")}
 
         # 1.2.2: dated halt evidence, kept in the episode's private, digested flags (halt_day_<role>_<date>). It can
         # veto an endpoint, never supply a price, and is left out of the report's flag counts.
@@ -845,6 +863,8 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                 if old_state == "closed" and fresh["state"] == "closed":
                     differs = restated(dict(stock).get(r["source"]), r["source"] == old.get("source"), r["entry"], r["exit"], True, old)
                     r["_reading"] = None if differs else fresh["gross"]       # what a rank may be matched with, not stored
+                    if differs and r["source"] == old.get("source"):
+                        flags.add("price_conflict")
                 if (settled_halt and fresh["state"] != "exit_unpriced") or differs or (
                         not settled_halt and fresh["state"] in DECIDED and fresh["state"] != old_state):
                     flags.add("stored_conflict")
@@ -875,10 +895,24 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                 else:
                     # the fresh single-source result must agree with the stored evidence where the two overlap
                     old_mark, old_gross = _day(old.get("marked_on")), _num(old.get("gross"))
-                    same = r["source"] == old.get("source")
+                    old_source = str(old.get("source") or "none")
+                    same, first_entry[old_source] = r["source"] == old_source, old_entry
+                    first = first_entry.get(r["source"])
                     differs = restated(dict(stock).get(r["source"]), same, r["entry"], old_mark, False, old) if old_mark else None
-                    if differs or (differs is None and same and abs(r["entry_px"] / old_entry - 1.0) > 1e-9):
-                        flags.add("stored_conflict")       # a price of the stored days was restated
+                    step = r["entry_px"] / first if first else 1.0
+                    moved = abs(step - 1.0) > 1e-9
+                    if differs:
+                        flags.add("stored_conflict")       # another return over the stored days
+                    if (differs is not False and moved) or (same and differs) or (not same and moved and abs(step - 1.0) <= ENTRY_STEP):
+                        # a price of this very source was restated. The flag stays for good and keeps the episode from every
+                        # rank. The entry that was recorded stands and the return is measured from it (a step above 1 %
+                        # with no stored mark beside it may be a split: today's own pair is then kept)
+                        flags.update(("stored_conflict", "price_conflict"))
+                        if abs(step - 1.0) <= ENTRY_STEP:
+                            r["entry_px"] = first
+                            if r.get("gross") is not None:
+                                r["gross"] = (1.0 + r["gross"]) * step - 1.0
+                    first_entry[r["source"]] = r["entry_px"]
                     if old_state == "open" and old_mark and r["state"] in ("open", "open_unpriced") and \
                             (r.get("marked_on") is None or r["marked_on"] < old_mark):
                         # a mark never goes back: the stored pair (one source, one basis) stands
@@ -887,6 +921,7 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                         r.update(state="open", source=str(old.get("source") or "none"), entry_px=old_entry,
                                  mark_px=_num(old.get("mark_px")), marked_on=old_mark, gross=old_gross)
                         flags.add("carried")
+        flags.update(f"entry_first_{n}_{px!r}" for n, px in first_entry.items() if n != r["source"])   # its own: entry_px
         # 1.2.2: a carried mark passes the same halt test as a fresh one; a later usable pair may replace it, but the
         # mark never rolls back to or before a date found halted (mark_floor_<date>)
         if r["state"] in ("open", "open_unpriced"):
@@ -971,6 +1006,8 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
             why = "absent"
         elif pool[r["symbol"]] is None:
             why = "unpriced"
+        elif "price_conflict" in _flags(r.get("flags")):
+            why = "conflicting"                        # 1.4.0: a price of its days was restated once: no rank from then on
         # 1.4.0: the pool is read today, so it is matched with today's own reading of the same two days; the resolver has
         # said whether that reading still is the stored outcome (none when a price of it was restated)
         elif r.get("_reading", r["gross"]) is None or abs(pool[r["symbol"]] - r.get("_reading", r["gross"])) > CONFLICT_TOLERANCE:
@@ -1181,7 +1218,7 @@ def _figures(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]],
         by_state[r.get("state", "?")] = by_state.get(r.get("state", "?"), 0) + 1
         origins[r.get("origin", "replay")] = origins.get(r.get("origin", "replay"), 0) + 1
         for x in r.get("flags", []):
-            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_")):   # provenance and private dated evidence
+            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_", "entry_first_")):   # provenance and private dated evidence
                 flags[x] = flags.get(x, 0) + 1
     for x in rows:
         for fl in x.get("flags", []):
@@ -1810,7 +1847,7 @@ def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[s
     windows = sorted({(f, e, x) for f, _pg, _t, e, x in fixed + loose if f in returns and (e in daily.done or x in daily.done)})
     names = sorted({s for f, _e, _x in windows for s in returns[f] if _SYM.match(s)})
     if names:
-        for r in io.query(bulk_bars.sql_pool(io.project, io.dataset, names, windows)):
+        for r in daily.ask(bulk_bars.sql_pool(io.project, io.dataset, names, windows)):
             f, sym = str(r["formation"])[:10], str(r["symbol"])
             if sym not in returns[f]:
                 continue                                            # another week's name
@@ -1846,17 +1883,19 @@ class Daily:
         if not (_in_force(now) and io.present(bulk_bars.TABLES[3])):
             return
         p, d = io.project, io.dataset
-        known = bulk_bars.committed(io.query(bulk_bars.sql_manifests(p, d)), io.query(bulk_bars.sql_commits(p, d)),
-                                    io.query(bulk_bars.sql_stored(p, d)), now,
-                                    lambda table, day, ids: io.query(bulk_bars.sql_rows(p, d, table, day, ids)))
+        read_at = str(io.query(bulk_bars.SQL_NOW)[0]["read_at"])   # every question below is about this one moment
+        self.ask = ask = lambda sql: io.query(bulk_bars.bound(sql, read_at))
+        known = bulk_bars.committed(ask(bulk_bars.sql_manifests(p, d)), ask(bulk_bars.sql_commits(p, d)),
+                                    ask(bulk_bars.sql_stored(p, d)), now,
+                                    lambda table, day, ids: ask(bulk_bars.sql_rows(p, d, table, day, ids)))
         self.done = known & set(self.calendar)
         names = sorted({s for s in symbols if _SYM.match(s)})
         if not self.done or not names:
             return
         days = sorted(self.done)
-        for x in io.query(bulk_bars.sql_bars(p, d, names, days)):
+        for x in ask(bulk_bars.sql_bars(p, d, names, days)):
             self._bars.setdefault(str(x["symbol"]), []).append(x)
-        for x in io.query(bulk_bars.sql_events(p, d, names, days)):
+        for x in ask(bulk_bars.sql_events(p, d, names, days)):
             self._events.setdefault(str(x["symbol"]), []).append(x)
 
     def at(self, symbol: str, entry: str) -> Optional[Bars]:
@@ -1930,7 +1969,8 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     else:
         deep, research = {}, {}
     daily = Daily(io, [d for d in sessions if d <= last_day], symbols + list(BENCHMARKS) if symbols else [], now)
-    recs = ledger(rows, exits, make_resolver(deep, research, last_day, exits, stored, bulk=daily.at))
+    recs = ledger(rows, exits, make_resolver(deep, research, last_day, exits, stored, bulk=daily.at),
+                  [f for f, x in frozen.items() if x.get("names") is not None], list(stored))
     ids = [r["episode_id"] for r in recs]
     if len(ids) != len(set(ids)):
         raise Stop("duplicate episode ids")
