@@ -15,8 +15,10 @@ that day, from ENTRY_GUARD (two hours) before the open to the end of the UTC
 day, the pages in COMPLETION_TABS are therefore not loaded over a capture from
 before the open, nor when it cannot be read whether there is one. Every other
 tab, day and hour is as before, a page without such a capture is loaded, and
-the exit code does not change. A calendar that cannot be read is a warning and
-the page is loaded as before. TFB_BQ_ENTRY_GUARD=off removes the rule.
+the exit code does not change. When the calendar cannot be read, every day counts
+as such a day, with a warning. A tab named in another spelling than its own
+(--tabs global_markets) is refused: it reached the same table past the rule.
+TFB_BQ_ENTRY_GUARD=off removes the rule.
 v1.4.0 (22 Dec 2026): WHEN A CAPTURE WAS FINISHED IS RECORDED (ChatGPT's ruling
 of 22 Dec on scripts/paper_recommendations.py). captured_at is stamped once,
 before the first tab is read, and a second run of the same day replaces the
@@ -552,21 +554,25 @@ def entry_open(day: str) -> Optional[_dt.datetime]:
     return cal.open_at(day) if day in [entry for _f, entry in pe.formations(sessions, start)] else None
 
 
-def settled(day: str, captured_at: str, held: Any) -> bool:
+def settled(day: str, captured_at: str, before: Optional[Sequence[str]]) -> bool:
     """v1.4.1: whether the day's partition holds, or may hold, the capture that a week stands on, and this load comes too
-    late to take its place. held(): the captures in the partition, or None when that is not known; asked only then."""
-    if _env("TFB_BQ_ENTRY_GUARD", "on").lower() not in ("on", "1", "true", "yes"):
+    late to take its place. before: the captures in the partition; None when that is not known."""
+    if not _guarded():
         return False
     try:
-        opened = entry_open(day)
-    except Exception as exc:  # noqa: BLE001 - the copy of the day goes on
+        first = last = entry_open(day)
+    except Exception as exc:  # noqa: BLE001 - not known: any day may be one, and New York opens at 13:30 or 14:30 UTC
         _out(f"WARNING: the calendar of the weekly entries was not read: {str(exc)[:200]}")
+        noon = _dt.datetime.fromisoformat(day + "T12:00:00+00:00")
+        first, last = noon + _dt.timedelta(minutes=90), noon + _dt.timedelta(minutes=150)
+    if first is None or last is None:
         return False
     stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: E731 - both sides are UTC, fixed width
-    if opened is None or captured_at < stamp(opened - ENTRY_GUARD):
-        return False
-    before = held()
-    return before is None or any(c < stamp(opened) for c in before)
+    return captured_at >= stamp(first - ENTRY_GUARD) and (before is None or any(c < stamp(last) for c in before))
+
+
+def _guarded() -> bool:
+    return _env("TFB_BQ_ENTRY_GUARD", "on").lower() in ("on", "1", "true", "yes")
 
 
 def record_completion(session: Any, *, project: str, dataset: str, location: str, tab: str, snapshot_date: str,
@@ -645,11 +651,11 @@ def run(session: Any, *, sid: str, project: str, dataset: str, location: str,
                 continue
             created = ensure_table(session, project, dataset, table, tab)
             dated = tab in COMPLETION_TABS and completions_enabled()
-            if rows and tab in COMPLETION_TABS and settled(snapshot_date, captured_at, lambda: held_captures(
-                    session, project, dataset, location, table, snapshot_date)):
+            watched = tab in COMPLETION_TABS and (dated or _guarded())            # one answer for the guard and for `replaced`
+            before = held_captures(session, project, dataset, location, table, snapshot_date) if rows and watched else None
+            if rows and watched and settled(snapshot_date, captured_at, before):
                 loaded = "nothing: the capture from before this week's entry open stays (TFB_BQ_ENTRY_GUARD)"
             elif rows:
-                before = held_captures(session, project, dataset, location, table, snapshot_date) if dated else None
                 job = load_partition(session, project, dataset, table, snapshot_date, location,
                                      ndjson(rows), run_id)
                 stats = ((job.get("statistics") or {}).get("load") or {})
@@ -680,8 +686,11 @@ def _select_tabs(spec: str) -> List[Tuple[str, int]]:
     if not spec.strip():
         return list(TABS)
     known = dict(TABS)
+    own = {table_name(name): name for name in known}
     out: List[Tuple[str, int]] = []
     for name in [s.strip() for s in spec.split(",") if s.strip()]:
+        if own.get(table_name(name), name) != name:     # v1.4.1: another spelling would pass by what is asked of that page
+            raise ValueError(f"the tab {name!r} is written {own[table_name(name)]!r}")
         out.append((name, known.get(name, 1)))
     return out
 
@@ -710,10 +719,15 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", snapshot_date):
         _out(f"ERROR: --date must be YYYY-MM-DD, got {snapshot_date!r}")
         return 2
+    try:
+        tabs = _select_tabs(args.tabs)
+    except ValueError as exc:
+        _out(f"ERROR: {exc}")
+        return 2
     captured_at = now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     session = session or make_session()
     return run(session, sid=sid, project=project, dataset=dataset, location=location,
-               tabs=_select_tabs(args.tabs), snapshot_date=snapshot_date,
+               tabs=tabs, snapshot_date=snapshot_date,
                captured_at=captured_at, run_id=_env("GITHUB_RUN_ID"), write=bool(args.write), sleep=sleep)
 
 

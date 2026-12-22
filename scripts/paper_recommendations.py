@@ -107,8 +107,8 @@ time must agree with its id before the latest is chosen.
 1.4.2 - a recorded week whose capture is now said to have been loaded at another time than it was recorded with is flagged
   completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
   instead of stopping on them; a run of the ledger still stops. A page loaded less than COMPLETION_GRACE ago whose
-  completion row is not there yet stops the run (Pending) instead of leaving the week unverified for good; after that time
-  the missing row counts as before. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
+  completion row is not there yet stops a run that writes (Pending) instead of leaving the week unverified for good, and
+  read_weeks() flags the week completion_pending; after that time the missing row counts as before. ChatGPT, 22 Dec 2026, on the recorder of the selection arms.
 
 1.4.1 - read_weeks(): the scheduled weeks of a span as this ledger fixed them, for scripts/selection_arms.py, and only when
   it asks for them the returns of their eligible names, the names that a verified halt at the entry kept from being bought,
@@ -190,6 +190,7 @@ FIRST_FORMATION = "2026-10-30"
 FORWARD_START: Optional[str] = "2026-12-31"  # the first formation of the forward trial (agreed 22 Dec 2026)
 FORWARD_EVIDENCE = _dt.datetime(2026, 12, 24, tzinfo=_dt.timezone.utc)  # every capture from here on must have its row
 COMPLETION_GRACE = _dt.timedelta(minutes=15)         # 1.4.2: how long a page that was just loaded may wait for its completion row
+ARCHIVE_LIMIT = _dt.timedelta(minutes=75)            # and how long after its captures' stamp a run of the archive may still load them
 HOLD_FORMATIONS = 4
 LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
@@ -1940,12 +1941,25 @@ def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.d
         done.setdefault(pg, {})[t] = _ts(r["completed_at"]) if r.get("completed_at") else None
     proofs = completions(ask(sql_completions(io.project, io.dataset)), broken) \
         if _in_force(now) and io.present(TABLE_COMPLETIONS) else {}
-    # the archive loads a page and then writes its completion row: between the two, or when the page was loaded after `now`, a
-    # missing row is not yet a missing proof
-    if _in_force(now) and any(t >= FORWARD_EVIDENCE and t not in proofs.get(pg, {}) and wrote is not None and abs(wrote - now) < COMPLETION_GRACE
-                              for pg, byt in done.items() for t, wrote in byt.items()):
-        raise Pending("a page was loaded minutes ago and its completion row is not there yet: nothing is recorded; ask again")
     return captures, done, proofs
+
+
+def awaiting(now: _dt.datetime, done: Dict[str, Dict[_dt.datetime, Optional[_dt.datetime]]], proofs: Dict[str, Dict[_dt.datetime, Proof]],
+             broken: Optional[Dict[str, set]] = None) -> List[_dt.datetime]:
+    """1.4.2: the captures whose completion row may still come. The archive loads a page and then writes that row: between the
+    two, or when the page was loaded after `now`, no row is not yet a missing proof. The partition's last write decides; when it
+    is not known, the capture's own stamp, with the time that a run of the archive may take. A row that contradicts itself is
+    there, and nothing waits for it."""
+    if not _in_force(now):
+        return []
+    late = lambda t, wrote: wrote > now - COMPLETION_GRACE if wrote is not None else t > now - COMPLETION_GRACE - ARCHIVE_LIMIT  # noqa: E731
+    return sorted({t for pg, byt in done.items() for t, wrote in byt.items() if t >= FORWARD_EVIDENCE and late(t, wrote)
+                   and t not in proofs.get(pg, {}) and t not in (broken or {}).get(pg, ())})
+
+
+def _settled(now: _dt.datetime, done: Dict[str, Any], proofs: Dict[str, Any]) -> None:
+    if awaiting(now, done, proofs):
+        raise Pending("a page was loaded minutes ago and its completion row is not there yet: nothing is recorded; the next run reads it again")
 
 
 def _eligible(io: Tables, rows: Sequence[Dict[str, Any]], frozen: Dict[str, Dict[str, Any]]) -> Dict[str, set]:
@@ -2142,6 +2156,9 @@ def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_return
     for x in rows:
         if x["entry"] is not None and any(cal.close_at(x["formation"]) < t < cal.open_at(x["entry"]) for ts in broken.values() for t in ts):
             x["flags"] = sorted({*x["flags"], "completion_contradicted"})
+        # such a page can move the choice of every week whose entry day is not over before it
+        if x["entry"] is not None and any(_iso(t)[:10] <= _iso(cal.open_at(x["entry"]))[:10] for t in awaiting(now, done, proofs, broken)):
+            x["flags"] = sorted({*x["flags"], "completion_pending"})
     out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None,
                                            "recorded": x["formation"] in frozen, "eligible": (frozen.get(x["formation"]) or {}).get("eligible")}
                                           for i, x in enumerate(rows) if first <= x["formation"] <= last],
@@ -2189,6 +2206,8 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     frozen: Dict[str, Dict[str, Any]] = json.loads(prior["membership"]) if prior is not None else {}
     stored = {str(e["episode_id"]): e for e in prior_eps}
     captures, done, proofs = _evidence(query, io, now)
+    if write:
+        _settled(now, done, proofs)
     labelled, conflicts = _labels(query, project, dataset)
     rows = memberships(forms, cal, captures, labelled, now, frozen, done, proofs, since)
     fresh = [x for x in rows if x["formation"] not in frozen and x["status"] in ("final", "no_capture", "unverified")]
@@ -2197,6 +2216,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
         # the pages were read by several queries: what they rest on must be the same after the last one as before the
         # first, or this run records nothing
         c2, d2, p2 = _evidence(io.again, io, now)
+        _settled(now, d2, p2)
         told = lambda xs: [(x["formation"], x["status"], x["origin"], x["captures"], x["flags"]) for x in xs]  # noqa: E731
         after = {x["formation"]: x for x in memberships(forms, cal, c2, labelled, now, frozen, d2, p2, since)}
         if told([after[x["formation"]] for x in fresh]) != told(fresh):

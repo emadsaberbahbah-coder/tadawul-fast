@@ -523,14 +523,43 @@ def test_a10_after_a_holiday_the_entry_is_on_tuesday(env):
     assert [arc.entry_open(d) for d in ("2027-07-05", "2027-01-02", "2026-12-24", "2026-12-25")] == [None] * 4
 
 
-def test_a10_what_cannot_be_read_is_not_replaced_but_a_lost_calendar_stops_no_copy(env, capsys):
+def test_a10_what_cannot_be_read_is_not_replaced(env):
     s = Dated(sheets=PAGES9, queries=403)
     assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0 and markets(s) == []
+
+
+@pytest.mark.parametrize("now,held,loaded", [
+    (at(16, 40), [NIGHT], False), (at(16, 40, ENTRY + dt.timedelta(days=2)), ["2026-12-30T01:58:06.312789Z"], False), (at(11, 30), [NIGHT], False),
+    (at(11, 29), [NIGHT], True), (at(16, 40), [], True), (at(22, 0), ["2026-12-28T16:40:00.000000Z"], True)])
+def test_a10_without_the_calendar_every_day_is_such_a_day(env, capsys, now, held, loaded):
+    """ChatGPT on f616f03e: a calendar that cannot be read must not let the capture go."""
     env.setattr(arc, "entry_open", lambda day: 1 / 0)
-    s = Dated(sheets=PAGES9, held=[NIGHT])
-    s.END = int(at(16, 41).timestamp() * 1000)
-    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0 and markets(s) == ["global_markets"]
+    s = Dated(sheets=PAGES9, held=held)
+    s.END = int((now + dt.timedelta(minutes=1)).timestamp() * 1000)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=now) == 0 and markets(s) == ["global_markets"] * loaded
     assert "WARNING: the calendar of the weekly entries was not read" in capsys.readouterr().err
+
+
+def test_a10_the_partition_is_asked_once(env):
+    """ChatGPT on f616f03e: with two questions, the guard could go by one answer and `replaced` by another."""
+    class Turning(Dated):
+        def post(self, url, json=None, **kw):
+            resp = super().post(url, json=json, **kw)
+            if url.endswith("/queries"):
+                self.held = [NIGHT]                                             # what a second question would find
+            return resp
+    s = Turning(sheets=PAGES9)
+    s.END = int(at(16, 41).timestamp() * 1000)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0
+    assert len(s.asked) == 1 and markets(s) == ["global_markets"] and s.done[0]["replaced"] == "[]"
+
+
+@pytest.mark.parametrize("name", ["global_markets", "Global Markets", "market-leaders", "GLOBAL_MARKETS"])
+def test_a10_a_page_has_one_name(env, capsys, name):
+    """ChatGPT on f616f03e: --tabs global_markets reached the same table past the rule."""
+    s = Dated(sheets={**PAGES9, name: PAGES9["Global_Markets"]}, held=[NIGHT])
+    assert arc.main(["--write", "--tabs", name], session=s, now=at(16, 40)) == 2 and s.calls == [] and s.asked == []
+    assert "is written" in capsys.readouterr().err
 
 
 def test_a10_the_switch_and_the_dry_run(env):

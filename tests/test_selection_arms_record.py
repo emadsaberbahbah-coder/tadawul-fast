@@ -664,11 +664,41 @@ def test_r8_a_page_that_waits_for_its_completion_row_loses_no_week(archive, caps
     row = archive.done.pop()
     loaded = pr._ts(MONDAY_PM[1])
     judge = lambda minutes: x.reconcile(shelf(), REG, PROTO, lambda: loaded + dt.timedelta(minutes=minutes))
-    for minutes in (-2, 0, 14):                                                              # loaded after the look began, just now, a while ago
+    for minutes in (-40, -2, 0, 14):                                                         # loaded after the look began, just now, a while ago
         assert judge(minutes)[F].startswith("waiting (a page was loaded minutes ago")
     assert not archive.lake.tables.get(x.TABLES[2])
     archive.done.append(row)
     assert judge(14) == {F: "kept (the same)"}
+
+
+def test_r8_a_page_whose_last_write_is_not_known_waits_by_its_own_stamp(archive):
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
+    archive.page(*MONDAY_PM)
+    archive.done.pop()
+    archive.caps[-1]["completed_at"] = None
+    judge = lambda minutes: x.reconcile(shelf(), REG, PROTO, lambda: pr._ts(MONDAY_PM[0]) + dt.timedelta(minutes=minutes))[F]
+    assert judge(89).startswith("waiting (a page was loaded minutes ago") and judge(90) == "lost (capture_changed)"
+
+
+@pytest.mark.parametrize("what,why", [("two rows of an earlier page", "completion_contradicted"), ("an earlier row that says nothing", "completion_contradicted"),
+                                      ("the new page's own row says nothing", "capture_changed"), ("two rows of the new page", "capture_changed")])
+def test_r8_nothing_waits_for_a_row_that_contradicts_itself(archive, what, why):
+    """ChatGPT on f616f03e: such a row, or another page that waited, hid the contradiction, and the week was kept once it was put right."""
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded" and archive.ledger(OPEN + hours(3)) == 0
+    archive.page(*MONDAY_PM)
+    before = [dict(r) for r in archive.done]
+    if "earlier" in what:
+        archive.done.pop()                                                                   # the new page waits meanwhile
+    rows = archive.done
+    if what.startswith("two"):
+        rows.append(dict(rows[-1]))
+    else:
+        rows[-1] = dict(rows[-1], replaced="{}")
+    assert x.reconcile(shelf(), REG, PROTO, lambda: pr._ts(MONDAY_PM[1]) + dt.timedelta(minutes=1)) == {F: f"lost ({why})"}
+    archive.done[:] = before
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {}
 
 
 def test_r8_after_a_quarter_of_an_hour_a_missing_completion_row_counts(archive):

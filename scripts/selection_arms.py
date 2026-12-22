@@ -108,6 +108,7 @@ REHEARSAL = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits
 SOURCES = (("v6_capture_attempts", "v6_capture_names"), ("selection_arms_captures", "selection_arms_capture_names"))      # whose reading of the inputs
 LIMITED = ("selection_arms_rehearsal_captures", "selection_arms_rehearsal_capture_names")        # a rehearsal's weekly reading: few names, never a record's
 MODES = {"dry_run": "dry_run", "seal_result": "seal", "weekly": "weekly"}                          # the row's word for a reading, and its manifest's
+AWAITED = "a page was loaded minutes ago and its completion row is not there yet"
 SKEW = _dt.timedelta(minutes=5)                   # how far the runner's clock and BigQuery's may be apart
 CODE = ("selection_arms.py", "score_v6_shadow.py", "paper_recommendations.py")                   # what makes the lists; their digests are in the record
 ISSUERS_LEAST = 1000                               # different issuers with both quality inputs, or the week has no reading (registry 1.2.0)
@@ -854,12 +855,11 @@ def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callab
     reading = io.reading(f, deadline - BEFORE_OPEN, proto, only)
     if reading is None:
         return f"{f}: no complete reading of the quality inputs at this close yet"
-    try:
-        week = pr.read_weeks(io, now, f, f, False)["formations"][0]
-    except pr.Pending as exc:
-        return f"{f}: {exc}"
+    week = pr.read_weeks(io, now, f, f, False)["formations"][0]
     if "completion_contradicted" in week["flags"]:
         raise Contradiction("the proof that a page was loaded contradicts itself")
+    if "completion_pending" in week["flags"]:
+        return f"{f}: {AWAITED}"
     if week["status"] != "provisional" or pr.PAGES[0] not in week["captures"]:
         return f"{f}: the pages have no complete capture for this week yet"
     if any(v["completed_at"] is None for v in pages(week).values()):
@@ -926,13 +926,13 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
         return "lost", why, row
     try:
         ledger = pr.read_weeks(io, now, f, f, False)
-    except pr.Pending as exc:
-        return "waiting", str(exc), row
     except pr.Contradiction as exc:                                # its own runs and commits, on which every week rests
         return "lost", "the paper ledger: " + str(exc), row
     week = ledger["formations"][0]
     if "completion_contradicted" in week["flags"]:                 # not waited for: the paper ledger itself stops on it
         return "lost", "completion_contradicted", row
+    if "completion_pending" in week["flags"]:
+        return "waiting", AWAITED, row
     if not week["recorded"]:
         return "waiting", "the paper ledger has not recorded it yet", row
     rec = json.loads(row["payload"])
