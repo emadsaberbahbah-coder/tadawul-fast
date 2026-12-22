@@ -4,13 +4,15 @@
  "registered": "2026-12-22",
  "status": "draft for the outside review; frozen by its SHA-256 before any return of a stock rule is computed",
  "purpose": "Would any of the registered stock rules have chosen better than its own universe from January 2005 to November 2026, when the universe is defined by an explicit proxy for liquidity? The registry 1.0.4 joint run asks the same with an exact liquidity that the archive cannot give (docs/evidence/TFB_Research_Eligibility_Clearance_Evidence_2026-12-22.md).",
- "authority": "ChatGPT, 22 Dec 2026: study X accepted with changes, on 283980c2. The owner's words of 22 Dec 2026: test on past data as if it had happened, without real cash.",
+ "authority": "ChatGPT, 22 Dec 2026: study X accepted with changes on 283980c2, and amended on 001286ed. The owner's words of 22 Dec 2026: test on past data as if it had happened, without real cash.",
  "parents": {
   "registry": "config/research_registry_v1_0_4.json",
   "registry_sha256": "139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84",
   "duplicates": "config/research_duplicates_v1.json",
   "duplicates_sha256": "915d076d499e24bed3c83ad611e674fae5f268d00c79432451ec22b8ed089977",
-  "unchanged": "Both files stay byte for byte as they are."
+  "unchanged": "The three files stay byte for byte as they are.",
+  "design": "docs/evidence/TFB_Research_Joint_Run_Design_v1_1_2026-12-22.md",
+  "design_sha256": "6e66e6ad5aec710cbf48a4fdbb20e3804a7a53c6bffa61a5d5caa8cf97e8bd1f"
  },
  "X1_status": {
   "exploratory": true,
@@ -24,42 +26,46 @@
   "choice": "Among B1, B2, B3, B5 and B6 that qualify by X6: the highest of each rule's lowest mean monthly net excess over the three stresses, then the lower adjusted p of the proxy membership, then the rule's id. At most two."
  },
  "X2_event_states": {
-  "source": "research_volume_splits of the bound volume run (research_volume 1.2.0 or later): ratio, price_match, treatment and evidence. Today's listing status is never read.",
-  "x": "ln(ratio)",
-  "y": "evidence.log_change: ln(median volume of the 40 valid sessions from the event over the median of the 40 before it)",
-  "b": "min(0.25 * |x|, ln(1.5))",
-  "usable": "max(r, 1/r) of 1.9 or more, 40 valid observations on each side, isolated, split-like and confirmed by the close",
-  "inferred_applied": "usable and |y| <= b",
-  "inferred_unapplied": "usable and |y - x| <= b",
-  "uncertain": "every other readable event dated on or before the day of the accepted bars: review-class, unconfirmed, overlapping, a smaller ratio, inadequate observations, an event on that day, or a volume change near neither",
-  "both": "b is at most a quarter of |x|, so no event can be near both",
-  "default_when_uncertain": "applied when the event is split-like and the close confirms it, else as stored. The default belongs to the proxy only.",
-  "ignored": "an event dated after the day of the accepted bars",
-  "unresolved_code": "A code whose split list is not complete, or that has an unreadable event, has no proxy liquidity: it is not eligible, and it is counted."
+  "source": "The split events of the bound volume run (research_volume 1.2.0 or later): exact ratio, price_match, treatment and evidence. Today's listing status is never read.",
+  "arithmetic": "Exact fractions only. evidence.log_change is for reporting: at 9 decimals it misplaces an event on the boundary (8 for 1, medians 100 and 1,200: q / r is exactly 3/2).",
+  "r": "new shares over old shares, exact",
+  "R": "max(r, 1/r)",
+  "q": "the median volume of the 40 valid sessions from the event over the median of the 40 before it, exact",
+  "near": "near(z) is true when 2/3 <= z <= 3/2 and 1/R <= z**4 <= R (the same as |ln z| <= min(0.25 ln R, ln 1.5))",
+  "usable": "dated before the day of the accepted bars, R of 19/10 or more, 40 valid observations on each side, isolated, split-like and confirmed by the close",
+  "inferred_applied": "usable and near(q)",
+  "inferred_unapplied": "usable and near(q / r)",
+  "uncertain": "every other readable event dated on or before the day of the accepted bars: review-class, unconfirmed, overlapping, a smaller ratio, inadequate observations, an event on that day itself, or a volume change near neither",
+  "both": "With R of 19/10 or more no event can be near both.",
+  "default_when_uncertain": "Applied when the event is split-like and the close confirms it, else as stored. The default belongs to the proxy only.",
+  "ignored": "An event dated after the day of the accepted bars, in every scenario, draw and stress.",
+  "unresolved_code": "A code without a complete split list, or with an unreadable event. A candidate whose liquidity needs an observation of such a code is not eligible and is counted. Nothing is ever put in its place, zero included. A complete and empty list is not a missing one."
  },
  "X3_proxy_liquidity": {
   "rule": "The registry's median of the 63 daily dollar volumes, a session without a valid observation as zero, where the shares of a session are the stored volume divided by the product of the ratios of that code's later events whose state is applied.",
-  "bound_to": "Each adjustment carries its code, its effective date and the id of its accepted splits fetch.",
+  "bound_to": "Each adjustment carries its code, its effective date and its accepted splits fetch. The coverage of every code, empty lists included, is bound by the volume report's coverage_sha256 (code, bar fetch, bar day, split fetch, coverage, number of events) and recomputed at the bound snapshot.",
   "other_eligibility": "Every other condition of registry 1.0.4 track_b is unchanged. The 1,500 highest; ties as registered."
  },
  "X4_duplicates": {
   "component": "As research_duplicates 1.0.0 builds it, for each formation and universe.",
-  "one_seat": "A component in which every pair is itself an exact duplicate takes one seat: the security with the most valid observations up to the formation, then the first by code.",
-  "quarantined": "Every member of any other component: one with an indeterminate pair, or with a pair that is not an exact duplicate itself.",
+  "one_seat": "A component in which every pair is itself an exact duplicate has one representative: the security with the most valid observations up to the formation, then the first by code. It competes for a seat with its own liquidity, like any other name. The others are left out.",
+  "quarantined": "Every member of any other component: one with an indeterminate pair, or with a pair that is not an exact duplicate itself. In the proxy, in every draw and in every stress.",
   "holdings": "A holding is untouched by a component: it keeps its own history, its exit clock and its cash.",
-  "is_not": "a statement that the codes are one security"
+  "is_not": "a statement that the codes are one security",
+  "order": "Components are built among all candidates before anything is ranked."
  },
  "X5_membership_uncertainty": {
   "draws": 40,
   "seed": 20261222,
-  "choice": "The lowest bit of the first byte of SHA-256('<seed>|<draw 1 to 40>|<key>'). Key of an event: 'event|<code>|<date>'. Key of a one-seat component: 'dup|<its smallest security id>'.",
+  "choice": "The lowest bit of the first byte of SHA-256 over the UTF-8 text '<seed>|<draw>|<key>', draw 1 to 40 in decimal. Key of an event: 'event|<code>|<date as YYYY-MM-DD>'. Key of a one-seat component: 'dup|' and all its security ids in ascending order joined by commas.",
   "event": "An uncertain event: 1 is applied, 0 is as stored, for every session and formation it touches. Inferred events keep their state.",
   "component": "1 keeps the one seat, 0 leaves the component out.",
   "same_for": "The rule and its comparator use the same membership.",
   "stresses": {
    "S1": "Every readable event applied, inferred ones too.",
-   "S2": "Every volume as stored: no event applied.",
-   "S3": "The proxy membership without any duplicate component."
+   "S2": "Every volume as stored: no event applied, inferred ones included.",
+   "S3": "The proxy membership without any duplicate component.",
+   "rebuilt": "The membership and its EW_UNIVERSE are rebuilt for each stress and each draw."
   }
  },
  "X6_qualifies_for_the_paper_trial": {
@@ -82,13 +88,14 @@
   "is_not": "38 of 40 is a screen for a paper trial, not a confidence of 95 %."
  },
  "X7_inherited": {
-  "from_design": "docs/evidence/TFB_Research_Joint_Run_Design_v1_1_2026-12-22.md: J2 is replaced by X2 to X5; J1 asks for a complete volume publication, not a clear one; J13 is replaced by X4 for membership; a security that the identity publication quarantines is not eligible. All other conventions hold.",
+  "from_design": "The pinned design: J2 is replaced by X2 to X5; J1 asks for a complete volume publication, not a clear one, and keeps its zero-drift checks; J13 is replaced by X4 for membership; a security that the identity publication quarantines is not eligible. All other conventions hold.",
   "from_registry": "Every rule, neighbour, route, threshold, cost, exit scenario, statistic, seed and calendar of 1.0.4.",
   "single_run": "A check report without any return is published and accepted by its SHA-256; then one reservation and one run, written in one load and read back.",
   "check_publishes": [
-   "for each of the 526 formation and universe rows: eligible, seats, definitely in, definitely out and sensitive, when every event may be applied or not",
+   "for each of the 526 formation and universe rows: eligible, seats, definitely in, definitely out and sensitive, by best and worst rank when every event may be applied or not and every one-seat component may be present or absent",
    "event states by class and year",
    "duplicate components of each kind",
+   "candidates left out for an unresolved code",
    "securities and sessions read, exits by venue source"
   ],
   "never_printed": "a symbol, a rank or a return before the run; a symbol at any time"
