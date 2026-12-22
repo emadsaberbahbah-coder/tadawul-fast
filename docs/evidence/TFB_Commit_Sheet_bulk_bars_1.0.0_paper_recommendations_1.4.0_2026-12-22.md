@@ -4,20 +4,27 @@ Date: 22 Dec 2026. Agreed with ChatGPT as the next step after `paper_recommendat
 
 **Why.** The research history is a one-off copy. Each name's bars stop on the day it was read. Read on 22 Dec, none of the 3,660 names eligible on 14 Dec has a bar of 21 Dec or later there. So no four-week holding that ends from then on could be ranked.
 
-**What.** `scripts/bulk_bars.py` turns the tables of `research_daily_bulk` into adjusted bars and returns. `paper_recommendations` reads them as its last price source, for the episodes, SPY, RSP and the eligible universe.
+**What.** `scripts/bulk_bars.py` turns the tables of `research_daily_bulk` into returns. `paper_recommendations` reads them as its third price source, for the episodes, SPY, RSP and the eligible universe.
 
 **Rules**
-- A session counts only with exactly one manifest and a commit row that names it, written by the run's clock.
-- A price joins two days only when every NYSE session between them is committed. A split or a dividend could have gone unseen in a missing one.
-- A dividend multiplies earlier prices by 1 - D / the close before. A split multiplies them by old / new.
-- An event that cannot be applied with certainty ends the name's chain: a split and a dividend on one day, two splits, another currency, no bar on or before the ex-date.
-- The deep set and the history come first. The daily tables give prices only where neither holds every date needed.
-- A day without volume in the daily tables is a verified halt, as in every other source.
+- **Sessions.** The collector's own checks run on every manifest and commit row: one manifest a session, digests that fit, one commit row that names its manifest and is not dated before it. Anything else stops the run. The stored bars, splits and dividends must be as many as the manifest says. A session counts from its commit on.
+- **Halts.** A halt is a fact about one share and one day. It is read from every committed row on its own, before and apart from any price chain. It vetoes an entry, an exit or a mark, for the picks, SPY, RSP and every eligible name alike. A day without a bar is not known, and is no halt.
+- **Prices.** They are measured from the entry, which reads as traded. The walk goes forward and ends at the first session that is not committed, or at the first ex-date that cannot be applied with certainty. What lies before the end stands, so an event after the exit changes nothing.
+- **Events.** A dividend multiplies what came before by 1 - D / the close before. A split multiplies it by old / new.
+- **Order.** The deep set and the history come first. An open holding takes the latest usable mark of any source before that order is asked. SPY and RSP are read on the holding's own two dates. A return always takes both prices from one source.
+- **One basis.** A stored outcome is compared by its return over the stored days. A dividend since then moves the adjusted entry and is no restatement. A restated price is flagged.
+- **Tolerance.** One source on one basis must repeat itself within 0.000001. Two adjustments of one price (two sources, or one whose basis has moved) must agree within 0.0001, because an adjusted close has four decimals.
+- **Dry run.** A formation that was never recorded is read by the same query and the same rules as a recorded one.
+
+**Review.** ChatGPT held 78cf7c08 with five P1 and two P2 findings. Each of its cases is in the tests, with its figures.
 
 **Checks on real data (read only)**
 - The dividend formula was applied to the archive's own adjusted closes of five large companies. It gives back ten dividends to the cent, and they are in the tests.
-- The pool query was run on BigQuery with stand-in rows, because the bulk tables do not exist yet. The rows of a refused answer and the names of another run were left out, as they should be. The run also showed that BigQuery writes a missing event list as the text `null`. The code reads that as an empty list, and a test covers it.
+- The pool query was run on BigQuery with stand-in tables made of the archive's bars of 1 to 14 Dec, because the bulk tables do not exist yet. In eleven returns that cross a dividend, the result differs from the archive's adjusted closes by 0.0000009 at most. The rows of a refused answer were left out, as they should be.
+- The names are given in the query's text. The earlier form asked the pages' view again for a formation that was not frozen. That took more than five minutes, so it was replaced.
+
+**Known limit.** The daily tables begin on 1 Dec. The formations of 20 and 27 Nov (entries 23 and 30 Nov) end after the history does and begin before the daily tables. Their picks are priced by the deep set, but their universe is not.
 
 **Until the tables exist** nothing changes: the run asks for them only when `research_bulk_commits` is there.
 
-**Tests.** `tests/test_bulk_bars.py` (19 tests), through the whole write path and the rehearsal.
+**Tests.** `tests/test_bulk_bars.py`, through the whole write path and the rehearsal.
