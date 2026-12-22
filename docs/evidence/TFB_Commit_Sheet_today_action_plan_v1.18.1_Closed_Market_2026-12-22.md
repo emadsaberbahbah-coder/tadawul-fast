@@ -6,22 +6,22 @@ Date: 22 Dec 2026.
 
 **What changes.** A holding stays a plain HOLD, with no step, when all of these are true:
 - it is listed in the US and its Exit Plan action is HOLD;
-- the only thing against it is the age of the Exit_Plan page, and the page's time is known;
-- no part of a regular US session lies between that time and now;
-- the IBKR capture is current and agrees with the book on the holding.
+- the only thing against it is the age of the Exit_Plan page;
+- the page's own "As of" time is known (the time of the capture it names is never taken for it);
+- no part of a regular US session lies between that time and now, nor between the IBKR capture and now, the opening minute included;
+- the capture is current and holds the same number of shares;
+- one confirmed stop cover stands at IBKR on exactly those shares, at the plan's stop within the tolerance on either side, and the Exit Plan's own rule calls it ALIGNED on this capture;
+- nothing is uncertain: no order without a symbol, no stop that is not confirmed or not priced, no price at or under the stop, no tender offer, no decision of the owner's;
+- the holding, taken alone, would ask for no step.
 
 If no holding then has to be verified, the page is not named under OLD SOURCE. The table of source pages reads "current - no US session since".
 
-**What does not change.** These keep their VERIFY step as before:
-- a sale, a first target or a stop to raise;
-- a holding listed outside the US;
-- a page without a known time;
-- a session, or part of one, since the page was written;
-- no capture, or an old one;
-- a quantity that differs, or a holding that the capture does not have.
+**What does not change.** Everything else keeps its VERIFY step, word for word. An old page never turns into an order: with a stop that is missing, on part of the shares, lower, or on more shares than are held, the step stays "Verify".
+
+**Review.** ChatGPT held 0aa8eaac with two P1 findings and one P2. The first version looked at the number of shares only, it could take the capture's time for the page's, and it read the opening minute as closed. Its ten cases are in the tests and its probe gives the expected result in each.
 
 **Display only.** No decision, level, order, size or gate changes.
 
 **Off switch.** `TFB_TAP_CLOSED_MARKET=off` gives 1.18.0, row for row.
 
-**Tests.** `tests/test_tap_v1181_closed_market.py` (16 tests). One expected line of the 1.13.0 suite changed, because the hold in it no longer asks for a check. The other edits in older suites are version pins.
+**Tests.** `tests/test_tap_v1181_closed_market.py` (52 tests). One expected line of the 1.13.0 suite changed, because the hold in it no longer asks for a check. The other edits in older suites are version pins.
