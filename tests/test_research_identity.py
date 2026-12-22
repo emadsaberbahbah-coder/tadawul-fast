@@ -750,7 +750,7 @@ def test_every_query_of_the_chain_avoids_them():
         "member_rows": ri.sql_member_rows(t, LIST),
         "v_run": rv.sql_identity_run(t), "v_count": rv.sql_list_count(t, LIST), "v_episodes": rv.sql_episodes(t, run, LIST),
         "v_coverage": rv.sql_coverage(t), "v_events": rv.sql_events(t), "v_raw": rv.sql_raw(t),
-        "v_event_rows": rv.sql_event_rows(t), "v_candidates": rv.sql_candidates(t, run, LIST, forms),
+        "v_event_rows": rv.sql_event_rows(t), "v_evidence": rv.sql_event_evidence(t), "v_candidates": rv.sql_candidates(t, run, LIST, forms),
         "v_reasons": rv.sql_reason_counts(t, run, LIST, forms), "v_dups": rv.sql_dup_pairs(t, run, LIST, forms),
         "v_windows": rv.sql_windows(t, run, LIST, [("2026-10-30", "abc")]),
         "v_back": rv.sql_readback("p-1", "d", rv.TABLE_RUNS, "rv-20261222T000000Z-00000000", rv.RUN_FIELDS),
