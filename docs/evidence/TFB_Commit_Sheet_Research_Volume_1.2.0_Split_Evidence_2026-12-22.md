@@ -13,6 +13,8 @@
 | Evidence for every event | 10 observations inside 40 calendar days, a diagnostic | also the exact medians of the 40 valid sessions before it and from it, their span, whether another event falls inside it, and the change of ln(median) |
 | Use of the evidence here | none | none. Another script that infers from it states its own thresholds |
 
+**Cost.** `FORM_BATCH` goes from 24 to 264. Each query scans the bars once (4 to 7 GB), so a run read them 33 times. The candidates query over all 263 formations ran on the archive in one piece: 1,329,763 rows, 4.3 GB. A run now needs 3 scans.
+
 The official eligibility becomes stricter, never looser. The formations stay not clear, as they were going to be. The tables do not exist yet, so the new column needs no migration.
 
 ## Checks
