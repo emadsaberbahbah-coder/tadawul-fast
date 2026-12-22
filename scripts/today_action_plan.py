@@ -10,11 +10,17 @@ v1.18.1 (2026-12-22)
     holding, all of them HOLD. The Exit Plan had been written after Monday's close and no US session had opened since,
     so there was nothing to verify and nothing the page could have missed; this can come back every morning.
     Now a US-listed holding whose Exit Plan action is HOLD stays a plain HOLD, with no step, when the only thing
-    against it is the age of the Exit_Plan page, the page's time is known, no part of a regular US session lies between
-    then and now, and the IBKR capture is current and agrees with the book on the holding. The page is then not named
-    under OLD SOURCE, and the table of source pages reads "current - no US session since". Everything else keeps its
-    VERIFY as before: a sale or a stop to raise, a holding listed elsewhere, an unknown time, a session or part of one
-    since, no capture or an old one, a quantity that differs.
+    against it is the age of the Exit_Plan page and nothing at all is left to do on it (closed_market_ok):
+    - the page's own "As of" time is known (never the time of the capture it names: ChatGPT P1, 22 Dec), and no part of
+      a regular US session lies between it and now, nor between the IBKR capture and now, the opening minute included;
+    - the capture is current and holds the same number of shares;
+    - one confirmed stop cover at IBKR stands on exactly those shares at the plan's stop, within the tolerance on
+      either side, and the Exit Plan's own rule calls it ALIGNED on this capture (ChatGPT P1, 22 Dec: a stop that is
+      missing, on part of the shares, lower, or on more shares than are held kept its VERIFY in 1.18.0 and must here);
+    - no order of the capture is without a symbol, no stop is unconfirmed, the price is not at or under the stop, no
+      tender offer and no decision of the owner's stands on it, and the holding alone would ask for no step.
+    The page is then not named under OLD SOURCE, and the table of source pages reads "current - no US session since".
+    Everything else keeps its VERIFY as before, word for word.
     TFB_TAP_CLOSED_MARKET = on (default) | off (= 1.18.0, row for row). Rollback: that, or git revert.
     Tests: tests/test_tap_v1181_closed_market.py.
 v1.18.0 (2026-12-22)
@@ -852,6 +858,25 @@ def exit_capture_at(values: Sequence[Sequence[Any]]) -> str:
     return ""
 
 
+_EXIT_AS_OF_RE = re.compile(r"^\s*As of (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) Riyadh\b")
+
+
+def exit_page_at(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Optional[_dt.datetime]:
+    """1.18.1 [CLOSED-MARKET] (pure; ChatGPT P1): the Exit_Plan page's OWN time, the "As of <time> Riyadh" its headline
+    begins with. None when the page gives none, one that cannot be read or one in the future - the time of the IBKR
+    capture named later in the same line says when the broker was read, not when the page was written."""
+    for r in list(values)[:4]:
+        for c in r:
+            m = _EXIT_AS_OF_RE.match(text(c))
+            if m:
+                try:
+                    t = _dt.datetime(*[int(x) for x in m.groups()], tzinfo=RIYADH)
+                except ValueError:
+                    return None
+                return t if t <= now + _dt.timedelta(minutes=5) else None
+    return None
+
+
 def broker_unknown(values: Sequence[Sequence[Any]]) -> str:
     """The Exit_Plan page's own words when it could not read the broker orders ('broker orders unknown (...)'), else ''."""
     for r in list(values)[:6]:
@@ -979,6 +1004,33 @@ def kept_sale(h: Dict[str, Any]) -> bool:
 def closed_market_on() -> bool:
     """1.18.1 [CLOSED-MARKET]: TFB_TAP_CLOSED_MARKET = on (default; also an unknown word) | off (= 1.18.0)."""
     return _env("TFB_TAP_CLOSED_MARKET", "on").lower() not in ("off", "0", "false", "no")
+
+
+def us_shut_since(at: Optional[_dt.datetime], now: _dt.datetime) -> bool:
+    """1.18.1 [CLOSED-MARKET] (pure): `at` is known, no part of a regular US session lies between it and `now`, and none
+    is open now - from the opening minute itself, the reading of exit_plan.us_session_open()."""
+    from scripts import exit_plan  # noqa: PLC0415 - one reading of an open session
+    return bool(at is not None and not us_traded_between(at, now) and not exit_plan.us_session_open(now))
+
+
+def closed_market_ok(h: Dict[str, Any], broker: Dict[str, Any], ev: Optional[Dict[str, Any]], tol_pct: float) -> bool:
+    """1.18.1 [CLOSED-MARKET] (pure; ChatGPT P1): this HOLD is protected at IBKR exactly as the plan has it, so an old
+    Exit_Plan page is no reason to look at it before the next session: a US listing, the same shares there, one
+    confirmed stop cover on exactly those shares at the plan's stop (within the tolerance on either side), ALIGNED by
+    the Exit Plan's own rule on the capture read here, and nothing uncertain - an order without a symbol, a stop not
+    confirmed or not priced, a price at or under the stop, a tender offer, a decision of the owner's. Anything not
+    known is not matched."""
+    qty, stop, cover, bs = h.get("qty"), h.get("stop"), h.get("broker_cover"), h.get("broker_stop")
+    if h.get("action") != "HOLD" or not text(h.get("symbol")).upper().endswith(".US") or not broker.get("used"):
+        return False
+    if custody_differs(h, True) or not qty or not stop or cover is None or bs is None:
+        return False
+    if broker.get("unread") or h.get("offer") or h.get("owner") or under_stop(h) or unsure_text(h):
+        return False
+    if abs(cover - qty) > 1e-6 or abs(bs - stop) > stop * tol_pct / 100.0 or stop_state(h, tol_pct) != "ok":
+        return False
+    return (own_stop_word(h, ev, tol_pct) == "ALIGNED"
+            and (h.get("stop_seen") or h.get("stop_own") or "ALIGNED") == "ALIGNED")          # the word the page shows
 
 
 def custody_differs(h: Dict[str, Any], broker_used: bool) -> bool:
@@ -2245,6 +2297,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         # 1.7.0: the working buys that are day orders, and whether their session has closed since the capture
         out["day_buys"] = dict((sym, q) for sym, q in (cap.get("day_buys") or {}).items() if sym in picks)
         out["us_closed"] = us_close_between(cap["as_of"], now)
+        out["shut"] = us_shut_since(cap["as_of"], now)              # 1.18.1 [CLOSED-MARKET]
     closed = cap.get("closed_today") or {}                          # 1.8.0
     for h in holdings:
         h["at_broker"] = h["symbol"] in cap["positions"]
@@ -2780,9 +2833,9 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     # 1.15.0 [STOP-WORD]: the evidence of the capture this page read, and whether it is the Exit Plan's own capture
     stop_ev = x.get("stop_ev") if broker.get("used") else None
     same_cap = bool(stop_ev and stop_ev.get("ok") and stop_ev.get("at") and stop_ev["at"] == x.get("exit_cap_at"))
-    # 1.18.1 [CLOSED-MARKET]: the page is only old, no part of a US session came after it and the capture is current
+    # 1.18.1 [CLOSED-MARKET]: the page is only old, and no part of a US session came after it or after the capture
     shut_since = (page_old and not custody_reason and ages.get("Exit_Plan") is not None and bool(x.get("exit_shut"))
-                  and closed_market_on())
+                  and bool(broker.get("shut")) and closed_market_on())
     for h in holdings:
         h.pop("review_reason", None)
         h.pop("review_kind", None)
@@ -2790,10 +2843,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         h.pop("owner", None)
         h["offer_info"] = book.get(h["symbol"])                    # 1.9.0: the registry's standing offer
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
-        if (shut_since and h.get("action") == "HOLD" and text(h.get("symbol")).upper().endswith(".US")
-                and not custody_differs(h, bool(broker.get("used")))):
-            pass                                                    # 1.18.1: the page still says what is; no check asked
-        elif exit_reason:
+        if exit_reason:
             h["review_reason"] = exit_reason
             if only_age and not custody_differs(h, bool(broker.get("used"))):
                 h["review_kind"] = "age"                            # 1.13.0: a sale keeps its decision (kept_sale)
@@ -2815,6 +2865,12 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         h["stop_word"] = ("" if h.get("review_reason") or h.get("sold_at_broker")
                           else (h["stop_seen"] or h["stop_own"]))
         h_steps = holding_steps(h, k["stop_tol"], not broker_note)
+        if shut_since and closed_market_ok(h, broker, stop_ev, k["stop_tol"]):        # 1.18.1 [CLOSED-MARKET]
+            calm = {kk: v for kk, v in h.items() if kk not in ("review_reason", "review_kind")}
+            if not holding_steps(calm, k["stop_tol"], not broker_note):               # it alone would ask for nothing
+                for kk in ("review_reason", "review_kind"):
+                    h.pop(kk, None)
+                h["stop_word"], h_steps = h["stop_seen"] or h["stop_own"], []
         if oh and not owner_holding(h):                             # 1.14.0: the sale says the hold has ended
             for st in h_steps:
                 st["why"] = "%s %s" % (owner_note(h, oh, oh["max_loss"]), st.get("why", ""))
@@ -3714,8 +3770,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         exit_age = ages.get("Exit_Plan")                            # 1.13.0 [KEEP-DECISION]: no US close since the page
         extra["exit_quiet"] = bool(exit_age is not None and not us_close_between(
             now - _dt.timedelta(hours=exit_age), now))
-        extra["exit_shut"] = bool(exit_age is not None and not us_traded_between(    # 1.18.1 [CLOSED-MARKET]
-            now - _dt.timedelta(hours=exit_age), now))
+        extra["exit_shut"] = us_shut_since(exit_page_at(pages["Exit_Plan"], now), now)       # 1.18.1 [CLOSED-MARKET]
     holdings, broker_note = read_holdings(pages["Exit_Plan"]), broker_unknown(pages["Exit_Plan"])
     if k["stop_word"] and extra is not None:                        # 1.15.0 [STOP-WORD]: the capture it was judged on
         extra["exit_cap_at"] = exit_capture_at(pages["Exit_Plan"])
