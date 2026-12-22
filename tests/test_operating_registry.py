@@ -10,7 +10,7 @@ EIGHT = ("O1_decision_identity", "O2_evidence", "O3_execution", "O4_capital", "O
 
 
 def test_o1_the_eight_requirements_and_the_three_records():
-    assert all(REG[k] for k in EIGHT) and set(REG["records"]) == {"recommended", "simulated", "actual", "rule"}
+    assert all(REG[k] for k in EIGHT) and set(REG["records"]) == {"recommended", "simulated", "actual", "four_quantities", "paper_portfolio", "rule"}
     assert "never stands in for a simulated outcome" in REG["records"]["rule"]
     assert "HOLD and NO BUY are decisions" in REG["O1_decision_identity"]["a_decision"] and "no reason to buy" in REG["starts"]["not_a_reason"]
 
@@ -31,12 +31,37 @@ def test_o1_what_the_reviewer_changed_on_0_1_0():
     assert REG["O5_counterfactuals"]["horizons_sessions"] == {"measured": [1, 5, 20, 60], "longer_diagnostics": [90, 180, 365]}
     run = REG["O3_execution"]
     assert "pays for no purchase at that open" in run["reservations"] and run["conventions"]["slippage_on_stops_pct"] == {"primary": 0.2, "sensitivities": [0.0, 0.5]}
-    assert "stays as it is" in run["arm_A"] and len(run["conventions"]) == 13
+    assert "stays as it is" in run["arm_A"] and len(run["conventions"]) == 15
     assert set(REG["O2_evidence"]["two_kinds_of_no_buy"]) == {"economic", "technical", "both"} and "can only be smaller" in REG["O4_capital"]["authorized_quantity"]
     said = REG["O1_decision_identity"]["a_decision"]
     assert all(word in said for word in ("BUY", "HOLD", "NO BUY", "SELL HALF", "RAISE STOP", "VERIFY")) and "US-listed equities" in REG["scope"]["securities"]
     assert len(REG["starts"]["delivery_before_the_freeze"]) == 6 and len(REG["found_in_the_code_by_the_reviewer"]) == 2
     assert "Nothing is promoted early through O1" in REG["O8_promotion"]["by"] and "not the restricted pilot" in REG["modes"]["stage_0"]["route"]
+
+
+def test_o1_what_the_reviewer_ruled_on_0_2_0():
+    """ChatGPT, 23 Dec 2026, CHANGE before freeze: the five open points answered, a paper portfolio that executes in paper mode, the loss
+    capacity that remains, a decision for each source, and what the freeze has to reproduce."""
+    run, cap = REG["O3_execution"], REG["O4_capital"]
+    assert "at or under the limit" in run["conventions"]["open_below_the_limit"] and "strictly under" in run["conventions"]["open_above_the_limit"]
+    assert "open less 0.2 %" in run["conventions"]["open_below_the_stop"] and "0.1 % of the median daily share volume of the 20" in run["conventions"]["partial_fill"]
+    assert run["conventions"]["liquidity_sensitivities"] == ["half that quantity", "fills at the open alone"] and "official opening print" in run["a_model_not_the_broker"]
+    assert "97 % to 101 %" in REG["O5_counterfactuals"]["hypothetical_ticket"] and "10 % of the simulated equity" in REG["O5_counterfactuals"]["hypothetical_ticket"]
+    assert "frozen immediately before the pilot is activated" in cap["pilot_drawdown"] and "does not start again" in cap["pilot_drawdown"]
+    assert "0.90 %" in cap["remaining_loss_capacity"] and "remaining loss capacity" in REG["modes"]["owner_limits"]["unchanged"]
+    assert set(REG["records"]["four_quantities"]) == {"recommended", "executable_paper", "authorized_real", "filled"}
+    assert "never the paper one" in REG["records"]["paper_portfolio"] and "for each source" in REG["O1_decision_identity"]["a_decision"]
+    assert "one definitive decision" in REG["O1_decision_identity"]["by_source"] and "never as no trade" in REG["broker_capture"]["missing"]
+    assert {"scripts/market_regime.py", "scripts/ibkr_history.py", ".github/workflows/ibkr_history.yml"} <= set(REG["parents"])
+    assert len(REG["ruled_by_the_reviewer_on_0_2_0"]) == 5 and len(REG["to_be_proved"]) == 3 and "no exchange holiday" in REG["session_calendar"]
+
+
+def test_o1_no_funded_start_before_4_jan_and_only_on_every_condition():
+    """ChatGPT, 23 Dec 2026, on the owner's request to start the next day: new purchases on paper; stage_0 unchanged from 4 Jan at the earliest."""
+    start = REG["starts"]["funded_start"]
+    assert start["earliest_session"] == REG["starts"]["first_session"] == "2027-01-04" and len(start["all_of"]) == 5
+    assert "the owner accepts stage_0 explicitly" in start["all_of"] and "promises none" in start["no_promise"]
+    assert "not delayed" in start["holdings_meanwhile"] and "Nothing is sold to show" in start["holdings_meanwhile"] and REG["modes"]["in_force"] == "paper"
 
 
 def test_o1_stage_0_is_the_reviewers_and_no_wider():
@@ -52,9 +77,9 @@ def test_o1_stage_0_is_the_reviewers_and_no_wider():
 def test_o1_a_draft_binds_nothing_and_a_freeze_binds_every_parent():
     assert REG["status"] in ("draft", "frozen") and all((ROOT / p).is_file() for p in REG["parents"])
     if REG["status"] == "draft":
-        assert REG["frozen_on"] is None and set(REG["parents"].values()) == {None} and REG["open_for_the_reviewer"]
+        assert REG["frozen_on"] is None and set(REG["parents"].values()) == {None}
     else:
-        assert REG["frozen_on"] and not REG["open_for_the_reviewer"]
+        assert REG["frozen_on"] and not REG["open_for_the_reviewer"] and not REG["parents_to_add_when_they_exist"]
         for path, digest in REG["parents"].items():
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
 
