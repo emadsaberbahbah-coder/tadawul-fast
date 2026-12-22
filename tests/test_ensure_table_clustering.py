@@ -53,23 +53,31 @@ class Server:
 
 
 def specs():
-    """Every spec of the research scripts: a SPECS mapping, a SPEC_* tuple, or the EDGAR collector's function."""
+    """Every spec of the research scripts, in each of the forms they use: a mapping of tables to specs (SPECS, TABLES), a
+    SPEC_* tuple, or the three mappings SCHEMAS, PARTITION and CLUSTER."""
+    def is_spec(v):
+        return isinstance(v, tuple) and len(v) == 4 and isinstance(v[0], list) and all(isinstance(f, dict) and "type" in f for f in v[0])
     for path in sorted((ROOT / "scripts").glob("research_*.py")):
         mod = importlib.import_module(path.stem)
         for name, v in sorted(vars(mod).items()):
-            if name == "SPECS" and isinstance(v, dict):
+            if name in ("SPECS", "TABLES") and isinstance(v, dict) and all(is_spec(x) for x in v.values()):
                 yield from ((f"{path.stem}:{t}", spec) for t, spec in v.items())
-            elif name.startswith("SPEC_") and isinstance(v, tuple) and len(v) == 4:
+            elif name.startswith("SPEC_") and is_spec(v):
                 yield f"{path.stem}:{name}", v
-        if callable(getattr(mod, "_spec", None)):
-            yield from ((f"{path.stem}:{t}", mod._spec(t)) for t in mod.SCHEMAS)
+        if isinstance(getattr(mod, "SCHEMAS", None), dict):
+            for t in mod.SCHEMAS:
+                spec = getattr(mod, "_spec", lambda t, m=mod: (m.SCHEMAS[t], m.PARTITION[t], m.CLUSTER[t], "text"))(t)
+                yield f"{path.stem}:{t}", spec
 
 
 ALL = dict(specs())
 
 
 def test_the_scan_sees_the_tables():
-    assert len(ALL) >= 20 and "research_catalyst_edgar:research_catalyst_runs" in ALL and "research_notices:research_notice_runs" in ALL
+    assert len(ALL) >= 50 and "research_catalyst_edgar:research_catalyst_runs" in ALL and "research_notices:research_notice_runs" in ALL
+    seen = {k.split(":")[0] for k in ALL}                       # a script that creates tables in a form unknown here fails
+    creates = {p.stem for p in (ROOT / "scripts").glob("research_*.py") if "ensure_table(" in p.read_text(encoding="utf-8")}
+    assert creates == seen
     assert [k for k, s in ALL.items() if not s[2]] == ["research_catalyst_edgar:research_catalyst_runs", "research_notices:research_notice_runs"]
 
 

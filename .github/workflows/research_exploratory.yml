@@ -4,7 +4,7 @@
 # VERSION 1.0.0 (2026-12-22) -- config/research_exploratory_v1.json (X1 to X7):
 #       the registered stock rules on an explicit proxy universe, over 26 years
 #       of archived prices. scripts/research_exploratory_study.py 0.1.0.
-# CHECK (scheduled, once for a version of the code): the memberships of 263
+# CHECK (once for a version of the code): the memberships of 263
 #       months in 44 scenarios, the price paths and their digests. Counts and
 #       digests only, no return, no symbol. Recorded in
 #       research_exploratory_checks.
@@ -13,7 +13,9 @@
 #       back. A complete run is a no-op; the script refuses a second one.
 # READ ONLY on the research tables and never on the workbook. Nothing live
 #       reads what it writes. A result can only name rules for a paper trial.
-# SCHEDULE: 09:41 UTC, two hours after the volume step, until 31 Jan 2027.
+# TRIGGER: a successful run of 📊 Research Volume on main, until 31 Jan 2027. It
+#       is the last of the three steps GitHub lets follow a workflow (reconcile,
+#       then identity, volume and this one).
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User.
 # GATE: armed here (TFB_RESEARCH_EXPLORATORY defaults to on); kill with the
@@ -24,9 +26,10 @@ name: 🧭 Study X
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
 
 on:
-  schedule:
-    - cron: "41 9 22-31 12 *"
-    - cron: "41 9 * 1 *"
+  workflow_run:
+    workflows: ["📊 Research Volume"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       write:
@@ -59,6 +62,7 @@ env:
 jobs:
   study:
     name: 🧭 Check, then run study X once
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -67,9 +71,9 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # A cron line has no year: without this the schedule would fire every December and January.
+          # The chain has no year: without this it would run every December and January.
           ym="$(date -u +%Y-%m)"
-          if [[ "${EVENT_NAME}" == "schedule" && "${ym}" != "2026-12" && "${ym}" != "2027-01" ]]; then
+          if [[ "${EVENT_NAME}" != "workflow_dispatch" && "${ym}" != "2026-12" && "${ym}" != "2027-01" ]]; then
             echo "open=false" >> "$GITHUB_OUTPUT"
             echo "The schedule was for 22 Dec 2026 to 31 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -119,7 +123,7 @@ jobs:
           INPUT_FRESH: ${{ github.event.inputs.fresh }}
         run: |
           accepted="$(python -c 'import json;print(json.load(open("config/research_exploratory_acceptance_v1.json")).get("accepted") or "")')"
-          if [[ "${EVENT_NAME}" == "schedule" || "${INPUT_WRITE}" == "true" ]]; then write=(--write); else write=(); fi
+          if [[ "${EVENT_NAME}" == "workflow_run" || "${INPUT_WRITE}" == "true" ]]; then write=(--write); else write=(); fi
           if [[ "${INPUT_FRESH}" == "true" ]]; then
             ARGS=(check --out research_exploratory_check.json "${write[@]}")
           elif [[ -n "${accepted}" && "${#write[@]}" == "1" ]]; then

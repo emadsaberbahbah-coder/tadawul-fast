@@ -17,9 +17,11 @@
 #       research_security_episodes (one row a list name), then
 #       research_identity_runs (the bound inputs and the report) - all append
 #       only - and the counts-only report as an artifact.
-# SCHEDULE: once a day from 18 to 31 Dec 2026 at 06:37 UTC, fifty minutes
-#       after the reconciliation, and on 1 Jan 2027 at 04:37 UTC, after the
-#       final one. The first step closes every other date.
+# TRIGGER (2026-12-22): a successful run of 🧾 Research Reconcile on main, until
+#       1 Jan 2027; before, a cron of its own fifty minutes later. GitHub starts
+#       crons five to eight hours late and not by the same delay, so a step could
+#       start before the one it rests on and lose the day. The first step closes
+#       every other date.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User.
 # GATE: armed here (TFB_RESEARCH_IDENTITY defaults to on); kill with the
@@ -30,9 +32,10 @@ name: 🪪 Research Identity
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
 
 on:
-  schedule:
-    - cron: "37 6 18-31 12 *"
-    - cron: "37 4 1 1 *"
+  workflow_run:
+    workflows: ["🧾 Research Reconcile"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       write:
@@ -60,6 +63,7 @@ env:
 jobs:
   identity:
     name: 🪪 Decide which codes are one security
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -68,8 +72,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # A cron line has no year: without this the schedule would fire every December and January.
-          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
+          # A cron line has no year: without this the chain would run every December and January.
+          if [[ "${EVENT_NAME}" != "workflow_dispatch" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
             echo "open=false" >> "$GITHUB_OUTPUT"
             echo "The schedule was for 18 Dec 2026 to 1 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
           else
