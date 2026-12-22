@@ -12,8 +12,11 @@ flight, before and after the audits; the source's provenance with the same run a
 again, on the same three receipts and so the same expiry. Anything else ends the run with no write (source_changed,
 evidence_changed, the audit's own reasons); what cannot be read defers.
 On every try, the first included, the last look is made on the comparison read itself, just before the write: in auto
-mode the block still names the same single source (source_changed), and the clock is still before the expiry
-(release_window_ended). 'issued' is that moment; the expiry stays the evidence's own.
+mode the block still names the same single source (source_changed), the clock is still before the expiry
+(release_window_ended), and not after the last second at which both strict audits would still pass on what they read
+(evidence_expired; evidence_deadline_unknown when they do not say - finalize 1.3.0, both audits 1.4.0; ChatGPT's review
+of 84fa5a21). 'issued' is that moment; the expiry stays the evidence's own. A write that is not confirmed reports the
+value it tried to write (attempted_value), and value stays empty until a release is confirmed or found.
 The compared values stay those of the run's first read: a cell that changed while waiting is refused, never re-read as
 the new truth. A write, its readback and a changed cell are never tried again. out gains 'write_read_retries' when a
 new try was made.
@@ -417,6 +420,7 @@ from scripts import audit_decision_surface_freshness as freshness  # noqa: E402
 from scripts import finalize_decision_publication as final  # noqa: E402
 
 SCRIPT_VERSION = "1.6.0"
+EVIDENCE_AHEAD_S = 900                 # v1.6.0: how far ahead the audits say whether they would still pass
 # v1.4.1: one retry of the first key-block read on a transient fault.
 READ_RETRY_ENV = "TFB_RELEASE_READ_RETRY_S"
 READ_RETRY_DEFAULT_S = 5.0
@@ -1309,7 +1313,7 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
     async def strict_audits():
         # v1.3.0: the ONE call site (case_n22), shared by the step-6b re-audit.
         return await fin.run(sheet_id, reader=reader, registry=registry, publish=False,
-                             max_rows=20000, run_id=source)
+                             max_rows=20000, run_id=source, ahead_s=EVIDENCE_AHEAD_S)
     try:
         result = await strict_audits()
     except Exception as exc:  # noqa: BLE001
@@ -1413,7 +1417,14 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
         if reason is None and moment >= window["expires"]:
             reason = "release_window_ended"
         if reason is None:
-            return composed(moment)
+            try:
+                last_good = datetime.fromisoformat(str(result.get("good_through")))
+                reason = "evidence_expired" if moment > last_good else None
+            except (TypeError, ValueError):
+                reason = "evidence_deadline_unknown"
+        if reason is None:
+            out["attempted_value"] = composed(moment)
+            return out["attempted_value"]
         conflict = ReleaseConflict("release refused at the last look: " + reason)
         conflict.reason = reason
         raise conflict
@@ -1444,7 +1455,7 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
         if error is not None:
             out["probe_error"] = error
         return _finish(out, 1, "deferred", "probe_unavailable" if error is not None else "production_run_in_flight")
-    out["value"] = value
+    out["attempted_value"] = None                                   # v1.6.0: set at the last look, never the value of a release
     tries = 0
     while True:                                                     # v1.6.0: only the read before the write goes round again
         try:

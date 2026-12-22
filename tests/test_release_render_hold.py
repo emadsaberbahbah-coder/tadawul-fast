@@ -487,7 +487,7 @@ def case_h11_off_path_identity_against_the_untouched_base(mp, tmp_path):
             arm(mp, hold=hold, settle=settle)
             out = S.release(ctx, module, sleeps=S.Sleeps())
             out.pop("script_version", None)
-            results[label] = json.dumps(S.stable(out), sort_keys=True, default=str)
+            results[label] = json.dumps(S.without_new(S.stable(out)), sort_keys=True, default=str)
             writes[label] = json.dumps(ctx.updates(), sort_keys=True, default=str)
         assert len(set(results.values())) == 1, (name, sorted(results))
         assert len(set(writes.values())) == 1, name

@@ -311,14 +311,14 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # payload(), rules, verdicts and exit codes unchanged).
     # 2026-12-09 (pin only): 1.3.4 -> 1.3.5 (a read that timed out, or met the busy workbook's 404, is waited out too).
     # 2026-12-11 (pin only): 1.3.5 -> 1.3.6 (the public form counts a holding that stands twice on the page).
-    ("audit_full_refresh_coverage", "1.3.6", "read-only full row coverage audit"),
+    ("audit_full_refresh_coverage", "1.4.0", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
     # 2026-12-11 (pin only): 1.3.6 -> 1.3.7 (no example from the portfolio page in the public report).
     ("validate_dashboard", "1.3.7", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
     ("name_identity_evidence", "1.0.0", "read-only current listing evidence"),
     # 2026-12-09 (pin only): 1.3.2 -> 1.3.3 (every live read waits out a passing Sheets fault, as the coverage audit).
-    ("audit_decision_surface_freshness", "1.3.3", "read-only decision surface audit"),
+    ("audit_decision_surface_freshness", "1.4.0", "read-only decision surface audit"),
     ("tfb_workbook_dq_audit", "1.0.4", "nightly offline workbook DQ audit"),
     ("compare_broker_observation", "1.0.0", "offline research observation comparison; no funding certificate"),
     ('tfb_capture_evidence', '1.0.0', 'private offline custodian capture'),
@@ -334,7 +334,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("tfb_reconcile_portfolio", "1.0.0", "read-only portfolio reconciliation"),
     # 2026-12-09 (pin only): 1.2.0 -> 1.2.1 (an audit that ended on a fatal is named in the log).
     # 2026-12-11 (pin only): 1.2.1 -> 1.2.2 (the verdict stores the coverage audit in its public form).
-    ("finalize_decision_publication", "1.2.2", "final decision-publication acceptance"),
+    ("finalize_decision_publication", "1.3.0", "final decision-publication acceptance"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): 1.2.0 -> 1.3.0 (render settle,
     # TFB_RELEASE_RENDER_SETTLE default off; 1.2.1 is claimed by open PR #831).
     # 2026-11-03 (pin only, SCRIPT_VERSION unchanged): 1.3.0 -> 1.4.0 (render hold,

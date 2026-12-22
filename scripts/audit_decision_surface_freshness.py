@@ -8,6 +8,13 @@ because its own status text says ``ok``.
 
 No provider call and no Google Sheet write is performed.
 
+VERSION 1.4.0 (2026-12-23) — until when a passed report stays passed.
+audit_surfaces(ahead_s=N) and run_live(ahead_s=N) judge the same grids again as of
+N seconds later and, when that fails, find the last second that passes
+(audit_full_refresh_coverage.deadline). A report that passed clean carries it as
+good_through (ISO, UTC), only when it was asked for. No further read; no rule,
+finding, verdict or exit code changes.
+
 VERSION 1.3.3 (2026-12-09) — a passing Sheets fault is waited out here too. The
 release run of 9 Dec 15:30 Riyadh (48302226056) was the first after a clean sync.
 Its two audits read the workbook in the same second. The coverage audit met the
@@ -92,14 +99,14 @@ for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.p
         sys.path.insert(0, str(_path))
 
 from scripts.audit_full_refresh_coverage import (  # noqa: E402
-    _read_with_retry, parse_dt, parse_dt_precision, resolve_reader, s,
+    _read_with_retry, deadline, parse_dt, parse_dt_precision, resolve_reader, s,
 )
 from core.data_validity import coverage_validity  # noqa: E402
 
 if TYPE_CHECKING:
     from scripts.approved_universe_scope import ScopePolicy
 
-VERSION = "1.3.3"
+VERSION = "1.4.0"
 SOURCE_SCOPE_BOUND = 20050
 SOURCE_SCOPE_RANGE = f"A1:EZ{SOURCE_SCOPE_BOUND}"
 POOL_PAGES = ("Market_Leaders", "Global_Markets", "Commodities_FX", "Mutual_Funds")
@@ -156,6 +163,7 @@ class DecisionSurfaceReport:
     top10_pool_reconciliation: dict[str, Any] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     fatal: str = ""
+    good_through: Optional[str] = None
 
     @property
     def exit_code(self) -> int:
@@ -173,6 +181,7 @@ class DecisionSurfaceReport:
             "generated_at_utc": self.generated_at_utc,
             "spreadsheet": self.spreadsheet,
             "executable": self.executable,
+            **({"good_through": self.good_through} if self.good_through else {}),
             "portfolio_run_riyadh": self.portfolio_run_riyadh,
             "top10_run_riyadh": self.top10_run_riyadh,
             "my_portfolio_updated_riyadh": self.my_portfolio_updated_riyadh,
@@ -600,8 +609,20 @@ def audit_surfaces(
     approved_scope: Optional["ScopePolicy"] = None,
     source_grids: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
     source_columns: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
+    ahead_s: int = 0,
 ) -> DecisionSurfaceReport:
     now_utc = now_utc or datetime.now(timezone.utc)
+    if ahead_s:                                         # 1.4.0: the same judgement, now and as of later
+        def judge(at: datetime) -> DecisionSurfaceReport:
+            return audit_surfaces(status_grid, portfolio_grid, top10_grid, spreadsheet=spreadsheet, now_utc=at,
+                                  market_max_age_h=market_max_age_h, decision_max_age_h=decision_max_age_h,
+                                  min_rows=min_rows, min_fresh_percent=min_fresh_percent,
+                                  expected_source_run=expected_source_run, approved_scope=approved_scope,
+                                  source_grids=source_grids, source_columns=source_columns)
+        first = judge(now_utc)
+        if first.exit_code == 0:
+            first.good_through = deadline(lambda at: judge(at).exit_code == 0, now_utc, ahead_s).isoformat()
+        return first
     now_riyadh = now_utc.astimezone(timezone(timedelta(hours=3))).replace(tzinfo=None)
     report = DecisionSurfaceReport(now_utc.isoformat(), spreadsheet)
     status_rows = parse_status_grid(status_grid)
@@ -827,7 +848,8 @@ async def run_live(spreadsheet_id: str, reader: Optional[Callable[..., Any]] = N
                    decision_max_age_h: Optional[float] = None,
                    min_fresh_percent: Optional[float | Mapping[str, float]] = None,
                    expected_source_run: Optional[str] = None,
-                   approved_scope: Optional["ScopePolicy"] = None) -> DecisionSurfaceReport:
+                   approved_scope: Optional["ScopePolicy"] = None,
+                   ahead_s: int = 0) -> DecisionSurfaceReport:
     if not spreadsheet_id:
         report = DecisionSurfaceReport(datetime.now(timezone.utc).isoformat(), "***")
         report.fatal = "spreadsheet ID missing"
@@ -884,6 +906,7 @@ async def run_live(spreadsheet_id: str, reader: Optional[Callable[..., Any]] = N
         approved_scope=approved_scope,
         source_grids=source_grids,
         source_columns=source_columns,
+        ahead_s=ahead_s,
     )
 
 

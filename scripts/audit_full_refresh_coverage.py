@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Read-only, full-row audit for the GitHub automatic refresh pipeline.
 
+VERSION 1.4.0 (2026-12-23) - until when a passed report stays passed. run(ahead_s=N) judges what it read a second time
+as of N seconds later, with the same rules; when that fails it finds the last second that passes (deadline()). The report
+carries it as good_through (ISO, UTC) - only for a report that passed clean, and only when it was asked for. The release of
+the decision feed checks it at its last look (ChatGPT's review of 84fa5a21: evidence can pass its age between the audit
+and the write). No further read; no rule, floor, verdict or exit code changes; without ahead_s nothing is added.
+
 VERSION 1.3.6 (2026-12-11) - the public form covers a holding that stands twice, and is safe to apply twice.
 public_payload() left one portfolio list as it was: "duplicates" and its failure line
 "duplicate symbols: <symbols>". On My_Portfolio a symbol that stands twice is a holding
@@ -94,7 +100,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-VERSION = "1.3.6"
+VERSION = "1.4.0"
 END_COL, DEFAULT_MAX_ROWS = "EZ", 20000
 SYMBOL = ("Symbol", "Ticker")
 NAME = ("Name", "Company Name", "Instrument Name")
@@ -149,6 +155,7 @@ class Report:
     generated_at_utc: str; sheet: str; schema_version: str; active_holdings: list[str]
     pages: list[Result] = field(default_factory=list); fatal: str = ""
     approved_scope: dict = field(default_factory=dict)
+    good_through: str | None = None
     @property
     def code(self): return 3 if self.fatal else (2 if any(p.failures for p in self.pages) else (1 if any(p.warnings for p in self.pages) else 0))
     def payload(self):
@@ -157,7 +164,8 @@ class Report:
                 "summary": {"pages": len(self.pages), "failures": sum(bool(p.failures) for p in self.pages),
                             "warnings": sum(bool(p.warnings) for p in self.pages), "exit_code": self.code, "fatal": self.fatal},
                 "active_holdings": self.active_holdings, "approved_scope": self.approved_scope,
-                "pages": [asdict(p) for p in self.pages]}
+                "pages": [asdict(p) for p in self.pages],
+                **({"good_through": self.good_through} if self.good_through else {})}
 
 # 1.3.4: the public form of the report (run log and uploaded artifact of a public repository).
 PRIVATE_SYMBOL_LISTS = ("missing_portfolio", "extra_portfolio", "missing_qty", "missing_cost")
@@ -463,7 +471,17 @@ def audit_grid(grid, rule, expected, now, active=(), *, approved_scope: ScopePol
         elif r.missing_cost: r.failures.append("missing/non-positive cost: "+", ".join(r.missing_cost))
     return r.finish()
 
-async def run(sid, limit=DEFAULT_MAX_ROWS, reader=None, registry=None, now=None, *, policy_rules=None, approved_scope: ScopePolicy | None=None):
+def deadline(passes, now, ahead_s):
+    """1.4.0 PURE: the last second from `now` to `ahead_s` later at which passes(moment) still holds. What passes now and not
+    later has aged, and what has aged stays so: the last good second is found by halving."""
+    good, bad = 0, int(ahead_s)
+    if bad <= 0 or passes(now + timedelta(seconds=bad)): return now + timedelta(seconds=max(0, bad))
+    while bad - good > 1:
+        half = (good + bad) // 2
+        good, bad = (half, bad) if passes(now + timedelta(seconds=half)) else (good, half)
+    return now + timedelta(seconds=good)
+
+async def run(sid, limit=DEFAULT_MAX_ROWS, reader=None, registry=None, now=None, *, policy_rules=None, approved_scope: ScopePolicy | None=None, ahead_s=0):
     now=now or datetime.now(timezone.utc)
     rep=Report(now.isoformat(),sid[:5]+"..."+sid[-5:] if len(sid)>10 else "***","unknown",[])
     try:
@@ -479,14 +497,20 @@ async def run(sid, limit=DEFAULT_MAX_ROWS, reader=None, registry=None, now=None,
     if not registry: rep.fatal="schema_registry unavailable"; return rep
     try: rep.active_holdings,warn=ledger_symbols(await read(reader,sid,"_Portfolio_CostBasis",limit))
     except Exception as e: warn=[f"ledger unreadable: {e}"]
+    seen=[]
     for rule in selected:
         try:
             grid=await read(reader,sid,rule.page,limit)
             column=await read_symbol_column(reader,sid,rule.page) if scope is not None and rule.page in scope.pages else None
             out=audit_grid(grid,rule,list(registry.get_sheet_headers(rule.page)),now,rep.active_holdings,approved_scope=scope,source_column=column)
             if rule.portfolio and warn: out.warnings+=warn; out.failures+=(["active ledger universe not proven"] if not rep.active_holdings else []); out.finish()
-            rep.pages.append(out)
+            rep.pages.append(out); seen.append((grid,rule,list(registry.get_sheet_headers(rule.page)),column))
         except Exception as e: rep.pages.append(Result(rule.page,status="FAIL",min_rows=rule.min_rows,failures=[f"audit failed: {e}"]))
+    if ahead_s and rep.code==0:
+        def passes(at):
+            pages=[audit_grid(g,r,h,at,rep.active_holdings,approved_scope=scope,source_column=c) for g,r,h,c in seen]
+            return not any(p.failures or p.warnings for p in pages)
+        rep.good_through=deadline(passes,now,ahead_s).isoformat()
     return rep
 
 def main(argv=None):
