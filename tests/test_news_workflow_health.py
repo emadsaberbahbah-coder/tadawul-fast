@@ -429,7 +429,7 @@ def _recover(monkeypatch, raw, rounds, *, delays="45,120", budget=600.0):
 
 
 def test_v140_recovery_is_off_by_default_and_on_only_when_set(monkeypatch):
-    assert archive.SCRIPT_VERSION == "1.4.1"   # 1.4.1 (5 Dec) changed only what the public log shows
+    assert archive.SCRIPT_VERSION in ("1.4.1", "1.4.2")   # 1.4.1 (5 Dec) changed only what the public log shows
     monkeypatch.delenv("TFB_NEWS_RECOVERY", raising=False)
     assert archive._recovery_enabled() is False
     for value, expected in (("on", True), ("1", True), ("off", False), ("observe", False)):
@@ -501,3 +501,31 @@ def test_v140_collect_with_recovery_archives_the_recovered_symbol(monkeypatch, t
     assert calls == [["AAA"], ["AAA"]]
     assert report["recovery"]["recovered"] == 1 and report["recovery"]["still_failing"] == 0
     assert report["status_counts"] == {"OK": 1} and code == 0
+
+
+# --- v1.4.2: a main page that is honestly HELD is not a failed news run ---
+
+def _held_report(*sources, codes=("identity_source_read_incomplete", "identity_coverage_incomplete"), **over):
+    return dict({"failure_codes": list(codes), "selected_acquisition_complete": True,
+                 "archive_write": {"status": "APPEND_ACCEPTED"}, "selection": _ok_selection(sources=list(sources))}, **over)
+
+
+def test_v142_only_a_whole_stable_recent_held_main_page_is_tolerated(monkeypatch):
+    monkeypatch.setenv("TFB_NEWS_IDENTITY_GAP_POLICY", "warn")
+    ok, top = _src("Global_Markets"), "Top_10_Investments"
+    for word in ("HELD", "WITHHELD"):
+        for run in ("", "r1"):
+            assert archive._identity_gap_tolerated(_held_report(ok, _src(top, pub_status=word, run=run))) is True
+    held = _src(top, pub_status="HELD", run="")
+    bad = [(_src("Global_Markets", pub_status="HELD"), _src(top)), (ok, _src(top, pub_status="FAILED")), (ok, _src(top, pub_status=None)), (ok, _src(top, run="")), (ok,), (),
+           (ok, dict(held, publication_stable=False)), (ok, dict(held, publication_recent=False)),
+           (ok, dict(held, status="INCOMPLETE")), (ok, dict(held, read_cap_reached=True)), (ok, dict(held, error_code="x")),
+           (_src("Global_Markets", pub_status="HELD"), held), (_src("Global_Markets", status="UNAVAILABLE"), held),
+           (_src("Global_Markets", stable=False), held), (None, held)]
+    for sources in bad:
+        assert archive._identity_gap_tolerated(_held_report(*sources)) is False, sources
+    assert archive._identity_gap_tolerated(_held_report(ok, held, codes=("identity_source_read_incomplete", "archive_init_failed"))) is False
+    assert archive._identity_gap_tolerated(_held_report(ok, held, archive_write={"status": "WITHHELD"})) is False
+    assert archive._identity_gap_tolerated(_held_report(ok, held, selected_acquisition_complete=False)) is False
+    monkeypatch.setenv("TFB_NEWS_IDENTITY_GAP_POLICY", "fail")
+    assert archive._identity_gap_tolerated(_held_report(ok, held)) is False

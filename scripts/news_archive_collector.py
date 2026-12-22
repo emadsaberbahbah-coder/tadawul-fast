@@ -45,6 +45,21 @@
 #   - news_intelligence uses Google-News RSS and configured feeds: no provider API key required;
 #     only GOOGLE_SHEETS_CREDENTIALS + a spreadsheet id are needed.
 # =============================================================================
+# v1.4.2 (2026-12-23) -- A MAIN PAGE THAT IS HONESTLY HELD IS NOT A FAILED NEWS RUN
+# WHY: on 20 and 22 Dec three runs ended red with identity_source_read_incomplete
+#   while 60 of 60 symbols were fetched and the archive write was accepted. The
+#   one page that was "not complete" was Top_10_Investments: read OK, stable,
+#   recent, its publication HELD or WITHHELD without a run - the page's normal
+#   word for "no ticket today". The hourly Collector Catch-up then ended red too,
+#   so a real fault would not have been seen among them.
+# WHAT: under TFB_NEWS_IDENTITY_GAP_POLICY=warn that code is tolerated when every
+#   page that kept the read from being complete is Top_10_Investments, was read
+#   whole (OK, no cap, no error), is stable and recent, and is HELD or WITHHELD.
+#   Every other condition of the policy stays. The evidence JSON keeps
+#   complete=false and the code. A page that was not read, moved, is old, is
+#   missing or carries another status still ends the run red, as in v1.3.4.
+# ROLLBACK: git revert.
+# =============================================================================
 # v1.4.1 (2026-12-05) -- NO PORTFOLIO NAME IN THE PUBLIC RUN LOG
 # WHY: this repository is public, so every Actions run log and artifact is
 #   public. The adaptive selection queries portfolio names first, and the log of
@@ -165,7 +180,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_VERSION = "1.4.1"
+SCRIPT_VERSION = "1.4.2"
 SCRIPT_NAME = "news_archive_collector"
 
 # --- optional gspread (sheet write); script still runs in --dry-run without it
@@ -1130,6 +1145,7 @@ def _collection_failure_codes(report: Dict[str, Any]) -> List[str]:
 
 # v1.3.3: the only failure codes a warn policy may tolerate.
 _IDENTITY_GAP_CODES = frozenset({"identity_coverage_incomplete", "identity_discovery_incomplete"})
+_HELD_PAGE, _HELD_STATUSES = "Top_10_Investments", frozenset({"HELD", "WITHHELD"})   # v1.4.2
 _TOLERABLE_WRITE_STATUSES = frozenset({"APPEND_ACCEPTED", "SKIPPED_EXISTING", "NO_ELIGIBLE_ROWS", "DRY_RUN"})
 
 
@@ -1139,6 +1155,25 @@ def _identity_gap_policy() -> str:
     return "warn" if value == "warn" else "fail"
 
 
+def _only_a_held_page(selection: Dict[str, Any]) -> bool:
+    """v1.4.2 PURE: the identity read was not complete for one reason alone - the main page, read whole, stable and
+    recent, is published as HELD or WITHHELD."""
+    held = 0
+    for src in selection.get("sources") or []:
+        if not isinstance(src, dict):
+            return False
+        pub = src.get("publication") if isinstance(src.get("publication"), dict) else {}
+        if (src.get("status") != "OK" or src.get("error_code") or src.get("read_cap_reached")
+                or src.get("publication_stable") is not True or src.get("publication_recent") is not True):
+            return False
+        if pub.get("status") in {"OK", "SUCCESS"} and pub.get("run"):
+            continue
+        if src.get("page") != _HELD_PAGE or pub.get("status") not in _HELD_STATUSES:
+            return False
+        held += 1
+    return held == 1
+
+
 def _identity_gap_tolerated(report: Dict[str, Any]) -> bool:
     """True only when every failure code is an identity-gap code and the batch
     was acquired and archived (or deliberately not written). Evidence keeps
@@ -1146,7 +1181,10 @@ def _identity_gap_tolerated(report: Dict[str, Any]) -> bool:
     if _identity_gap_policy() != "warn":
         return False
     codes = list(report.get("failure_codes") or [])
-    if not codes or not set(codes) <= _IDENTITY_GAP_CODES:
+    allowed = set(_IDENTITY_GAP_CODES)
+    if _only_a_held_page(report.get("selection") or {}):            # v1.4.2
+        allowed.add("identity_source_read_incomplete")
+    if not codes or not set(codes) <= allowed:
         return False
     if report.get("selected_acquisition_complete") is not True:
         return False
