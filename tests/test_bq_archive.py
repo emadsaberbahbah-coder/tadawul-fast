@@ -283,7 +283,7 @@ def test_a5_header_names_and_caps(monkeypatch):
 def test_a5_import_is_side_effect_free():
     src = (ROOT / "scripts" / "archive_to_bigquery.py").read_text(encoding="utf-8")
     assert "\nimport google" not in src and "\nfrom google" not in src and "\nimport requests" not in src
-    assert arc.__version__ in ("1.2.0", "1.3.0")
+    assert arc.__version__ in ("1.2.0", "1.3.0", "1.4.0")
 
 
 # --------------------------------------------------------------------- A6
@@ -330,7 +330,7 @@ def test_a8_news_llm_tab():
     _News_LLM) is copied nightly with its header row, so v_news_llm can read every column by name."""
     from scripts import apply_bq_views as bv
     from scripts import news_llm_reader as llm
-    assert arc.__version__ in ("1.2.0", "1.3.0") and arc.TABS[-1] == ("_News_LLM", 1) == (llm.TAB, 1)
+    assert arc.__version__ in ("1.2.0", "1.3.0", "1.4.0") and arc.TABS[-1] == ("_News_LLM", 1) == (llm.TAB, 1)
     assert arc.table_name(llm.TAB) == "news_llm" and "news_llm" in bv.ARCHIVE_TABLES
     row = ["n1", "2026-11-26 16:42:10", "2026-11-26 13:20", "ACME.US", "Declares a dividend", "dividend", 1, "L",
            "dividend", 1, "L", 80, "same", "gemini-3.5-flash-lite", "run-1"]
@@ -340,3 +340,80 @@ def test_a8_news_llm_tab():
     assert rows[1]["cells"][6] == "1" and rows[1]["cells"][11] == "80"
     rec = json.loads(rows[1]["record_json"])
     assert rec["LLM Event"] == "dividend" and rec["Agree"] == "same" and rec["Scope"] == "ACME.US"
+
+
+# --------------------------------------------------------------------- A9
+class Dated(FakeSession):
+    """Finished jobs carry BigQuery's own end time, and appended rows add up."""
+    END = 1797818377210
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.done = []
+
+    def get(self, url, timeout=None, **kw):
+        resp = super().get(url, timeout=timeout, **kw)
+        if "/jobs/" in url:
+            resp.json()["statistics"]["endTime"] = str(self.END)
+        return resp
+
+    def put(self, url, data=None, **kw):
+        resp = super().put(url, data=data, **kw)
+        job = self.jobs[url.rsplit("/", 1)[1]]
+        if job["table"] == arc.COMPLETION_TABLE:
+            self.done += [json.loads(l) for l in data.decode("utf-8").split("\n") if l]
+        return resp
+
+
+PAGES9 = {"Global_Markets": [["Symbol", "Name"], ["ZQ1.US", "One"], ["ZQ2.US", "Two"]],
+         "Market_Leaders": [["Symbol", "Name"], ["ZQ1.US", "One"]], "_News_Gate": [["a"], ["b"]]}
+NOW9 = dt.datetime(2026, 12, 23, 1, 58, 6, 312789, tzinfo=dt.timezone.utc)
+
+
+def test_a9_a_finished_capture_is_recorded_once_a_page(env, capsys):
+    s = Dated(sheets=PAGES9)
+    assert arc.main(["--write", "--tabs", ",".join(PAGES9)], session=s, now=NOW9) == 0
+    assert sorted(r["source_page"] for r in s.done) == ["Global_Markets", "Market_Leaders"]      # not the news gate
+    row = [r for r in s.done if r["source_page"] == "Global_Markets"][0]
+    rows, _n = arc.build_rows("Global_Markets", PAGES9["Global_Markets"], 1, "2026-12-23", "x", "")
+    assert row["captured_at"] == "2026-12-23T01:58:06.312789Z" and row["snapshot_date"] == "2026-12-23"
+    assert row["completed_at"] == "2026-12-21T01:59:37.210000Z" and row["rows_n"] == 3
+    assert row["content_sha256"] == arc.content_digest(rows) and row["load_job"].startswith("tfb_archive_global_markets_")
+    cfg = {j: c["config"]["configuration"]["load"] for j, c in s.jobs.items() if c["table"] == arc.COMPLETION_TABLE}
+    assert sorted(cfg) == ["tfb_capture_done_global_markets_20261223015806312789",
+                           "tfb_capture_done_market_leaders_20261223015806312789"]          # one job id a capture
+    assert {c["writeDisposition"] for c in cfg.values()} == {"WRITE_APPEND"}
+    assert {c["destinationTable"]["tableId"] for c in cfg.values()} == {arc.COMPLETION_TABLE}
+    body = [c for c in s.created if c["tableReference"]["tableId"] == arc.COMPLETION_TABLE]
+    assert len(body) == 1 and [f["name"] for f in body[0]["schema"]["fields"]] == list(row)
+    assert "finished 2026-12-21T01:59:37.210000Z" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("how", ["no end time", "the completion load fails"])
+def test_a9_a_missing_proof_is_said_and_never_fails_the_archive(env, capsys, how):
+    s = FakeSession(sheets=PAGES9) if how == "no end time" else \
+        Dated(sheets=PAGES9, job_error={arc.COMPLETION_TABLE: "quota"})
+    assert arc.main(["--write", "--tabs", "Global_Markets,_News_Gate"], session=s, now=NOW9) == 0
+    err = capsys.readouterr().err
+    assert "WARNING Global_Markets: completion not recorded" in err and "completion NOT recorded" in err
+    assert len(s.uploads["global_markets"]) == 3 and "done: 2/2 tab(s)" in err
+
+
+def test_a9_off_switch_dry_run_and_failed_page_record_nothing(env):
+    env.setenv("TFB_BQ_COMPLETIONS", "off")
+    s = Dated(sheets=PAGES9)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=NOW9) == 0 and s.done == []
+    env.delenv("TFB_BQ_COMPLETIONS")
+    s = Dated(sheets=PAGES9)
+    assert arc.main(["--tabs", "Global_Markets"], session=s, now=NOW9) == 0 and s.done == [] and s.jobs == {}
+    s = Dated(sheets=PAGES9, job_error={"global_markets": "bad"})
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=NOW9) == 1 and s.done == []
+
+
+def test_a9_the_digest_is_the_one_bigquery_computes():
+    """The value on the right is BigQuery's own answer (22 Dec 2026) to content_digest_sql() over these three rows."""
+    rows = [{"row_num": 2, "cells": ["a", "", 'ß"\\ 日本']}, {"row_num": 1, "cells": []}, {"row_num": 10, "cells": [""]}]
+    want = "623c44dbae0f80b1aabc54b7cc9d0f61f66f90594adca976aba48a13b2d30d0a"
+    assert arc.content_digest(rows) == want == arc.content_digest(rows[::-1])
+    assert arc.content_digest([dict(rows[0], cells=["a", 'ß"\\ 日本', ""])] + rows[1:]) != want
+    assert arc.content_digest_sql().startswith("TO_HEX(SHA256(STRING_AGG(") and "ORDER BY row_num" in arc.content_digest_sql()
