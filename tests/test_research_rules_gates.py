@@ -79,6 +79,33 @@ def test_g3_monthly_share_counts_are_carried_forward_and_never_back():
     assert x.inputs(company(), D(2012, 6, 29), [rf.Split(D(2012, 5, 1), N(2))], FULL)[0]["shares_25"] == rf.AMBIGUOUS
 
 
+def test_g3_nothing_filed_later_touches_a_day():
+    """Sixty invented filers with amendments, quarters, a transition and splits: every input from all that is on file, and from what was known by the day."""
+    import random
+    draw = random.Random(20261222)
+    differ = 0
+    for _n in range(60):
+        got = [f for k in company(years=4).sets.values() for f in k]
+        for f in list(got):
+            y = int(f.period[:4])
+            v = draw.choice((100, 100, 110, 200))
+            if draw.random() < 0.5:
+                got.append(f._replace(adsh=f.adsh + "x", form="10-K/A", known=f.known + dt.timedelta(days=draw.randint(20, 300)), accepted=f"{f.known + dt.timedelta(days=19)} 09:00:00.0",
+                                      facts=(SH(v, f.period), fact("Assets", 900 + v, f.period))))
+            for q, end in ((1, f"{y}0331"), (2, f"{y}0630"), (3, f"{y}0930")):
+                if draw.random() < 0.7:
+                    day = rf.date_of(end) + dt.timedelta(days=draw.randint(25, 50))
+                    kind = "10-QT" if draw.random() < 0.04 else "10-Q"
+                    rows = [fact("Assets", 900 + q, end), SH(v, end), SH(draw.choice((v, 100)), f"{y - 1}1231"), fact("OperatingIncomeLoss", 20 * q, end, q), fact("OperatingIncomeLoss", 19 * q, rf.back(end, 12), q)]
+                    got.append(filing(f"{y}q{q}", kind, end, day, rows, accepted=f"{day - dt.timedelta(days=1)} 16:00:00.0"))
+        splits = [rf.Split(D(draw.randint(2009, 2012), draw.randint(1, 12), 15), N(draw.choice((2, 2, "0.5", 3)))) for _s in range(draw.randint(0, 2))]
+        for at in (D(2010, 6, 30), D(2011, 3, 31), D(2011, 9, 30), D(2012, 4, 30), D(2012, 8, 31)):
+            everything, then = (x.inputs(rf.Issuer(fs), at, ss, FULL)[0] for fs, ss in ((got, splits), ([f for f in got if f.known <= at], [s for s in splits if s.day <= at])))
+            assert everything == then
+            differ += everything != x.inputs(rf.Issuer(got), D(2012, 12, 31), splits, FULL)[0]
+    assert differ > 100                                                                       # the days are not all alike
+
+
 def test_g3_dividends_one_way_in_a_year():
     paid = lambda **k: {"declared": rf.NONE, "paid": rf.NONE, "in_all": rf.NONE, **k}  # noqa: E731
     yes, zero = rf.got(N(5)), rf.got(N(0))

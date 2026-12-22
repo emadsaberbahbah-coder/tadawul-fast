@@ -10,7 +10,6 @@ or it is not. Every share is compared in whole numbers.
 from __future__ import annotations
 
 import datetime as _dt
-from decimal import Decimal
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import research_rules_facts as rf
@@ -102,7 +101,7 @@ def _monthly(issuer: rf.Issuer, formation: Date, basis: rf.Basis, now: rf.Got) -
     if not now.there:
         return now.state
     for day in month_ends(formation, 24):
-        top = next(iter(rf.counts(issuer.reports(day))), None)
+        top = rf.top_count(issuer.reports(day))
         if top is None:
             return rf.MISSING
         g = basis.of(top)

@@ -79,12 +79,12 @@ class Known(NamedTuple):
 
 def known_from(filed: Date, accepted: str, sessions: Sequence[Date]) -> Known:
     """None: no session after it yet. A time with a Z is read as New York's and as UTC; one without is New York's."""
-    m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:\.\d+)?(Z?)", accepted.strip())
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:\.(\d{1,6})\d*)?(Z?)", accepted.strip())
     if not m:
         raise ValueError("an acceptance time that cannot be read")
-    as_printed = _dt.datetime.fromisoformat(f"{m.group(1)} {m.group(2)}")
+    as_printed = _dt.datetime.fromisoformat(f"{m.group(1)} {m.group(2)}.{(m.group(3) or '').ljust(6, '0')}")
     clocks = [as_printed.replace(tzinfo=NEW_YORK)]
-    if m.group(3):
+    if m.group(4):
         clocks.append(as_printed.replace(tzinfo=UTC).astimezone(NEW_YORK))
 
     def after(day: Date) -> Optional[Date]:
@@ -166,29 +166,25 @@ def originals(forms: Sequence[Form], late: bool = True) -> Tuple[List[Original],
         if not first or day is None:
             counts["amended_without_an_original"] += len(amended)
             continue
-        # An original without a time is no evidence, and all the same one of those that the amended form may mean.
-        there: Dict[str, List[Form]] = {o.adsh: [] for o in first}
-        void: Dict[str, List[Form]] = {o.adsh: [] for o in first}
+        def matches(f: Form, day: Optional[Date]) -> Tuple[List[Form], bool]:
+            """The originals known by a day that an amended form may mean, and whether it is certainly the one. An original without a time
+            is no evidence, and all the same one of those that may be meant."""
+            may = [o for o in first if (day is None or not at(o) or at(o) <= day) and _maybe_one_owner(f, o)]
+            return may, len(may) == 1 and _one_owner(f, may[0])
         for f in amended:
-            may = [o for o in first if _maybe_one_owner(f, o)]
-            if len(may) == 1 and _one_owner(f, may[0]):
-                there[may[0].adsh].append(f)
-                counts["amended_applied"] += 1
-                continue
-            counts["amended_without_an_original" if not may else "amended_owner_not_known" if len(may) == 1 else "amended_with_several"] += 1
-            for o in may:
-                void[o.adsh].append(f)
+            may, sure = matches(f, None)
+            counts["amended_applied" if sure else "amended_without_an_original" if not may else "amended_owner_not_known" if len(may) == 1 else "amended_with_several"] += 1
         for o in first:
             says: List[Says] = []
-            if at(o):
-                for since in sorted({at(o), *(max(at(o), at(f)) for f in there[o.adsh] + void[o.adsh])}):
-                    known = [f for f in there[o.adsh] if at(f) <= since]
-                    word, sure = _last_word(known) if known else (o.symbol or None, True)
-                    if any(at(f) <= since for f in void[o.adsh]):
-                        word = None
-                    if not says or says[-1].symbol != word:
-                        says.append(Says(since, word))
-                counts["in_no_order"] += not sure
+            for since in sorted({at(o)} | {d for f in first + amended for d in [at(f)] if d and d > at(o)}) if at(o) else ():
+                found = [(f, *matches(f, since)) for f in amended if at(f) <= since]
+                mine = [(f, sure) for f, may, sure in found if o in may]
+                word, order = _last_word([f for f, _sure in mine]) if mine else (o.symbol or None, True)
+                if not all(sure for _f, sure in mine):
+                    word, order = None, True
+                if not says or says[-1].symbol != word:
+                    says.append(Says(since, word))
+            counts["in_no_order"] += bool(says) and not order
             out.append(Original(o.adsh, o.filed, o.cik, tuple(says)))
     return sorted(out, key=lambda o: (o.filed, o.adsh)), counts
 

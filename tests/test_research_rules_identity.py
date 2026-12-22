@@ -32,6 +32,8 @@ def test_i2_a_filing_is_known_from_the_first_session_after_both_days():
     assert x.known_from(D(2012, 3, 2), "2012-03-02 09:00:00", DAYS).at == D(2012, 3, 5)     # a Friday
     # 00:06 with a Z: UTC, then it was 19:06 the evening before; or New York's own night
     k = x.known_from(D(2012, 2, 28), "2012-02-29T00:06:26.000Z", DAYS)
+    a, b = (x.known_from(D(2012, 6, 4), f"2012-06-04 15:00:00.{f}", DAYS) for f in ("000", "100"))
+    assert a.last < b.first and (b.first - a.last).microseconds == 100000                    # parts of a second count
     assert (k.early, k.at, k.sure) == (D(2012, 2, 29), D(2012, 3, 1), False) and k.last - k.first == dt.timedelta(hours=5)
     assert x.known_from(D(2012, 2, 28), "2012-02-28T21:40:11.000Z", DAYS).sure
     assert x.known_from(DAYS[-1], f"{DAYS[-1]} 09:00:00", DAYS).at is None
@@ -137,6 +139,42 @@ def test_i6_each_formation_has_its_own_evidence():
         assert ask([ONE, TWO, one, two._replace(known=one.known)])[0] == "unverified"       # the same second
         same = form(3, D(2012, 5, 10), symbol=other, kind="4/A", original=D(2012, 5, 10), accepted="2012-05-10 15:00:00")
         assert ask([ONE, TWO, same])[0] == "unverified" == ask([ONE, TWO, same], at=D(2012, 5, 11))[0]                 # with its original in one session
+
+
+def test_i6_an_original_that_is_not_known_yet_takes_no_word_away():
+    """ChatGPT, 22 Dec 2026, on 8be57ea9: a form known in June changed the verdict of May."""
+    wrong = form(2, D(2012, 5, 10), symbol="ZQB")
+    fix = form(9, D(2012, 5, 21), kind="4/A", original=D(2012, 5, 10))
+    twin = form(3, D(2012, 5, 10), accepted="2012-06-04 09:00:00")                          # of the same filing day, accepted later
+    assert twin.known.at == D(2012, 6, 5)
+    # the reviewer's own case: three forms around the end of May
+    may = lambda n, clock, filed, symbol="ZQA", **k: form(n, filed, symbol, accepted=clock, **k)  # noqa: E731
+    one, two = may(2, "2012-05-30T14:00:00.000Z", D(2012, 5, 30), "ZQB"), may(9, "2012-05-30T19:00:00.000Z", D(2012, 5, 30), kind="4/A", original=D(2012, 5, 30))
+    late = may(3, "2012-05-31T00:30:00.000Z", D(2012, 5, 30))
+    assert late.known.at == D(2012, 6, 1) and ask([ONE, one, two, late], at=D(2012, 5, 31)) == ask([ONE, one, two], at=D(2012, 5, 31)) == ("proven", 1, 2, False)
+    assert ask([ONE, one, two, late], at=D(2012, 6, 1))[0] == "unverified"
+    for day in (D(2012, 5, 11), D(2012, 5, 31), D(2012, 6, 4)):
+        assert ask([ONE, wrong, fix, twin], at=day) == ask([ONE, wrong, fix], at=day), day
+    assert ask([ONE, wrong, fix], at=D(2012, 5, 31))[0] == "proven" and ask([ONE, wrong, fix, twin], at=D(2012, 6, 5))[0] == "unverified"
+
+
+def test_i6_nothing_that_comes_later_touches_a_formation():
+    """Two hundred invented histories of one symbol: with everything on file, and with what was known by the day alone."""
+    import random
+    draw = random.Random(20261222)
+    for _n in range(200):
+        days = [D(2012, 5, d) for d in (7, 8, 9)]
+        forms = []
+        for n in range(draw.randint(3, 9)):
+            amended = draw.random() < 0.5
+            filed = draw.choice(days) + dt.timedelta(days=draw.randint(1, 25) if amended else 0)
+            clock = f"{filed + dt.timedelta(days=draw.choice((0, 0, 0, 12)))}{draw.choice((' 10:00:00', ' 21:00:00', 'T02:00:00.000Z', 'T14:00:00.000Z'))}"
+            forms.append(form(n, filed, draw.choice(("ZQA", "ZQA", "ZQB")), draw.choice((1, 1, 1, 2)), "4/A" if amended else "4", draw.choice(days) if amended else None,
+                              draw.choice(((7,), (7,), (8,), (7, 8), ("x",))), draw.choice((clock, clock, clock, "none"))))
+        for at in DAYS[DAYS.index(D(2012, 5, 8)): DAYS.index(D(2012, 6, 29)): 3]:
+            for late in (True, False):
+                then = [f for f in forms if f.known is None or (f.known.at if late else f.known.early) <= at]
+                assert ask(forms, at=at, late=late) == ask(then, at=at, late=late)
 
 
 def test_i4_a_conflict_with_who_had_the_symbol_before_is_told_apart():
