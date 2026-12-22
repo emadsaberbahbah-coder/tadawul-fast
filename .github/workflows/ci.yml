@@ -2,7 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.220 (2026-12-22) -- EXIT REPLAY: WOULD THE SYSTEM HAVE SOLD?
+# VERSION 1.1.221 (2026-12-22) -- STUDY Y: WHAT COMPANIES REPORTED, AS FILED
+#
+# v1.1.221: run tests/test_research_sec_sets.py (NEW scripts/research_sec_sets.py 1.0.0) and
+# tests/test_published_rules_coverage_registry.py (its frozen registry) with the research suites. Offline: the SEC's files
+# are made in the test. No other step changes.
+#
+# v1.1.220 (2026-12-22) -- EXIT REPLAY: WOULD THE SYSTEM HAVE SOLD?
 #
 # v1.1.220: run tests/test_exit_replay.py (NEW scripts/exit_replay.py 1.0.0, config/exit_replay_v1.json)
 # with the paper suites. Offline: prices, states and lists are invented. No other step changes.
@@ -2343,6 +2349,8 @@ jobs:
             tests/test_research_news_review_30e27797.py \
             tests/test_research_news_review_47b6fc8d.py \
             tests/test_research_catalyst_edgar.py \
+            tests/test_research_sec_sets.py \
+            tests/test_published_rules_coverage_registry.py \
             tests/test_ensure_table_clustering.py \
             tests/test_research_catalyst_edgar_review_335ae6cc.py \
             tests/test_research_catalyst_edgar_review_5418eba0.py \
