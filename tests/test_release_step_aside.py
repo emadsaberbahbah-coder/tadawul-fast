@@ -51,7 +51,7 @@ def untouched(ctx):
 
 # --------------------------------------------------------------------------- the rule
 def test_version_and_words():
-    assert R.SCRIPT_VERSION in ("1.5.0", "1.5.1") and R.STEP_ASIDE_ENV == "TFB_RELEASE_STEP_ASIDE"
+    assert R.SCRIPT_VERSION in ("1.5.0", "1.5.1", "1.6.0") and R.STEP_ASIDE_ENV == "TFB_RELEASE_STEP_ASIDE"
     assert R.STEP_ASIDE_OUTCOMES == {"newer_run": "stepped_aside", "release_window_consumed": "nothing_to_release"}
     assert set(R.STEP_ASIDE_WORDS) == set(R.STEP_ASIDE_OUTCOMES)
     assert "VERSION 1.5.0 (2026-12-11)" in (R.__doc__ or "") and "VERSION 1.4.4 (2026-12-09)" in (R.__doc__ or "")
