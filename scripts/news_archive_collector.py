@@ -45,19 +45,23 @@
 #   - news_intelligence uses Google-News RSS and configured feeds: no provider API key required;
 #     only GOOGLE_SHEETS_CREDENTIALS + a spreadsheet id are needed.
 # =============================================================================
-# v1.4.2 (2026-12-23) -- A MAIN PAGE THAT IS HONESTLY HELD IS NOT A FAILED NEWS RUN
+# v1.4.2 (2026-12-23) -- A MAIN PAGE THAT WAITS FOR THE SYNC IS NOT A FAILED NEWS RUN
 # WHY: on 20 and 22 Dec three runs ended red with identity_source_read_incomplete
 #   while 60 of 60 symbols were fetched and the archive write was accepted. The
 #   one page that was "not complete" was Top_10_Investments: read OK, stable,
 #   recent, its publication HELD or WITHHELD without a run - the page's normal
 #   word for "no ticket today". The hourly Collector Catch-up then ended red too,
 #   so a real fault would not have been seen among them.
-# WHAT: under TFB_NEWS_IDENTITY_GAP_POLICY=warn that code is tolerated when every
-#   page that kept the read from being complete is Top_10_Investments, was read
-#   whole (OK, no cap, no error), is stable and recent, and is HELD or WITHHELD.
-#   Every other condition of the policy stays. The evidence JSON keeps
-#   complete=false and the code. A page that was not read, moved, is old, is
-#   missing or carries another status still ends the run red, as in v1.3.4.
+# WHAT: under TFB_NEWS_IDENTITY_GAP_POLICY=warn that code is tolerated for one
+#   state alone: the page that kept the read from being complete is
+#   Top_10_Investments, read whole (OK, no cap, no error), stable and recent, and
+#   its publication is HELD because a sync was in flight when it was drawn ("sync
+#   in flight -- ..." in its own status line; the page keeps its last board). The
+#   recognized cause is part of what has to be the same before and after the read.
+#   And no selected name may owe its identity to that page alone: a name that only
+#   the held page gives is a missing identity of the run, as before a name that no
+#   page gives. WITHHELD stays red: the page also uses it for real failures of its
+#   sources. The evidence JSON keeps complete=false and every code.
 # ROLLBACK: git revert.
 # =============================================================================
 # v1.4.1 (2026-12-05) -- NO PORTFOLIO NAME IN THE PUBLIC RUN LOG
@@ -513,6 +517,7 @@ class NewsArchiveStore:
         complete = True
         invalid_identity_rows = 0
         unknown_identities: List[str] = []
+        elsewhere: set = set()                                      # v1.4.2: names that a page other than the main one gives
         from core.news_identity_lifecycle import load_news_lifecycle
         lifecycle, lifecycle_registry = load_news_lifecycle(now=_utc_now())
         lifecycle_exclusions: Dict[str, Any] = {}
@@ -532,9 +537,12 @@ class NewsArchiveStore:
                         raise RuntimeError("status_page_ambiguous")
                     stamp = _source_publication_time(row[1] if len(row) > 1 else None)
                     status = str(row[2] if len(row) > 2 else "").strip().upper()
+                    message = str(row[3] if len(row) > 3 else "")
                     result[page] = {"published_utc": stamp, "status": status,
                                     "run": _source_run(row[3] if len(row) > 3 else "",
-                                                       research=page == "Top_10_Investments")}
+                                                       research=page == "Top_10_Investments"),
+                                    **({"deferral": "sync_in_flight"} if page == _HELD_PAGE and status == "HELD"
+                                       and _SYNC_DEFERRAL.search(message) else {})}       # v1.4.2
             return result
 
         try:
@@ -595,6 +603,8 @@ class NewsArchiveStore:
                 unknown_identities.extend(diagnostics.get("unknown_identity_symbols") or [])
                 complete = complete and source_ok
                 conflicts = []
+                if page != _HELD_PAGE and source_ok:
+                    elsewhere.update(symbol for symbol, _ in pairs)
                 for symbol, name in pairs:
                     previous = identities.get(symbol)
                     if previous and " ".join(previous.casefold().split()) != " ".join(name.casefold().split()):
@@ -638,6 +648,10 @@ class NewsArchiveStore:
             if page == "Investable Symbol":
                 observed[page]["publication_source"] = "Global_Markets (derived identity list)"
             complete = complete and stable and fresh and usable and bool(meta.get("run"))
+        held = after.get(_HELD_PAGE) or {}
+        if held.get("status") not in {"OK", "SUCCESS"} or not held.get("run"):
+            for symbol in [symbol for symbol in identities if symbol not in elsewhere]:
+                identities.pop(symbol)                              # v1.4.2: an unverified board does not vouch for its own names
         for symbol in ambiguous:
             identities.pop(symbol, None)
         identity_complete = invalid_identity_rows == 0 and not ambiguous and lifecycle_registry["status"] == "VALID"
@@ -1145,7 +1159,8 @@ def _collection_failure_codes(report: Dict[str, Any]) -> List[str]:
 
 # v1.3.3: the only failure codes a warn policy may tolerate.
 _IDENTITY_GAP_CODES = frozenset({"identity_coverage_incomplete", "identity_discovery_incomplete"})
-_HELD_PAGE, _HELD_STATUSES = "Top_10_Investments", frozenset({"HELD", "WITHHELD"})   # v1.4.2
+_HELD_PAGE = "Top_10_Investments"                                  # v1.4.2
+_SYNC_DEFERRAL = re.compile(r"\bsync in flight -- \S")               # the cockpit's own words (16_Decision_Top10.gs, SYNC-INFLIGHT)
 _TOLERABLE_WRITE_STATUSES = frozenset({"APPEND_ACCEPTED", "SKIPPED_EXISTING", "NO_ELIGIBLE_ROWS", "DRY_RUN"})
 
 
@@ -1157,7 +1172,7 @@ def _identity_gap_policy() -> str:
 
 def _only_a_held_page(selection: Dict[str, Any]) -> bool:
     """v1.4.2 PURE: the identity read was not complete for one reason alone - the main page, read whole, stable and
-    recent, is published as HELD or WITHHELD."""
+    recent, is HELD for a sync in flight."""
     held = 0
     for src in selection.get("sources") or []:
         if not isinstance(src, dict):
@@ -1168,7 +1183,7 @@ def _only_a_held_page(selection: Dict[str, Any]) -> bool:
             return False
         if pub.get("status") in {"OK", "SUCCESS"} and pub.get("run"):
             continue
-        if src.get("page") != _HELD_PAGE or pub.get("status") not in _HELD_STATUSES:
+        if src.get("page") != _HELD_PAGE or pub.get("status") != "HELD" or pub.get("deferral") != "sync_in_flight":
             return False
         held += 1
     return held == 1
