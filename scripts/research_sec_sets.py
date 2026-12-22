@@ -26,7 +26,7 @@ WHAT IT KEEPS (private tables, append only)
                          never read. Before a recorded file is relied on, its registry, its parser and its rows are counted again.
   research_sec_filings   every row of sub, the fields that the registry uses
   research_sec_facts     the rows of num for the registry's tags, of the consolidated company; for a share count also those of
-                         a class of stock
+                         a class of stock, of a part of equity, or of both
   research_sec_lines     the balance sheet and the cash flow statement of each filing, and the statement of equity of an annual one,
                          as printed, line by line with its sign; and beside them every value of their tags with its whole key:
                          taxonomy, date, quarters, unit, segment. No value is chosen here. Of the statement of equity: the share
@@ -89,8 +89,7 @@ LAST = "2026q3"
 NO_ROWS = {("fsds", "2009q1")}            # the SEC's documentation: column headings only
 FAMILY = ("10-K", "10-K405", "10-KT", "10-Q", "10-QT", "10-K/A", "10-KT/A", "10-Q/A", "10-QT/A")
 ANNUAL = {f for f in FAMILY if f.startswith("10-K")}
-CLASS_AXIS = re.compile(r"^(?:Statement)?(?:ClassOfStock|EquityComponents)=[^;]+;?$")
-EQUITY_AXES = re.compile(r"^(?:(?:Statement)?(?:ClassOfStock|EquityComponents)=[^;]+;?)+$")
+STOCK_AXES = re.compile(r"^(?:(?:Statement)?(?:ClassOfStock|EquityComponents)=[^;]+(?:;|$))+$")      # a class of stock, a part of equity, or both
 
 _S, _I = "STRING", "INTEGER"
 
@@ -119,7 +118,7 @@ TABLES: Dict[str, Tuple[List[Dict[str, str]], Optional[str], List[str], str]] = 
     "research_sec_facts": ([
         *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("tag", _S, "REQUIRED", "the tag"), _f("version", _S, "REQUIRED", "its taxonomy"),
         _f("ddate", _S, "REQUIRED", "end of the period, rounded to a month end"), _f("qtrs", _I, "REQUIRED", "quarters covered; 0 is a point in time"),
-        _f("uom", _S, "REQUIRED", "the unit"), _f("segments", _S, "NULLABLE", "the class of stock, for a share count"),
+        _f("uom", _S, "REQUIRED", "the unit"), _f("segments", _S, "NULLABLE", "the class of stock or the part of equity, for a share count"),
         _f("value", "NUMERIC", "NULLABLE", "as filed"),
     ], None, ["adsh", "tag"], "Study Y: the registry's items as filed; append-only"),
     "research_sec_lines": ([
@@ -172,9 +171,8 @@ BULK = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
 SINCE = "2008-10-01"
 _A = lambda *forms: {f + tail for f in forms for tail in ("", "/A")}  # noqa: E731
 LISTING = _A("25", "25-NSE", "8-A12B", "8-K12B")
-REPORTS = set(FAMILY) | _A("20-F", "40-F")
-KEPT_FORMS = _A("3", "4", "5", "8-K", "15-12B", "15-12G", "15-15D", "8-A12G", "8-K12G3") | LISTING | REPORTS
-HINT = re.compile(rb'"(?:10-K|10-Q|20-F|40-F|8-A12B|8-K12B|25)')               # a filer without any of these has neither a report nor a listing
+REPORTS = set(FAMILY) | _A("20-F", "40-F", "8-K")                         # each has a cover
+KEPT_FORMS = _A("3", "4", "5", "15-12B", "15-12G", "15-15D", "8-A12G", "8-K12G3") | LISTING | REPORTS
 
 
 class Stop(RuntimeError):
@@ -358,22 +356,28 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
             "filed": _day(r["filed"]), "accepted": r["accepted"], "instance": r["instance"] or None, "nciks": _int(r["nciks"])}
     own = lambda version, adsh: "own" if version == adsh else version  # noqa: E731
     printed: Dict[Tuple[str, str, int], List[List[Any]]] = {}
+    places: Set[Tuple[str, str, str]] = set()                               # the documented key of pre: one row a place, whatever its statement
     wanted: Dict[Tuple[str, str, str], bool] = {}                           # shown by a filing: True when only by its statement of equity
     for r in table(z, "pre.txt", seen):
         adsh, stmt = r["adsh"], r["stmt"]
+        place = (adsh, r["report"], r["line"])
+        if place in places:
+            raise Stop("a line twice in one report")
+        places.add(place)
         if adsh in form and (stmt in ("BS", "CF") or stmt == "EQ" and form[adsh] in ANNUAL):
             printed.setdefault((adsh, stmt, int(r["report"])), []).append(
                 [int(r["line"]), r["tag"], own(r["version"], adsh), r["plabel"], int(r["inpth"] == "1"), int(r["negating"] == "1")])
             key = (adsh, r["tag"], r["version"])
             wanted[key] = stmt == "EQ" and wanted.get(key, True)
+    del places
     values: Dict[Tuple[str, str, str], List[List[Any]]] = {}
     keys: Set[Tuple[str, ...]] = set()
     for r in table(z, "num.txt", seen):
         if r["adsh"] not in form or r["coreg"]:
             continue
         adsh, tag, version, segments, qtrs, value = r["adsh"], r["tag"], r["version"], r["segments"], int(r["qtrs"]), r["value"] or None
-        item = tag in tags and (not segments or tag in shares and CLASS_AXIS.match(segments))
-        equity = form[adsh] in ANNUAL and (r["uom"] == "shares" or tag in tags) and (not segments or EQUITY_AXES.match(segments))
+        item = tag in tags and (not segments or tag in shares and STOCK_AXES.match(segments))
+        equity = form[adsh] in ANNUAL and (r["uom"] == "shares" or tag in tags) and (not segments or STOCK_AXES.match(segments))
         only = wanted.get((adsh, tag, version))
         shown = only is not None and (equity or not segments and not only)
         if not item and not shown:
@@ -389,8 +393,6 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     del keys
     for (adsh, stmt, report), lines in sorted(printed.items()):
         lines.sort()
-        if len({n for n, *_rest in lines}) != len(lines):
-            raise Stop("a line twice in one statement")
         facts = sorted((v for t, w in {(ln[1], ln[2]) for ln in lines} for v in values.get((adsh, t, w), ()) if stmt == "EQ" and (v[4] == "shares" or t in tags) or stmt != "EQ" and not v[5]),
                        key=lambda v: [str(q) for q in v])
         yield "research_sec_lines", {"adsh": adsh, "stmt": stmt, "report": report, "lines_n": len(lines), "lines": _json(lines), "facts_n": len(facts), "facts": _json(facts)}
@@ -438,7 +440,7 @@ def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str
 
 def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
     """The kept forms since SINCE of the named issuers, and of every other filer that has a report or a listing form. Every
-    member is read to its end. A history must be whole: its own number, every part it names with as many filings as it says,
+    history is read and must be whole, also one that is then left out: its own number, every part it names with as many filings as it says,
     lists of one length, no accession twice. What fails is counted by its cause, and then the file is not used."""
     files: Dict[int, List[str]] = {}
     digest, names = hashlib.sha256(), set()
@@ -457,19 +459,20 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             z.read(i)
     note = seen["submissions"]
     note.update(members=len(names), other_members=others, inventory_sha256=digest.hexdigest(), issuers_asked=len(issuers), issuers_found=len(issuers & set(files)),
-                others_kept=0, rows=0)
+                issuers_not_found=len(issuers - set(files)), issuers_with_a_form=0, others_kept=0, rows=0)
     wrong: Dict[str, int] = {}
     need = ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "fileNumber", "primaryDocument")
     for cik in sorted(files):
         body = {n.rsplit("/", 1)[-1]: z.read(n) for n in files[cik]}
-        if cik not in issuers and not any(HINT.search(b) for b in body.values()):
-            continue
         rows: List[Tuple[str, ...]] = []
         try:
             first = json.loads(body.pop(f"CIK{cik:010d}.json").decode("utf-8"))
             if int(first["cik"]) != cik:
                 raise Stop("under another filer's number")
-            said = {str(x["name"]): int(x["filingCount"]) for x in first["filings"].get("files") or []}
+            parts = first["filings"].get("files") or []
+            said = {str(x["name"]): int(x["filingCount"]) for x in parts}
+            if len(said) != len(parts):
+                raise Stop("a part named twice")
             if set(said) != set(body):
                 raise Stop("without one of its parts, or with another")
             for name, lists in [("", first["filings"]["recent"]), *((n, json.loads(b.decode("utf-8"))) for n, b in sorted(body.items()))]:
@@ -482,6 +485,8 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             if len({r[0] for r in rows}) != len(rows):
                 raise Stop("an accession twice")
             days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
+            if any(not str(r[2] or "").strip() for r, d in zip(rows, days) if r[3] in KEPT_FORMS and d >= SINCE):
+                raise Stop("a kept form without an acceptance time")
         except Stop as why:
             wrong[str(why)] = wrong.get(str(why), 0) + 1
             continue
@@ -493,6 +498,7 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
         if not mine and not any(r[3] in LISTING | REPORTS and d >= SINCE for r, d in zip(rows, days)):
             continue
         note["others_kept"] += int(not mine)
+        note["issuers_with_a_form"] += int(mine and any(r[3] in KEPT_FORMS and d >= SINCE for r, d in zip(rows, days)))
         for (adsh, _filed, accepted, form, number, document), day in zip(rows, days):
             if form in KEPT_FORMS and day >= SINCE:
                 yield "research_sec_accessions", {"adsh": adsh, "cik": cik, "form": form, "filed": day, "accepted": accepted, "file_number": number or None,
@@ -549,6 +555,18 @@ class Store:
 WHERE load_id IN (SELECT load_id FROM {where}research_sec_files`)""")}
 
     def load(self, name: str, rows: List[Dict[str, Any]]) -> None:
+        """The same checks with and without writing: every field is known, the required ones are there, each of its type."""
+        fields = {f["name"]: f for f in TABLES[name][0]}
+        kinds = {_I: lambda v: type(v) is int, "DATE": lambda v: bool(re.fullmatch(r"\d{4}-\d\d-\d\d", v)), "NUMERIC": lambda v: bool(re.fullmatch(r"-?\d{1,29}(?:\.\d{1,9})?", v))}
+        for r in rows:
+            for key, v in r.items():
+                if key not in fields:
+                    raise Stop(f"{name} has no field {key}")
+                if v is not None and not kinds.get(fields[key]["type"], lambda q: isinstance(q, str))(v):
+                    raise Stop(f"{name}: a {key} that is no {fields[key]['type']}")
+            for key, f in fields.items():
+                if f["mode"] == "REQUIRED" and (r.get(key) is None or r[key] == "" and key != "uom"):
+                    raise Stop(f"{name}: a row without its {key}")
         if not self.write or not rows:
             return
         n = asd.load(self.session, self.project, self.dataset, self.location, name, None, rows, self.run_id,
@@ -630,6 +648,8 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
         empty = [m for m in MEMBERS.get(kind, ("submissions",)) if not seen[m]["rows"]]
         if empty and (kind, quarter) not in NO_ROWS or (kind, quarter) in NO_ROWS and len(empty) != len(MEMBERS[kind]):
             raise Stop("a member without rows" if empty else "rows where the SEC documents none")
+        if kind == "submissions" and not (seen["submissions"]["issuers_with_a_form"] and kept.get("research_sec_accessions")):
+            raise Stop("no form of an issuer that the quarterly sets name")
         for name, batch in pending.items():
             store.load(name, batch)
     store.load("research_sec_files", [{
@@ -639,7 +659,7 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
     if kind != "submissions":
         run.done[kind, quarter] = got["sha256"]
         run.found |= found
-    said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_found", "others_kept")) if kind == "submissions" else ""
+    said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_not_found", "issuers_with_a_form", "others_kept")) if kind == "submissions" else ""
     return (", ".join(f"{k.replace('research_sec_', '')} {v}" for k, v in sorted(kept.items())) or "no rows, as documented") + said + \
         f"; {got['bytes_n']} bytes, SHA-256 {got['sha256'][:16]}"
 
@@ -679,11 +699,13 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
             have = run.recorded.get((kind, q))
             if kind == "submissions":
                 missing = sum(key not in run.done for key in whole())
-                if missing:
-                    wrong.append(f"the bulk file waits for {missing} of {len(whole())} quarterly files")
+                if missing or wrong:
+                    wrong.append(f"the bulk file waits for {missing} of {len(whole())} quarterly files" if missing else "the bulk file waits until every quarterly file passes")
                     continue
-                if have is not None and json.loads(have["members"])["submissions"]["quarterly_sha256"] != quarterly(run.done):
-                    raise Stop("the recorded bulk file was read for other quarterly files")
+                if have is not None:
+                    told = json.loads(have["members"])["submissions"]
+                    if told["quarterly_sha256"] != quarterly(run.done) or told["issuers_sha256"] != _sha([str(c) for c in store.issuers()]):
+                        raise Stop("the recorded bulk file was read for other quarterly files or other issuers")
             if have is not None and (not args.again or kind == "submissions"):
                 continue
             if args.limit and asked >= args.limit:
