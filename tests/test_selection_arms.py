@@ -288,7 +288,8 @@ def test_s6_the_report_has_no_symbol_and_its_figures_are_the_weeks_own():
     assert rep["reference"]["label"]["places"] == sum(len(w["books"]["reference"]) for w in weeks[:3])
     text = "\n".join(x.lines(rep)) + json.dumps(rep)
     assert not re.search(r"\bK[A-Z]\d+", text) and "(a description, rebuilt with the issuer map of 18 Dec; registry 1.1.0 of 2026-12-22): 4 formations, 3 of them closed" in text
-    assert "issuer numbers 100%" in text
+    assert "issuer numbers 100%" in text and "with a return 240 of 240 (100%); unresolved B0 0, B1 0, B2 0, B3 0, B4 0" in text
+    assert x.lines(rep)[1].startswith("  B3 - B0, matched: mean")                            # what is asked comes first
     assert "B3 - B0, matched: mean" in text and "parts: allocation" in text
     many = x.summary([week(f"w{i:02d}", i) for i in range(24)], REG)["contrasts"]["B3 - B0, floor"]
     assert [v["block"] for v in many["intervals"]] == [4, 8]
@@ -296,7 +297,8 @@ def test_s6_the_report_has_no_symbol_and_its_figures_are_the_weeks_own():
 
 # S7
 def raw(formation, names, page="Global_Markets"):
-    return [{**{k: n[k] for k in x.FIELDS}, "formation": formation, "source_page": page, "symbol": s, "asset_class": n["asset"], "sector": n["sector"],
+    """As BigQuery answers: every number is a text, and a missing one is None."""
+    return [{**{k: None if n[k] is None else repr(n[k]) for k in x.FIELDS}, "formation": formation, "source_page": page, "symbol": s, "asset_class": n["asset"], "sector": n["sector"],
              "industry": n["industry"]} for s, n in names.items()]
 
 
@@ -360,9 +362,9 @@ def test_s7_the_eligible_names_are_read_as_the_ledger_reads_them():
     rows = raw("2026-12-11", n)
     by = {r["symbol"]: r for r in rows}
     by["KD2.US"]["asset_class"] = "ETF"
-    by["KD3.US"].update(avg_volume_30d=19999.0)                                            # 999,950 USD a day
-    rows += [dict(by["KD4.US"], current_price=51.0), dict(by["KD5.US"], risk_score=5.0), dict(by["KD6.US"])]
-    rows += [dict(by["KD3.US"], source_page="Market_Leaders", avg_volume_30d=1e6), dict(by["KD1.US"], source_page="Market_Leaders", risk_score=1.0)]
+    by["KD3.US"].update(avg_volume_30d="19999.0")                                            # 999,950 USD a day
+    rows += [dict(by["KD4.US"], current_price="51.0"), dict(by["KD5.US"], risk_score="5.0"), dict(by["KD6.US"])]
+    rows += [dict(by["KD3.US"], source_page="Market_Leaders", avg_volume_30d="1000000"), dict(by["KD1.US"], source_page="Market_Leaders", risk_score="1.0")]
     by["KD7.US"].update(current_price=None)
     got = x.weekly_names(rows, {}, PROTO)["2026-12-11"]
     assert set(got) == {"KD1.US", "KD3.US", "KD5.US", "KD6.US"}                             # KD4's two prices: refused, as in the ledger
