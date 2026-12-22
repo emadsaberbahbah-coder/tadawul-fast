@@ -260,7 +260,7 @@ def test_b7_the_setting(monkeypatch, value, want):
 
 
 def test_b7_version_doc_and_workflow():
-    assert ep.__version__ in ("1.14.1", "1.14.2")                    # moved: 1.14.2 [TAB-ORDERS-CAPTURE]
+    assert ep.__version__ in ("1.14.1", "1.14.2", "1.15.0")                    # moved: 1.14.2 [TAB-ORDERS-CAPTURE]
     doc = ep.__doc__ or ""
     assert "1.14.1 (13 Dec 2026)" in doc and "[BASIS-EXACT]" in doc and "TFB_EXIT_BASIS_SNAP" in doc
     wf = (ROOT / ".github" / "workflows" / "exit_plan.yml").read_text(encoding="utf-8")

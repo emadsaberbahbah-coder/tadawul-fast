@@ -2,7 +2,10 @@
 """
 scripts/consistency_check.py - TFB cross-page consistency check
 ===============================================================
-VERSION 1.6.0 (2026-11-28) - first written 2026-11-11 (1.0.0)
+VERSION 1.7.0 (2026-12-23) - first written 2026-11-11 (1.0.0)
+
+1.7.0: [US-CALENDAR] a closed day of the US exchange is no session and a half day ends at 13:00 New York
+(scripts/us_sessions.py), so a page is not called stale for hours in which nothing traded. Rollback: git revert.
 
 1.6.0: C16 GATE RULES - ONE LIST OF MARKET STATES ON EVERY PAGE (owner, 28 Nov
 2026 14:24 Riyadh, in Arabic: the important thing is that the pages agree and
@@ -156,9 +159,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from scripts.us_sessions import hours as us_hours  # noqa: E402
 from scripts.daily_plan import _read, cell, fmt, num, read_calendar, riyadh_str, text, write_grid  # noqa: E402
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -278,18 +282,28 @@ FRESHNESS = (("Top_10_Investments", "Last run"), ("Portfolio_Decision", "Last ru
              ("Exit_Plan", "As of"), ("Top_10_Investments_v2", "page built"), ("Portfolio_Decision_v2", "page built"))
 
 
+def session_hours(tz: _dt.tzinfo, days: Sequence[int], opens: Tuple[int, int], closes: Tuple[int, int],
+                  day: _dt.date) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+    """1.7.0 [US-CALENDAR] (pure): one market's hours on one day, None when it is closed: the US row of SESSIONS by the
+    exchange's calendar (us_sessions: closed days, half days), Tadawul by its weekdays."""
+    if tz is _NEW_YORK:
+        return us_hours(day)
+    return (opens, closes) if day.weekday() in days else None
+
+
 def open_hours(a: _dt.datetime, b: _dt.datetime) -> float:
     """Hours between a and b in which Tadawul or the US market was in session. The two sessions never overlap, so
-    their hours add. Holidays are not known here: a holiday counts as a session (the check errs toward STALE)."""
+    their hours add. US holidays and half days are known (1.7.0); a Tadawul holiday counts as a session."""
     if b <= a:
         return 0.0
     total = 0.0
     for tz, days, opens, closes in SESSIONS:
         d, last = a.astimezone(tz).date(), b.astimezone(tz).date()
         while d <= last:
-            if d.weekday() in days:
-                lo = max(a, _dt.datetime(d.year, d.month, d.day, opens[0], opens[1], tzinfo=tz))
-                hi = min(b, _dt.datetime(d.year, d.month, d.day, closes[0], closes[1], tzinfo=tz))
+            hours = session_hours(tz, days, opens, closes, d)
+            if hours:
+                lo = max(a, _dt.datetime(d.year, d.month, d.day, *hours[0], tzinfo=tz))
+                hi = min(b, _dt.datetime(d.year, d.month, d.day, *hours[1], tzinfo=tz))
                 if hi > lo:
                     total += (hi - lo).total_seconds() / 3600.0
             d += _dt.timedelta(days=1)

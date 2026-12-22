@@ -161,6 +161,10 @@ def test_q7f_no_order_at_the_broker_is_changed_by_a_paper_size(day, orders, want
     said = " ".join(s["do"] for s in d["steps"]) + " " + d["final"][0]["do"] + " " + d["final"][0]["order"] + " " + tap._pick_decision(p)[1]
     for word in ("Cancel the duplicate", "raise it", "reduce it", "Reduce the buy", "Keep one", "keep 24"):
         assert word not in said, word
+    if orders == [10.0, 14.0]:                                            # 1.19.1: both parts are named
+        assert "Orders for 24 shares were read at IBKR before the US close: 10 in day orders, 14 in orders that stay." in said
+    elif want == "stale" and day == sum(orders):
+        assert "A day order for" in said
     assert bool(p.get("placed_stale")) is (want == "stale") and bool(p.get("paper_placed")) is (want != "stale")
     assert ("asks for no change of an order" in said) is (want == "excess") and "order_excess" not in p
     assert d["cash_left"] == pytest.approx(9e9 - sum(orders) * 50.2 * 3.75) and d["final"][0]["decision"] == "WATCH"   # the whole reservation
@@ -195,6 +199,18 @@ def test_q9b_a_half_sale_names_the_rest_and_one_share_is_checked_not_sold():
         got, calm = tap.holding_steps(h, 1.0, True), tap.holding_steps(dict(h, action="HOLD"), 1.0, True)
         assert calm and got[1:] == calm and word in got[1]["do"]            # a hold's own protection steps, word for word
     assert "Sell half" not in steps[0]["do"]
+
+
+def test_q9e_section_b_reads_verify_for_one_share(monkeypatch):
+    rows = {}
+    for qty in (1, 11):
+        h = dict({"name": "Invented"}, **_held(action="TAKE PROFIT", qty=qty, broker_qty=qty))
+        d = tap.build([h], {"picks": [], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}, {}, [],
+                      {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, __import__("tests.test_today_action_plan", fromlist=["K"]).K, extra={"broker": {"used": True, "why": "", "at": "x"}, "cash": 0.0})
+        d["final"] = tap.final_decisions(d)
+        page = tap.page_layout(d, "2026-11-12 09:00", "Thu", __import__("tests.test_today_action_plan", fromlist=["K"]).K).rows
+        rows[qty] = [r[5] for r in page if r and r[0] == h["symbol"] and r[2] == str(qty)]
+    assert rows[1] == ["VERIFY"] and rows[11] == ["TAKE PROFIT"]
 
 
 def test_q9d_an_old_exit_plan_keeps_no_half_sale_of_one_share():
@@ -238,8 +254,8 @@ def test_q9c_an_earlier_buy_does_not_outlive_an_empty_or_a_failed_run(monkeypatc
 
 def test_q10_version_pins_workflow_lane_and_symbols():
     doc = tap.__doc__ or ""
-    assert tap.__version__ == "1.19.0" and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
-    assert '("today_action_plan", "1.19.0"' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert tap.__version__ in ("1.19.0", "1.19.1") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
+    assert '("today_action_plan", "%s"' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "PAPER_MODE" not in flow
     assert re.search(r"^PAPER_ONLY = True ", (ROOT / "scripts/today_action_plan.py").read_text(encoding="utf-8"), re.M)

@@ -4,6 +4,13 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.19.1 (2026-12-23)
+  1.19.1: [US-CALENDAR] THE EXCHANGE'S CLOSED DAYS AND HALF DAYS (ChatGPT's E3, 23 Dec 2026). The two readers of a US session's
+    close and trading time take a day's hours from consistency_check.session_hours (scripts/us_sessions.py): no close and no
+    trading on a closed day, a close at 13:00 New York on a half day. No decision, step or size rule changes.
+    [WORDS] Orders that are part day, part good-till-cancelled are named with both parts, and section B reads VERIFY for a
+    first target on one share, as its final decision does (ChatGPT's notes on 9417b145).
+    Rollback: git revert. Tests: tests/test_us_sessions.py.
 v1.19.0 (2026-12-23)
   1.19.0: [PAPER-MODE] A NEW BUY IS RECORDED ON PAPER, NEVER ASKED FOR AS A REAL ORDER (owner, 23 Dec 2026 01:08 Riyadh:
     turn what is under test into production where it can be; joint ruling of Claude and ChatGPT of the same night: new
@@ -659,7 +666,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.0"
+__version__ = "1.19.1"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -2353,18 +2360,18 @@ def duplicate_text(symbol: str, placed: Sequence[Tuple[Optional[float], float]],
 
 def us_close_between(a: _dt.datetime, b: _dt.datetime) -> bool:
     """1.7.0: a US session close lies in (a, b]. The session table is consistency_check.SESSIONS (weekdays, 16:00
-    New York), so a holiday counts as a session and a half day closes at 16:00 here: the answer errs toward True
-    on a holiday and toward False for three hours of a half day."""
+    New York). 1.19.1 [US-CALENDAR]: a closed day has no close and a half day closes at 13:00."""
     if b <= a:
         return False
-    from scripts.consistency_check import SESSIONS, _NEW_YORK  # noqa: PLC0415
-    for tz, days, _, closes in SESSIONS:
+    from scripts.consistency_check import SESSIONS, _NEW_YORK, session_hours  # noqa: PLC0415
+    for tz, days, opens, closes in SESSIONS:
         if tz is not _NEW_YORK:                                     # the capture is the IBKR (US) account's
             continue
         d, last = a.astimezone(tz).date(), b.astimezone(tz).date()
         while d <= last:
-            if d.weekday() in days:
-                close = _dt.datetime(d.year, d.month, d.day, closes[0], closes[1], tzinfo=tz)
+            hours = session_hours(tz, days, opens, closes, d)
+            if hours:
+                close = _dt.datetime(d.year, d.month, d.day, *hours[1], tzinfo=tz)
                 if a < close <= b:
                     return True
             d += _dt.timedelta(days=1)
@@ -2378,14 +2385,15 @@ def us_traded_between(a: _dt.datetime, b: _dt.datetime) -> bool:
         return False
     if us_close_between(a, b):
         return True
-    from scripts.consistency_check import SESSIONS, _NEW_YORK  # noqa: PLC0415
+    from scripts.consistency_check import SESSIONS, _NEW_YORK, session_hours  # noqa: PLC0415
     for tz, days, opens, closes in SESSIONS:
         if tz is not _NEW_YORK:
             continue
         t = b.astimezone(tz)
-        if t.weekday() in days:
-            start = _dt.datetime(t.year, t.month, t.day, opens[0], opens[1], tzinfo=tz)
-            end = _dt.datetime(t.year, t.month, t.day, closes[0], closes[1], tzinfo=tz)
+        hours = session_hours(tz, days, opens, closes, t.date())
+        if hours:
+            start = _dt.datetime(t.year, t.month, t.day, *hours[0], tzinfo=tz)
+            end = _dt.datetime(t.year, t.month, t.day, *hours[1], tzinfo=tz)
             if start < t <= end:
                 return True
     return False
@@ -2863,8 +2871,10 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
     if p.get("review_reason"):
         working = ""
         if p.get("placed") and p.get("placed_stale"):               # 1.7.0: not called working, not called expired
-            working = "A day order for %s shares was read at IBKR before the US close. " % fmt(
-                sum(q for _, q in p["placed"]), 0)
+            total, day_part = sum(q for _, q in p["placed"]), p.get("placed_day") or 0.0
+            working = ("Orders for %s shares were read at IBKR before the US close: %s in day orders, %s in orders that stay. " % (
+                fmt(total, 0), fmt(day_part, 0), fmt(total - day_part, 0)) if 0 < day_part < total - 1e-6 else     # 1.19.1
+                "A day order for %s shares was read at IBKR before the US close. " % fmt(total, 0))
         elif p.get("placed"):
             working = "An order for %s shares is already working at IBKR. " % fmt(sum(q for _, q in p["placed"]), 0)
         return {"urgency": 4.8, "symbol": p["symbol"],
@@ -3058,6 +3068,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("unfunded", None)
         p.pop("placed_stop", None)
         p.pop("placed_stale", None)
+        p.pop("placed_day", None)
         p.pop("order_excess", None)
         p.pop("paper_excess", None)
         p.pop("ticket_problem", None)
@@ -3074,6 +3085,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             if (k.get("day_order", True) and broker.get("us_closed") and day_q > 0
                     and (k.get("paper") or day_q >= sum(q for _, q in p["placed"]) - 1e-6)):   # 1.19.0: any day part is to be verified
                 p["placed_stale"] = True
+                p["placed_day"] = day_q                             # 1.19.1: how much of it was for that day
             if k.get("order_size") and not p.get("placed_stale") and not p.get("ticket_problem"):  # 1.10.0 [ORDER-SIZE]
                 ex = order_excess(p["placed"], p.get("qty"))
                 if ex and k.get("paper"):                           # 1.19.0: a paper size changes no order at the broker
@@ -3554,7 +3566,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
         bs = h.get("broker_stop")
         note, note_style = holding_note(h, d, k["stop_tol"])        # 1.15.0 [STOP-WORD]: the Exit Plan's word first
         pl = text(h.get("pl_pct", ""))
-        shown_action = "VERIFY" if h.get("review_reason") and h["action"] != "NO RULE" else h["action"]
+        shown_action = "VERIFY" if (h.get("review_reason") and h["action"] != "NO RULE") or one_share_half(h) else h["action"]
         if h.get("sold_at_broker"):                                 # 1.8.0
             shown_action = "SOLD"
         pg.add([h["symbol"], h["name"], fmt(h.get("qty"), 0), fmt(h.get("last")), h.get("pl_pct", ""), shown_action,

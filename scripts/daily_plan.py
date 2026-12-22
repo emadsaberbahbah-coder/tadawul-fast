@@ -223,6 +223,11 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.36.0 (2026-12-23): THE EXCHANGE'S CLOSED DAYS ARE NO SESSION [US-CALENDAR] (ChatGPT's E3, 23 Dec 2026). The session a
+plan is for, and the sessions the confirmation counts, were weekdays: a plan of 25 Dec was for a day with no trading.
+Both now read scripts/us_sessions.py. A plan day that is a session, and every day before a table's holiday, reads as
+1.35.2, value for value. Rollback: git revert.
+
 1.35.2 (2026-12-18): Pending cuts have no stability comparison. Prior names appear as history only.
 
 1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN IS NOTED, IN ITS OWN COLUMN [FILL-NOTE] (the
@@ -774,7 +779,10 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.35.2"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from scripts.us_sessions import is_session as us_is_session  # noqa: E402
+
+__version__ = "1.36.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1325,15 +1333,15 @@ def confirm_read(symbol: Any, ccy: Any, history: Optional[Dict[str, Sequence[str
     """PURE (1.18.0 [CONFIRM]). (have, seen). seen: how many of the last `need` plan days before plan_date that
     were sessions of the name's own market the ledger holds. have: on how many of them, counted back from the
     newest and stopping at the first one without it, the name was on the qualified list. A Saturday or a Sunday is
-    no US session and a Friday or a Saturday no Tadawul session; holidays are not modelled."""
+    no US session and a Friday or a Saturday no Tadawul session; 1.36.0: nor is a closed day of the US exchange."""
     if plan_date is None or need <= 0 or not history:
         return 0, 0
-    ok_days = _SESSIONS.get(session_market(symbol, ccy), _SESSIONS["US"])[0]
+    market = session_market(symbol, ccy)
     sym = text(symbol).upper()
     by_day: Dict[_dt.date, set] = {}
     for key, names in history.items():
         d = parse_date(key)
-        if d is not None and d < plan_date and d.weekday() in ok_days:
+        if d is not None and d < plan_date and in_session(d, market):
             by_day.setdefault(d, set()).update(text(n).upper() for n in names)
     days = sorted(by_day, reverse=True)[:need]
     have = 0
@@ -2215,15 +2223,20 @@ def session_market(symbol: Any, ccy: Any = "") -> str:
     return "SA" if str(symbol or "").upper().endswith(".SR") or str(ccy or "").upper() == "SAR" else "US"
 
 
+def in_session(day: _dt.date, market: str = "US") -> bool:
+    """1.36.0 [US-CALENDAR] (pure): the listing's market trades on `day`: the US by the exchange's calendar (us_sessions:
+    its closed days are no session), Tadawul by its weekdays."""
+    return us_is_session(day) if market != "SA" else day.weekday() in _SESSIONS["SA"][0]
+
+
 def session_offset(plan_date: Optional[_dt.date], market: str = "US") -> int:
     """1.15.0 (pure): days from the plan day to the listing's first session on or after it - the session the plan's
-    orders are for. US: 0 on a weekday, 1 on a Sunday, 2 on a Saturday. Tadawul: 0 Sunday to Thursday, 2 on a
-    Friday, 1 on a Saturday. Holidays are not modelled."""
+    orders are for. US: 0 on a session, else the days to the next one (1.36.0: a closed day of the exchange is no
+    session). Tadawul: 0 Sunday to Thursday, 2 on a Friday, 1 on a Saturday; its holidays are not modelled."""
     if plan_date is None:
         return 0
-    days = _SESSIONS.get(market, _SESSIONS["US"])[0]
     for n in range(7):
-        if (plan_date + _dt.timedelta(days=n)).weekday() in days:
+        if in_session(plan_date + _dt.timedelta(days=n), market):
             return n
     return 0
 

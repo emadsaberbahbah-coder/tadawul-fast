@@ -2,7 +2,10 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.14.2 (2026-12-17) - first written 2026-11-11 (1.0.0)
+VERSION 1.15.0 (2026-12-23) - first written 2026-11-11 (1.0.0)
+1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
+    the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
+    No stop, target or action rule changes. Rollback: git revert.
 1.14.2 (17 Dec 2026): THE WORKBOOK'S ORDERS TAB COUNTS ONLY WITH THE CAPTURE TIME OF ITS OWN ORDERS
     [TAB-ORDERS-CAPTURE] (joint review by ChatGPT and Claude, 17 Dec 2026, holdings' exits). When the IBKR capture
     is missing or too old, the broker stops fall back to the _IBKR_Account / _IBKR_Orders tabs. read_broker_stops()
@@ -507,7 +510,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.14.2"
+__version__ = "1.15.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1667,15 +1670,16 @@ STOP_CHECK_COLUMN = "Stop check"
 def us_session_open(now: _dt.datetime) -> bool:
     """1.14.0 [COVER-CONFIRMED] (pure): `now` lies inside a regular US session - the table of
     consistency_check.SESSIONS (weekdays, 09:30 to 16:00 New York), the one the Today Action Plan reads its closes
-    from: a holiday counts as a session and a half day runs to 16:00, so the answer errs toward True."""
-    from scripts.consistency_check import SESSIONS, _NEW_YORK  # noqa: PLC0415
+    from. 1.15.0 [US-CALENDAR]: a closed day is no session and a half day ends at 13:00."""
+    from scripts.consistency_check import SESSIONS, _NEW_YORK, session_hours  # noqa: PLC0415
     for tz, days, opens, closes in SESSIONS:
         if tz is not _NEW_YORK:
             continue
         t = now.astimezone(tz)
-        if t.weekday() in days:
-            start = _dt.datetime(t.year, t.month, t.day, opens[0], opens[1], tzinfo=tz)
-            end = _dt.datetime(t.year, t.month, t.day, closes[0], closes[1], tzinfo=tz)
+        hours = session_hours(tz, days, opens, closes, t.date())
+        if hours:
+            start = _dt.datetime(t.year, t.month, t.day, *hours[0], tzinfo=tz)
+            end = _dt.datetime(t.year, t.month, t.day, *hours[1], tzinfo=tz)
             return start <= t < end
     return False
 
