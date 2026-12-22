@@ -35,7 +35,7 @@ def test_o1_what_the_reviewer_changed_on_0_1_0():
     assert set(REG["O2_evidence"]["two_kinds_of_no_buy"]) == {"economic", "technical", "both"} and "can only be smaller" in REG["O4_capital"]["authorized_quantity"]
     said = REG["O1_decision_identity"]["a_decision"]
     assert all(word in said for word in ("BUY", "HOLD", "NO BUY", "SELL HALF", "RAISE STOP", "VERIFY")) and "US-listed equities" in REG["scope"]["securities"]
-    assert len(REG["starts"]["delivery_before_the_freeze"]) == 6 and len(REG["found_in_the_code_by_the_reviewer"]) == 2
+    assert len(REG["starts"]["delivery_before_the_freeze"]) == 6 and len(REG["found_in_the_code_by_the_reviewer"]) == 5
     assert "Nothing is promoted early through O1" in REG["O8_promotion"]["by"] and "not the restricted pilot" in REG["modes"]["stage_0"]["route"]
 
 
@@ -53,7 +53,7 @@ def test_o1_what_the_reviewer_ruled_on_0_2_0():
     assert "never the paper one" in REG["records"]["paper_portfolio"] and "for each source" in REG["O1_decision_identity"]["a_decision"]
     assert "one definitive decision" in REG["O1_decision_identity"]["by_source"] and "never as no trade" in REG["broker_capture"]["missing"]
     assert {"scripts/market_regime.py", "scripts/ibkr_history.py", ".github/workflows/ibkr_history.yml"} <= set(REG["parents"])
-    assert len(REG["ruled_by_the_reviewer_on_0_2_0"]) == 5 and len(REG["to_be_proved"]) == 3 and "no exchange holiday" in REG["session_calendar"]
+    assert len(REG["ruled_by_the_reviewer_on_0_2_0"]) == 5 and len(REG["to_be_proved"]) == 3 and "no decision is cut for it" in REG["session_calendar"]
 
 
 def test_o1_no_funded_start_before_4_jan_and_only_on_every_condition():
@@ -72,6 +72,27 @@ def test_o1_stage_0_is_the_reviewers_and_no_wider():
     looks = REG["O8_promotion"]["looks_closed_weeks"]
     assert [looks[w]["alpha"] for w in ("13", "26", "39", "52")] == [0.0, 0.0025, 0.0075, 0.015] and abs(sum(v["alpha"] for v in looks.values()) - REG["O8_promotion"]["alpha_in_all"]) < 1e-12
     assert len(REG["O8_promotion"]["conditions"]) == 7 and REG["O8_promotion"]["no_date_is_promised"] is True
+
+
+def test_o1_what_the_reviewer_ruled_on_0_3_0():
+    """ChatGPT, 23 Dec 2026: a check funds only on PASS and apart from the picker's settings, stage_0 funds nothing today and is not
+    widened, the feasibility arm is paper, an unfunded paper purchase is executed on paper, and no funded mode restarts by itself."""
+    funded = REG["modes"]["funded_eligibility"]
+    checks = funded["funding_checks"]
+    assert "final authorized quantity" in funded["all_of"][-1] and "0.35 %" in checks["checks"]["cost"] and "after every reduction" in checks["checks"]["cost"]
+    assert checks["each_reads"] == ["PASS", "BLOCK", "UNKNOWN"] and set(checks["checks"]) == {"cost", "loss_limit", "group_cap", "evidence_ready", "news_and_macro"}
+    assert "off or observe changes nothing" in checks["independent"] and "BLOCK and UNKNOWN both" in checks["only_pass_funds"]
+    small = REG["modes"]["stage_0"]["feasibility"]
+    assert "funds nothing" in small["found"] and "not raised" in small["not_the_answer"] and "recomputed" in small["o8_pass"]
+    arm = REG["feasibility_arm"]
+    assert arm["limits_pct_of_simulated_equity"] == {"exposure_in_all": 7.0, "a_name": 7.0, "planned_loss_a_position": 0.65, "planned_loss_in_all": 0.65,
+                                                     "suspend_new_entries_at_drawdown": 1.0, "terminate_at_drawdown": 1.5, "commission_ceiling_of_ticket": 0.35}
+    assert arm["open_positions_most"] == 1 and "authorizes nothing" in arm["is"] and "Paper only" in arm["is"]
+    assert "whatever the real authorization is" in REG["O3_execution"]["unfunded_and_rejected"]
+    lifted = REG["suspensions"]["lifted"]
+    assert "stage_0 and owner_limits alike" in lifted["funded_modes"] and "owner's word" in lifted["funded_modes"]
+    assert len(REG["daily_readiness"]["reads"]) == 6 and "decides nothing" in REG["daily_readiness"]["is"]
+    assert {"scripts/us_sessions.py", "scripts/capture_safety.py"} <= set(REG["parents"]) and len(REG["ruled_by_the_reviewer_on_0_3_0"]) == 5
 
 
 def test_o1_a_draft_binds_nothing_and_a_freeze_binds_every_parent():

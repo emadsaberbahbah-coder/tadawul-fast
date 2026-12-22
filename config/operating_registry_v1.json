@@ -1,19 +1,20 @@
 {
   "registry": "tfb-operating",
   "id": "O1",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "status": "draft",
   "frozen_on": null,
-  "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.3.0 takes in the reviewer's ruling of 23 Dec 2026 on 0.2.0 (CHANGE before freeze): its answers to the five open points and four further changes.",
+  "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.4.0 takes in the reviewer's rulings of 23 Dec 2026 on 0.3.0 (CHANGE before freeze), on the feasibility of stage_0 and on which protective checks a funded mode needs.",
   "authority": {
     "owner": [
       "22 Dec 2026 16:47 Riyadh: from the start of the new year the system issues investment decisions and learns from its choices and buy orders, executed or not; it learns from the past and by simulation.",
       "22 Dec 2026 02:16 Riyadh: fewer than ten holdings, so about a tenth of the account a trade; every recommendation, executed or not, is measured as if it had happened; today's rules are also applied to past data and compared.",
       "22 Dec 2026 01:19 Riyadh: the investment pages agree on a name, or there is a strong reason why they do not.",
       "22 Dec 2026 16:29 Riyadh: decisions asked of him are reviewed with the reviewer and taken for the best return at an acceptable level of risk. Orders, account money, repository Variables, deploys and secrets stay his.",
-      "23 Dec 2026 00:20 Riyadh: asked to start real buy and sell decisions the next day if possible. Shown to the reviewer by his standing rule; he has not yet named a funded mode."
+      "23 Dec 2026 00:20 Riyadh: asked to start real buy and sell decisions the next day if possible. Shown to the reviewer by his standing rule; he has not yet named a funded mode.",
+      "23 Dec 2026 00:34 Riyadh: a decision asked of him is taken by the builder and the reviewer together, not by either alone."
     ],
-    "reviewer": "ChatGPT, 22 Dec 2026: O1 - CHANGE, then register. D1: real money for new picks of the system is zero until a registered forward test passes after costs. D2: the owner's size convention is the reference; arms S and T are paper arms. 23 Dec 2026, on 0.2.0: CHANGE before freeze; the receipt and the ledger of outcomes may be built now as additions that only observe. 23 Dec 2026, on the owner's request to start the next day: new purchases stay on paper; the earliest funded operation is 4 Jan 2027, stage_0 unchanged, on the conditions of starts.funded_start.",
+    "reviewer": "ChatGPT, 22 Dec 2026: O1 - CHANGE, then register. D1: real money for new picks of the system is zero until a registered forward test passes after costs. D2: the owner's size convention is the reference; arms S and T are paper arms. 23 Dec 2026, on 0.2.0: CHANGE before freeze; the receipt and the ledger of outcomes may be built now as additions that only observe. 23 Dec 2026, on the owner's request to start the next day: new purchases stay on paper; the earliest funded operation is 4 Jan 2027, stage_0 unchanged, on the conditions of starts.funded_start. 23 Dec 2026, on the feasibility of stage_0: at the present tariff and stops it funds nothing; its risk lines are not raised to make a purchase possible; a feasibility arm is measured on paper.",
     "not_from_here": "Nothing in this registry is advice to buy or sell. It says how the system's own decisions are recorded, simulated, limited and judged."
   },
   "scope": {
@@ -89,7 +90,13 @@
         "funding a pick of the rebound list"
       ],
       "holdings": "Outside the pilot's allocation and inside every account-wide check.",
-      "route": "An experimental pilot that the owner authorizes before proof. It is not the restricted pilot that follows a pass of O8, and neither raises its limits by itself."
+      "route": "An experimental pilot that the owner authorizes before proof. It is not the restricted pilot that follows a pass of O8, and neither raises its limits by itself.",
+      "feasibility": {
+        "found": "On the present account, tariff and stops stage_0 funds nothing: the smallest ticket that meets the cost ceiling is larger than a planned loss of 0.25 % of the account allows.",
+        "not_the_answer": "The risk lines are not raised to make a purchase possible.",
+        "what_would_change_it": "A lower tariff that applies to this account, limits that the owner names himself (owner_limits), or a pass of O8 with the review of o8_pass.",
+        "o8_pass": "A pass of O8 does not make a ticket executable. Before any funded step the ticket is recomputed on the account, the tariff and the stops of that day, and reviewed."
+      }
     },
     "owner_limits": {
       "needs": "limits that the owner names himself, each as a number, for the same six lines and the count of open positions",
@@ -103,11 +110,28 @@
         "a seat that is qualified and sized",
         "positive agreement of the pages and a final BUY that can be acted on",
         "no holding and no working purchase of the same name",
-        "every check of capital and of protection passed"
+        "every check of funding_checks reads PASS on the final authorized quantity"
       ],
       "a_weak_difference": "May stay on the page as information. It never authorizes funding.",
       "one_page_only": "Not funded, and no waiting for a second seat: an agreement on a later day is a new decision of that day.",
-      "controls": "Reviewed and rehearsed before a funded mode is switched on."
+      "controls": "Reviewed and rehearsed before a funded mode is switched on.",
+      "funding_checks": {
+        "independent": "Computed for funding alone. That the picker's own setting of a check is off or observe changes nothing here.",
+        "each_reads": [
+          "PASS",
+          "BLOCK",
+          "UNKNOWN"
+        ],
+        "only_pass_funds": "BLOCK and UNKNOWN both leave the authorized quantity at none. Missing history, a missing stamp and a stamp in the future are UNKNOWN.",
+        "checks": {
+          "cost": "The commissions of the round trip with their minimum and tax, on the final authorized quantity, are at most 0.35 % of the ticket. Recomputed after every reduction of the quantity.",
+          "loss_limit": "Both the mode's planned loss and O4's remaining loss capacity hold.",
+          "group_cap": "The limit of a group holds with the holdings and every reserved purchase counted.",
+          "evidence_ready": "The quality of the evidence alone: whole, fresh, from one cut. The confirmation of the pick is a separate word on the record and is not part of it.",
+          "news_and_macro": "No entry prohibition of the gate in force and no block of the company."
+        },
+        "readers": "Each reader is reviewed against this before a funded mode is switched on. Known gaps are in found_in_the_code_by_the_reviewer."
+      }
     }
   },
   "records": {
@@ -189,7 +213,7 @@
       ]
     },
     "two_distinctions": "A limit order does not promise a fill, and a stop does not promise its price.",
-    "unfunded_and_rejected": "In O5's ledger, never in the returns of the executable portfolio.",
+    "unfunded_and_rejected": "A valid paper purchase stays in the executable paper portfolio whatever the real authorization is: unfunded in real money is not rejected. What a rule rejected, what the paper portfolio's own cash, seats or limits turned away and what was not filled are in O5's ledger, never in that portfolio's returns.",
     "a_model_not_the_broker": "The opening fill is the simulation's. At the broker a regular-hours order can become active only at or after the official opening print, and the price at which a stop executes is uncertain. The liquidity cap and its sensitivities are modelling assumptions."
   },
   "O4_capital": {
@@ -289,7 +313,10 @@
       "a prerequisite of the start is not met"
     ],
     "recorded_as": "NO BUY with the cause, in the same record as any other decision.",
-    "lifted": "By the cause ending, except a stage_0 suspension or termination by its drawdown: that needs the owner's word."
+    "lifted": {
+      "paper": "By the cause ending.",
+      "funded_modes": "stage_0 and owner_limits alike: a suspension or a termination by the drawdown ends only by the owner's word in writing. A suspension by any other cause ends with the cause, for the decisions of a later session; nothing is funded backwards."
+    }
   },
   "broker_capture": {
     "manifest": "The external scheduled task that captures the broker is bound by a private, versioned manifest: its settings, schedule, time zone, schema, freshness and the account it covers. It is private because it describes the account.",
@@ -297,7 +324,7 @@
     "fills_and_commissions": "scripts/ibkr_history.py and its workflow give the actual fills and commissions.",
     "missing": "Execution evidence that is missing reads as unknown, never as no trade."
   },
-  "session_calendar": "scripts/daily_plan.py counts Monday to Friday as US sessions and models no exchange holiday or half day. Before the freeze O1 gets a session calendar with the exchange's closed days and half days; a closed day is a verified day without trading and no decision is cut for it.",
+  "session_calendar": "scripts/us_sessions.py holds the exchange's closed days and half days and says until when its table is whole. A closed day is a verified day without trading and no decision is cut for it. A date after the table's end reads as a weekday there; O1 records no decision on such a date until the table is extended. An unscheduled closure is not in it: the reconciliation finds it by the missing trading.",
   "to_be_proved": [
     "a write that was cut short leaves no partial record and the next run completes it",
     "a run repeated on the same inputs writes nothing twice",
@@ -327,13 +354,14 @@
     "config/investment_decision_policy_v1.yaml": null,
     "scripts/market_regime.py": null,
     "scripts/ibkr_history.py": null,
-    ".github/workflows/ibkr_history.yml": null
+    ".github/workflows/ibkr_history.yml": null,
+    "scripts/us_sessions.py": null,
+    "scripts/capture_safety.py": null
   },
   "parents_note": "The SHA-256 of each file is written here at the freeze, and a test holds the files to them from then on.",
   "parents_to_add_when_they_exist": [
     "the script of the daily receipt and its workflow",
-    "the script of the ledger of outcomes and its workflow",
-    "the session calendar"
+    "the script of the ledger of outcomes and its workflow"
   ],
   "open_for_the_reviewer": [],
   "ruled_by_the_reviewer_on_0_2_0": [
@@ -344,7 +372,51 @@
     "what binds the broker's capture"
   ],
   "found_in_the_code_by_the_reviewer": [
-    "scripts/today_action_plan.py: agreement() can read AGREE where the main page qualifies a name without sizing its seat, also on a reading of the main page that is not whole; _pick_decision() can say BUY while an order of the broker is already working. Both are information today; neither may authorize funding.",
-    "scripts/paper_book.py, arm A: of two orders that compete for cash, the second one's fill at the open depends on the first one's later low of that day. Arm A stays for comparability; O1's simulation reserves before the open."
+    "scripts/today_action_plan.py: agreement() can read AGREE where the main page qualifies a name without sizing its seat, also on a reading of the main page that is not whole; _pick_decision() can say BUY while an order of the broker is already working. Both are information today; neither may authorize funding. From version 1.19.0 every new purchase on that page is on paper.",
+    "scripts/paper_book.py, arm A: of two orders that compete for cash, the second one's fill at the open depends on the first one's later low of that day. Arm A stays for comparability; O1's simulation reserves before the open.",
+    "scripts/daily_plan.py: the rule of the loss limit reads as not blocking where history is missing; for funding that is UNKNOWN. The reading of readiness includes the confirmation and the coverage of groups; for funding the quality of the evidence is read alone.",
+    "scripts/today_action_plan.py: the reader of the news gate can read GO from a stamp in the future and pass over a block of one company; for funding both stop.",
+    "apps_script: a formula reads the feed without its age, and the line of the day can show a purchase of many hours ago as today's. To be corrected before any funded mode."
+  ],
+  "feasibility_arm": {
+    "id": "F1",
+    "is": "Paper only. A measurement of what an economically executable pilot could do on this account. It authorizes nothing and is no route to funding.",
+    "limits_pct_of_simulated_equity": {
+      "exposure_in_all": 7.0,
+      "a_name": 7.0,
+      "planned_loss_a_position": 0.65,
+      "planned_loss_in_all": 0.65,
+      "suspend_new_entries_at_drawdown": 1.0,
+      "terminate_at_drawdown": 1.5,
+      "commission_ceiling_of_ticket": 0.35
+    },
+    "open_positions_most": 1,
+    "source": "the primary list, with O3's execution and the frozen plan's stops",
+    "measured": [
+      "how many decisions it can execute, of how many",
+      "which it turns away and by which line",
+      "the return after costs of those it takes and of those it turns away",
+      "the result beside the executable paper portfolio"
+    ],
+    "reading": "Descriptive. No limit of a funded mode follows from it."
+  },
+  "daily_readiness": {
+    "is": "One line a day, before the open, recorded with the decision. An indicator: it decides nothing by itself.",
+    "reads": [
+      "freshness of the evidence",
+      "reconciliation with the broker",
+      "protection of every holding",
+      "validity of the session calendar",
+      "eligibility for funding",
+      "the decision recorded and read back"
+    ],
+    "each": "PASS, BLOCK or UNKNOWN with its reason and time; the day reads READY only when each is PASS."
+  },
+  "ruled_by_the_reviewer_on_0_3_0": [
+    "the cost ceiling as a condition of funding, on the final authorized quantity",
+    "stage_0 funds nothing at the present tariff, and its risk lines stay",
+    "the feasibility arm F1, on paper",
+    "a valid paper purchase stays in the executable paper portfolio",
+    "no automatic restart in either funded mode"
   ]
 }
