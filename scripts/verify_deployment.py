@@ -588,7 +588,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-22: 1.3.0 -> 1.4.0 (the daily bulk tables as the last price source, through the new bulk_bars 1.0.0).
     # 2026-12-22: 1.4.0 -> 1.4.1 (read_weeks() for selection_arms; nothing measured or recorded changes).
     # 2026-12-22: 1.4.1 -> 1.4.2 (a recorded week whose capture is said to have been loaded at another time is flagged).
-    ("paper_recommendations", "1.4.2", "paper recommendations"),
+    # 2026-12-22: 1.4.2 -> 1.4.3 (one run hands its recommendations to exit_replay; nothing measured changes).
+    ("paper_recommendations", "1.4.3", "paper recommendations"),
     ("bulk_bars", "1.0.0", "daily bulk bars"),
     # 2026-12-22 (new script, pinned on arrival): four ways to choose from the same weekly names and a diagnostic
     # (config/selection_arms_v1.json, registered before its first return). Read only.
@@ -596,6 +597,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # reading of the quality inputs by score v6's reader (new script, pinned on arrival).
     ("selection_arms", "1.1.0", "selection arms"),
     ("selection_arms_capture", "1.0.0", "selection arms reading"),
+    # 2026-12-22 (new script, pinned on arrival): every paper recommendation sold by the Exit Plan's own rule, beside
+    # the four weeks held and SPY (config/exit_replay_v1.json, registered before its first run). Read only.
+    ("exit_replay", "1.0.0", "exit replay"),
     # 2026-12-18 (new script, pinned on arrival): track A of the research registry - the fund-bar, bill and
     # implementation checks (no return), then the one run of the four Protection rules (A1, A3, A5, A6) once a
     # published check report is accepted, under registry 1.0.4 (config/research_registry_v1_0_4.json, the dated

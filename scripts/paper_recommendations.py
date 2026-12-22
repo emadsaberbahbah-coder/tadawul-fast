@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.4.2 (2026-12-22)
+VERSION 1.4.3 (2026-12-22)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -104,6 +104,9 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
+1.4.3 - one run also hands its caller the recommendations and the scheduled weeks as it measured them, for
+  scripts/exit_replay.py. What is read, reported and recorded is unchanged.
+
 1.4.2 - a recorded week whose capture is now said to have been loaded at another time than it was recorded with is flagged
   completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
   instead of stopping on them; a run of the ledger still stops. A page loaded less than COMPLETION_GRACE ago whose
@@ -179,7 +182,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2267,7 +2270,8 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
         _out(line)
     key = content_key(text, episode_rows(recs, "pr-00000000T000000Z-00000000"), membership)
     result = {"word": "read", "run": None, "prior": prior["run"] if prior is not None else None,
-              "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}}
+              "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}, "recs": recs, "last_day": last_day,
+              "weeks": [(f, exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None) for i, (f, _e) in enumerate(exits)]}
     if not write:
         return result
     if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \

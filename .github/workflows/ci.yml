@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.219 (2026-12-22) -- SELECTION ARMS: THE WEEK'S LISTS BEFORE ITS ENTRY OPEN
+# VERSION 1.1.220 (2026-12-22) -- EXIT REPLAY: WOULD THE SYSTEM HAVE SOLD?
+#
+# v1.1.220: run tests/test_exit_replay.py (NEW scripts/exit_replay.py 1.0.0, config/exit_replay_v1.json)
+# with the paper suites. Offline: prices, states and lists are invented. No other step changes.
+#
+# v1.1.219 (2026-12-22) -- SELECTION ARMS: THE WEEK'S LISTS BEFORE ITS ENTRY OPEN
 #
 # v1.1.219: run tests/test_selection_arms_record.py (scripts/selection_arms.py 1.1.0, NEW
 # scripts/selection_arms_capture.py 1.0.0) with the paper suites. Offline: BigQuery and the provider are stood in for.
@@ -2405,6 +2410,7 @@ jobs:
             tests/test_bulk_bars.py \
             tests/test_selection_arms.py \
             tests/test_selection_arms_record.py \
+            tests/test_exit_replay.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

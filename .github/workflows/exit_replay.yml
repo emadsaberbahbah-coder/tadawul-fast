@@ -1,0 +1,90 @@
+# =============================================================================
+# 📌 Exit Replay — would the system have sold?
+# =============================================================================
+# VERSION 1.0.0 (2026-12-22) -- the owner (22 Dec 2026 02:16 Riyadh): every
+#       recommendation, bought or not, is read as if it had really happened,
+#       including whether the system would have sold it at a loss.
+#       scripts/exit_replay.py walks every recommendation of the paper book day
+#       by day with the Exit Plan's own rule, and sets the result beside the
+#       four weeks held and beside SPY. The test is registered before its first
+#       run: config/exit_replay_v1.json, agreed with ChatGPT on 22 Dec 2026.
+# READ ONLY. It writes no table, no page and no order, and nothing live reads
+#       what it says. The log and the artifact hold counts and means only.
+# PROMISE: a replay may propose. No live rule changes from it.
+# SCHEDULE: Saturday 10:53 UTC, after the week's last run of the paper book.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Job User and Data Viewer, and the provider's key (EODHD_API_KEY) for the
+#       lists of dividends and splits (two requests a name).
+# GATE: on by default; kill with the repository Variable TFB_EXIT_REPLAY=off.
+# =============================================================================
+name: 📌 Exit Replay
+
+on:
+  schedule:
+    - cron: "53 10 * * 6"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  replay:
+    name: 📌 Sell every paper buy by the rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 📌 Run
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TFB_EXIT_REPLAY: ${{ vars.TFB_EXIT_REPLAY || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+        run: |
+          set +e
+          python scripts/exit_replay.py --out exit_replay.json 2>&1 | tee exit_replay.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          { echo "### 📌 Exit Replay"; echo ""; echo '```'; grep "exit_replay v" exit_replay.log | tail -n 40; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exit-replay-${{ github.run_id }}
+          path: |
+            exit_replay.json
+            exit_replay.log
+          if-no-files-found: ignore
+          retention-days: 90
