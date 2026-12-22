@@ -144,6 +144,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 FIRST_FORMATION = "2026-10-30"
 FORWARD_START: Optional[str] = "2026-12-31"  # the first formation of the forward trial (agreed 22 Dec 2026)
+FORWARD_EVIDENCE = _dt.datetime(2026, 12, 24, tzinfo=_dt.timezone.utc)  # every capture from here on must have its row
 HOLD_FORMATIONS = 4
 LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
@@ -447,21 +448,23 @@ def rewritten(t: _dt.datetime, done: Dict[_dt.datetime, Optional[_dt.datetime]],
 
 
 def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datetime, Optional[_dt.datetime]],
-                 proofs: Dict[_dt.datetime, Proof], close: _dt.datetime, deadline: _dt.datetime, forward: bool
+                 proofs: Dict[_dt.datetime, Proof], close: _dt.datetime, deadline: _dt.datetime, forward: bool,
+                 start: Optional[_dt.datetime] = None
                  ) -> Tuple[Optional[_dt.datetime], Optional[_dt.datetime], Optional[str], List[str], bool]:
     """(capture, completed_at, evidence, flags, unverified) of one page at one formation (1.3.0).
 
     `done`: when the archive last wrote the partition that holds the capture. `proofs`: the archive job's completion
     rows. The choice is made on what was there at the deadline: every capture finished by then, with the number of
     symbols it had when it was loaded, also one that was lost or altered since. A forward formation counts only
-    captures with a completion row.
+    captures with a completion row, and none from before `start` (FORWARD_EVIDENCE).
 
-    What the choice rests on runs from the oldest capture of the completeness reference to the deadline, whichever
-    capture comes out: a hole anywhere in it could have moved the choice. The page is unverified when, in that range,
+    What the choice rests on runs to the deadline from the oldest of the twenty reference captures or, while there are
+    fewer than twenty, from the start of the evidence: only twenty later captures displace an older hole. A hole
+    anywhere in that range could have moved the choice, whichever capture comes out. The page is unverified when, in that range,
     a load names a capture it replaced that has no row, in any partition; a load could not say what it replaced; a
-    partition was written after the open by a load without a row; or, in a forward formation, a capture has no row or
-    its row no size. It is unverified as well when the capture chosen is empty, is no longer stored as it was finished,
-    or is stored with another number of symbols than its row says."""
+    partition was written after the open by a load without a row; or, in a forward formation, a capture has no row;
+    or a row has no size. It is unverified as well when the capture chosen has no symbol, is no longer stored as it was
+    finished, or is stored with another number of symbols than its row says."""
     flags: List[str] = []
 
     def finished(t: _dt.datetime) -> Optional[_dt.datetime]:
@@ -473,6 +476,12 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     def day(t: _dt.datetime) -> str:
         return t.astimezone(UTC).date().isoformat()
 
+    if forward:
+        start = start or FORWARD_EVIDENCE
+        counts = {t: n for t, n in counts.items() if t >= start}
+        proofs = {t: x for t, x in proofs.items() if t >= start}
+    else:
+        start = _dt.datetime(1970, 1, 1, tzinfo=UTC)
     everything = set(counts) | set(proofs)
     if any(close < t < deadline and not by_deadline(t) for t in everything):
         flags.append("capture_late")
@@ -482,7 +491,7 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     bad = lambda word: (None, None, None, sorted(set(flags + [word])), True)  # noqa: E731
     reference = sorted({t for t, n in base.items() if n is not None} | (set() if forward else {
         t for t in counts if t < deadline and t not in proofs}))[-REFERENCE_CAPTURES:]
-    oldest = min([close] + reference)
+    oldest = min(close, reference[0]) if len(reference) == REFERENCE_CAPTURES else start
     if forward and any(oldest <= t < deadline and t not in proven for t in everything):
         return bad("capture_unproven")                     # an older capture with a row never takes its place
     named = {t for x in proofs.values() for t in x["replaced"] or ()}
@@ -493,6 +502,8 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     if any(t not in proofs and t > close and not by_deadline(t) and day(oldest) <= day(t) <= day(deadline) for t in counts):
         return bad("capture_maybe_replaced")
     if any(t not in proofs and rewritten(t, done, proofs, deadline) for t in counts if oldest <= t < deadline):
+        return bad("reference_unknown")
+    if any(oldest <= t < deadline and x["symbols"] is None for t, x in proofs.items()):
         return bad("reference_unknown")
     if best is None:
         return None, None, None, flags, False

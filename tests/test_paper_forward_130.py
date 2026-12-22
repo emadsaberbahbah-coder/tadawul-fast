@@ -35,8 +35,8 @@ def proof(t, minutes=2, held=True, day=None, symbols=6600, replaced=()):
             "symbols": symbols, "replaced": None if replaced is None else list(replaced)}
 
 
-def pick(counts, done=None, proofs=None, forward=False):
-    return pr.page_capture(counts, done or {}, proofs or {}, CLOSE, OPEN, forward)
+def pick(counts, done=None, proofs=None, forward=False, start=CLOSE - 60 * 24 * H):
+    return pr.page_capture(counts, done or {}, proofs or {}, CLOSE, OPEN, forward, start)
 
 
 # F1
@@ -137,8 +137,7 @@ def test_f2_a_hole_in_the_reference_refuses_whatever_day_it_is_on():
         for t in old:
             assert pick(counts, {}, {**good, t: proof(t, replaced=None)}, forward)[3:] == (["capture_unaccounted"], True)
             gone = t - H
-            assert pick(counts, {}, {**good, t: proof(t, replaced=[gone])}, forward)[3:] == \
-                ((["capture_unaccounted"], True) if gone >= min(old) else ([], False))
+            assert pick(counts, {}, {**good, t: proof(t, replaced=[gone])}, forward)[3:] == (["capture_unaccounted"], True)
     without = {k: v for k, v in good.items() if k != old[2]}
     assert pick(counts, {}, without, True)[3:] == (["capture_unproven"], True)
     # what is older than the last twenty captures, or later than the deadline's day, bears on nothing
@@ -148,6 +147,39 @@ def test_f2_a_hole_in_the_reference_refuses_whatever_day_it_is_on():
     assert pick({**counts, **long_ago}, {}, {**good, **lp}, True)[0] == B
     far = OPEN + 48 * H
     assert pick({**counts, far: 6600}, {}, {**good, far: proof(far, replaced=None)}, True)[0] == B
+
+
+def test_f2_a_hole_at_the_very_start_counts_until_twenty_later_captures_displace_it():
+    """ChatGPT's P1-1 on 39f4bf2c: 1000, replaced the same day by 950, then 900 as the candidate. Whole, the median is
+    950 and 900 is refused; without the first row it would be 925 and 900 would pass."""
+    zero = CLOSE - 9 * 24 * H
+    one, two = zero + H, A
+    whole = {zero: proof(zero, held=False, symbols=1000), one: proof(one, symbols=950, replaced=[zero]), two: proof(two, symbols=900)}
+    counts = {one: 950, two: 900}
+    for forward in (False, True):
+        assert pick(counts, {}, whole, forward) == (None, None, None, [], False)           # known, and not complete
+        hole = {k: v for k, v in whole.items() if k != zero}
+        assert pick(counts, {}, hole, forward) == (None, None, None, ["capture_unaccounted"], True)
+        # the replacement itself, n more and the candidate: nineteen later ones do not displace it, twenty do
+        for n in (16, 17, 18):
+            later = {zero + (2 + k) * 6 * H: 950 for k in range(n)}
+            assert max(later) < CLOSE
+            got = pick({**counts, **later, two: 950}, {}, {**hole, **{t: proof(t, symbols=950) for t in [*later, two]}}, forward)
+            assert got[4] is (n < 18) and (n < 18 or got[0] == two)
+    # what is from before the start of the forward evidence is neither a reference nor a hole
+    assert pick(counts, {}, {two: proof(two, symbols=900)}, True, start=two)[0] == two
+    assert pick(counts, {}, {one: proof(one, symbols=1000), two: proof(two, symbols=900)}, True, start=two)[0] == two
+    assert pick(counts, {}, {two: proof(two, symbols=900)}, True)[3:] == (["capture_unproven"], True)
+    assert pr.FORWARD_EVIDENCE < CAL.close_at(pr.FORWARD_START)
+
+
+def test_f2_a_page_without_a_symbol_column_makes_no_replay_week():
+    """ChatGPT's P1-2 on 39f4bf2c: the page said "Loading..."; its row had no size and the view no row of it."""
+    caps, lab = {ML: {A: 255}}, {(ML, A): ["ZQ1.US"]}
+    for size in (None, 0):
+        proofs = {GM: {A: proof(A, symbols=size)}, ML: {A: proof(A, symbols=255)}}
+        row = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, None, {}, proofs)[0]
+        assert row["status"] == "unverified" and row["names"] == [] and pr.ledger([row], FORMS, lambda r: None) == []
 
 
 def test_f2_an_empty_or_shrunken_choice_is_refused():
@@ -202,7 +234,7 @@ def forward_world(since, proofs=True):
     caps = {GM: {t0: 6600, t1: 6600}}
     lab = {(GM, t0): ["ZQ1.US"], (GM, t1): ["ZQ1.US", "ZQ2.US"]}
     done = {GM: {t: t + H / 4 for t in (t0, t1)}}
-    pf = {GM: {t1: proof(t1)}} if proofs else {}
+    pf = {GM: {t0: proof(t0), **({t1: proof(t1)} if proofs else {})}}
     return pr.memberships(FORMS[ix - 1:ix + 1], CAL, caps, lab, LATE, None, done, pf, since), ix
 
 
@@ -215,7 +247,7 @@ def test_f3_forward_needs_a_run_recorded_before_the_close_and_a_completion_row()
         rows, _ix = forward_world(since)
         assert rows[1]["origin"] == "replay" and rows[1]["flags"] == ["not_prospective"]
     rows, _ix = forward_world(close - H, proofs=False)
-    assert rows[1]["status"] == "unverified" and rows[1]["flags"] == ["capture_unproven"]
+    assert rows[0]["status"] == "final" and rows[1]["status"] == "unverified" and rows[1]["flags"] == ["capture_unproven"]
     # the origin is frozen with the roster: a later run cannot make a replayed week forward, or the reverse
     was_replay, _ix = forward_world(None)
     ix = [f for f, _e in FORMS].index(pr.FORWARD_START)
