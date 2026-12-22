@@ -2,6 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.227 (2026-12-23) -- THE DAY'S DECISION, WRITTEN ONCE
+#
+# v1.1.227: run tests/test_decision_receipt.py (NEW scripts/decision_receipt.py 1.0.0; scripts/today_action_plan.py 1.20.0
+# [RECEIPT]) with the action plan's suites. No other step changes.
+#
 # VERSION 1.1.226 (2026-12-23) -- THE FEED'S LAST READ BEFORE ITS WRITE IS TRIED AGAIN TOO
 #
 # v1.1.226: run tests/test_release_write_reread_v160.py with the release's other read tests
@@ -2522,6 +2527,7 @@ jobs:
             tests/test_tap_v1181_closed_market.py \
             tests/test_tap_v1190_paper_mode.py \
             tests/test_us_sessions.py \
+            tests/test_decision_receipt.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

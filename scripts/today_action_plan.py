@@ -4,6 +4,11 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.0 (2026-12-23)
+  1.20.0: [RECEIPT] THIS RUN, FOR THE DAY'S DECISION RECEIPT. With TFB_RECEIPT_OUT set to a path (the workflow), a live run
+    leaves there, on the runner, what it read and decided: its own data and today's rows of the plan's ledger, word for
+    word. scripts/decision_receipt.py reads it in the next step. It is written after the page; a fault is said and changes
+    nothing. A dry run and a preview leave nothing. No decision, page or archive row changes. Rollback: git revert.
 v1.19.1 (2026-12-23)
   1.19.1: [US-CALENDAR] THE EXCHANGE'S CLOSED DAYS AND HALF DAYS (ChatGPT's E3, 23 Dec 2026). The two readers of a US session's
     close and trading time take a day's hours from consistency_check.session_hours (scripts/us_sessions.py): no close and no
@@ -666,7 +671,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.1"
+__version__ = "1.20.0"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -4087,7 +4092,27 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     if not preview:                                                 # 1.4.0: the run, kept for the dashboard
         from scripts import plan_archive  # noqa: PLC0415
         plan_archive.archive(archive_rows(d, now, plan_archive.run_id(now)), _out, session=bq_session)
+        leave_receipt(d, ledger, now)                                # 1.20.0 [RECEIPT]
     return 0
+
+
+def leave_receipt(d: Dict[str, Any], ledger: Sequence[Sequence[Any]], now: _dt.datetime) -> None:
+    """1.20.0 [RECEIPT]: the run as a file for scripts/decision_receipt.py. Never raises; never says a name or an amount."""
+    path = _env("TFB_RECEIPT_OUT")
+    if not path:
+        return
+    try:
+        from scripts import decision_receipt as dr  # noqa: PLC0415
+        head = [text(c) for c in ledger[0]] if ledger else []
+        today = now.astimezone(RIYADH).date().isoformat()
+        at = head.index("Plan Date") if "Plan Date" in head else None
+        rows = [] if at is None else [{h: cell(r, i) for i, h in enumerate(head) if h} for r in ledger[1:]
+                                      if text(cell(r, at))[:10] == today]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(dr.canonical({"at": now.isoformat(), "version": __version__, "d": d, "ledger": rows}))
+        _out("left this run for the decision receipt (%d row(s) of the plan)" % len(rows))
+    except Exception as e:  # noqa: BLE001 - the page is written; a receipt without this file is a technical one
+        _out("the run was not left for the decision receipt: %s" % type(e).__name__)
 
 
 def main(argv: Optional[Sequence[str]] = None, **kw) -> int:
