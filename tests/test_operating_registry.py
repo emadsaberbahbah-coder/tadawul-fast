@@ -47,8 +47,8 @@ def test_o1_what_the_reviewer_ruled_on_0_2_0():
     assert "open less 0.2 %" in run["conventions"]["open_below_the_stop"] and "0.1 % of the median daily share volume of the 20" in run["conventions"]["partial_fill"]
     assert run["conventions"]["liquidity_sensitivities"] == ["half that quantity", "fills at the open alone"] and "official opening print" in run["a_model_not_the_broker"]
     assert "97 % to 101 %" in REG["O5_counterfactuals"]["hypothetical_ticket"] and "10 % of the simulated equity" in REG["O5_counterfactuals"]["hypothetical_ticket"]
-    assert "frozen immediately before the pilot is activated" in cap["pilot_drawdown"] and "does not start again" in cap["pilot_drawdown"]
-    assert "0.90 %" in cap["remaining_loss_capacity"] and "remaining loss capacity" in REG["modes"]["owner_limits"]["unchanged"]
+    assert "immediately before the pilot is activated" in cap["pilot_drawdown"] and "starts at a cumulative pilot profit of zero" in cap["pilot_drawdown"]
+    assert "account's currency" in cap["remaining_loss_capacity"]["unit"] and "counted once" in cap["remaining_loss_capacity"]["sum"][2] and "remaining loss capacity" in REG["modes"]["owner_limits"]["unchanged"]
     assert set(REG["records"]["four_quantities"]) == {"recommended", "executable_paper", "authorized_real", "filled"}
     assert "never the paper one" in REG["records"]["paper_portfolio"] and "for each source" in REG["O1_decision_identity"]["a_decision"]
     assert "one definitive decision" in REG["O1_decision_identity"]["by_source"] and "never as no trade" in REG["broker_capture"]["missing"]
@@ -60,7 +60,7 @@ def test_o1_no_funded_start_before_4_jan_and_only_on_every_condition():
     """ChatGPT, 23 Dec 2026, on the owner's request to start the next day: new purchases on paper; stage_0 unchanged from 4 Jan at the earliest."""
     start = REG["starts"]["funded_start"]
     assert start["earliest_session"] == REG["starts"]["first_session"] == "2027-01-04" and len(start["all_of"]) == 5
-    assert "the owner accepts stage_0 explicitly" in start["all_of"] and "promises none" in start["no_promise"]
+    assert any("exact numbers" in x for x in start["all_of"]) and "promises none" in start["no_promise"]
     assert "not delayed" in start["holdings_meanwhile"] and "Nothing is sold to show" in start["holdings_meanwhile"] and REG["modes"]["in_force"] == "paper"
 
 
@@ -89,10 +89,25 @@ def test_o1_what_the_reviewer_ruled_on_0_3_0():
                                                      "suspend_new_entries_at_drawdown": 1.0, "terminate_at_drawdown": 1.5, "commission_ceiling_of_ticket": 0.35}
     assert arm["open_positions_most"] == 1 and "authorizes nothing" in arm["is"] and "Paper only" in arm["is"]
     assert "whatever the real authorization is" in REG["O3_execution"]["unfunded_and_rejected"]
-    lifted = REG["suspensions"]["lifted"]
-    assert "stage_0 and owner_limits alike" in lifted["funded_modes"] and "owner's word" in lifted["funded_modes"]
     assert len(REG["daily_readiness"]["reads"]) == 6 and "decides nothing" in REG["daily_readiness"]["is"]
     assert {"scripts/us_sessions.py", "scripts/capture_safety.py"} <= set(REG["parents"]) and len(REG["ruled_by_the_reviewer_on_0_3_0"]) == 5
+
+
+def test_o1_what_the_reviewer_ruled_on_0_4_0():
+    """ChatGPT, 23 Dec 2026: how a suspension ends and a termination does not, one currency, and what a decision is."""
+    life = REG["suspensions"]["lifted"]["funded_modes"]
+    assert "later session" in life["stale_evidence_or_another_cause"] and "explicit written authorization" in life["drawdown_suspension"] and "reconciled" in life["drawdown_suspension"]
+    assert "for good" in life["termination"] and "newly reviewed authorization" in life["a_subsequent_pilot"]
+    text = json.dumps(REG)
+    assert "automatic restart" not in text.replace("no automatic restart in either funded mode", "") and "starts again by itself" not in text
+    assert any("exact numbers" in x and "owner_limits" in x for x in REG["starts"]["funded_start"]["all_of"])
+    room = REG["O4_capital"]["remaining_loss_capacity"]
+    assert len(room["sum"]) == 4 and "frozen initial equity" in room["limit"] and 0.9 + 0.75 > 1.5 and "UNKNOWN" in room["rule"]
+    who = REG["O1_decision_identity"]["receipt"]
+    from scripts import decision_receipt as dr
+    assert set(who["statuses"]) == {*dr.STATUS, "any_other_or_a_ticket_that_is_not_whole"} and dr.WINDOW_H == 4.0 and "four hours" in who["window"]
+    assert "alphabetical" in who["priority"] and "never turns a valid paper BUY" in who["funding"] and "never replaced" in who["a_defect_found_later"]
+    assert {"scripts/decision_receipt.py", "scripts/plan_publication.py"} <= set(REG["parents"]) and len(REG["ruled_by_the_reviewer_on_0_4_0"]) == 4
 
 
 def test_o1_a_draft_binds_nothing_and_a_freeze_binds_every_parent():
