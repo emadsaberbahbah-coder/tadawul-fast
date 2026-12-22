@@ -48,7 +48,8 @@ these tables. The log prints counts and dates only - never a symbol or the key.
 GATES (1.0.1: everything is OFF until switched on in words)
   TFB_RESEARCH_BULK        "on" reads; anything else (unset, a typo) reads nothing and makes no call at all
   --write                  without it a run reads the latest due session, prints the counts and loads nothing
-  TFB_RESEARCH_BULK_SHARE  the most of the provider's day a run may use (default 0.10, never above MAX_SHARE)
+  TFB_RESEARCH_BULK_SHARE  no call is made once the provider's day, every other job included, would pass this share of
+                           its limit (1.0.5: default 0.60, never above MAX_SHARE); a run's own calls are at most 1,900
 
 1.0.1 - ChatGPT's HOLD on 144d5039 (tests/test_research_daily_bulk_review_144d5039.py, 36 of 39 failed), R1-R7:
   R1 off by default in the script and the workflow; no external call before an explicit "on".
@@ -95,6 +96,13 @@ GATES (1.0.1: everything is OFF until switched on in words)
   HTTP error whose read is cut keeps its partial bytes with its status; each attempt's bytes stay paired with that
   attempt's own status, and earlier attempts are kept as separate retry receipts (<fetch_id>-try<n>) outside the
   manifest, each charged attempt counted once.
+
+1.0.5 (2026-12-22) - the ceiling the other archive jobs use. The provider's counter is one for every job. Both
+  scheduled runs so far (18 and 19 Dec) read nothing: 168,303 and 130,260 calls had been made by then, above 10 % of
+  the 400,000 of the day, and MAX_SHARE (30 %) is below them too, so no setting could have let a run read. The ceiling
+  is now 60 %, as in archive_symbol_deep and archive_econ_calendar. What a run itself may spend is unchanged: 300 calls
+  a session, five sessions at most, and the reserve - 1,900 calls, half a percent of the day. Every other rule of R2
+  and R8 stays.
 """
 from __future__ import annotations
 
@@ -121,7 +129,7 @@ import archive_market_series as ams  # noqa: E402  same folder: the BigQuery ses
 import archive_symbol_deep as asd    # noqa: E402  same folder: table, load, query and budget helpers
 import capture_safety as cs          # noqa: E402  same folder: the frozen NYSE calendar
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 KINDS = ("eod", "splits", "dividends")
 UNITS_PER_REQUEST = 100            # the provider counts a bulk request as 100 calls
@@ -130,8 +138,8 @@ FIRST_SESSION = "2026-12-01"       # overlaps the last research_history bars, fo
 MAX_SESSIONS_PER_RUN = 5           # a backlog is caught up over a few runs
 LAG_HOURS = 6.0                    # a session is read this long after its 16:00 New York close
 MIN_EOD_ROWS = 4000                # an eod answer with fewer kept rows is a partial day: refused
-DEFAULT_SHARE = 0.10
-MAX_SHARE = 0.30
+DEFAULT_SHARE = 0.60
+MAX_SHARE = 0.60
 ATTEMPTS = 3
 VERIFY_RECENT = 5                  # completed sessions whose rows every run re-verifies in full
 JOB_WAIT_S = 900.0                 # how long a run waits for an earlier load of the same id
