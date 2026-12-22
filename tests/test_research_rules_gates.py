@@ -1,0 +1,158 @@
+"""scripts/research_rules_gates.py 1.0.0 - R7 and R8 of study Y's registry: known answers, by hand."""
+import datetime as dt
+import json
+import sys
+from decimal import Decimal as N
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
+
+import research_rules_facts as rf  # noqa: E402
+import research_rules_gates as x  # noqa: E402
+from test_research_rules_facts import SH, G, fact, filing  # noqa: E402
+
+D = dt.date
+REG = json.loads((ROOT / "config" / "research_published_rules_coverage_v1.json").read_text(encoding="utf-8"))
+FULL = x.Closes(37, True)
+
+
+def months(first, n):
+    out, y, m = [], first.year, first.month
+    for _ in range(n):
+        out.append((D(y + (m == 12), m % 12 + 1, 1)) - dt.timedelta(days=1))
+        y, m = y + (m == 12), m % 12 + 1
+    return out
+
+
+def company(years=4, **drop):
+    """Ten-Ks of December year ends from 2008 on, every item stated for the year and the one before."""
+    out = []
+    for y in range(2008, 2008 + years):
+        ends = (f"{y}1231", f"{y - 1}1231")
+        rows = [fact(t, v, d, q) for d in ends for t, v, q in (
+            ("OperatingIncomeLoss", 90, 4), ("NetIncomeLoss", 60, 4), ("Revenues", 800, 4), ("GrossProfit", 300, 4), ("NetCashProvidedByUsedInOperatingActivities", 70, 4),
+            ("StockIssuedDuringPeriodValueNewIssues", 0, 4), ("CommonStockDividendsPerShareDeclared", "0.10", 4), ("Assets", 1000, 0), ("AssetsCurrent", 400, 0), ("LiabilitiesCurrent", 200, 0),
+            ("CashAndCashEquivalentsAtCarryingValue", 50, 0), ("PropertyPlantAndEquipmentNet", 300, 0), ("LongTermDebtNoncurrent", 100, 0), ("DebtCurrent", 10, 0), ("PreferredStockValue", 0, 0),
+            ("MinorityInterest", 0, 0), ("StockholdersEquity", 500, 0)) if t not in drop] + [SH(100, d) for d in ends if "shares" not in drop]
+        out.append(filing(y, "10-K", ends[0], D(y + 1, 3, 1), rows, sic=3674))
+    return rf.Issuer(out)
+
+
+def test_g1_the_needs_are_the_registers():
+    word = lambda s: s.split(",")[0].split(" (")[0]  # noqa: E731
+    mine = {"net_income_2": "net_income", "operating_cash_flow_1": "operating_cash_flow", "assets_3": "assets", "debt_long_2": "debt_long", "current_assets_2": "current_assets",
+            "current_liabilities_2": "current_liabilities", "shares_2": "shares", "gross_profit_2": "gross_profit", "revenue_2": "revenue", "shares_25": "shares", "closes_37": "37 month-end closes to the formation"}
+    for rule in ("Y1", "Y2", "Y3", "Y4", "Y5"):
+        assert [mine.get(n, n) for n in x.NEEDS[rule]] == [word(s) for s in REG["R7_rules"][rule]["needs"]] or \
+            {mine.get(n, n) for n in x.NEEDS[rule]} == {word(s) for s in REG["R7_rules"][rule]["needs"]}, rule
+    assert set(x.NEEDS["Y6"]) == {*x.NEEDS["Y4"], "closes_13"}
+    said = {r: [s for s in REG["R7_rules"][r]["excluded"]] for r in x.RULES}
+    assert said == {r: [f"SIC {a} to {b}" for a, b in x.SIC_OUT[r]] for r in x.RULES}
+
+
+def test_g2_every_input_of_a_company_that_states_all():
+    states, b = x.inputs(company(), D(2012, 6, 29), [], FULL)
+    assert b.last.period == "20111231" and all(states[n] in rf.HAS for n in x.INPUTS), {n: s for n, s in states.items() if s not in rf.HAS}
+    assert all(x.complete(states, r) for r in x.RULES)
+    none, b = x.inputs(company(), D(2013, 3, 29), [], FULL)                                  # 454 days after the balance sheet
+    assert b is None and x.complete(none, "Y5") is False and none["closes_37"] == rf.VALUE and none["assets"] == rf.MISSING
+
+
+def test_g2_one_field_takes_its_rules_with_it():
+    lost = lambda *tags, closes=FULL, **k: [r for r in x.RULES if not x.complete(x.inputs(company(**dict.fromkeys(tags)), D(2012, 6, 29), [], closes)[0], r)]  # noqa: E731
+    assert lost("GrossProfit") == ["Y3", "Y4", "Y6"] and lost("DebtCurrent") == ["Y1", "Y2"] and lost("PreferredStockValue") == ["Y1", "Y2", "Y3"]
+    assert lost("StockIssuedDuringPeriodValueNewIssues") == ["Y3"] and lost("CommonStockDividendsPerShareDeclared") == ["Y5"] and lost("shares") == ["Y1", "Y2", "Y3", "Y5"]
+    assert lost(closes=x.Closes(36, True)) == ["Y5"] and lost(closes=x.Closes(12, True)) == ["Y5", "Y6"] and lost(closes=x.Closes(37, False)) == ["Y1", "Y2", "Y3"]
+    states = [x.inputs(company(**dict.fromkeys(t)), D(2012, 6, 29), [], FULL)[0] for t in ((), ("DebtCurrent",), ("PreferredStockValue", "MinorityInterest"))]
+    got = x.losses(states, "Y2")
+    assert got["preferred"] == {"alone": 0, "among_others": 1} == got["minority"] and got["debt_total"] == {"alone": 1, "among_others": 0} and got["cash"] == {"alone": 0, "among_others": 0}
+
+
+def test_g3_monthly_share_counts_are_carried_forward_and_never_back():
+    assert x.month_ends(D(2012, 3, 30), 3) == [D(2012, 2, 29), D(2012, 1, 31), D(2011, 12, 31)]
+    young = company(years=4)
+    young.sets = {k: v for k, v in young.sets.items() if k[0] >= "20101231"}                 # the first count was known on 1 March 2011
+    assert x.inputs(young, D(2013, 1, 31), [], FULL)[0]["shares_25"] == rf.MISSING
+    assert x.inputs(company(years=5), D(2013, 1, 31), [], FULL)[0]["shares_25"] == rf.VALUE
+    # a split whose ratio no pair of filings confirms leaves every month before it open
+    assert x.inputs(company(), D(2012, 6, 29), [rf.Split(D(2012, 5, 1), N(2))], FULL)[0]["shares_25"] == rf.AMBIGUOUS
+
+
+def test_g3_dividends_one_way_in_a_year():
+    paid = lambda **k: {"declared": rf.NONE, "paid": rf.NONE, "in_all": rf.NONE, **k}  # noqa: E731
+    yes, zero = rf.got(N(5)), rf.got(N(0))
+    assert x._dividends(paid(paid=yes), rf.NONE) == rf.VALUE and x._dividends(paid(in_all=yes), rf.NONE) == rf.MISSING and x._dividends(paid(in_all=yes), yes) == rf.VALUE
+    assert x._dividends(paid(in_all=zero), rf.NONE) == rf.ZERO and x._dividends(paid(declared=rf.Got(rf.AMBIGUOUS), paid=yes), yes) == rf.AMBIGUOUS
+
+
+def test_g4_who_is_out():
+    no = x.Outside(False, False)
+    assert [x.excluded(r, 6021, no) for r in x.RULES] == ["sic", "sic", "sic", "sic", None, "sic"] and [x.excluded(r, 4911, no) for r in x.RULES] == ["sic"] + [None] * 5
+    assert x.excluded("Y5", 3674, x.Outside(True, True)) == "depositary" and x.excluded("Y5", None, x.Outside(False, True)) == "foreign" and x.excluded("Y1", None, no) is None
+    assert x.is_depositary(["American Depositary Shares"], None) and x.is_depositary(["ADS"], None) and x.is_depositary([], 8880)
+    assert not x.is_depositary(["Common Stock", "Class A Common", "Heads"], 3674)
+
+
+def rows(stays, exits, sector="Industrials", tag="", ok=True):
+    """(number, complete) of each group."""
+    out = [x.Member(f"s{tag}{sector}{n}", "stays", sector, n < stays[1]) for n in range(stays[0])]
+    return out + [x.Member(f"e{tag}{sector}{n}", "exits", sector, n < exits[1]) for n in range(exits[0])]
+
+
+F = D(2012, 6, 29)
+
+
+def one(members, observed=True):
+    return x.judge({F: members}, {F} if observed else set())[F]
+
+
+def test_g5_a_month_passes_when_all_four_lines_hold():
+    assert one(rows((100, 60), (20, 12))).word == "pass" and one(rows((100, 59), (20, 12))).word == "fail" and one(rows((100, 60), (20, 11))).word == "fail"
+    assert one(rows((100, 70), (20, 12))).word == "pass" and one(rows((100, 71), (20, 12))).word == "fail"                  # 10 points, and 11
+    assert one(rows((100, 60), (20, 12)), observed=False).word == "unassessed"
+    five = [m for n, s in enumerate("ABCDE") for m in rows((20, 20 if n < 4 else 10), (4, 4), s)]
+    got = one(five)
+    assert (got.word, got.sectors_ok, got.sectors_n, got.exits) == ("pass", 4, 5, (20, 20))                                  # 80 % of the sectors
+    assert one([m for n, s in enumerate("ABCD") for m in rows((20, 20 if n < 3 else 8), (5, 5), s)]).word == "fail"          # 75 %
+    small = one(rows((100, 80), (20, 16)) + rows((9, 0), (0, 0), "Tiny") + [x.Member("n", "stays", None, True)])
+    assert (small.word, small.sectors_n) == ("pass", 1)                                                                       # nine members are no sector
+
+
+def test_g6_few_exits_are_counted_over_the_year():
+    """Both groups over the observed months of the calendar year, and 20 different leaving securities."""
+    year = {D(2012, m, 28): rows((100, 70), (2, 2), tag=str(m)) for m in range(1, 13)}
+    got = x.judge(year, set(year))
+    assert {m.word for m in got.values()} == {"fail"} and got[D(2012, 5, 28)].exits == (24, 24) and got[D(2012, 5, 28)].pooled       # 100 % against 70 %
+    year = {D(2012, m, 28): rows((100, 70), (2, 1 + (m % 2)), tag=str(m)) for m in range(1, 13)}
+    got = x.judge(year, set(year))
+    assert {m.word for m in got.values()} == {"pass"} and got[D(2012, 5, 28)].exits == (24, 18) and got[D(2012, 5, 28)].stays == (1200, 840)
+    assert {m.word for m in x.judge(year, {f for f in year if f.month <= 9}).values()} == {"unassessed"}                      # 18 leave in the observed months
+    same = {D(2012, m, 28): rows((100, 70), (2, 1 + (m % 2))) for m in range(1, 13)}                                         # the same two, twelve times
+    assert {m.word for m in x.judge(same, set(same)).values()} == {"unassessed"}
+    # a month with 20 of its own does not pool
+    mixed = {**year, D(2012, 6, 28): rows((100, 60), (20, 12))}
+    assert not x.judge(mixed, set(mixed))[D(2012, 6, 28)].pooled
+
+
+def test_g7_the_start_of_a_rule_and_the_common_one():
+    w = lambda word: x.Month(word, x.Tally(0, 0), x.Tally(0, 0), False, 0, 0)  # noqa: E731
+    fs = months(D(2010, 1, 1), 140)
+    line = lambda text: {f: w({"p": "pass", "f": "fail", "u": "unassessed"}[c]) for f, c in zip(fs, text)}  # noqa: E731
+    good = line("f" * 5 + "p" * 130 + "u" * 5)
+    assert x.start(good, good) == fs[5] and x.start(good, line("f" * 9 + "p" * 126 + "u" * 5)) == fs[9]
+    assert x.start(line("p" * 50 + "u" + "p" * 84 + "u" * 5), good) == fs[51] and x.start(line("p" * 134 + "f" + "u" * 5), good) is None
+    assert x.start(line("u" * 140), good) is None
+    late = line("f" * 14 + "p" * 121 + "u" * 5)
+    got = x.common({"A": x.start(good, good), "B": x.start(late, late)}, {"A": (good, good), "B": (late, late)})
+    assert got["all"] == {"start": fs[14], "months": 121, "enough": True} and got["never"] == []
+    later = line("f" * 16 + "p" * 119 + "u" * 5)
+    assert x.common({"A": fs[5], "B": fs[16]}, {"A": (good, good), "B": (later, later)})["all"]["enough"] is False
+    none = x.common({"A": fs[5], "B": None}, {"A": (good, good), "B": (later, later)})
+    assert none["all"]["start"] is None and none["never"] == ["B"] and none["those_that_start"] == {"start": fs[5], "months": 130, "enough": True}
+
+
+def test_g8_the_lines_are_the_registers():
+    gates = REG["R8_gates"]
+    assert "At least 60 % of the stays" in gates["month_passes_for_a_rule"][0] and "10 percentage points" in gates["month_passes_for_a_rule"][2] and "80 %" in gates["month_passes_for_a_rule"][3]
+    assert "fewer than 20 exits" in gates["few_exits"] and "120 months" in gates["common_start"] and (x.FEW, x.RUN_LEAST, x.SECTOR_LEAST) == (20, 120, 10) and G
