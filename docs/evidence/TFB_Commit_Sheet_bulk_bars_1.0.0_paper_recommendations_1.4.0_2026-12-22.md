@@ -12,9 +12,11 @@ Date: 22 Dec 2026. Agreed with ChatGPT as the next step after `paper_recommendat
 - **Prices.** They are measured from the entry, which reads as traded. The walk goes forward and ends at the first session that is not committed, or at the first ex-date that cannot be applied with certainty. What lies before the end stands, so an event after the exit changes nothing.
 - **Events.** A dividend multiplies what came before by 1 - D / the close before. A split multiplies it by old / new.
 - **Order.** The deep set and the history come first. An open holding takes the latest usable mark of any source before that order is asked. SPY and RSP are read on the holding's own two dates. A return always takes both prices from one source.
-- **Records.** An episode keeps its prices as traded, and its return is the total return. A later dividend moves neither price. A price that did move was restated: the recorded entry stands, the episode is flagged for good (`price_conflict`), and it gets no rank. Each source is held against the entry it gave itself, so a source that comes back is not judged by another's price.
+- **Records.** An episode keeps its prices as traded, and its return is the total return. A later dividend moves neither price. A price that did move was restated: the recorded entry stands, the episode is flagged for good (`price_conflict`), and it gets no rank. Every source that was recorded once is held against its own first entry and its own last mark or exit, whichever source is asked now, and after the exit too. That another source agrees proves nothing about it.
+- **Splits.** The basis of a record changes only when one factor moved both recorded prices, of two different days. An entry that moved by less than 4 % is a correction: the recorded one stands, and the return is measured from it. An entry that moved by more without that proof may be a split or an error: this source then gives no result.
 - **Later halts.** A halt committed after an outcome was recorded contradicts it. The recorded run stays as it was written. From then on the outcome is in no figure. A contradicted exit releases nothing. A contradicted entry held nothing: the name stays taken until its recorded exit.
-- **Past weeks.** A recorded week keeps its decisions. A name that was blocked in it is never bought in it later, whatever evidence arrives (`late_fill_withheld`). A buy that was recorded after an exit now contradicted leaves the figures and is counted (`recorded_buy_withdrawn`).
+- **Past weeks.** A recorded week keeps its decisions. A name that was blocked in it is never bought in it later, whatever evidence arrives (`late_fill_withheld`). A buy that was recorded after an exit now contradicted stays in the ledger under its id as `withdrawn`, for good: it is in no figure and holds no place in the book. No other recorded episode may leave the ledger; that still stops the run.
+- **Rehearsal.** Every answer that does not come from the rehearsal's own tables is kept for the second pass, the clock's included.
 - **Codes.** The reader takes the collector's own rule for a ticker (20 characters).
 - **Dividends.** An unadjusted value that is given and is not above zero ends the walk. It is not the same as none.
 - **Tolerance.** A price as traded must repeat itself. Two adjustments of one price may differ by the rounding of their four decimals: about 0.000003 at 100 dollars, and never more than 0.0001.
@@ -22,7 +24,7 @@ Date: 22 Dec 2026. Agreed with ChatGPT as the next step after `paper_recommendat
 
 **Collector.** `research_daily_bulk` 1.0.6 begins on 23 Nov, not 1 Dec (approved by ChatGPT before the first recorded read). The formations of 20 and 27 Nov end after the research history does; with five sessions more (1,500 calls) both are whole.
 
-**Review.** ChatGPT held 78cf7c08 with five P1 and two P2 findings, 7cd84c60 with two P1 and three P2, and 10d05982 with two P1 and two P2. Each of its cases is in the tests, with its figures.
+**Review.** ChatGPT held 78cf7c08 with five P1 and two P2 findings, 7cd84c60 with two P1 and three P2, 10d05982 with two P1 and two P2, and 9a33874c with four P1. Each of its cases is in the tests, with its figures.
 
 **Checks on real data (read only)**
 - The dividend formula was applied to the archive's own adjusted closes of five large companies. It gives back ten dividends to the cent, and they are in the tests.
