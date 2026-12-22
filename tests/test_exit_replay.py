@@ -5,7 +5,7 @@ R2 the rule sees nothing of a later day, the first stop nothing of the entry day
 R3 what cannot be told is unresolved, never guessed: sessions, halts, states, events that the prices do not show
 R4 pairs on the paper book's own prices, each comparison alone, SPY while open, parts, the later weeks sealed, no symbol
 R5 the archive's rows, the registered rule and its code
-P. a case of ChatGPT's review of 36349b71, Q. of 99dd497a (both 22 Dec 2026), by its number
+P. a case of ChatGPT's review of 36349b71, Q. of 99dd497a, S. of a186f50b (all 22 Dec 2026), by its number
 """
 import datetime as dt
 import json
@@ -382,6 +382,35 @@ def test_q1_nothing_that_comes_later_changes_a_sale():
         assert go(rows, ev=ev) == base                                                    # shown by the prices or not
     assert go([r for r in rows if r[0] not in (DAYS[33], DAYS[36])], sessions=DAYS) == base
     assert go(rows, st={d: v for d, v in states().items() if d <= DAYS[30]}) == base
+    assert go([r for r in rows if r[0] != DAYS[45]], sessions=DAYS) == base                # not even the end itself
+
+
+def test_s1_each_comparison_needs_its_own_fields_only():
+    def ask(rows, *gone, **more):
+        bare = [{**r, **{k: None for d, *ks in gone if r["date"] == d.isoformat() for k in ks}} for r in raw(rows, "KD1.US")]
+        have = {("deep", "KD1.US"): bare, ("deep", "SPY.US"): raw(spy_rows(), "SPY.US")}
+        return x.compare(rec(rows, **more), have, {"KD1.US": NONE, "SPY.US": NONE}, DAYS, states(), knobs(), x.ways(REG), {})
+    rows = put(put(flat(), DAYS[45], open=104.0), DAYS[30], low=91.0)
+    base = ask(rows)
+    assert base["why"] == {} and base["sold"] == "stop"
+    assert ask(rows, (DAYS[45], "high", "low")) == base                                    # the exit is at that open
+    calm = put(flat(), DAYS[45], open=104.0)
+    assert ask(calm, (DAYS[45], "high", "low"))["rules"] == ask(calm)["held"] == pytest.approx(net(1.04))
+    # a day in between without a low, or without an open: held is known, the rules are not
+    for ks in (("low",), ("open",), ("open", "high", "low")):
+        got = ask(calm, (DAYS[33], *ks))
+        assert got["held"] == pytest.approx(net(1.04)) and got["why"]["rules"] == "a session without a bar"
+    still = ask(calm, (DAYS[44], "high", "low"), end=DAYS[44], closed=False)               # an open holding: the low of its last day matters
+    assert still["held"] == pytest.approx(net(1.0)) and still["why"]["rules"] == "no bar at the end"
+    with pytest.raises(x.Unresolved, match="no open"):
+        x.traded(None)
+
+
+def test_s2_an_event_that_cannot_be_read_stays_on_its_day():
+    """A split of day 49 without its terms took the whole list, and with it a sale of day 30."""
+    rows = put(flat(), DAYS[30], low=91.0)
+    ev = x.events_of([{"date": DAYS[48].isoformat()}], [{"date": DAYS[49].isoformat()}], REG)
+    assert ev == {"dividends": {DAYS[48]: [(None, "unknown")]}, "splits": {DAYS[49]: None}} and go(rows, ev=ev) == go(rows)
 
 
 def test_q4_the_state_is_that_of_the_session_before_and_of_no_other_day():
@@ -417,9 +446,14 @@ def test_r3_an_event_counts_when_the_prices_show_it():
     e = came(two(100.0, 0.25, 25.0), split=4.0)
     assert (e.ratio, e.kind, e.gross) == (4.0, "split", 0.25)
     for paid, step, why in (([(100, "special")], 1e-9, "do not show"), ([(0.004, "special")], 1.0, "do not show"), ([(2, "ordinary")], 0.9, "do not show"), ([(0.0001, "special")], 0.999999, "do not show"),
-                            ([(None, "ordinary")], 0.98, "in dollars"), (None, 0.9999, "without a listed cause")):
+                            ([(None, "ordinary")], 0.98, "in dollars"),
+                            ([(0.0005, "special")], 1.0, "do not show"), (None, 0.9999, "without a listed cause")):
         with pytest.raises(x.Unresolved, match=why):
             came(two(100.0, step), paid)
+    # S3: adjusted closes of 9.9999 and 10 are two roundings of one number, and no dividend of 0.0005
+    ev = {"dividends": {DAYS[1]: [(Decimal("0.0005"), "special")]}, "splits": {}}
+    with pytest.raises(x.Unresolved, match="do not show"):
+        x.happened((DAYS[0], 10.0, 10.0, 10.0, 10.0, 0.99999), (DAYS[1], 10.0, 10.0, 10.0, 10.0, 1.0), ev, 0.03)
     with pytest.raises(x.Unresolved, match="two events"):
         x.happened(two(100.0, 0.96)[0], (DAYS[3], *(4 * [100.0]), 1.0), {"dividends": {DAYS[1]: [(Decimal(2), "ordinary")], DAYS[2]: [(Decimal(2), "ordinary")]}, "splits": {}}, 0.03)
 
@@ -612,20 +646,22 @@ def test_r4_the_first_weeks_are_described_and_the_later_ones_are_sealed():
     """P1-8, P1-9: nothing here reads the confirmation; a week without a buy is not a week without evidence."""
     lost = dict.fromkeys(("held", "rules", "spy", "spy_open"))
     odd = [{**pairs(1, 0, 0)[0], **lost, "episode": "u", "state": "exit_unpriced", "why": {"held": "w", "rules": "w"}},
+           {**pairs(1, 0, 0)[0], **lost, "episode": "b", "formation": WEEK(2), "state": "no_bars"},                      # S: its entry is not known: no holding
            {**pairs(1, 0, 0)[0], **lost, "episode": "n", "formation": WEEK(6), "state": "unfilled", "why": {"held": "x"}}, dict(pairs(1, 0, 0)[0], formation="2026-10-23")]
     weeks = [{"formation": WEEK(w), "status": "no_capture" if w == 3 else "final", "origin": "replay"} for w in range(20)]
     seen_ = [r for r in pairs(8, -0.10, -0.08) if r["formation"] not in (WEEK(2), WEEK(3), WEEK(6))]
     rep = x.report(seen_ + odd + pairs(6, 0.5, 0.7, first=9), weeks, "2027-02-01", REG)
     side = rep["exploratory"]
-    assert (side["weeks"], side["weeks_by_status"], side["weeks_without_a_recommendation"], side["weeks_without_a_holding"]) == (8, {"final": 7, "no_capture": 1}, 1, 2)  # week 2; week 6 too
-    assert (side["recommendations"], side["never_held"], side["closed"]["n"], side["states"]) == (7, 1, 5, {"closed": 5, "exit_unpriced": 1})
+    assert (side["weeks"], side["weeks_by_status"], side["weeks_without_a_recommendation"], side["weeks_without_a_holding"]) == (8, {"final": 7, "no_capture": 1}, 0, 2)  # weeks 2 and 6
+    assert (side["recommendations"], side["never_held"], side["holdings"], side["entry_not_known"], side["closed"]["n"]) == (8, 1, 6, 1, 5)
+    assert side["states"] == {"closed": 5, "exit_unpriced": 1, "no_bars": 1}
     assert side["unresolved"] == {"held": {"w": 1}, "rules": {"w": 1}} and rep["before_the_sample"] == 1
     late = rep["sealed"]
     assert (late["recommendations"], late["states"], late["weeks"]) == (6, {"closed": 6}, 12) and "closed" not in late and "open" not in late
     text = "\n".join(x.lines(rep, REG))
     assert "of 5 that lost when held the rules sold 5: -10.00% became -8.00%" in text and "unresolved, held: w 1" in text
     assert "sold by the rules beside held: 5 pairs, -8.00% and -10.00%, the difference +2.00%; better 5, worse 0, the same 0" in text
-    assert "sealed (counts only; the confirmation has not begun): 6 recommendations of 12 weeks" in text and "1 without one, 2 without a holding" in text
+    assert "sealed (counts only; the confirmation has not begun): 6 recommendations of 12 weeks" in text and "0 without one, 2 without a holding), 6 holdings, never one 1, entry not known 1" in text
     assert "70.00%" not in text + json.dumps(rep) and "0.7" not in json.dumps(late) and "0.5" not in json.dumps(late) and "KD" not in text + json.dumps(rep)
 
 
