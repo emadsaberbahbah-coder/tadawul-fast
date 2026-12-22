@@ -94,7 +94,8 @@ v1.2.0 (2026-12-22)  A CONFIRMED SPLIT IS NOT A CONFIRMED VOLUME ADJUSTMENT (Cha
                      before it unresolved. Evidence for every event, published beside it and never used here: the
                      medians of the 40 valid observations before and from its date, their span, whether another event
                      falls inside it, and the log change. Who infers from it states its own thresholds
-                     (research_exploratory).
+                     (research_exploratory). All 263 formations are read by one query of each kind instead of eleven: 3
+                     scans of the bars a run, not 33.
 v1.1.0 (2026-12-18)  THE DUPLICATE SCREEN (build 2; config/research_duplicates_v1.json 1.0.0, SHA-256 pinned,
                      ChatGPT's freeze of 18 Dec 2026, D1-D6, query sequence C). At each formation and separately for
                      MAIN and WIDE, among the candidates: the pairs with the same close and stored volume on the
@@ -145,7 +146,7 @@ VERIFIED_PATH = Path(__file__).resolve().parents[1] / "config" / "research_volum
 VERIFIED_SHA256 = "574e409096622910987c98500117c7f208f536987c13e5454b47862083508d9b"   # 1.0.0, literal
 DUP_MIN_SHARED = 37            # an exact duplicate candidate shares at least 37 of the 63 sessions
 DUP_HIGH = 50                  # 50 to 63 shared: high priority; 37 to 49: review
-FORM_BATCH = 24               # formations a candidates query (each scans the bars once: ~4.3 GB)
+FORM_BATCH = 264              # formations a candidates query: all 263 at once (1.2.0; each query scans the bars once, 4 to 7 GB)
 DETAIL_BATCH = 1500           # windows a detail query
 NEAR_DAYS = 40                # calendar days around an event read for its price check and diagnostic
 
