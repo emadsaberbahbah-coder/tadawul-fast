@@ -43,7 +43,7 @@
 #       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
 # BUDGET: no call once the provider's day, every job included, would pass
 #       TFB_RESEARCH_BULK_SHARE (default and most: 0.60) of its limit; a run's
-#       own calls are at most 1,900.
+#       own calls are at most 1,600 when scheduled (five sessions).
 # =============================================================================
 name: 📈 Research Daily Bulk
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}

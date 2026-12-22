@@ -165,6 +165,6 @@ The suite `tests/test_research_daily_bulk_review_2325d260.py` (SHA-256 `c9c95b29
 Both scheduled runs so far (18 and 19 Dec) read nothing. The provider's counter is one for every job, and it stood at 168,303 and 130,260 calls by then. The ceiling was 10% of the day's 400,000 calls, and the highest allowed setting (30%) is below both counts, so no setting could have let a run read.
 
 - The ceiling is now 60%, for the default and the maximum, as in `archive_symbol_deep` and `archive_econ_calendar`.
-- What a run itself may spend is unchanged: 300 calls a session, five sessions at most, and the reserve. That is at most 1,900 calls, about half a percent of the day.
+- What a run itself may spend is unchanged: 300 calls a session, five sessions at most, and the reserve. That is at most 1,600 calls in a scheduled run (0.4% of the day). A run started by hand with `--max-sessions 20` could make 6,100.
 - Every other rule of R2 and R8 stays.
 - Both gates stay off by default. Loading still starts only when the owner sets `TFB_RESEARCH_BULK_WRITE` = `on`.

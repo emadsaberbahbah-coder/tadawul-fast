@@ -423,7 +423,7 @@ def test_b13_the_providers_day_is_shared_with_the_other_jobs(monkeypatch, used, 
 
 
 def test_b13_a_runs_own_calls_stay_small_and_both_gates_stay_off():
-    assert rb.MAX_SESSIONS_PER_RUN * len(rb.KINDS) * rb.UNITS_PER_REQUEST + rb.RETRY_RESERVE <= 1900
+    assert rb.MAX_SESSIONS_PER_RUN * len(rb.KINDS) * rb.UNITS_PER_REQUEST + rb.RETRY_RESERVE == 1600
     wf = (ROOT / ".github" / "workflows" / "research_daily_bulk.yml").read_text(encoding="utf-8")
     assert "vars.TFB_RESEARCH_BULK_WRITE || 'off'" in wf and "vars.TFB_RESEARCH_BULK || 'off'" in wf
 
