@@ -48,7 +48,7 @@ def test_a3_a_foreign_filer():
 
 def world(**k):
     got, _counts = rid.originals([form(1, D(2012, 1, 10)), form(2, D(2012, 5, 10))])
-    return x.World(**{"forms": rid.Forms(got), "issuers": {1: company()}, "since": {"ZQA.US": D(2011, 1, 3)}, "outside": {}, "titles": {}, **k})
+    return x.World(**{"forms": rid.Forms(got), "issuers": {1: company()}, "since": lambda code, f: D(2011, 1, 3) if code == "ZQA.US" else None, "outside": {}, "titles": {}, **k})
 
 
 A = rl.Security("s1", "ZQA.US", D(2005, 1, 3), D(2020, 1, 2), ())
@@ -59,7 +59,7 @@ def test_a4_one_member():
     p = x.place(world(), A, AT, FULL)
     assert (p.word, p.cik, p.filing, p.sic) == ("proven", 1, True, 3674) and set(p.out.values()) == {None} and all(rg.complete(p.states, r) for r in rg.RULES)
     # without an issuer it stays in the denominator, and has its bars alone
-    for w, s in ((world(since={}), A), (world(since={"ZQA.US": D(2012, 7, 2)}), A), (world(since={"ZQA.US": D(2012, 2, 1)}), A), (world(), A._replace(code="ZQB.US"))):
+    for w, s in ((world(since=lambda c, f: None), A), (world(since=lambda c, f: D(2012, 7, 2)), A), (world(since=lambda c, f: D(2012, 2, 1)), A), (world(), A._replace(code="ZQB.US"))):
         q = x.place(w, s, AT, FULL)
         assert (q.word, q.cik, q.filing) == ("unverified", None, False) and set(q.out.values()) == {None}
         assert q.states["closes_37"] == rf.VALUE and {v for n, v in q.states.items() if not n.startswith("closes")} == {rf.MISSING}
@@ -69,10 +69,19 @@ def test_a4_one_member():
     assert set(x.place(world(outside={1: [(D(2012, 4, 2), "20-F")]}), A, AT, FULL).out.values()) == {"foreign"}
 
 
+def test_a4_who_has_the_symbol_at_a_formation():
+    f, k = D(2012, 6, 29), CAL.index(D(2012, 6, 29))
+    since = lambda **seen: (lambda get: [get(c, f) for c in ("ZQA.US", "ZQA_OLD.US")])(x.holders({f"{c}.US": days for c, days in seen.items()}, CAL))  # noqa: E731
+    assert since(ZQA=CAL) == [CAL[0], None]
+    assert since(ZQA=CAL, ZQA_OLD=CAL[: k - 9]) == [CAL[k - 10] + dt.timedelta(days=1), None] and since(ZQA=CAL, ZQA_OLD=CAL[: k - 8]) == [None, None]            # ten sessions without a bar
+    assert since(ZQA=CAL, ZQA_OLD=CAL) == [None, None] and since(ZQA=CAL[k + 1:], ZQA_OLD=CAL) == [None, CAL[0]]              # the other one has not begun
+    assert since(ZQA=CAL, ZQA_OLD=CAL[: k - 9] + CAL[k + 5:]) == since(ZQA=CAL, ZQA_OLD=CAL[: k - 9])                          # what trades later changes nothing
+
+
 def test_a5_the_months_and_their_counts():
     table = [tuple(r) for r in json.loads((ROOT / "config" / "sic_sectors_v1.json").read_text(encoding="utf-8"))["rows"]]
     assert x.sector_of(3674, table) == "Information Technology" and x.sector_of(None, table) is None and x.sector_of(9999, table) is None
-    good, bad = x.place(world(), A, AT, FULL), x.place(world(since={}), A, AT, FULL)
+    good, bad = x.place(world(), A, AT, FULL), x.place(world(since=lambda c, f: None), A, AT, FULL)
     sids = [f"s{n}" for n in range(60)]
     places = {AT: {s: good if n % 4 else bad for n, s in enumerate(sids)}}                     # three of four have everything
     group = {(AT, s): "exits" if n < 20 else "stays" for n, s in enumerate(sids)}

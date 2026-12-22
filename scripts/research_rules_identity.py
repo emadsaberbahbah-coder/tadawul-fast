@@ -50,24 +50,20 @@ def code_of(code: str) -> str:
     return symbol_of(re.sub(r"_OLD\d*$", "", re.sub(r"\.US$", "", code.strip().upper())))
 
 
-def symbol_since(bars: Dict[str, Tuple[Date, Date]]) -> Dict[str, Optional[Date]]:
-    """Code -> (first bar, last bar) in; code -> the first day on which its symbol was its own out, None when it never was for certain.
-    The provider keeps the whole history of a renamed company under its present symbol, also the years in which another company had
-    that symbol; the other one's code has _OLD behind it. A symbol has one holder at a time: it is the present company's from the
-    day after the last bar of the one before it. Forms of the years before that name the other company, and prove nothing here."""
-    by: Dict[str, List[str]] = {}
-    for code in bars:
-        by.setdefault(code_of(code), []).append(code)
-    out: Dict[str, Optional[Date]] = {}
-    for symbol, codes in by.items():
-        now = [c for c in codes if symbol_of(re.sub(r"\.US$", "", c.strip().upper())) == symbol]
-        order = sorted((c for c in codes if c not in now), key=lambda c: (bars[c][1], c)) + now
-        before: Optional[Date] = None
-        for code in order:
-            first, last = bars[code]
-            clear = len(now) < 2 and (before is None or before < last)
-            out[code] = (max(first, before + _dt.timedelta(days=1)) if before else first) if clear else None
-            before = max(before, last) if before else last
+def sole_holder(claims: Dict[str, Tuple[Date, Date]], trading: Date) -> Dict[str, Optional[Date]]:
+    """Which security had a symbol for itself, at the close of a formation, and since when. claims: the codes with one symbol -> the first and
+    the last valid observation up to the formation, nothing later; trading: the first of the last ten sessions.
+
+    The provider keeps the whole history of a renamed company under its present symbol, also for the years in which another company had
+    it; the other one's code then has _OLD behind it. Of two codes with one symbol that both trade nobody can say by then whose it is:
+    neither is proven. Once the others have stopped, the one that trades has it for itself from the day after their last observation,
+    and only forms filed since then can prove its issuer."""
+    live = [c for c, (_first, last) in claims.items() if last >= trading]
+    out: Dict[str, Optional[Date]] = dict.fromkeys(claims)
+    if len(live) == 1:
+        (code,) = live
+        others = [last for c, (_first, last) in claims.items() if c != code]
+        out[code] = max([claims[code][0], *(d + _dt.timedelta(days=1) for d in others)])
     return out
 
 

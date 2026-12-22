@@ -25,18 +25,20 @@ def test_i1_symbols_codes_and_names():
         assert x.name_of(f"Zq Alpha {form.title()}") == "ZQ ALPHA", form
 
 
-def test_i1_a_symbol_has_one_holder_at_a_time():
-    """The provider writes a renamed company's whole history under its present symbol, over the years of the one that had it before."""
-    a, b, c, d = D(2005, 1, 3), D(2012, 6, 29), D(2015, 3, 2), D(2020, 5, 1)
-    got = x.symbol_since({"ZQA.US": (a, d), "ZQA_OLD.US": (a, b), "ZQB.US": (c, d)})
-    assert got == {"ZQA_OLD.US": a, "ZQA.US": D(2012, 6, 30), "ZQB.US": c}
-    assert x.symbol_since({"ZQA.US": (c, d), "ZQA_old.US": (a, b)}) == {"ZQA.US": c, "ZQA_old.US": a}                         # the new one came later
-    three = x.symbol_since({"ZQA.US": (a, d), "ZQA_OLD.US": (a, c), "ZQA_OLD1.US": (a, b)})
-    assert three == {"ZQA_OLD1.US": a, "ZQA_OLD.US": D(2012, 6, 30), "ZQA.US": D(2015, 3, 3)}
-    assert x.symbol_since({"ZQA.US": (a, b), "ZQA_OLD.US": (a, d)})["ZQA.US"] is None         # the one before it outlives it: nobody can say
+def test_i1_a_symbol_is_proven_only_for_the_one_that_has_it_alone():
+    """The provider writes a renamed company's whole history under its present symbol, over the years of the one that had it before.
+    ChatGPT, 22 Dec 2026, on 25c5952f: only what had traded by the formation may decide, or a later bar changes an earlier match."""
+    a, b, now, trading = D(2005, 1, 3), D(2012, 6, 29), D(2012, 7, 31), D(2012, 7, 18)
+    claims = {"ZQA.US": (a, now), "ZQA_OLD.US": (a, b)}
+    assert x.sole_holder(claims, trading) == {"ZQA.US": D(2012, 6, 30), "ZQA_OLD.US": None}   # the other one has stopped
+    assert x.sole_holder({**claims, "ZQA_OLD.US": (a, trading)}, trading) == {"ZQA.US": None, "ZQA_OLD.US": None}             # both trade: nobody can say
+    assert x.sole_holder({"ZQA.US": (a, now)}, trading) == {"ZQA.US": a} and x.sole_holder({"ZQA.US": (D(2012, 7, 10), now), "ZQA_OLD.US": (a, b)}, trading)["ZQA.US"] == D(2012, 7, 10)
+    assert x.sole_holder({"ZQA.US": (a, b), "ZQA_OLD.US": (a, b)}, trading) == {"ZQA.US": None, "ZQA_OLD.US": None}
+    three = {"ZQA.US": (a, now), "ZQA_OLD.US": (a, b), "ZQA_OLD1.US": (a, D(2012, 7, 2))}
+    assert x.sole_holder(three, trading)["ZQA.US"] == D(2012, 7, 3)
     # forms of the first holder prove the second one's issuer no more
     forms = [form(n, D(2012, m, 10), cik=9) for n, m in ((1, 1), (2, 5))]
-    assert ask(forms, start=a, at=D(2012, 6, 29))[:2] == ("proven", 9) and ask(forms, start=got["ZQA.US"], at=D(2012, 7, 31))[0] == "unverified"
+    assert ask(forms, start=a, at=now)[:2] == ("proven", 9) and ask(forms, start=x.sole_holder(claims, trading)["ZQA.US"], at=now)[0] == "unverified"
 
 
 def test_i2_a_filing_is_known_from_the_first_session_after_both_days():

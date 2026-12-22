@@ -14,8 +14,9 @@ WHO LEAVES  A security leaves on the day that a Form 25 of its class takes effec
 """
 from __future__ import annotations
 
+import bisect
 import datetime as _dt
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 import research_rules_facts as rf
 import research_rules_gates as rg
@@ -79,9 +80,27 @@ class Place(NamedTuple):
 class World(NamedTuple):
     forms: rid.Forms
     issuers: Dict[int, rf.Issuer]
-    since: Dict[str, Optional[Date]]                                          # code -> since when its symbol is its own
+    since: Callable[[str, Date], Optional[Date]]                              # a code, a formation -> since when it has its symbol for itself
     outside: Dict[int, List[Tuple[Date, str]]]                                # issuer -> its 20-F, 40-F and 10-K by the day they were known
     titles: Dict[int, List[Tuple[Date, Tuple[str, ...]]]]                     # issuer -> the titles of securities on its forms, by the day
+
+
+def holders(seen: Dict[str, Sequence[Date]], sessions: Sequence[Date]) -> Callable[[str, Date], Optional[Date]]:
+    """seen: code -> the days of its valid observations, in order, for every code of the list whose symbol another one has too, and for the
+    members. Only what had traded by the formation is looked at."""
+    by: Dict[str, List[str]] = {}
+    for code in seen:
+        by.setdefault(rid.code_of(code), []).append(code)
+    known: Dict[Tuple[str, Date], Dict[str, Optional[Date]]] = {}
+
+    def since(code: str, formation: Date) -> Optional[Date]:
+        key = (rid.code_of(code), formation)
+        if key not in known:
+            n = {c: bisect.bisect_right(seen[c], formation) for c in by.get(key[0], ())}
+            claims = {c: (seen[c][0], seen[c][k - 1]) for c, k in n.items() if k}
+            known[key] = rid.sole_holder(claims, sessions[max(0, bisect.bisect_right(sessions, formation) - PROVISIONAL)])
+        return known[key].get(code)
+    return since
 
 
 def foreign(rows: Sequence[Tuple[Date, str]], formation: Date) -> bool:
@@ -96,7 +115,7 @@ NOTHING = {n: rf.MISSING for n in rg.INPUTS}
 
 
 def place(w: World, s: rl.Security, formation: Date, closes: rg.Closes) -> Place:
-    start = w.since.get(s.code)
+    start = w.since(s.code, formation)
     v = w.forms.verdict(rid.code_of(s.code), start, formation) if start and start <= formation else rid.Verdict("unverified", None, 0)
     bars = {"closes_37": rf.VALUE if closes.month_ends >= 37 else rf.MISSING, "closes_13": rf.VALUE if closes.month_ends >= 13 else rf.MISSING}
     if v.word != "proven" or v.cik is None:                                   # it stays in the denominator, with nothing but its bars
