@@ -2,8 +2,18 @@
 # scripts/news_macro_gate.py
 """
 ================================================================================
-TFB News & Macro Gate - v1.15.0 (observe-only; program register A7 / news layer)
+TFB News & Macro Gate - v1.16.0 (observe-only; program register A7 / news layer)
 ================================================================================
+v1.16.0 (2026-12-23) -- [NAMES-RECORD] WHAT THE RUN KNOWS ABOUT EACH COMPANY, WHOLE
+WHY (ChatGPT's review, 23 Dec 2026): the only record of a BLOCK on a company was the Names Flagged cell, which is cut at
+  1,500 characters: of fifteen BLOCKs the page could read thirteen, and a headline that held the words of a flag could
+  read as one. Nothing said which companies the run had looked at, and the plan's own picks were not among them.
+WHAT: before its row in _News_Gate each run writes one row to its own tab _News_Gate_Names: the run's time and id, and a
+  record in JSON - the companies it looked at, those whose SEC filings were read, every BLOCK with its reason, whether
+  the list of names was read, and the company sources that failed. No name is ever cut from it; a long reason is. The
+  Today Action Plan reads it by the run's id and time. The list of names takes the latest plan's picks after the
+  holdings (_Daily_Plan), inside the same limit TFB_NEWS_GATE_MAX_NAMES. No verdict rule and no other tab changes.
+Rollback: git revert (the gate is observe-only).
 v1.15.0 (2026-12-01) -- [SECTOR-WATCH] A US BANK FAILURE NAMES THE BANKS, NOT JUST "THE MARKET"
 WHY (review of 30 Nov 2026; owner, 1 Dec 00:25 Riyadh: "if there is any update in script required or news please
   add"): the OCC closed United Fidelity Bank on 27 Nov, the largest US bank failure in two years. The gate stored
@@ -540,7 +550,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, quote, quote_plus, urlparse
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -652,6 +662,10 @@ GATE_TAB = "_News_Gate"
 ITEMS_TAB = "_News_Items"
 ECON_TAB = "_Econ_Events"
 SITUATIONS_TAB = "_News_Gate_Situations"   # v1.14.0 [ONGOING]: one row per situation a run named (Codex P2 on #1124)
+NAMES_TAB = "_News_Gate_Names"             # v1.16.0 [NAMES-RECORD]
+NAMES_HEADER = ["Run At (Riyadh)", "Run ID", "Record"]
+NAMES_FORMAT = "1"
+COMPANY_SOURCES = ("edgar", "google_news", "bing_news", "finnhub", "marketaux", "eodhd_news", "yahoo_rss", "gdelt")
 SITUATIONS_HEADER = ["Run At (Riyadh)", "Run ID", "Situation", "Independent"]
 GATE_HEADER = ["Run At (Riyadh)", "Run ID", "Verdict", "Drivers", "Scheduled Events",
                "Market", "Names Flagged", "Items (new/classified/collected)",
@@ -2128,6 +2142,7 @@ class Collector:
         self.timeout = _float_env("TFB_NEWS_GATE_TIMEOUT_S", 20.0, 5.0, 60.0)
         self.ok: Dict[str, int] = {}
         self.failed: Dict[str, str] = {}
+        self.filings_read: set = set()            # v1.16.0 [NAMES-RECORD]: the names whose SEC filings came
         self.detail: Dict[str, Dict[str, int]] = {}      # v1.5.0 [SOURCES]: what each new source read and left out
 
     def _get(self, src: str, url: str, *, params: Optional[Dict[str, Any]] = None,
@@ -2485,6 +2500,7 @@ class Collector:
                 out.extend(got)
                 self._note("edgar", len(got))
                 guard.success()
+                self.filings_read.add(sym)                 # v1.16.0 [NAMES-RECORD]
             except Exception as exc:
                 self._fail("edgar", f"{sym}: {exc}")
                 guard.failure()
@@ -2799,7 +2815,7 @@ def _header_index(rows: Sequence[Sequence[Any]], wanted: str) -> Tuple[int, int]
 
 
 def read_scope(sheets: Any, sid: str, max_names: int) -> List[Dict[str, str]]:
-    """Holdings first, then the latest _Shadow_Rank_Log day (order kept)."""
+    """Holdings first, then the latest plan's picks (v1.16.0), then the latest _Shadow_Rank_Log day (order kept)."""
     out: List[Dict[str, str]] = []
     seen = set()
 
@@ -2816,6 +2832,20 @@ def read_scope(sheets: Any, sid: str, max_names: int) -> List[Dict[str, str]]:
         for row in pf[hr + 1:]:
             if len(row) > sc and row[sc]:
                 add(str(row[sc]), str(row[sc + 1]) if len(row) > sc + 1 else "", "holding")
+    try:                                                           # v1.16.0: the latest plan's picks, after the holdings
+        plan = read_values(sheets, sid, "_Daily_Plan", "A1:G2100") or []
+    except Exception as exc:  # a help: a pick that is not looked at is said on the page
+        plan = []
+        _out(f"[news_gate v{__version__}] the plan's picks were not read ({type(exc).__name__})")
+    hr, sc = _header_index(plan, "Symbol")
+    _, dc = _header_index(plan, "Plan Date")
+    _, kc = _header_index(plan, "Kind")
+    if min(hr, dc, kc) >= 0:
+        rows = [r for r in plan[hr + 1:] if len(r) > max(sc, dc, kc) and r[sc] and str(r[kc]).strip().upper() == "PICK"]
+        last = max((str(r[dc])[:10] for r in rows), default="")
+        for r in rows:
+            if str(r[dc])[:10] == last:
+                add(str(r[sc]), "", "pick")
     log = read_values(sheets, sid, "_Shadow_Rank_Log", "A:H") or []
     hr, sc = _header_index(log, "Symbol")
     _, dc = _header_index(log, "Day")
@@ -2975,6 +3005,24 @@ def scope_words(rep: Dict[str, Any]) -> str:
     return f"{SCOPE_NOT_READ} ({why})" if why else ""
 
 
+def names_record(rep: Dict[str, Any]) -> List[Any]:
+    """v1.16.0 PURE [NAMES-RECORD]: the run's row for NAMES_TAB. Every company looked at and every BLOCK is in it; only a reason
+    is ever shortened, to keep the cell under the sheet's limit."""
+    blocks: Dict[str, List[str]] = {}
+    for s, f in _flags(rep["gate"]):
+        if f["level"] == "BLOCK":
+            blocks.setdefault(s, []).append(f["why"])
+    failed = sorted(k for k in rep["sources_failed"] if k in COMPANY_SOURCES)
+    for cut in (300, 80, 0):
+        text = json.dumps({"format": NAMES_FORMAT, "names_read": not rep.get("scope_state"), "why": str(rep.get("scope_state") or "")[:200],
+                           "checked": sorted({s["symbol"] for s in rep.get("scope") or []}), "filings_read": sorted(rep.get("filings_read") or []),
+                           "blocks": {s: [w[:cut] for w in v[:5]] for s, v in sorted(blocks.items())}, "sources_failed": failed},
+                          sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        if len(text) <= 45000:
+            return [fmt_riyadh(rep["now"]), rep["run_id"], text]
+    raise RuntimeError("the record of names does not fit its cell")
+
+
 def gate_row(rep: Dict[str, Any]) -> List[Any]:
     g = rep["gate"]
     names = "; ".join(x for x in [scope_words(rep)] + [f"{s} {f['level']}: {f['why']}" for s, f in _flags(g)] if x)
@@ -3090,7 +3138,8 @@ def public_report(rep: Dict[str, Any]) -> Dict[str, Any]:
     """v1.8.1: the evidence .json for a public artifact - the scope and the flagged names as counts, the
     market-wide clusters only, and every scope symbol, ticker and name masked in what is left."""
     g = rep["gate"]
-    pub = {k: v for k, v in rep.items() if k not in ("scope", "gate", "clusters")}
+    pub = {k: v for k, v in rep.items() if k not in ("scope", "gate", "clusters", "filings_read")}
+    pub["filings_read"] = len(rep.get("filings_read") or [])      # v1.16.0: a count, never the names
     pub["scope"] = {"names": len(rep.get("scope") or []), "detail": "kept out of the public log"}
     pub["gate"] = {k: v for k, v in g.items() if k != "names"}
     pub["gate"]["names_flagged"] = len(_flags(g))
@@ -3264,7 +3313,7 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
     rep: Dict[str, Any] = {
         "version": __version__, "now": now, "run_id": run_id, "mode": mode, "wrote": False,
         "scope_state": scope_state,
-        "scope": scope, "gate": gate, "clusters": clusters,
+        "scope": scope, "gate": gate, "clusters": clusters, "filings_read": sorted(col.filings_read),
         "sources_ok": dict(col.ok), "sources_failed": dict(col.failed),
         "counts": {"collected": len(fresh_items), "classified": len(classified) - len(carried),
                    "new": 0, "carried": len(carried)},
@@ -3302,6 +3351,8 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
                         new.append(row)
                 update_rows(sheets, sid, ECON_TAB, upd)
                 append_rows(sheets, sid, ECON_TAB, new)
+            ensure_tab(sheets, sid, NAMES_TAB, NAMES_HEADER)                # v1.16.0: first, so a gate row never stands without it
+            append_rows(sheets, sid, NAMES_TAB, [names_record(rep)])
             ensure_tab(sheets, sid, GATE_TAB, GATE_HEADER)
             append_rows(sheets, sid, GATE_TAB, [gate_row(rep)])
             if gate.get("situations"):   # v1.14.0 [ONGOING]: the whole history, not the cut Drivers cell

@@ -4,6 +4,16 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.19.2 (2026-12-23)
+  1.19.2: [NEWS-WORD] WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO (joint review with ChatGPT, 23 Dec 2026). A gate row dated
+    after this run counted as just written, a GO older than the limit was shown as GO, a latest row without a verdict let an
+    earlier GO stand, and a BLOCK on one company (an 8-K of a bankruptcy, a default, a delisting or false accounts, or a
+    graded event) stayed in the gate's own tab. Now the latest row alone counts: with a verdict, a real time that is not
+    after this run, and inside TFB_TAP_NEWS_MAX_H; else the tile says NOT CURRENT. What the gate knows about a company comes
+    whole from _News_Gate_Names (news_macro_gate 1.16.0), by the run's id and time, never from the shortened cell. Without
+    that record a GO reads GO, MACRO ONLY. A paper pick names each of these among the checks that fail, and a company that
+    the gate did not look at. Words only: the gate stays observe-only and no decision, order or size changes.
+    Rollback: git revert.
 v1.19.1 (2026-12-23)
   1.19.1: [US-CALENDAR] THE EXCHANGE'S CLOSED DAYS AND HALF DAYS (ChatGPT's E3, 23 Dec 2026). The two readers of a US session's
     close and trading time take a day's hours from consistency_check.session_hours (scripts/us_sessions.py): no close and no
@@ -660,13 +670,14 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import math
+import json
 import os
 import re
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.1"
+__version__ = "1.19.2"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -1014,6 +1025,7 @@ def read_consistency(values: Sequence[Sequence[Any]]) -> List[Dict[str, str]]:
 # ----------------------------------------------------------------------------- #
 PEG = 3.75
 NEWS_TAB, CASH_TAB = "_News_Gate", "_Cash_Snapshot"
+NEWS_NAMES_TAB = "_News_Gate_Names"                              # 1.19.2 [NEWS-WORD]: news_macro_gate 1.16.0
 T10_TAB, V2_TAB = "Top_10_Investments", "Top_10_Investments_v2"
 HR_TAB, HR_RANGE = "Holding_Read", "A1:L60"                                        # 1.8.0
 OFFER_READ = "PINNED BY AN OFFER"
@@ -1345,22 +1357,82 @@ def read_top10_v2(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
 MIRROR_MARK = "ONE DECISION PER STOCK"                           # 27_Decision_Pages_v2 1.4.0's status line
 
 
-def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Dict[str, Any]:
-    """The latest row of the _News_Gate tab: {"read", "verdict", "drivers", "at", "age_h"}."""
-    rows = [list(r) for r in values if r]
-    out: Dict[str, Any] = {"read": False, "verdict": "", "drivers": "", "at": "", "age_h": None}
+NEWS_VERDICTS = ("GO", "CAUTION", "NO_NEW_ENTRY")                  # scripts/news_macro_gate.evaluate
+
+
+def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime, names: Sequence[Sequence[Any]] = ()) -> Dict[str, Any]:
+    """The latest row of the _News_Gate tab, and what that run knows about each company (the row of _News_Gate_Names with its
+    id and its time): {"read", "verdict", "drivers", "at", "age_h", "fault", "companies"}.
+    1.19.2 [NEWS-WORD]: the latest row counts, whole or not - an earlier GO never stands in for it. "fault" is why it is no
+    evidence ("" = it is); age_h is None without a real time and for one after `now`; "companies" is None when that run
+    left no record of the names (then no company is known to be clear)."""
+    rows = [list(r) for r in values if any(text(c) for c in r)]
+    out: Dict[str, Any] = {"read": False, "verdict": "", "drivers": "", "at": "", "age_h": None, "fault": "the news gate was not read", "companies": None}
     h, col = find_table(rows, ("Run At (Riyadh)", "Verdict"))
-    if h is None:
+    if h is None or len(rows) <= h + 1:
         return out
-    for r in rows[h + 1:]:
-        v = text(cell(r, col["Verdict"])).upper()
-        if v:
-            out.update({"read": True, "verdict": v, "drivers": text(cell(r, col.get("Drivers"))),
-                        "at": _stamp(text(cell(r, col["Run At (Riyadh)"])))})
-    m = _TS_RE.search(out["at"])
-    if m:
-        t = _dt.datetime(*[int(x) for x in m.groups()], tzinfo=RIYADH)
-        out["age_h"] = max(0.0, (now - t).total_seconds() / 3600.0)
+    r = rows[-1]
+    v, run, when = text(cell(r, col["Verdict"])).upper(), text(cell(r, col.get("Run ID"))), text(cell(r, col["Run At (Riyadh)"]))
+    out.update({"read": bool(v), "verdict": v, "drivers": text(cell(r, col.get("Drivers"))), "at": _stamp(when),
+                "fault": "" if v in NEWS_VERDICTS else "the news gate's latest row has no verdict"})
+    try:
+        t = _dt.datetime.strptime(when[:19], "%Y-%m-%d %H:%M:%S" if len(when) > 16 else "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH)
+    except ValueError:                                              # no time, or no such day
+        t = None
+    if t is not None and t <= now:
+        out["age_h"] = (now - t).total_seconds() / 3600.0
+    elif not out["fault"]:
+        out["fault"] = "the news gate's latest row has no usable time" if t is None else "the news gate's latest row is dated after this run"
+    out["companies"] = _news_companies(names, run, when)
+    return out
+
+
+def _news_companies(names: Sequence[Sequence[Any]], run: str, at: str) -> Optional[Dict[str, Any]]:
+    """1.19.2 (pure): the record that the gate's run `run` left about the companies, or None: no row of that id and time, or a
+    record that is not whole. {"checked": set, "filings": set, "blocks": {symbol: [reason]}, "names_read", "failed": [source]}."""
+    rows = [list(r) for r in names if r]
+    h, col = find_table(rows, ("Run ID", "Record"))
+    if h is None or not run or not at:
+        return None
+    mine = [r for r in rows[h + 1:] if text(cell(r, col["Run ID"])) == run and text(cell(r, col.get("Run At (Riyadh)"))) == at]
+    if len(mine) != 1:
+        return None
+    try:
+        d = json.loads(text(cell(mine[0], col["Record"])))
+        lists = [d["checked"], d["filings_read"], d["sources_failed"]]
+        if (d["format"] != "1" or type(d["names_read"]) is not bool or not all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in lists)
+                or not isinstance(d["blocks"], dict) or not all(isinstance(x, list) and x for x in d["blocks"].values())):
+            return None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return {"checked": {_bare(x) for x in lists[0]}, "filings": {_bare(x) for x in lists[1]}, "failed": lists[2], "names_read": d["names_read"],
+            "blocks": {_bare(k): [text(w) for w in x] for k, x in d["blocks"].items()}}
+
+
+def _bare(s: Any) -> str:
+    return re.sub(r"\.US$", "", text(s).upper())
+
+
+def news_current(news: Dict[str, Any], max_h: float) -> bool:
+    """1.19.2 [NEWS-WORD] (pure): the latest row is evidence, and its time is known, not in the future and inside the limit."""
+    return bool(news.get("read") and not news.get("fault") and news.get("age_h") is not None and news["age_h"] <= max_h)
+
+
+def news_checks(news: Dict[str, Any], symbol: Any, max_h: float) -> List[str]:
+    """1.19.2 [NEWS-WORD] (pure): what the news gate says against a purchase of `symbol`, and what it does not know."""
+    if not news_current(news, max_h):
+        return [news.get("fault") or "the news gate is not current (%s)" % ("no usable time" if news.get("age_h") is None else "%.0f h old" % news["age_h"])]
+    out = [] if news.get("verdict") == "GO" else ["news gate %s" % text(news.get("verdict")).replace("_", " ")]
+    c, s = news.get("companies"), _bare(symbol)
+    if c is None:
+        return out + ["the news gate left no whole record of the companies it checked"]
+    out += ["news gate BLOCK on this company: %s" % (why[:160] or "no reason recorded") for why in c["blocks"].get(s, [])]
+    if not c["names_read"]:
+        out.append("the news gate could not read its list of companies")
+    if s not in c["checked"]:
+        out.append("the news gate did not look at this company")
+    elif s not in c["filings"]:
+        out.append("the news gate did not read this company's SEC filings")
     return out
 
 
@@ -3107,11 +3179,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                 if not p.get("placed_stale"):                       # a day order of a closed session is to be verified
                     p["paper_placed"] = True
             elif not p.get("review_reason"):
-                gate = x.get("news") or {}
-                bad = (gate.get("read") and gate.get("verdict") not in ("", "GO") and gate.get("age_h") is not None
-                       and gate["age_h"] <= k.get("news_max_h", 24.0))
-                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(
-                    plan_cautions(p.get("labels")) + (["news gate %s" % gate["verdict"].replace("_", " ")] if bad else []))}
+                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(     # 1.19.2 [NEWS-WORD]
+                    plan_cautions(p.get("labels")) + (news_checks(x["news"], p["symbol"], k.get("news_max_h", 24.0)) if "news" in x else []))}
     cash_left = fund([p for p in picks if (not p.get("review_reason") or p.get("placed")) and not p.get("paper")], None if funding_reason else x.get("cash"))
     for p in picks:
         s = pick_step(p, evidence.get("names") or {}, plan.get("quality", "").upper() == "VERIFIED")
@@ -3161,7 +3230,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "paper": bool(k.get("paper")),                          # 1.19.0 [PAPER-MODE]
             "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale, "shut_ok": shut_ok,
             "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
-            "news_live": news_live, "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
+            "news_live": news_live, "news_known": news_current(news, k.get("news_max_h", 24.0)), "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
             "pf": x.get("pf") or {}, "pf2": x.get("pf2") or {},
@@ -3329,7 +3398,11 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     t.append(("CASH AFTER THE BUYS", "%s SAR" % fmt(d.get("cash_left"), 0) if d.get("cash_left") is not None else "-",
               "after every funded buy fills at its top limit", "plain"))
     if not news.get("read"):
-        t.append(("NEWS GATE", "not read", "_News_Gate", "warn"))
+        t.append(("NEWS GATE", "not read", news.get("fault") or "_News_Gate", "warn"))
+    elif news.get("fault") or (news["verdict"] == "GO" and not d.get("news_known", True)):     # 1.19.2 [NEWS-WORD]
+        t.append(("NEWS GATE", "NOT CURRENT", news.get("fault") or "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
+    elif news["verdict"] == "GO" and not (news.get("companies") or {}).get("names_read"):
+        t.append(("NEWS GATE", "GO, MACRO ONLY", "the companies were not checked", "warn"))
     else:
         t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
@@ -3651,7 +3724,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
             old = news.get("age_h") is not None and not d.get("news_live") and news["verdict"] != "GO"
             # 1.3.0: verdict | when and why, in one wide cell (a date no longer wraps in an 80 px column)
             pg.add([news["verdict"].replace("_", " "), "", "%s Riyadh%s · %s" % (
-                news["at"], " (older than the limit)" if old else "", news.get("drivers") or "no driver recorded")],
+                news["at"], " (older than the limit)" if old else "" if d.get("news_known", True) else " (not current)", news.get("drivers") or "no driver recorded")],
                 ["bad" if d.get("news_live") else "cell_b", "", "cell"], [(0, 2), (2, WIDTH)])
         else:
             pg.add(["", "The _News_Gate tab was not read."], ["", "msg"], [(1, WIDTH)])
@@ -3899,7 +3972,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                "Evidence_Board": _read(b, "Evidence_Board", "A1:L120"),
                "Consistency_Check": _read(b, "Consistency_Check", "A1:G60")}
         more: Dict[str, List[List[Any]]] = {}
-        tabs = ((T10_TAB, "A1:AE120" if agree_on() else "A1:AE60"), (V2_TAB, "A1:P70"), (NEWS_TAB, "A1:L3000"), (CASH_TAB, "A1:G2000"),
+        tabs = ((T10_TAB, "A1:AE120" if agree_on() else "A1:AE60"), (V2_TAB, "A1:P70"), (NEWS_TAB, "A1:L3000"), (NEWS_NAMES_TAB, "A1:C3000"), (CASH_TAB, "A1:G2000"),
                 (HR_TAB, HR_RANGE)) if aligned else ()               # 1.8.0: Holding_Read (optional)
         if aligned and hold_align:                                  # 1.5.0
             tabs = tabs + ((PFD_TAB, PFD_RANGE), (PF2_TAB, PF2_RANGE))
@@ -3940,7 +4013,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         more = held.get("more") or {}
         cash, cash_at = snapshot_cash(more.get(CASH_TAB) or [])
         extra = {"t10": read_top10(more.get(T10_TAB) or []), "v2": read_top10_v2(more.get(V2_TAB) or []),
-                 "news": read_news_gate(more.get(NEWS_TAB) or [], now), "cash": cash, "cash_at": cash_at,
+                 "news": read_news_gate(more.get(NEWS_TAB) or [], now, more.get(NEWS_NAMES_TAB) or []), "cash": cash, "cash_at": cash_at,
                  "cash_src": "ledger" if cash is not None else "", "offers": read_offers(more.get(HR_TAB) or [])}
         if agree_on():                                              # 1.18.0 [AGREE]: judged after the final decisions
             qualified = read_qualified(more.get(T10_TAB) or [])
