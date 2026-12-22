@@ -2,7 +2,7 @@
   "file": "TFB study X acceptance",
   "study": "config/research_exploratory_v1.json",
   "note": "X7: the SHA-256 of the published check report (counts and digests, no return) that was reviewed and accepted, written by a dated commit. Null until then: the run refuses.",
-  "accepted": null,
+  "accepted": "b1de7e08a4e1b572d988d22e898bf5d78ab2c82aaf9efb97830653d151219c15",
   "resolved_sessions_note": "Each date the report lists under thin_sessions: {\"class\": \"benign\", \"what\": what the day was, \"evidence\": the source that shows it}. The run refuses while one is missing or has another class; a confirmed outage or suspension blocks the study, as its treatment is not built.",
   "resolved_sessions": {}
 }
