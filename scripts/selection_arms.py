@@ -178,16 +178,20 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
     adds: Dict[str, float] = {}
     for s, n in names.items():
         r = rebuilt(n, reg["score"]["weights"])
-        why = "no_score" if n["overall_score"] is None else "no_mark_or_penalty" if r is None else \
-            "score_not_rebuilt" if abs(r[0] - n["overall_score"]) > reg["score"]["tolerance"] else "no_peer_mark" if s not in place else ""
+        why = "no_score" if n["overall_score"] is None else "no_quality_mark" if n["quality_score"] is None else "no_penalty" if r is None else \
+            "score_not_rebuilt" if abs(r[0] - n["overall_score"]) > reg["score"]["tolerance"] else "no_sector" if n["sector"] == "none" else \
+            "no_peer_mark" if s not in place else ""
         if why:
             out["left_out"][why] = out["left_out"].get(why, 0) + 1
             if labelled(n, rule):
                 out["left_out"]["labelled_today"] = out["left_out"].get("labelled_today", 0) + 1
             continue
         pool[s], adds[s] = n, r[1]
+    today = {s: n["overall_score"] for s, n in names.items() if labelled(n, rule)}
+    out.update(labels=sorted(today), reference=sorted(today, key=lambda s: (-today[s], -names[s]["dollars"], s))[:most])
     if not pool:
-        return {**out, "pool": 0, "matched": {a: [] for a in reg["arms"]}, "floor": {a: [] for a in reg["arms"]}, "fill": {}, "reference": []}
+        none: Dict[str, List[str]] = {a: [] for a in reg["arms"]}
+        return {**out, "pool": 0, "matched": none, "floor": none, "fill": dict.fromkeys(reg["arms"], 0), "risk_share": None, "risk_passed": {}}
     marks = redistributed(pool, place)
     scores = {"today": {s: n["overall_score"] for s, n in pool.items()},
               "peers": {s: round(n["overall_score"] + adds[s] * (marks[s] - n["quality_score"]), 2) for s, n in pool.items()}}
@@ -198,24 +202,26 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
     for s, v in risky.items():
         inside.setdefault(pool[s]["sector"], {})[s] = v
     calm = {s for v in inside.values() for s, p in v6.percentiles(v).items() if p <= share}
+    passed = {sec: [sum(s in calm for s in v), len(v)] for sec, v in sorted(inside.items())}
     gate = {s for s, n in pool.items() if passes(n, rule)}
     loose = {s for s, n in pool.items() if passes(n, rule, risk=False)} & calm
     cands = {a: {s: scores[x["quality"]][s] for s in (loose if "risk" in x else gate)} for a, x in reg["arms"].items()}
     limit = {a: x["sector_most"] for a, x in reg["arms"].items()}
     full = {a: book(cands[a], pool, most, limit[a]) for a in cands}
     n_matched = min(len(full[a]) for a in MATCHED)
-    out.update(pool=len(pool), risk_share=share, fill={a: len(v) for a, v in full.items()}, scores=scores, marks=marks,
+    out.update(pool=len(pool), risk_share=share, risk_passed=passed, fill={a: len(v) for a, v in full.items()}, scores=scores, marks=marks,
                matched={a: v[:n_matched] for a, v in full.items()},
                floor={a: book({s: v for s, v in cands[a].items() if v >= rule["overall_least"]}, pool, most, limit[a]) for a in cands})
-    today = {s: n["overall_score"] for s, n in names.items() if labelled(n, rule)}
-    out.update(labels=sorted(today), reference=sorted(today, key=lambda s: (-today[s], -names[s]["dollars"], s))[:most])
     return out
 
 
 # --------------------------------------------------------------------- one cohort's result
-def cohort(places: Sequence[str], names: Dict[str, Name], returns: Dict[str, Optional[float]], reg: Dict[str, Any]) -> Dict[str, Any]:
-    """The four-week result of one book, and its parts against the equal-weighted eligible names: they must add up."""
+def cohort(planned: Sequence[str], names: Dict[str, Name], returns: Dict[str, Optional[float]], reg: Dict[str, Any],
+           unfilled: Sequence[str] = ()) -> Dict[str, Any]:
+    """The four-week result of one book, and its parts against the equal-weighted eligible names: they must add up.
+    unfilled: the names with a verified day without trading at the entry; nothing was bought, the tenth stays in cash."""
     w, cost = reg["books"]["weight"], reg["cohorts"]["cost_per_side"]
+    places = [s for s in planned if s not in unfilled]
     seen: Dict[str, List[float]] = {}
     for s, v in returns.items():
         if v is not None and s in names:
@@ -242,7 +248,7 @@ def cohort(places: Sequence[str], names: Dict[str, Name], returns: Dict[str, Opt
     parts.update(cash=-(1.0 - w * len(places)) * base, costs=total - gross)
     if abs(sum(parts.values()) - (total - base)) > 1e-12:
         raise Stop("the parts of a cohort do not add up to its result")
-    return {"n": len(places), "exposure": w * len(places), "net": total, "universe": base, "parts": parts,
+    return {"n": len(places), "not_bought": len(planned) - len(places), "exposure": w * len(places), "net": total, "universe": base, "parts": parts,
             "unresolved": sum(v is None for v in got.values()), "worst": min(net.values(), default=None),
             "lost_10": sum(v <= -0.10 for v in net.values()), "up": sum(v > 0 for v in net.values())}
 
@@ -276,14 +282,15 @@ def summary(weeks: Sequence[Dict[str, Any]], reg: Dict[str, Any]) -> Dict[str, A
         b, names = w["books"], w["names"]
         sectors = {a: _tally(names[s]["sector"] for s in b["matched"][a]) for a in b["matched"]}
         shared = {a: len(set(v) & set(b["matched"]["B0"])) for a, v in b["matched"].items() if a != "B0"}
-        out["weeks"].append({"formation": w["formation"], **{k: b[k] for k in ("eligible", "pool", "left_out", "fill")}, "sectors": sectors,
+        out["weeks"].append({"formation": w["formation"], **{k: b[k] for k in ("eligible", "pool", "left_out", "fill", "risk_share", "risk_passed")},
+                             "sectors": sectors, "issuer_numbers": sum(n["numbered"] for n in names.values()) / len(names),
                              "names": {a: len(v) for a, v in b["matched"].items()}, "names_floor": {a: len(v) for a, v in b["floor"].items()},
                              "labels": len(b.get("labels", ())), "closed": w.get("returns") is not None, "shared_with_B0": shared})
         if w.get("returns") is None:
             continue
-        one = {"matched": {a: cohort(v, names, w["returns"], reg) for a, v in b["matched"].items()},
-               "floor": {a: cohort(v, names, w["returns"], reg) for a, v in b["floor"].items()},
-               "reference": {"label": cohort(b["reference"], names, w["returns"], reg)}, "spy": w.get("spy")}
+        said = lambda v: cohort(v, names, w["returns"], reg, w.get("unfilled", ()))  # noqa: E731
+        one = {"matched": {a: said(v) for a, v in b["matched"].items()}, "floor": {a: said(v) for a, v in b["floor"].items()},
+               "reference": {"label": said(b["reference"])}, "spy": w.get("spy")}
         closed.append({**one, "names": names, "books": b})
         out["weeks"][-1]["net"] = {a: c["net"] for a, c in one["matched"].items()}
         out["weeks"][-1].update(universe=one["matched"]["B0"]["universe"], spy=w.get("spy"))
@@ -300,7 +307,7 @@ def summary(weeks: Sequence[Dict[str, Any]], reg: Dict[str, Any]) -> Dict[str, A
                             "less_spy": _mean([c["net"] - x["spy"] if x["spy"] is not None else None for c, x in zip(cs, closed)]),
                             "parts": {k: _mean([c["parts"][k] for c in cs]) for k in cs[0]["parts"]},
                             "worst_place": min((c["worst"] for c in cs if c["worst"] is not None), default=None),
-                            **{k: sum(c[k] for c in cs) for k in ("unresolved", "lost_10", "up")}, "weeks_up": sum(c["net"] > 0 for c in cs),
+                            **{k: sum(c[k] for c in cs) for k in ("unresolved", "not_bought", "lost_10", "up")}, "weeks_up": sum(c["net"] > 0 for c in cs),
                             "sectors": _tally(n["sector"] for n in held), **{k: _mean([n[f] for n in held]) for k, f in AT_THE_FORMATION}}
     out["contrasts"] = {}
     for kind in ("matched", "floor"):
@@ -322,12 +329,12 @@ def _tally(items: Any) -> Dict[str, int]:
 def lines(rep: Dict[str, Any]) -> List[str]:
     p = lambda v: "-" if v is None else f"{100 * v:+.2f}%"  # noqa: E731
     say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"  # noqa: E731
-    out = [f"selection arms, the past weeks (a description; registered {rep['registered']}): {len(rep['weeks'])} formations, "
-           f"{rep['closed_weeks']} of them closed"]
+    out = [f"selection arms, the past weeks (a description, rebuilt with the issuer map of 18 Dec; registry {rep['registry']} of {rep['registered']}): "
+           f"{len(rep['weeks'])} formations, {rep['closed_weeks']} of them closed"]
     for w in rep["weeks"]:
         out.append(f"  {w['formation']}: eligible {w['eligible']}, common pool {w['pool']} (left out: {say(w['left_out'])}); "
                    f"could fill {say(w['fill'])}; held {say(w['names'])}; with the floor {say(w['names_floor'])}; labels today {w['labels']}; "
-                   f"shared with B0: {say(w['shared_with_B0'])}")
+                   f"shared with B0: {say(w['shared_with_B0'])}; issuer numbers {100 * w['issuer_numbers']:.0f}%")
         if "net" in w:
             out.append("    net after four weeks: " + ", ".join(f"{a} {p(v)}" for a, v in w["net"].items())
                        + f"; eligible names {p(w['universe'])}, SPY {p(w['spy'])}")
@@ -336,7 +343,7 @@ def lines(rep: Dict[str, Any]) -> List[str]:
         for a, x in (rep.get(kind) or {}).items():
             out.append(f"  {title}: {a}: net {p(x['mean_net'])} a cohort, less eligible names {p(x['less_universe'])}, less SPY {p(x['less_spy'])}; "
                        f"invested {100 * x['exposure']:.0f}%; {x['places']} places, up {x['up']}, lost 10% or more {x['lost_10']}, "
-                       f"worst {p(x['worst_place'])}, unresolved {x['unresolved']}")
+                       f"worst {p(x['worst_place'])}, unresolved {x['unresolved']}, not bought {x['not_bought']}")
             out.append("    parts: " + ", ".join(f"{k} {p(v)}" for k, v in x["parts"].items())
                        + f"; mean risk {_n(x['risk'])}, volatility {_n(x['volatility'])}, drawdown {_n(x['drawdown'])}; by sector: {say(x['sectors'])}")
     for title, x in (rep.get("contrasts") or {}).items():
@@ -383,7 +390,8 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
         n["dollars"] = (n["avg_volume_30d"] or 0.0) * (n["current_price"] or 0.0)
         n["ok"] = n["asset"] == "EQUITY" and (n["current_price"] or 0.0) > 0 and n["dollars"] >= pr.LIQUIDITY_USD
         n["bank"] = v6.is_bank(n, proto)
-        n["issuer"] = issuers.get(n["symbol"]) or n["symbol"]
+        n["numbered"] = n["symbol"] in issuers
+        n["issuer"] = issuers.get(n["symbol"]) or n["symbol"]                    # the replay's rule: without a number, for itself
         seen.setdefault(str(r["formation"])[:10], {}).setdefault(n["symbol"], {}).setdefault(str(r["source_page"]), []).append(n)
     out: Dict[str, Dict[str, Name]] = {}
     for f, names in seen.items():
@@ -420,11 +428,9 @@ def measure(ledger: Dict[str, Any], ask: Callable[[str], Sequence[Dict[str, Any]
         if with_returns and returns:
             if set(returns) != set(names):
                 raise Stop("the eligible names here are not the paper ledger's")
-            week.update(returns=returns, spy=ledger["benchmark"](x["entry"], x["exit"]))
+            week.update(returns=returns, spy=ledger["benchmark"](x["entry"], x["exit"]), unfilled=ledger["unfilled"].get(f, ()))
         weeks.append(week)
-    rep = summary(weeks, reg)
-    rep["issuers_known"] = min(sum(n["issuer"] != s for s, n in names.items()) / len(names) for names in by_week.values())
-    return rep
+    return summary(weeks, reg)
 
 
 def _out(text: str) -> None:

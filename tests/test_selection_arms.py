@@ -36,7 +36,7 @@ def name(symbol="KD1.US", sector="Technology", industry="Software", **over):
              max_drawdown_1y_pct=-20.0)
     n.update({k: v for k, v in over.items() if k in n})
     n["overall_score"] = over["overall_score"] if "overall_score" in over else round(x.rebuilt(n, WEIGHTS)[0], 2) if n["quality_score"] is not None else 70.0
-    n.update(bank=industry in ("Banks - Regional", "Banks - Diversified"), dollars=n["current_price"] * n["avg_volume_30d"], issuer=over.get("issuer", symbol))
+    n.update(bank=industry in ("Banks - Regional", "Banks - Diversified"), dollars=n["current_price"] * n["avg_volume_30d"], issuer=over.get("issuer", symbol), numbered=True)
     return n
 
 
@@ -175,7 +175,22 @@ def test_s4_the_books_of_a_week():
             assert b["scores"]["peers"][s] == pytest.approx(x.rebuilt({**n, "quality_score": b["marks"][s]}, WEIGHTS)[0], abs=0.011)
         # B4: every sector passes the share that passes over all, to within one name
         assert b["risk_share"] == pytest.approx(sum(n["risk_score"] < 40 for n in names.values()) / 240)
-        assert all(not (x.passes(names[s], RULE) is False and x.passes(names[s], RULE, risk=False) is False) for s in b["matched"]["B4"])
+        assert all(x.passes(names[s], RULE, risk=False) for s in b["matched"]["B4"])
+        for sec, (passed, of) in b["risk_passed"].items():
+            risks = sorted(n["risk_score"] for n in names.values() if n["sector"] == sec)
+            assert of == 60 and passed == sum((i + 0.5) / 60 <= b["risk_share"] for i in range(60)) and abs(passed / of - b["risk_share"]) <= 0.5 / 60 + 1e-9
+            assert all(names[s]["risk_score"] <= risks[passed - 1] for s in b["matched"]["B4"] if names[s]["sector"] == sec)
+
+
+def test_s4_the_risk_line_inside_a_sector_ties_together():
+    names = {**group(4), **group(4, sector="Energy", tag="KE")}
+    for s, v in {"KD0.US": 10, "KD1.US": 20, "KD2.US": 20, "KD3.US": 90, "KE0.US": 45, "KE1.US": 45, "KE2.US": 45, "KE3.US": 45}.items():
+        names[s]["risk_score"] = float(v)
+    names.update({**group(20, start=100, risk_score=95.0), **group(20, "Oil & Gas E&P", "Energy", tag="KE", start=100, risk_score=30.0)})
+    b = books(names)
+    # 23 of 48 are under 40; inside Energy the twenty at 30 share one place (10.5 - 0.5) / 24 and pass, the four at 45 do not;
+    # Technology's four calmest pass, the one at 90 among them: the line is a share there, no longer a level
+    assert b["risk_share"] == pytest.approx(23 / 48) and b["risk_passed"] == {"Energy": [20, 24], "Technology": [4, 24]}
 
 
 def test_s4_who_is_left_out_and_why():
@@ -185,8 +200,12 @@ def test_s4_who_is_left_out_and_why():
     names["KD1.US"]["quality_score"] = None
     names["KD2.US"]["overall_score"] += 0.03
     names["KD3.US"]["overall_score"] = None
+    names["KD4.US"]["overall_penalty_factor"] = None
+    names["KD5.US"]["sector"] = "none"                                                     # its industry gives it peers, and it still has no sector
     b = books(names)
-    assert b["left_out"] == {"no_peer_mark": 1, "labelled_today": 1, "no_mark_or_penalty": 1, "score_not_rebuilt": 1, "no_score": 1} and b["pool"] == 236
+    out_today = sum(x.labelled(names[s], RULE) for s in (label, "KD1.US", "KD2.US", "KD3.US", "KD4.US", "KD5.US"))
+    assert b["left_out"] == {"no_peer_mark": 1, "labelled_today": out_today, "no_quality_mark": 1, "no_penalty": 1, "score_not_rebuilt": 1, "no_score": 1, "no_sector": 1}
+    assert b["pool"] == 234
     assert label in b["labels"] and all(label not in v for v in b["matched"].values())      # the reference still has it, no arm has
     empty = books({s: {**n, "overall_score": None} for s, n in names.items()})
     assert empty["pool"] == 0 and empty["matched"]["B3"] == [] and empty["eligible"] == 240
@@ -210,7 +229,7 @@ def test_s5_a_cohort_by_hand():
     assert c["parts"]["interaction"] == pytest.approx((0.1 - 0.5) * 0.04) and c["parts"]["cash"] == pytest.approx(-0.9 * 0.02)
     assert c["parts"]["costs"] == pytest.approx(0.1 * (net - 0.10)) and sum(c["parts"].values()) == pytest.approx(c["net"] - 0.02)
     none = x.cohort([], names, returns, REG)
-    assert none["net"] == 0 and none["exposure"] == 0 and sum(none["parts"].values()) == pytest.approx(-0.02) and none["worst"] is None
+    assert none["net"] == 0 == none["not_bought"] and none["exposure"] == 0 and sum(none["parts"].values()) == pytest.approx(-0.02) and none["worst"] is None
 
 
 def test_s5_a_place_without_a_return_is_kept_and_counted():
@@ -220,6 +239,10 @@ def test_s5_a_place_without_a_return_is_kept_and_counted():
     assert c["unresolved"] == 2 and c["net"] == pytest.approx(0.1 * (1.05 * side - 1) * 2)      # its sector's mean; with none, everyone's
     with pytest.raises(x.Stop):
         x.cohort(["KD0.US"], names, {"KD0.US": None}, REG)
+    # a verified halt at the entry is no purchase: its tenth stays in cash and pays nothing
+    c = x.cohort(["KD0.US", "KD1.US"], names, {"KD0.US": None, "KD1.US": 0.04, "KD2.US": 0.06, "KE0.US": None}, REG, unfilled=["KD0.US", "KE0.US"])
+    assert (c["n"], c["not_bought"], c["unresolved"], c["exposure"]) == (1, 1, 0, pytest.approx(0.1)) and c["net"] == pytest.approx(0.1 * (1.04 * side - 1))
+    assert sum(c["parts"].values()) == pytest.approx(c["net"] - 0.05) and c["parts"]["cash"] == pytest.approx(-0.9 * 0.05)
 
 
 def test_s5_the_parts_always_add_up():
@@ -245,7 +268,7 @@ def week(formation, seed, closed=True, spy=0.01):
     w = {"formation": formation, "names": names, "books": books(names)}
     if closed:
         dice = random.Random(seed + 1000)
-        w.update(returns={s: dice.gauss(0.0, 0.08) for s in names}, spy=spy)
+        w.update(returns={s: dice.gauss(0.0, 0.08) for s in names}, spy=spy, unfilled=())
     return w
 
 
@@ -264,7 +287,8 @@ def test_s6_the_report_has_no_symbol_and_its_figures_are_the_weeks_own():
     assert rep["matched"]["B0"]["less_spy"] == pytest.approx((nets["B0"][0] + nets["B0"][2]) / 2 - 0.01)      # the weeks that have SPY
     assert rep["reference"]["label"]["places"] == sum(len(w["books"]["reference"]) for w in weeks[:3])
     text = "\n".join(x.lines(rep)) + json.dumps(rep)
-    assert not re.search(r"\bK[A-Z]\d+", text) and "selection arms, the past weeks (a description; registered 2026-12-22): 4 formations, 3 of them closed" in text
+    assert not re.search(r"\bK[A-Z]\d+", text) and "(a description, rebuilt with the issuer map of 18 Dec; registry 1.1.0 of 2026-12-22): 4 formations, 3 of them closed" in text
+    assert "issuer numbers 100%" in text
     assert "B3 - B0, matched: mean" in text and "parts: allocation" in text
     many = x.summary([week(f"w{i:02d}", i) for i in range(24)], REG)["contrasts"]["B3 - B0, floor"]
     assert [v["block"] for v in many["intervals"]] == [4, 8]
@@ -276,10 +300,10 @@ def raw(formation, names, page="Global_Markets"):
              "industry": n["industry"]} for s, n in names.items()]
 
 
-def the_ledger(weeks, returns=None, exits=None):
+def the_ledger(weeks, returns=None, unfilled=None):
     return {"formations": [{"formation": f, "status": "final", "entry": "2026-12-14", "exit": "2027-01-11", "captures": {"Global_Markets": {"captured_at": f + "T05:30:00Z"}},
                             "names": [(s, "GM") for s, n in names.items() if x.labelled(n, RULE)]} for f, names in weeks.items()],
-            "returns": returns or {}, "benchmark": lambda a, b: 0.02}
+            "returns": returns or {}, "unfilled": unfilled or {}, "benchmark": lambda a, b: 0.02}
 
 
 def asks(weeks, issuers=()):
@@ -296,7 +320,10 @@ def test_s7_from_the_archives_rows_to_the_report():
     ask, seen = asks(weeks, [("KD1.US", "9"), ("KD2.US", "9")])
     returns = {"2026-12-04": {s: 0.01 for s in weeks["2026-12-04"]}}
     rep = x.measure(the_ledger(weeks, returns), ask, "p", "d", REG, PROTO, True)
-    assert rep["closed_weeks"] == 1 and rep["weeks"][0]["spy"] == 0.02 and rep["issuers_known"] == pytest.approx(2 / 240) and len(seen) == 2
+    assert rep["closed_weeks"] == 1 and rep["weeks"][0]["spy"] == 0.02 and rep["weeks"][0]["issuer_numbers"] == pytest.approx(2 / 240) and len(seen) == 2
+    first = books(x.weekly_names(raw("w", weeks["2026-12-04"]), {"KD1.US": "9", "KD2.US": "9"}, PROTO)["w"])["matched"]["B0"][0]
+    halted = x.measure(the_ledger(weeks, returns, {"2026-12-04": [first]}), ask, "p", "d", REG, PROTO, True)["matched"]
+    assert halted["B0"]["not_bought"] == 1 and halted["B0"]["places"] == rep["matched"]["B0"]["places"] - 1
     assert x.measure(the_ledger(weeks, returns), ask, "p", "d", REG, PROTO, False)["closed_weeks"] == 0          # --counts reads no return
     assert "TIMESTAMP '2026-12-11T05:30:00Z'" in seen[1] and "snapshot_date >= DATE_SUB(DATE '2026-12-04', INTERVAL 1 DAY)" in seen[1]
     # the eligible names must be the paper ledger's own
@@ -368,7 +395,7 @@ def test_s7_the_run_reads_the_ledger_dry_and_hides_symbols(monkeypatch, tmp_path
 
 # S8
 def test_s8_the_registry_the_pins_and_the_lane():
-    assert (REG["version"], REG["dated"]) == ("1.0.0", "2026-12-22") and set(REG["arms"]) == {*x.MATCHED, "B4"}
+    assert (REG["version"], REG["dated"], [a["version"] for a in REG["amendments"]]) == ("1.1.0", "2026-12-22", ["1.1.0"]) and set(REG["arms"]) == {*x.MATCHED, "B4"}
     assert REG["cohorts"]["cost_per_side"] == pr.COST_PER_SIDE and REG["samples"]["exploratory"]["first"] == pr.FIRST_FORMATION
     assert REG["samples"]["confirmation"]["first"] == pr.FORWARD_START > REG["samples"]["exploratory"]["last"]
     assert "1.0.2" in REG["quality"]["peers"] and PROTO["version"] == "1.0.2" and PROTO["peers"]["min_names"] == 20
