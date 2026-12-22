@@ -1,0 +1,505 @@
+{
+ "registry": "research_published_rules_coverage",
+ "version": "1.0.0",
+ "registered": "2026-12-22",
+ "status": "draft for the outside review; frozen by its SHA-256 before the first coverage run",
+ "study": "Y, stage 0",
+ "purpose": "Can six published ways to choose stocks be measured on past dates at all, and from which month on? Nothing is said about whether they work.",
+ "authority": "The owner, 22 Dec 2026 10:20 Riyadh: focus on choosing the right opportunity by the rules of proven investors. ChatGPT, 22 Dec 2026: study Y separate from X; stage 0 accepted with changes.",
+ "parents": {
+  "registry": "config/research_registry_v1_0_4.json",
+  "registry_sha256": "139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84",
+  "membership": "config/research_exploratory_v1.json",
+  "membership_sha256": "3af5e98859e72de2375e9cdb747eed5a2c6cf0fc5751c01a1eb11a997da3df3a",
+  "sectors": "config/sic_sectors_v1.json",
+  "sectors_sha256": "a96a9823bd63c0ca4e84d89689ac7da61142be2903d97e9f29fddd5a151fbd19",
+  "unchanged": "The two parents stay byte for byte as they are."
+ },
+ "R1_return_free": {
+  "reads_no": [
+   "return",
+   "rank by a rule's score",
+   "price beyond what study X's membership and the class test of R4 need"
+  ],
+  "volatility_and_momentum": "Only whether the closes they need are there is asked. Neither is computed.",
+  "says_no": "name, code or issuer number in a log, a summary or an artifact: counts only.",
+  "next_stage": "Stage 1 (returns) needs its own registry, frozen after this report and its review. This file authorizes none of it."
+ },
+ "R2_formations": {
+  "dates": "The formation dates of study X (the last session of a month) from January 2010 to September 2026.",
+  "last": "September 2026 is the last month whose filings the Financial Statement Data Sets of 2026 Q3 cover whole.",
+  "members": "Study X's own eligible names of that date in WIDE and in MAIN, proxy membership, fixed before any SEC file is joined. Every figure is given for both, month by month.",
+  "denominator": "All members. A member without an issuer, without a filing or without a value stays in it. Only an exclusion of R7 that the filings themselves prove takes a member out, and it is counted.",
+  "never": "No name takes the place of another."
+ },
+ "R3_sources": {
+  "main": {
+   "name": "SEC Financial Statement Data Sets",
+   "files": "2009 Q1 to 2026 Q3, one ZIP a quarter: sub, tag, num, pre; num with its field segments of December 2024",
+   "address": "https://www.sec.gov/files/dera/data/financial-statement-data-sets/",
+   "called": "an as-filed reconstruction: the SEC reprocessed the files of the past in December 2024"
+  },
+  "identity": {
+   "name": "SEC Insider Transactions Data Sets (Forms 3, 4 and 5)",
+   "files": "2008 Q4 to 2026 Q3: SUBMISSION with the date of the original, the owners of REPORTINGOWNER, and SECURITY_TITLE of the two tables without derivatives",
+   "schemas": [
+    "SUBMISSION without AFF10B5ONE (as documented first)",
+    "SUBMISSION with AFF10B5ONE (the files from 2023 on, since July 2025)"
+   ],
+   "page": "https://www.sec.gov/data-research/sec-markets-data/insider-transactions-data-sets",
+   "why": "Each form names the issuer's number and its trading symbol on a dated filing. It is independent of the financial statements and of the provider."
+  },
+  "submissions": {
+   "name": "SEC bulk submissions file (the nightly archive of every filer's filing history)",
+   "use": "The acceptance time of every accession that the study rests on, the Forms 25 and 15, and the 8-A. One file, pinned like the others. Its present names, symbols and industry codes are never read.",
+   "why": "The insider sets give the filing date alone."
+  },
+  "supplement": {
+   "name": "SEC Financial Statement and Notes Data Sets, and the original filings",
+   "use": "Measured apart: how much of what is missing in the main source it would add. It fills nothing in stage 0."
+  },
+  "cross_check": {
+   "name": "Companyfacts",
+   "use": "The sample of R9 only. It comes from the same filings and is not a second opinion."
+  },
+  "pins": "Before anything is counted, one row a file: address, day of retrieval, size, SHA-256, the files in it and the header line of each. A later run must find the same bytes or say which file changed. The needed columns are found by name, each exactly once. A file that lacks one, or a SUBMISSION that is neither of the two schemas, stops the run.",
+  "access": "The declared contact of TFB_SEC_USER_AGENT, one request at a time, at most five a second, no retry against a refusal."
+ },
+ "R4_identity": {
+  "same_for_all": "One standard for names that still trade and for names that were delisted later.",
+  "normal": "A symbol in capitals without spaces; a class mark after a point, hyphen, slash or space becomes one hyphen and its letter. A name in capitals without punctuation and without its legal form (INC, CORP, CO, LTD, PLC, LLC, LP, SA, NV, HOLDINGS and their long forms).",
+  "proven": [
+   "Two different original Forms 3, 4 or 5 of different filing days name that issuer number and that symbol. Both were available by the formation (R5) and filed within the security's episode, the later one at most 400 days before the formation. They prove the issuer, never a class.",
+   "Or: the cover of a 10-K, 10-Q or 8-K, available by the formation, filed within the episode and at most 400 days before the formation, gives the issuer number, the symbol, the title of the class and the exchange. It is read in the filing itself, and only for members that the forms leave unproven."
+  ],
+  "looks_back_only": "Evidence for a match and evidence against it must be available by the formation. For a match, the later original is at most 400 days old at the formation. Evidence against it counts when it is at most 400 days old. Nothing filed later touches an earlier match.",
+  "against": "Within those limits another issuer number on an original form with the same symbol: the member is unverified for that formation and counted as a conflict.",
+  "acceptance": "The acceptance time of each form is taken by its accession from the bulk submissions file. A form without one is not evidence.",
+  "amended_forms": "A 3/A, 4/A or 5/A replaces what its original said, from its own availability on. It is never a second piece of evidence. The sets give the date of the original and not its accession: the original is the one form of that date, issuer, reporting owner and kind. Where there is none or more than one, neither the amended form nor any of them is evidence.",
+  "class_evidence": "Where an issuer has more than one class of common stock, a class is proven only by a dated document that pairs that class with that symbol, as a cover does. Forms 3, 4 and 5 never prove a class: a form names one symbol for the issuer, also when all its lines are of another class.",
+  "probable": "The provider's issuer number, and both the filing's instance file begins with the symbol and the filer's name (or its former name before the day it changed) is the provider's, both normalized. Reported apart and never counted as proven.",
+  "unverified": "Anything less, the file name alone or the company's name alone included.",
+  "reuse": "What a symbol means after an episode has ended never touches that episode.",
+  "classes": "Issuers with several classes of common stock: the facts are the issuer's. Market value needs, for every class, its own shares outstanding and a close of the formation on the same split basis, also for a class outside study X. Else the issuer's market value is unavailable. The class held is the one with the higher median dollar volume.",
+  "gates_use": "proven only"
+ },
+ "R5_availability": {
+  "from": "The first session of the exchange that opens on a day later than both the acceptance day (New York) and the official filing date.",
+  "forms": [
+   "10-K",
+   "10-K405",
+   "10-KT",
+   "10-Q",
+   "10-QT",
+   "10-K/A",
+   "10-KT/A",
+   "10-Q/A",
+   "10-QT/A"
+  ],
+  "amendments": "An amendment replaces the facts that it states itself, from its own availability on. Everything else stays as first filed. The data set's field prevrpt is never used: it tells what was amended later.",
+  "same_day": "Of two filings available from the same session, the later accepted counts.",
+  "age": "The latest balance sheet that a rule rests on is at most 400 days old at the formation. The earlier periods of the same rule are not held to that limit."
+ },
+ "R6_facts": {
+  "common": "US dollars (shares in shares), consolidated: no co-registrant and no segment, except the class of a share count.",
+  "periods": {
+   "annual": "A duration of 350 to 380 days by its start and end where the filing gives them, else qtrs 4.",
+   "quarter": "80 to 100 days, else qtrs 1.",
+   "instant": "qtrs 0.",
+   "rounded": "The data sets round dates to the end of a month and durations to quarters. Where two periods fall together or a year does not have 52 or 53 weeks, the filing's own dates decide; without them the value is ambiguous and counts as missing.",
+   "fiscal_year_change": "A transition period is never stretched to a year: trailing values are missing until four quarters or a full year follow."
+  },
+  "trailing_year": [
+   "The last annual value, when no later quarter is available.",
+   "Else the last annual value plus this year to date less last year to date, all three from what was available at the formation.",
+   "Else four single quarters in a row."
+  ],
+  "first_tag_wins": "The first tag of the list that has a value for the period in the filing in force. Tags are never mixed between the terms of one trailing year.",
+  "states": [
+   "value",
+   "explicit zero",
+   "proven zero",
+   "inapplicable",
+   "missing",
+   "ambiguous"
+  ],
+  "states_mean": {
+   "explicit zero": "the number 0 under one of the item's tags",
+   "proven zero": "as in zero_needs, second and third",
+   "missing": "everything else. A line that is not there proves nothing: the rules for financial statements let borrowings stand in the notes and small amounts stand within other lines."
+  },
+  "zero_needs": [
+   "An explicit numeric zero.",
+   "Or the filing's own words that there is none. They are read only in the supplement, and so add to the supplement's figures alone.",
+   "Or an exhaustive reconciliation: every line of the statement as printed carries a standard tag, no line is a combined or other line that could hold the item, and the lines add up to the printed total within rounding."
+  ],
+  "zero_items": [
+   "debt_long",
+   "debt_short",
+   "preferred",
+   "minority",
+   "treasury_shares",
+   "equity_issued",
+   "dividends_per_share"
+  ],
+  "if_absence_were_zero": "The coverage that would be gained by calling a line that is not there a zero is reported on its own, for these items, beside the figures and outside every gate.",
+  "basis": "Every share count and every amount per share keeps its observation date, its filing and the split basis that the filing presents. Study X's event states say how the provider treated volume. They say nothing about a filing and are not used here.",
+  "splits": [
+   "A ratio is taken only from a documented corporate action with its effective day: the filing's own words or facts, or the provider's list of splits where the filing's own numbers agree with it.",
+   "A split after the filing was accepted is applied once: a count of shares is multiplied by new over old shares, an amount per share is divided by it.",
+   "A split between the observation date and the acceptance: the filing's value for an earlier date is set against the earlier filing's value for that same date. A quotient equal to the ratio within 2 % means that the filing already presents the new basis; equal to 1 within 2 % means that it does not. Both at once (a ratio within about 4 % of 1), neither, or no earlier value leaves the item ambiguous, and so missing.",
+   "Two values that a rule compares are taken from one filing wherever it gives both."
+  ],
+  "items": {
+   "revenue": {
+    "tags": [
+     "Revenues",
+     "RevenueFromContractWithCustomerExcludingAssessedTax",
+     "RevenueFromContractWithCustomerIncludingAssessedTax",
+     "SalesRevenueNet"
+    ]
+   },
+   "cost_of_revenue": {
+    "tags": [
+     "CostOfRevenue",
+     "CostOfGoodsAndServicesSold",
+     "CostOfGoodsSold"
+    ]
+   },
+   "gross_profit": {
+    "tags": [
+     "GrossProfit"
+    ],
+    "else": "revenue less cost_of_revenue, of one filing and one period"
+   },
+   "operating_income": {
+    "tags": [
+     "OperatingIncomeLoss"
+    ]
+   },
+   "net_income": {
+    "tags": [
+     "NetIncomeLoss",
+     "ProfitLoss"
+    ]
+   },
+   "operating_cash_flow": {
+    "tags": [
+     "NetCashProvidedByUsedInOperatingActivities",
+     "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"
+    ]
+   },
+   "assets": {
+    "tags": [
+     "Assets"
+    ]
+   },
+   "current_assets": {
+    "tags": [
+     "AssetsCurrent"
+    ]
+   },
+   "current_liabilities": {
+    "tags": [
+     "LiabilitiesCurrent"
+    ]
+   },
+   "cash": {
+    "tags": [
+     "CashAndCashEquivalentsAtCarryingValue",
+     "Cash"
+    ]
+   },
+   "property_net": {
+    "tags": [
+     "PropertyPlantAndEquipmentNet"
+    ]
+   },
+   "debt_long": {
+    "tags": [
+     "LongTermDebtNoncurrent",
+     "LongTermDebtAndCapitalLeaseObligations"
+    ]
+   },
+   "debt_short": {
+    "tags": [
+     "DebtCurrent"
+    ],
+    "else": "LongTermDebtCurrent (or LongTermDebtAndCapitalLeaseObligationsCurrent) plus ShortTermBorrowings, each a value or a zero as in zero_needs"
+   },
+   "debt_total": {
+    "tags": [
+     "DebtLongtermAndShorttermCombinedAmount"
+    ],
+    "else": "debt_long plus debt_short"
+   },
+   "preferred": {
+    "tags": [
+     "PreferredStockValue",
+     "PreferredStockValueOutstanding"
+    ]
+   },
+   "minority": {
+    "tags": [
+     "MinorityInterest"
+    ]
+   },
+   "equity": {
+    "tags": [
+     "StockholdersEquity"
+    ],
+    "else": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest less minority",
+    "less": "preferred, for book-to-market"
+   },
+   "shares": {
+    "tags": [
+     "CommonStockSharesOutstanding"
+    ],
+    "else": "CommonStockSharesIssued less treasury_shares, both of one balance sheet",
+    "at": "The balance sheet date.",
+    "never": "A weighted average of the shares, as used for earnings per share."
+   },
+   "shares_cover": {
+    "tags": [
+     "dei:EntityCommonStockSharesOutstanding"
+    ],
+    "at": "The cover's own date, which may be later than the balance sheet.",
+    "for": "The market value at the formation, where it is the later count. It never stands in for a count at a fiscal year end.",
+    "found": "Only where the data sets hold it: their documentation limits them to the primary statements and does not name the cover. The report says how often it was there."
+   },
+   "treasury_shares": {
+    "tags": [
+     "TreasuryStockCommonShares"
+    ]
+   },
+   "equity_issued": {
+    "tags": [
+     "ProceedsFromIssuanceOfCommonStock",
+     "StockIssuedDuringPeriodValueNewIssues",
+     "StockIssuedDuringPeriodSharesNewIssues"
+    ],
+    "above_zero": "When any of the three is above zero.",
+    "zero": "Only when the statement of equity says so: an explicit zero of the shares or of the value issued, or the year's shares reconciled from the opening to the closing count by the printed lines with none for an issue. And no other of the three may be above zero. No cash received proves nothing: shares are also issued without cash.",
+    "why": "A firm that issues ten shares and buys ten back has the same number outstanding and has issued."
+   },
+   "dividends_declared_per_share": {
+    "tags": [
+     "CommonStockDividendsPerShareDeclared"
+    ],
+    "unit": "US dollars a share",
+    "basis": "as basis and splits"
+   },
+   "dividends_paid_per_share": {
+    "tags": [
+     "CommonStockDividendsPerShareCashPaid"
+    ],
+    "unit": "US dollars a share",
+    "basis": "as basis and splits"
+   },
+   "dividends_paid": {
+    "tags": [
+     "PaymentsOfDividendsCommonStock"
+    ]
+   },
+   "dividends_per_share": {
+    "tags": [],
+    "else": "dividends_declared_per_share, else dividends_paid_per_share, else dividends_paid over shares. The report shows the three apart; within one trailing year they are never mixed."
+   }
+  }
+ },
+ "R7_rules": {
+  "note": "The source's own definition, and what the monthly book of study X changes in it. The inputs decide coverage; no score is computed.",
+  "Y1": {
+   "name": "Magic Formula",
+   "source": "Greenblatt, The Little Book That Beats the Market, 2005",
+   "as_published": "Rank by operating income over net working capital plus net fixed assets, and by operating income over enterprise value; add the two ranks.",
+   "needs": [
+    "operating_income, trailing year",
+    "current_assets",
+    "current_liabilities",
+    "cash",
+    "property_net",
+    "debt_total",
+    "debt_short",
+    "preferred",
+    "minority",
+    "market_value"
+   ],
+   "excluded": [
+    "SIC 6000 to 6799",
+    "SIC 4900 to 4949"
+   ]
+  },
+  "Y2": {
+   "name": "Acquirer's Multiple",
+   "source": "Carlisle, Deep Value, 2014",
+   "as_published": "Enterprise value over operating earnings, the lowest first.",
+   "needs": [
+    "operating_income, trailing year",
+    "debt_total",
+    "cash",
+    "preferred",
+    "minority",
+    "market_value"
+   ],
+   "excluded": [
+    "SIC 6000 to 6799"
+   ]
+  },
+  "Y3": {
+   "name": "F-Score of 8 or 9 among the cheapest fifth by book-to-market",
+   "source": "Piotroski, 2000",
+   "as_published": "Nine yes-or-no signs of strength from two fiscal years, within the highest fifth of book-to-market.",
+   "needs": [
+    "equity",
+    "preferred",
+    "market_value",
+    "net_income, two fiscal years",
+    "operating_cash_flow, one fiscal year",
+    "assets, three year ends",
+    "debt_long, two year ends",
+    "current_assets, two year ends",
+    "current_liabilities, two year ends",
+    "shares, two year ends",
+    "equity_issued, one fiscal year",
+    "gross_profit, two fiscal years",
+    "revenue, two fiscal years"
+   ],
+   "excluded": [
+    "SIC 6000 to 6799"
+   ]
+  },
+  "Y4": {
+   "name": "Gross profitability",
+   "source": "Novy-Marx, 2013",
+   "as_published": "Gross profit over total assets, the highest first.",
+   "needs": [
+    "gross_profit, trailing year",
+    "assets"
+   ],
+   "excluded": [
+    "SIC 6000 to 6799"
+   ]
+  },
+  "Y5": {
+   "name": "Conservative Formula",
+   "source": "Van Vliet and Blitz, 2018",
+   "as_published": "The half with the lower 36-month volatility, ranked by 12-1 month momentum and by net payout yield: the dividend yield, and the latest shares outstanding against their 24-month average, fewer shares counting up.",
+   "needs": [
+    "37 month-end closes to the formation",
+    "dividends_per_share, trailing year",
+    "shares, as known at the formation and at each of the 24 month ends before it"
+   ],
+   "excluded": [],
+   "monthly_shares": "24 observations, one a month end: the latest count available at that month end, carried forward and never back. A month end without a count available by then leaves the input missing.",
+   "adaptation": "Formed monthly here; the source rebalances every quarter."
+  },
+  "Y6": {
+   "name": "Gross profitability with B1",
+   "source": "Y4 and the registry's B1, equal weights of the two percentiles",
+   "as_published": "Not published in this form.",
+   "needs": [
+    "Y4's needs",
+    "B1's closes"
+   ],
+   "excluded": [
+    "SIC 6000 to 6799"
+   ]
+  },
+  "market_value": "For every class its latest count known at the formation, of shares or shares_cover, put on the formation's split basis, times its close as traded (R4, classes).",
+  "adaptations": [
+   "Formed every month instead of once a year",
+   "Study X's universe of the 1,500 most traded",
+   "30 names, and a limit for each sector in stage 1"
+  ],
+  "exclusion_is_proven": "By the SIC of the filing in force. Without a filing there is no exclusion: the member stays in the denominator as missing.",
+  "depositary_receipts": "American depositary receipts and shares are out of every rule. Proven by the title of the class on a cover or on the forms (depositary, ADS, ADR), or by SIC 8880. The word in the provider's name alone is probable and leaves the member in the denominator.",
+  "foreign_filers": "Out of every rule: an issuer, proven by R4, whose annual report available at the formation is a 20-F or a 40-F and which has filed no 10-K within 400 days. Its cover proves the issuer in the same way as the covers that R4 names. These forms are evidence for this exclusion only. No accounting value is read from them, and R5's list stays as it is.",
+  "utilities": "SIC 4900 to 4949 are shown apart for Y2 to Y6."
+ },
+ "R8_gates": {
+  "are": "Lines of feasibility for research, set before the first count. They are not statistical guarantees, and are never relaxed afterwards.",
+  "order": "First the exclusions of R7, then the counts, then the sectors.",
+  "groups": {
+   "exits": "The members whose security leaves the market within 12 months after the formation.",
+   "stays": "The other members.",
+   "leaves": "In this order. (1) A Form 25 or 25-NSE that names the class of the member, from its effective day (ten days after its filing, or the later day it states), unless the same class goes on trading: an exchange transfer (a Form 8-A for the class, or bars that go on) and a security that continues under a successor recorded in the identity run are no exit. (2) Without one, the proxy EPISODE_END: the tenth session in a row without a valid observation (a bar with volume above zero, as the parent registry has it) is the provisional day, and it holds when 63 sessions in a row are without one, with the parent registry's exceptions for an outage of the source and a suspension of trading. The report gives the two kinds apart.",
+   "form_15": "A Form 15 ends a duty to report. Alone it is no evidence of a delisting.",
+   "too_short": "A member whose 63 sessions are not yet over is censored: it is in neither group and is counted.",
+   "observed": "A formation with less than 12 months of sessions after it is not assessed on the groups."
+  },
+  "month_passes_for_a_rule": [
+   "At least 60 % of the stays have every input.",
+   "At least 60 % of the exits have every input.",
+   "The two shares differ by at most 10 percentage points.",
+   "At least 80 % of the sectors with at least 10 members reach 60 % themselves."
+  ],
+  "few_exits": "With fewer than 20 exits in a month, the exits and the stays are both counted over the months of that calendar year that are fully observed, and both shares and their difference come from these pooled counts. The pool needs 20 different leaving securities. With fewer, every month of it is unassessed.",
+  "both": "In WIDE and in MAIN.",
+  "start_of_a_rule": "The first month of the last unbroken run of months in which the rule passes, up to the last month that can be assessed. A month that fails or is unassessed breaks the run.",
+  "common_start": "The latest of the six. The common comparison needs at least 120 months in a row from there, every one assessed and passed by all six rules.",
+  "a_rule_that_never_starts": "Is reported as not measurable here. The common start is then also given for the rules that do, and leaving a rule out is a decision for stage 1's registry, not for this one.",
+  "none": "When no common start with 120 months exists, that is the result."
+ },
+ "R9_validation": {
+  "facts": 200,
+  "per_era": 50,
+  "seed": 20261222,
+  "eras": [
+   "2010 to 2013",
+   "2014 to 2017",
+   "2018 to 2021",
+   "2022 to September 2026"
+  ],
+  "key": "accession | taxonomy | tag | segments or - | period end | quarters | unit, in ASCII with a bar between them: the data set's own key of a fact. One key is one fact and is drawn once.",
+  "context": "The sets hold no start of a period and no context. For each drawn fact the context is read in the filing's own instance before its value is compared: its id, its start and its end join the key in the record of the check. Where more than one context fits the rounded period, the fact is a defect of the period rule. It is not drawn anew.",
+  "key_of_a_reconciled_zero": "accession | reconciliation | item | statement and report | period end",
+  "era_of_a_fact": "By the day from which its filing was available (R5).",
+  "order": "By the SHA-256 of '<seed>|<key>', the lowest first; equal digests by the key's text.",
+  "quotas": [
+   "10 of securities that left within 12 months after a formation that uses the fact",
+   "10 of issuers with several classes or with a symbol that changed",
+   "5 zeros, explicit or by reconciliation",
+   "one of every sector that has a member in the era, the sectors in alphabetical order",
+   "one of every rule, from Y1 to Y6"
+  ],
+  "how_quotas_fill": "In this order. A fact that is already drawn counts for every quota that it meets. Each quota then takes the lowest digests that meet it until it is full. The rest of the 50 are the lowest digests not yet drawn.",
+  "refusal": "A quota that cannot be filled stops the audit: it is reported, and not replaced by another.",
+  "read": "The value and its period as printed in the original filing, by its address. The issuer's number against the symbol as in R4.",
+  "wrong": "Another value, period, unit, sign, split basis or issuer; or a zero where the filing shows the item.",
+  "blocks": [
+   "Any confirmed defect of the extraction that is systematic, whatever its number in the sample",
+   "More than 4 of the 200 wrong",
+   "Any wrong issuer among the proven"
+  ],
+  "then": "The cause is mended in a new version of this file, and the whole audit is made again with another seed."
+ },
+ "R10_report": {
+  "by_month": [
+   "members",
+   "proven, probable and unverified issuers",
+   "a filing in force",
+   "each input by the states of R6",
+   "each rule: complete, by going on and delisted later, by fifth of dollar volume, by sector"
+  ],
+  "if_absence_were_zero": "As in R6: on its own, outside every gate.",
+  "loss_by_field": "For every field and rule: the members that would be complete but for this one field, and the members that lack it among others.",
+  "supplement": "For the fields with the largest loss: how many of a drawn 200 of the missing values the notes data sets hold.",
+  "v6": "A diagnostic apart from the gates: score v6's readings of December 2026 against the same items on the names that both have.",
+  "exclusions": "By reason, by month."
+ },
+ "R11_place": {
+  "workflow": "Its own, started by hand, behind the owner's Variable TFB_PUBLISHED_RULES_COVERAGE, off by default.",
+  "writes": "Private research tables of its own. It reads no page and no order, and nothing live reads it.",
+  "log": "Counts only."
+ },
+ "R12_later": {
+  "tests": "The six rules are tested together with the same calendar blocks and the maximum of their t. A choice across studies X and Y needs an adjusted p of at most 0.025 in its own study.",
+  "against": [
+   "SPY",
+   "the rule's own eligible names, equal weight",
+   "a book of the same names with the sector weights of the rule's book"
+  ],
+  "alone": "B1 is shown beside Y6 as a diagnostic."
+ }
+}
