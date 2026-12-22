@@ -1,4 +1,4 @@
-"""scripts/research_volume.py 1.1.0 - the duplicate screen (config/research_duplicates_v1.json 1.0.0).
+"""scripts/research_volume.py 1.2.0 - the duplicate screen (config/research_duplicates_v1.json 1.0.0).
 
 D0  the conventions are pinned by SHA-256 and their numbers are the ones applied
 D1  pair classification: exact, indeterminate (a missing open/high/low), a mismatch, too few shared sessions, the

@@ -1,0 +1,16 @@
+{
+ "name": "research_volume_verified",
+ "version": "1.0.0",
+ "dated": "2026-12-22",
+ "why": "research_volume 1.2.0: a close that confirms a split does not prove that the provider adjusted the stored volume. Around splits of 1.9 to 1 and more, the stored volume of codes delisted today jumps by the ratio in 153 of 392 forward and 163 of 242 reverse splits (docs/evidence/TFB_Research_Eligibility_Clearance_Evidence_2026-12-22.md). An event is applied to the volume in the official eligibility only when its own volume treatment is verified by an independent source and listed here.",
+ "evidence_accepted": [
+  "volume as traded from an independent source for sessions before the event",
+  "an archived fetch made before the event and one made after it, compared session by session"
+ ],
+ "never": [
+  "the close alone",
+  "the size of the volume change alone (research_volume publishes it as evidence; it is an inference)",
+  "today's listing status"
+ ],
+ "events": []
+}
