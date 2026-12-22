@@ -548,6 +548,9 @@ def test_f6_workflow_words_and_queries():
     assert re.findall(r'cron: "([^"]+)"', wf) == ["37 7 * * 2-6", "37 16 * * 1,2"]
     sql = pr.sql_captures("p", "d")
     assert "INFORMATION_SCHEMA.PARTITIONS" in sql and "last_modified_time" in sql
+    # the captures come from the archive tables; the view only counts their symbols
+    assert "`p.d.global_markets`" in sql and "`p.d.market_leaders`" in sql and "FROM t LEFT JOIN u" in sql
+    assert "IFNULL(n, 0) AS rows_n" in sql
     import archive_to_bigquery as arc
     done = pr.sql_completions("p", "d")
     assert pr.TABLE_COMPLETIONS == arc.COMPLETION_TABLE and set(pr.PAGES) == set(arc.COMPLETION_TABS)
@@ -558,6 +561,36 @@ def test_f6_workflow_words_and_queries():
         pr.sql_universe("p", "d", [("2026-10-30", GM, "2026-11-02T02:21:52.547923Z", "2026-11-02", "2026-11-30")],
                         (pr.TABLE_UNIVERSE, {"2026-10-30": "x' OR TRUE --"}))
     assert ML in pr.PAGES and SESS
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_f2_an_empty_page_whose_row_could_not_be_written_is_seen(store, monkeypatch, recorded):
+    """ChatGPT's P1 on 0d5942a3, through the whole write path: a header-only page in the reference. With its row the
+    choice is one name; without it the choice must not become another one: the week is unverified, with no episode."""
+    close, open_ = CAL.close_at(pr.FORWARD_START), CAL.open_at(FWD)
+    assert store.run("--write") == 0                                  # recorded before the close
+    empty, full, late = close - 20 * H, close + 5 * H, open_ - 4 * H
+    size = {empty: 0, full: 1000, late: 900}      # with the empty one the median is 900 and the late one is complete;
+    #                                               without it the median would be 950 and the choice the other name
+    rows = []
+    for t, n in size.items():
+        page = {"source_page": GM, "captured_at": pr._iso(t)}
+        store.caps.append(dict(page, rows_n=str(n), completed_at=pr._iso(t + H / 6)))   # as sql_captures now gives it
+        if t != empty or recorded:
+            rows.append(dict(page, completed_at=pr._iso(t + H / 6), partition_day=t.date().isoformat(), symbols_n=str(n),
+                             replaced="[]", held="true"))
+    store.labels += [{"source_page": GM, "captured_at": pr._iso(full), "symbol": "ZQ1.US"},
+                     {"source_page": GM, "captured_at": pr._iso(late), "symbol": "ZQ2.US"}]
+    whole = store.query
+    monkeypatch.setattr(cs, "query_all", lambda *a, **k: rows if "capture_completions" in a[3] else whole(*a, **k))
+    monkeypatch.setattr(cs, "table_present", lambda *a: True)
+    assert pr.main(["--write", "--universe", "--out", str(store.out)], session=object(), now_fn=lambda: open_ + 2 * H) == 0
+    week = json.loads(store.tables[pr.TABLE_RUNS][-1]["membership"])[pr.FORWARD_START]
+    if recorded:
+        assert week["origin"] == "forward" and [n for n, _p in week["names"]] == ["ZQ2.US"]
+    else:
+        assert week == {"status": "unverified", "origin": "forward", "flags": ["capture_unproven"]}
+        assert not any(e["formation"] == pr.FORWARD_START for e in store.tables[pr.TABLE_EPISODES])
 
 
 def test_f3_label_conflicts_belong_to_neither_side(store):
