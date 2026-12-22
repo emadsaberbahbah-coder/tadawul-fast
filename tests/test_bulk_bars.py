@@ -1303,11 +1303,22 @@ def test_b7_one_run_hands_over_its_weeks_their_returns_and_spy(store, monkeypatc
     monkeypatch.setattr(pr, "one_run", lambda *a: kept.append(plain(*a)) or kept[-1])
     assert store.go() == 0
     book = kept[0]
-    assert set(book) == {"word", "run", "prior", "digests", "last_day", "returns", "formations", "benchmark"}
+    assert set(book) == {"word", "run", "prior", "digests", "last_day", "returns", "unfilled", "formations", "benchmark"} and book["unfilled"] == {}
     week = next(f for f in book["formations"] if f["formation"] == "2026-12-04")
     assert (week["entry"], week["exit"], week["status"]) == ("2026-12-07", "2027-01-04", "final") and week["captures"]["Global_Markets"]["captured_at"]
     assert book["returns"]["2026-12-04"]["ZQ1.US"] == pytest.approx(store.tables[pr.TABLE_EPISODES][0]["gross"]) and book["formations"][-1]["exit"] > book["last_day"]
     assert book["benchmark"]("2026-12-07", "2027-01-04") is not None and book["benchmark"]("2026-12-07", "2027-02-01") is None
+
+
+def test_b7_a_halted_entry_of_the_pool_is_told_apart_from_a_halted_exit(store, monkeypatch):
+    kept, plain = [], pr.one_run
+    monkeypatch.setattr(pr, "one_run", lambda *a: kept.append(plain(*a)) or kept[-1])
+    quiet(store, "ZQ2.US", D0)
+    quiet(store, "ZQ3.US", D3)
+    assert store.go() == 0 and kept[0]["unfilled"] == {"2026-12-04": ["ZQ2.US"]}
+    assert kept[0]["returns"]["2026-12-04"]["ZQ2.US"] is None and kept[0]["returns"]["2026-12-04"]["ZQ3.US"] is None
+    q = pr.sql_universe("p", "d", [("2026-12-04", GM, "2026-12-05T05:30:00Z", D0, D3)])
+    assert "px.date = u.entry) AS unfilled" in q and "IFNULL(unfilled, FALSE) AS unfilled" in q
 
 
 def test_b7_the_digest_of_the_query_is_the_collectors_own():

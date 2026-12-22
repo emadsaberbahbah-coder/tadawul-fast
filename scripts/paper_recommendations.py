@@ -105,7 +105,8 @@ time must agree with its id before the latest is chosen.
                paper table stops it.
 
 1.4.1 - one run also hands its caller the scheduled weeks as it fixed them, the returns of their eligible names and the
-  reading of SPY, for scripts/selection_arms.py. What is read, reported and recorded is unchanged.
+  reading of SPY, for scripts/selection_arms.py; and the names that a verified halt at the entry kept from being bought,
+  from the same two questions. What is reported and recorded is unchanged.
 
 1.4.0 - the daily bulk tables are read (scripts/bulk_bars.py). The research history stops on the day each name was
   read: on 22 Dec none of the names eligible on 14 Dec had a bar of 21 Dec or later there, so no week that ends from
@@ -1245,12 +1246,13 @@ r AS (
     MAX(IF(px.src = 'deep' AND px.date = u.exit_day, px.aopen, NULL)) AS d1,
     MAX(IF(px.src = 'hist' AND px.date = u.entry, px.aopen, NULL)) AS h0,
     MAX(IF(px.src = 'hist' AND px.date = u.exit_day, px.aopen, NULL)) AS h1,
-    LOGICAL_OR(IFNULL(px.halt, FALSE) AND px.date IN (u.entry, u.exit_day)) AS halted
+    LOGICAL_OR(IFNULL(px.halt, FALSE) AND px.date IN (u.entry, u.exit_day)) AS halted,
+    LOGICAL_OR(IFNULL(px.halt, FALSE) AND px.date = u.entry) AS unfilled
   FROM u LEFT JOIN px ON px.symbol = u.symbol
   GROUP BY u.formation, u.symbol)
 SELECT CAST(formation AS STRING) AS formation, symbol,
   CASE WHEN halted THEN NULL WHEN d0 IS NOT NULL AND d1 IS NOT NULL THEN d1 / d0 - 1
-       WHEN h0 IS NOT NULL AND h1 IS NOT NULL THEN h1 / h0 - 1 END AS ret, IFNULL(halted, FALSE) AS halted
+       WHEN h0 IS NOT NULL AND h1 IS NOT NULL THEN h1 / h0 - 1 END AS ret, IFNULL(halted, FALSE) AS halted, IFNULL(unfilled, FALSE) AS unfilled
 FROM r"""
 
 
@@ -1934,8 +1936,9 @@ def _freeze(io: Tables, names: Dict[str, set], run: str, run_id: Optional[str]) 
 
 def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]], last_day: str,
              pinned: Dict[str, Dict[str, Any]], frozen: Dict[str, Dict[str, Any]], daily: "Daily"
-             ) -> Tuple[Dict[str, Dict[str, Optional[float]]], List[str]]:
-    """(formation -> its eligible names' returns, the formations without a usable list). A formation with frozen names
+             ) -> Tuple[Dict[str, Dict[str, Optional[float]]], List[str], Dict[str, List[str]]]:
+    """(formation -> its eligible names' returns, the formations without a usable list, 1.4.1: formation -> its names with
+    a verified day without trading at the entry). A formation with frozen names
     is read from them alone, and they must still be all there. One that was recorded without its names never gets a
     list later. One that was never recorded (a dry run) is read from the archive as it is now."""
     spans = sorted({(x["formation"], pg, v["captured_at"], x["entry"], exits[i + HOLD_FORMATIONS][1])
@@ -1951,12 +1954,15 @@ def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[s
     loose = [x for x in spans if x[0] not in run_of and x[0] not in frozen]
     returns: Dict[str, Dict[str, Optional[float]]] = {}
     halted: set = set()
+    unfilled: Dict[str, set] = {}
     for part, source in ((fixed, (io.names[2], run_of)), (loose, None)):
         if part:
             for r in io.query(sql_universe(io.project, io.dataset, part, source)):
                 returns.setdefault(str(r["formation"])[:10], {})[str(r["symbol"])] = _num(r.get("ret"))
                 if str(r.get("halted")).strip().lower() in ("true", "1"):
                     halted.add((str(r["formation"])[:10], str(r["symbol"])))
+                if str(r.get("unfilled")).strip().lower() in ("true", "1"):
+                    unfilled.setdefault(str(r["formation"])[:10], set()).add(str(r["symbol"]))
     # 1.4.0: the daily tables price what the two others do not, over the same two opens and for the same names, frozen
     # or not; a day without trading in them vetoes on its own, even where the days between the two are not whole
     windows = sorted({(f, e, x) for f, _pg, _t, e, x in fixed + loose if f in returns and (e in daily.done or x in daily.done)})
@@ -1969,12 +1975,14 @@ def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[s
             ret, stopped = bulk_bars.pool_return(r, daily.done, daily.calendar)
             if stopped:
                 returns[f][sym] = None
+                if _num(r.get("volume0")) == 0 and str(r["entry"])[:10] in daily.done:
+                    unfilled.setdefault(f, set()).add(sym)
             elif returns[f][sym] is None and (f, sym) not in halted:
                 returns[f][sym] = ret
     if any(eligible_pin(list(returns.get(f, {}))) != {k: v for k, v in pinned[f].items() if k != "run"}
            for f in {x[0] for x in fixed}):
         raise Stop("a frozen universe was not answered whole: reconcile it")
-    return returns, never
+    return returns, never, {f: sorted(v) for f, v in unfilled.items()}
 
 
 def _commit(io: Tables, run: Dict[str, Any], clock: Callable[[], _dt.datetime], run_id: Optional[str]) -> None:
@@ -2096,10 +2104,11 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
     ranks: Dict[str, Any] = {}
     returns: Dict[str, Dict[str, Optional[float]]] = {}
+    unfilled: Dict[str, List[str]] = {}
     if with_universe:
         if write:
             pinned.update(_freeze(io, names, run, run_id))
-        returns, never = _returns(io, rows, exits, last_day, pinned, frozen, daily)
+        returns, never, unfilled = _returns(io, rows, exits, last_day, pinned, frozen, daily)
         for o in ("replay", "forward"):
             mine = {x["formation"] for x in rows if x["origin"] == o}
             ranks[o] = universe_rank([r for r in recs if r["origin"] == o],
@@ -2122,6 +2131,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     key = content_key(text, episode_rows(recs, "pr-00000000T000000Z-00000000"), membership)
     result = {"word": "read", "run": None, "prior": prior["run"] if prior is not None else None,
               "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}, "last_day": last_day, "returns": returns,
+              "unfilled": unfilled,
               "formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None} for i, x in enumerate(rows)],
               "benchmark": lambda start, end: bench_return([("deep", deep.get(BENCHMARKS[0])), ("research", research.get(BENCHMARKS[0])),
                                                             ("bulk", daily.at(BENCHMARKS[0], start))], start, end, end_is_close=False)[0]}
