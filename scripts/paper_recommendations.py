@@ -2089,7 +2089,8 @@ def _recorded_weeks(io: Tables, now: _dt.datetime) -> Tuple[Dict[str, Dict[str, 
 
 def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_returns: bool) -> Dict[str, Any]:
     """1.4.1: the scheduled weeks from `first` to `last`, each with its exit, as one_run() fixes them; a recorded week as it
-    was recorded, with the flags of whatever the archive says otherwise now. Nothing is written. Only with_returns asks for
+    was recorded (`recorded`, with the pin of its frozen names in `eligible`), with the flags of whatever the archive says
+    otherwise now. Nothing is written. Only with_returns asks for
     a price: returns (formation -> eligible name -> its return over the two opens), unfilled (formation -> names with a
     verified day without trading at the entry) and benchmark (SPY between two opens)."""
     project, dataset, query = io.project, io.dataset, io.query
@@ -2098,7 +2099,8 @@ def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_return
     captures, done, proofs = _evidence(query, io, now)
     labelled, _conflicts = _labels(query, project, dataset)
     rows = memberships([(f, e) for f, e in exits if f <= last_day], cal, captures, labelled, now, frozen, done, proofs, since)
-    out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None}
+    out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None,
+                                           "recorded": x["formation"] in frozen, "eligible": (frozen.get(x["formation"]) or {}).get("eligible")}
                                           for i, x in enumerate(rows) if first <= x["formation"] <= last]}
     if not with_returns:
         return out

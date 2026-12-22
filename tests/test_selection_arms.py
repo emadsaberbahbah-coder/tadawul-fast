@@ -11,6 +11,7 @@ import json
 import random
 import re
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,34 @@ def test_s3_peers_are_score_v6s_own():
     assert "KD5.US" not in again and again["KD0.US"] == pytest.approx((0.5 / 20 + 0.5 / 38) / 2)
 
 
+def test_s3_equal_means_are_equal():
+    """ChatGPT's P1-1 on 3382bc12: rank pairs (1, 4), (2, 3), (3, 2), (4, 1) of twenty have one mean, a tenth. Floats made two
+    groups of them, with marks of 55 and 75 in place of 65 for all four, and another name was bought."""
+    names, inputs = group(20), {}
+    for i, s in enumerate(names):
+        a, b = {0: (0, 3), 1: (1, 2), 2: (2, 1), 3: (3, 0)}.get(i, (i, i))
+        inputs[s], names[s]["quality_score"] = (float(a), float(b)), {0: 50.0, 1: 60.0, 2: 70.0, 3: 80.0}.get(i, 90.0)
+    place = x.peer_percentiles(names, inputs, PROTO)
+    assert {place[f"KD{i}.US"] for i in range(4)} == {Fraction(1, 10)} and place["KD19.US"] == Fraction(39, 40)
+    assert {x.redistributed(names, place)[f"KD{i}.US"] for i in range(4)} == {65.0}
+
+
+@pytest.mark.parametrize("seed", [10, 16, 48])
+def test_s3_ties_by_exact_arithmetic_over_whole_weeks(seed):
+    """The three of ChatGPT's hundred seeds in which floats changed a book."""
+    names = market(seed)
+    inputs = {s: x.archived_quality(n) for s, n in names.items()}
+    place = x.peer_percentiles(names, inputs, PROTO)
+    for industry in {n["industry"] for n in names.values()}:
+        mine = [s for s, n in names.items() if n["industry"] == industry]
+        for s in mine:
+            rank = [Fraction(2 * sum(inputs[o][k] < inputs[s][k] for o in mine) + sum(inputs[o][k] == inputs[s][k] for o in mine), 2 * len(mine)) for k in (0, 1)]
+            assert place[s] == sum(rank) / 2
+    order = sorted({p for p in place.values()})
+    marks = x.redistributed(names, place)
+    assert all(len({marks[s] for s in names if place[s] == p}) == 1 for p in order)
+
+
 def test_s3_twenty_issuers_not_twenty_symbols():
     names = group(20)
     names["KD19.US"].update(issuer="KD0.US", dollars=9e9)                                 # a second class of the first, the more traded one
@@ -131,6 +160,8 @@ def test_s3_the_same_marks_in_another_order():
 
 def test_s3_names_without_an_industry_or_a_sector_are_no_group():
     """ChatGPT's P1 on def2ff29: twenty names whose industry is missing were ranked among themselves as if it were one."""
+    seen = x.weekly_names([dict(r, industry=("  ", "", None, "\t")[i % 4]) for i, r in enumerate(raw("w", group(20)))], {}, PROTO)["w"]      # ChatGPT's P2 on 3382bc12
+    assert {n["industry"] for n in seen.values()} == {"none"}
     names = {**group(20, "none"), **group(19, "Software", start=100)}
     inputs = {s: (float(i), float(i)) for i, s in enumerate(names)}
     place = x.peer_percentiles(names, inputs, PROTO)
@@ -351,7 +382,7 @@ def raw(formation, names, page="Global_Markets"):
 
 
 def the_ledger(weeks, returns=None, unfilled=None):
-    return {"formations": [{"formation": f, "status": "final", "flags": [], "entry": "2026-12-14", "exit": "2027-01-11", "captures": {"Global_Markets": {"captured_at": f + "T05:30:00Z"}},
+    return {"formations": [{"formation": f, "status": "final", "flags": [], "recorded": False, "eligible": None, "entry": "2026-12-14", "exit": "2027-01-11", "captures": {"Global_Markets": {"captured_at": f + "T05:30:00Z"}},
                             "names": [(s, "GM") for s, n in names.items() if x.labelled(n, RULE)]} for f, names in weeks.items()],
             "returns": returns or {}, "unfilled": unfilled or {}, "benchmark": lambda a, b: 0.02}
 
@@ -488,14 +519,37 @@ def test_s7_rows_that_disagree_give_one_answer_in_any_order():
     assert not any(s in v for s in [f"KD{i}.US" for i in range(100, 105)] for v in b["matched"].values())
 
 
-def test_s7_a_label_on_rows_that_disagree_stops_nothing(pinned):
+@pytest.mark.parametrize("field,value,labelled", [("operating_margin_pct", "3.5", True), ("risk_score", "12.5", True), ("risk_score", "80.0", False)])
+def test_s7_the_label_is_checked_where_rows_disagree_too(pinned, field, value, labelled):
+    """ChatGPT's P1-2 on 3382bc12: two rows of a bank that differ in its margin alone, and its recorded label taken away: 55
+    labels were accepted for 54, and the reference book bought it. Every row of a name must have the label, as in the ledger."""
     weeks = {"2026-12-11": market(4)}
     led = the_ledger(weeks)
-    one = led["formations"][0]["names"][0][0]
+    one = max((s for s, _p in led["formations"][0]["names"]), key=lambda s: weeks["2026-12-11"][s]["overall_score"])
     rows = raw("2026-12-11", weeks["2026-12-11"])
-    rows.append(dict(next(r for r in rows if r["symbol"] == one), risk_score="12.5"))
-    rep = read(led, pinned(weeks, rows=rows)[0])["weeks"][0]
-    assert rep["left_out"]["rows_disagree"] == 1 and rep["labels"] == len(led["formations"][0]["names"]) - 1
+    rows.append(dict(next(r for r in rows if r["symbol"] == one), **{field: value}))
+    ask = pinned(weeks, rows=rows)[0]
+    told = led["formations"][0]["names"]
+    without = [n for n in told if n[0] != one]
+    for names, right in ((told, labelled), (without, not labelled)):
+        led["formations"][0]["names"] = names
+        if not right:
+            with pytest.raises(x.Stop, match="own labels"):
+                read(led, ask)
+            continue
+        rep = read(led, ask)["weeks"][0]
+        assert rep["left_out"]["rows_disagree"] == 1 and rep["labels"] == len(names)
+        b = books(x.weekly_names(rows, {}, PROTO)["2026-12-11"])
+        assert one not in b["reference"] and (one in b["labels"]) is labelled and len(b["reference"]) == 9
+
+
+def test_s7_a_week_that_was_recorded_without_its_names_is_lost(pinned):
+    """ChatGPT's P2 on 3382bc12: it looked open for ever."""
+    weeks = {"2026-12-04": market(1), "2026-12-11": market(2)}
+    led = the_ledger(weeks, {"2026-12-11": {s: 0.01 for s in weeks["2026-12-11"]}})
+    led["formations"][0].update(recorded=True)
+    led["formations"][1].update(recorded=True, eligible={"n": 240, "sha256": "0" * 64, "run": "pr-1"})
+    assert read(led, pinned(weeks)[0])["lost"] == {"2026-12-04": "not_frozen"}
 
 
 def test_s7_the_eligible_names_are_read_as_the_ledger_reads_them():
