@@ -119,11 +119,13 @@ time must agree with its id before the latest is chosen.
                price, so a price that did move was restated: it is flagged, and the outcome gets no rank.
                Every source is held against its own first entry and its own last mark or exit, whichever source is
                asked now, and after the exit too; every source that can read the holding is recorded, because a rank
-               rests on the one that is read today, at the first return which that source gave. A later end takes the
+               rests on the one that is read today, at the first return which that source gave; the picks of a formation
+               take their places in its pool together. A later end takes the
                place of the recorded one, an earlier one never does. The recorded entry stands, unless one factor moved
                both prices (a split). The days that showed splits are kept in their order; when one proves to have been
-               without trading, that split and all after it are undone and the source gives no result any more for this
-               holding. An entry that moved by 4 % or more without such a proof: that source gives no result.
+               without trading, that split and all after it are undone. A source gives no result any more for this holding
+               when that happened, or when its entry once moved by 4 % or more without such a proof; and one that has
+               changed a recorded price can show no split. An outcome that was withdrawn is never replaced.
   later halts  a halt committed after an outcome was recorded contradicts it: the recorded run stays as written, and
                from then on the outcome is in no figure. An exit that is contradicted releases nothing.
   past weeks   a recorded week keeps its decisions: a name that was blocked in it is never bought in it later, whatever
@@ -203,7 +205,7 @@ WITHDRAWN = "withdrawn"                     # 1.4.0: recorded as bought after an
 FINAL = ("unfilled", "closed")              # outcomes later runs carry from the archive
 HOLDING = ("open", "closed", "open_unpriced", "exit_unpriced")   # an entry that was filled
 HISTORY_FLAGS = ("source_conflict", "benchmark_conflict", "halt_conflict", "stored_conflict", "exit_halt",
-                 "entry_carried", "halt_contradicts", "price_conflict")   # kept by a carried episode, run after run
+                 "entry_carried", "halt_contradicts", "price_conflict", "outcome_withdrawn")   # kept by a carried episode, run after run
 
 
 class Stop(RuntimeError):
@@ -349,16 +351,15 @@ def reading(src: "Bars", entry: str, own: Own, halts: Sequence[str] = ()) -> str
 
 def renewed(src: "Bars", entry: str, own: Own, look: str, now: Optional[Own], halts: Sequence[str]) -> Own:
     """1.4.0: a source's record after today's reading. A split puts the recorded pair on the new basis; its return stays the
-    first one. A later end takes the place of the recorded one. The same end with the same price, or an earlier one (the
-    source has lost its last days), changes nothing, unless the recorded day turned out to be without trading."""
+    first one. Only a later end takes the place of the recorded one: the same day with another price, or an earlier day (the
+    source has lost its last ones), changes nothing, unless the recorded day turned out to be without trading."""
     if look in ("none", "unclear"):
         return own
     if look == "scaled":
         own = (src.raw_opens[entry], own[1], own[2], (src.raw_opens if own[2] == "o" else src.raw_closes)[own[1]], own[4])
     if now is None or now[1] is None:
         return own
-    if own[1] is not None and own[1] not in halts and (
-            now[1] < own[1] or (now[1] == own[1] and abs(now[3] / own[3] - 1.0) <= 1e-9)):
+    if own[1] is not None and own[1] not in halts and now[1] <= own[1]:
         return own
     return (own[0], *now[1:4], (1.0 + now[4]) * now[0] / own[0] - 1.0) if look == "entry" else now
 
@@ -911,14 +912,23 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             if old and old.get("source") == n and old.get("state") in HOLDING:
                 if old["state"] in ("open", "closed"):
                     flags.add("halt_contradicts")
+                if old["state"] == "closed":
+                    flags.add("outcome_withdrawn")
                 old = {**{k: v for k, v in old.items() if k not in _RESULT}, "entry_px": first[1],
                        "state": {"open": "open_unpriced", "closed": "exit_unpriced"}.get(old["state"], old["state"])}
         # 1.4.0: every source that was recorded once is held against its own record first, whichever source is asked now and
-        # after the exit too; that another source agrees proves nothing about it. The conflict stays for good
+        # after the exit too; that another source agrees proves nothing about it. The conflict stays for good. A source that
+        # changed a recorded price (doubt_<source>) can show no split any more, and one that was unclear once is out: what it
+        # gives later, the old prices again included, is no result
         read = [(n, b) for n, b in stock if b is not None and n in SOURCES]
-        flags.update(x for x in old_flags if x.startswith("out_"))
-        looks = {n: "unclear" if "out_" + n in flags else reading(b, r["entry"], own[n], stock_halts)
-                 for n, b in read if n in own or "out_" + n in flags}
+        flags.update(x for x in old_flags if x.startswith(("out_", "doubt_")))
+        looks = {n: reading(b, r["entry"], own[n], stock_halts) for n, b in read if n in own}
+        for n, look in looks.items():
+            if look == "unclear" or (look == "scaled" and "doubt_" + n in flags):
+                flags.add("out_" + n)
+            elif look in ("entry", "end"):
+                flags.add("doubt_" + n)
+        looks.update({n: "unclear" for n, _b in read if "out_" + n in flags})
         if {"entry", "end", "unclear"} & set(looks.values()):
             flags.update(("stored_conflict", "price_conflict"))
         stock = [(n, b) for n, b in stock if looks.get(n) != "unclear"]
@@ -950,6 +960,8 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             old_state, recorded = old.get("state"), str(old.get("source") or "none")
             old_entry = _num(old.get("entry_px"))
             settled_halt = old_state == "exit_unpriced" and "exit_halt" in old_flags
+            # an outcome that was withdrawn is never replaced, by its own source or by another one
+            withdrawn = old_state == "exit_unpriced" and "outcome_withdrawn" in flags
             # 1.4.0 (ChatGPT P1 on 7cd84c60): a day found without trading later contradicts what was recorded on it. The
             # recorded run stays as it was written; from here on the outcome is in no figure. At the exit the holding was
             # never evidenced as sold: it is not released. At the entry nothing was held: the name stays taken until the
@@ -964,6 +976,11 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                 flags.update(("stored_conflict", "halt_contradicts", "carried"))
                 if at_exit and not at_entry:
                     flags.add("exit_halt")
+            elif withdrawn:
+                for k in _RESULT:
+                    r.pop(k, None)
+                r.update(state="exit_unpriced", entry_px=old_entry, source=recorded)
+                flags.add("carried")
             elif old_state in FINAL or settled_halt:
                 # a final outcome - or a verified halt at the exit - stands; a recomputation that differs is flagged
                 differs = False
@@ -1091,15 +1108,13 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
     returns: formation -> {eligible name: gross return or None (not priced)}. withheld: formations whose eligible
     roster differs from the one pinned at their first ranking. never (1.3.0): formations recorded without their
     eligible names, which get no rank at any later time."""
-    per_form = []
-    for f in sorted(returns):
-        vals = [v for v in returns[f].values() if v is not None]
-        per_form.append({"formation": f, "eligible": len(returns[f]), "priced": len(vals),
-                         "coverage": (len(vals) / len(returns[f])) if returns[f] else None,
-                         "median": statistics.median(vals) if vals else None,
-                         "withheld": f in withheld})
     pct, exc, top = [], [], 0
     reasons: Dict[str, int] = {}
+    # 1.4.0: first every pick is matched with today's pool; only then, all of one formation together, do the matched picks
+    # take their places in it, each at the first return its source gave (_rank): a later dividend rounds an adjusted price
+    # anew and must not carry a pick past a neighbour, another pick included. Every figure of a formation is of that one pool
+    matched: List[Dict[str, Any]] = []
+    settled: Dict[str, Dict[str, Optional[float]]] = {f: dict(v) for f, v in returns.items()}
     for r in recs:
         if r.get("state") != "closed" or r.get("gross") is None:
             continue
@@ -1121,16 +1136,21 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
         elif r.get("_reading", r["gross"]) is None or abs(pool[r["symbol"]] - r.get("_reading", r["gross"])) > CONFLICT_TOLERANCE:
             why = "conflicting"
         else:
-            why = ""
-        if why:
-            r["universe_status"] = why
-            reasons[why] = reasons.get(why, 0) + 1
+            settled[r["formation"]][r["symbol"]] = r.get("_rank", pool[r["symbol"]])
+            matched.append(r)
             continue
-        # 1.4.0: today's reading is only what the pool is matched with. The pick's place is that of the first return its
-        # source gave (_rank): a later dividend rounds an adjusted price anew and must not carry it past a neighbour. It
-        # takes the place of the pick's own entry in the pool, so a pick can never beat itself
-        g = r.get("_rank", pool[r["symbol"]])
-        vals = [g if s == r["symbol"] else v for s, v in pool.items() if v is not None]
+        r["universe_status"] = why
+        reasons[why] = reasons.get(why, 0) + 1
+    per_form = []
+    for f in sorted(settled):
+        vals = [v for v in settled[f].values() if v is not None]
+        per_form.append({"formation": f, "eligible": len(settled[f]), "priced": len(vals),
+                         "coverage": (len(vals) / len(settled[f])) if settled[f] else None,
+                         "median": statistics.median(vals) if vals else None,
+                         "withheld": f in withheld})
+    for r in matched:
+        g = settled[r["formation"]][r["symbol"]]                    # the pool's own value: a pick can never beat itself
+        vals = [v for v in settled[r["formation"]].values() if v is not None]
         below = sum(1 for v in vals if v < g)
         same = sum(1 for v in vals if v == g)
         p = (below + 0.5 * same) / len(vals)
@@ -1329,7 +1349,7 @@ def _figures(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]],
         by_state[r.get("state", "?")] = by_state.get(r.get("state", "?"), 0) + 1
         origins[r.get("origin", "replay")] = origins.get(r.get("origin", "replay"), 0) + 1
         for x in r.get("flags", []):
-            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_", "own_", "split_", "out_")):   # provenance and private dated evidence
+            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_", "own_", "split_", "out_", "doubt_")):   # provenance and private dated evidence
                 flags[x] = flags.get(x, 0) + 1
     for x in rows:
         for fl in x.get("flags", []):
