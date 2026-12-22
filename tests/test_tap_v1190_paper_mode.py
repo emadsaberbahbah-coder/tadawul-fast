@@ -125,6 +125,30 @@ def test_q7c_a_paper_pick_leaves_a_holdings_words_alone():
     assert len(got) == 1 and got[0]["do"] == want["do"] and "PAPER" not in got[0]["do"] and got[0]["decision"] == want["decision"]
 
 
+def test_q7d_a_working_purchase_leaves_a_holdings_words_alone_too():
+    h = _held(symbol="QQB.US", action="TAKE PROFIT", qty=11, broker_qty=11, stop=49.0)
+    p = pick(paper_placed=True, placed=[(50.2, 20.0)], placed_stop=[], ccy="USD")
+    own, buy = tap.holding_steps(h, 1.0, True), tap.pick_step(p, {}, True)
+    assert "working at IBKR" in buy["do"] and buy["source"] == "Daily_Plan"
+    got = tap.final_decisions({"holdings": [h], "picks": [p], "pipeline": [], "steps": own + [buy]})
+    assert len(got) == 1 and got[0]["do"] == " ".join(s["do"] for s in own) and "46" not in got[0]["do"] and "6 shares that remain" in got[0]["do"]
+
+
+def test_q7e_a_day_order_of_a_closed_session_is_verified_and_not_called_working():
+    from tests.test_today_action_plan import K
+    plan = {"picks": [pick(ccy="USD")], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}
+    d = tap.build([], plan, {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=("paper", ""), day_order=True), extra={
+        "broker": {"used": True, "why": "", "us_closed": True, "open_orders": {"QQB.US": [(50.2, 20.0)]}, "day_buys": {"QQB.US": 20.0}}, "cash": 9e9})
+    p = d["picks"][0]
+    assert p["placed_stale"] and p["review_reason"] and not p.get("paper_placed") and not p.get("paper")
+    assert d["cash_left"] == pytest.approx(9e9 - 20 * 50.2 * 3.75)                        # the reservation stays
+    d["final"] = tap.final_decisions(d)
+    row = tap.agreement(plan, {"read": True, "complete": True, "why": {"QQB.US": ""}}, tap.agree_blocks(d))[0]
+    assert row["plan"] == "pick, not bought" and d["align"][0]["plan"].startswith("VERIFY")
+    tile = tap.day_tiles(d, 0, [], [])[1]
+    assert tile[1].startswith("0 of") and "working" not in tile[2] and "placed" not in tile[2]
+
+
 def test_q8_the_public_log_names_nothing(capsys, monkeypatch):
     monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "off")
     run_page(labels=ROW)
@@ -149,6 +173,15 @@ def test_q9b_a_half_sale_names_the_rest_and_one_share_is_checked_not_sold():
     steps = tap.holding_steps(one, 1.0, True)
     assert dec == "HOLD" and words.startswith("Verify before any sale") and len(steps) == 1 and steps[0]["kind"] == "verify"
     assert "Sell half" not in steps[0]["do"]
+
+
+def test_q9d_an_old_exit_plan_keeps_no_half_sale_of_one_share():
+    old = dict(action="TAKE PROFIT", review_reason="Exit_Plan is 9.0 h old; refresh it first", review_kind="age", last=90.0, stop=80.0)
+    one, many = _held(qty=1, broker_qty=1, **old), _held(qty=11, broker_qty=11, **old)
+    assert tap.kept_sale(many) and "Sell half (5 shares) and keep the stop on the 6 that remain" in tap._holding_decision(many)[1]
+    assert not tap.kept_sale(one)
+    said = tap._holding_decision(one)[1] + " ".join(s["do"] for s in tap.holding_steps(one, 1.0, True))
+    assert tap._holding_decision(one)[0] == "HOLD" and "Verify" in said and "ell half" not in said
 
 
 def _old_final():

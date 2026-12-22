@@ -229,7 +229,7 @@ def test_t2_holding_steps_by_action_and_broker_stop():
                              "(broker stop now: 23.00).")
     assert "all 95" not in supn[0]["do"]
     ok = tap.holding_steps(dict(hold["SUPN.US"], broker_stop=24.25), 1.0)
-    assert len(ok) == 1 and ok[0]["do"] == "Sell half of SUPN.US (47 shares) and keep a stop at 24.25 on the rest."
+    assert len(ok) == 1 and ok[0]["do"] == "Sell half of SUPN.US (47 shares) and keep a stop at 24.25 on the 48 shares that remain."
     nob = tap.holding_steps(dict(hold["SUPN.US"], broker_stop=None), 1.0)
     assert len(nob) == 1 and nob[0]["do"].endswith("for the 48 shares that remain (broker stop now: none read).")
     assert tap.holding_steps(hold["5023.SR"], 1.0) == []                                  # NO RULE: nothing

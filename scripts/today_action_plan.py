@@ -1026,6 +1026,8 @@ def kept_sale(h: Dict[str, Any]) -> bool:
     """1.13.0 [KEEP-DECISION]: the holding's review reason is only the age of a source (build() says so), its Exit
     Plan action is a sale, it is listed in the US (the session table read is the US one) and the sale is not the
     owner's manual decision under a cash offer."""
+    if one_share_half(h):                                           # 1.19.0 [SALE-QTY]: no half, so no sale to keep
+        return False
     return bool(h.get("review_reason") and h.get("review_kind") == "age" and h.get("action") in ("SELL", "TAKE PROFIT")
                 and text(h.get("symbol")).upper().endswith(".US") and not offer_manual(h) and keep_decision_on())
 
@@ -1095,6 +1097,8 @@ def kept_sale_text(h: Dict[str, Any], named: bool) -> str:
     else:
         half = int(qty // 2) if qty else 0
         what = "Sell half%s (%s)" % (of, "%d shares" % half if half else "half the position")
+        if half:                                                    # 1.19.0 [SALE-QTY]
+            what += " and keep the stop on the %d that remain" % (qty - half)
     return "%s - after verifying it at IBKR: %s." % (what, h["review_reason"])
 
 
@@ -2136,16 +2140,14 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
 
     # the steps section A already gives (Codex P1 x2, #1000): a stop to place or repair, a verification, a working buy's
     # stop and funding - the final row carries them word for word, so no page drops an instruction the plan gives
-    own_steps: Dict[str, List[str]] = {}
+    own_steps: Dict[Tuple[str, str], List[str]] = {}                # 1.19.0: by source too - a pick's step is no holding's
     for st in d.get("steps") or []:
-        if st.get("kind") == "paper" and st.get("symbol") in {h["symbol"] for h in d.get("holdings") or []}:
-            continue                                                # 1.19.0: a paper pick adds nothing to a holding's words
         if st.get("source") in ("Exit_Plan", "Daily_Plan") and st.get("symbol") not in (None, "ALL"):
-            own_steps.setdefault(st["symbol"], []).append(st["do"])
+            own_steps.setdefault((st["source"], st["symbol"]), []).append(st["do"])
     for h in d.get("holdings") or []:
         dec, do = _holding_decision(h)
-        if own_steps.get(h["symbol"]):
-            do = " ".join(own_steps[h["symbol"]])
+        if own_steps.get(("Exit_Plan", h["symbol"])):
+            do = " ".join(own_steps[("Exit_Plan", h["symbol"])])
         if pf.get("read") and (pf.get("rows") or {}).get(h["symbol"], "").startswith("TRIM") and dec == "HOLD":
             do += " Above the position cap: no new buys of it (a trim is the owner's call)."
         rule, why, oh = "Exit Plan", h.get("why", ""), h.get("owner")           # 1.14.0 [OWNER-HOLD]
@@ -2166,8 +2168,8 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
             why = p.get("reason") or ""
         else:
             dec, do = _pick_decision(p)
-            if own_steps.get(sym):
-                do = " ".join(own_steps[sym])
+            if own_steps.get(("Daily_Plan", sym)):
+                do = " ".join(own_steps[("Daily_Plan", sym)])
             why = (p.get("reason") or "") + (news_note if dec == "BUY" else "")
             control = _pick_control(p, dec)
             order, o_qty = _pick_order(p, dec)
@@ -2677,8 +2679,8 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
     elif act == "TAKE PROFIT":
         half = int(qty // 2) if qty else 0
         rest = "the %d shares that remain" % (qty - half) if half else "the shares that remain"
-        do = "Sell half of %s (%s) and keep a stop at %s on the rest." % (
-            sym, "%d shares" % half if half else "half the position", fmt(stop))
+        do = "Sell half of %s (%s) and keep a stop at %s on %s." % (
+            sym, "%d shares" % half if half else "half the position", fmt(stop), rest if half else "the rest")
         if stop and (bs is None or bs < stop * (1 - tol_pct / 100.0)):
             # one step, sized for what is left after the sale (Codex P1, #966): never "raise it for all N shares"
             do = "Sell half of %s (%s); then set the stop at %s for %s (broker stop now: %s)." % (
@@ -3076,7 +3078,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("paper_placed", None)
         if k.get("paper") and p["status"] == "OPEN" and p.get("qty"):                # 1.19.0 [PAPER-MODE]
             if p.get("placed"):
-                p["paper_placed"] = True
+                if not p.get("placed_stale"):                       # a day order of a closed session is to be verified
+                    p["paper_placed"] = True
             elif not p.get("review_reason"):
                 gate = x.get("news") or {}
                 bad = (gate.get("read") and gate.get("verdict") not in ("", "GO") and gate.get("age_h") is not None
