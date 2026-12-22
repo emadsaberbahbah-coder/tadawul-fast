@@ -1,4 +1,4 @@
-"""scripts/research_exploratory.py 0.2.0 - study X, stages A and B: event states, memberships and the count report.
+"""scripts/research_exploratory.py 0.3.0 - study X, stages A and B: event states, memberships and the count report.
 
 Synthetic names only. Every shortcut is checked against a plain exact reading written here from the registry's text.
 E1 the registry is pinned   E2 near() and the states   E3 which codes are unresolved   E4 a candidate's value
@@ -11,6 +11,7 @@ import itertools
 import json
 import math
 import random
+import re
 import sys
 from fractions import Fraction as F
 from pathlib import Path
@@ -312,6 +313,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_research_volume as tv  # noqa: E402
 
 
+IDENTITY_BOUND = json.dumps({"reconcile": {"snapshot_at": "2026-12-18 05:48:00", "report_sha256": "r" * 64}, "notices": {"n": 0}})
+
+
 class Published:
     """tv's archive after a volume run has published in it, answering study X's own queries too."""
 
@@ -323,30 +327,37 @@ class Published:
         rows = {}
         for table, rs in self.arc.loads:
             rows.setdefault(table, []).extend(rs)
-        self.run_row, self.elig = dict(rows[rv.TABLE_RUNS][0]), rows[rv.TABLE_ELIG]
+        self.run_row, self.elig = dict(rows[rv.TABLE_RUNS][0]), [dict(r) for r in rows[rv.TABLE_ELIG]]
         self.arc.tables |= {rv.TABLE_RUNS}
-        self.changed = {}
+        self.changed, self.details, self.bound = {}, 0, IDENTITY_BOUND
 
     def query(self, sql):
-        if "FROM (SELECT" not in sql and f".{rv.TABLE_RUNS}` AS r" in sql:
-            return [dict(self.run_row)]
+        if f".{rv.TABLE_RUNS}` AS r" in sql:
+            return [dict(self.run_row)] if self.run_row else []
         if f".{rv.TABLE_ELIG}` AS x" in sql:
-            return [{"f": r["formation_date"], "universe": r["universe"], "counts": r["counts"]} for r in self.elig]
+            return [{k: r[k] for k in rv.ELIG_FIELDS} for r in self.elig]
+        if "SELECT r.bound, r.report_sha256, r.config_sha256" in sql:
+            t, b = rv.bind_inputs(self.arc.query, "p", "d", self.arc.present)
+            return [{"bound": self.bound, "report_sha256": b["identity"]["report_sha256"], "config_sha256": "c" * 64,
+                     "registry_sha256": "g" * 64, "script_version": "1.0.3"}]
         if "ARRAY<STRUCT<f DATE, security_id STRING>>" in sql:
-            import re
-            want = re.findall(r"\('(\d{4}-\d{2}-\d{2})', '([A-Za-z0-9]+)'\)", sql)
+            self.details += 1
             out = []
-            for f, sid in want:
+            for f, sid in re.findall(r"\('(\d{4}-\d{2}-\d{2})', '([A-Za-z0-9]+)'\)", sql):
                 for w in self.arc.windows(f):
                     if w["security_id"] == sid:
                         out += [{"f": f, "security_id": sid, "symbol": o["symbol"], "date": o["date"], "close": o["close"],
                                  "volume": o["volume"]} for o in w["obs"]]
             return self.changed.get("detail", lambda x: x)(out)
-        return self.arc.query(sql)
+        got = self.arc.query(sql)
+        for mark, change in self.changed.items():
+            if mark in sql:
+                got = change(got)
+        return got
 
-    def gather(self):
+    def gather(self, forms=tv.FORMS):
         t, bound = rv.bind_inputs(self.query, "p", "d", self.arc.present)
-        return rx.gather(t, bound, self.query, forms_override=tv.FORMS)
+        return rx.gather(t, bound, self.query, forms_override=forms)
 
 
 def test_e9_the_memberships_of_a_whole_archive(monkeypatch, tmp_path):
@@ -367,6 +378,9 @@ def test_e9_the_memberships_of_a_whole_archive(monkeypatch, tmp_path):
     before = {c.code: c for c in w.pools[(early, "MAIN")].cands}["ZQA.US"]      # and after the whole earlier one
     assert before.detail is None and before.value(lambda e: True) == before.stored / 2
     assert w.events["ZQA.US"][0].state == "applied"                             # the stored volume does not move
+    for k in ("volume_run", "identity_run", "identity_report_sha256", "identity_bound_sha256", "reconcile", "episodes_sha256",
+              "coverage_sha256", "raw_receipts", "accepted_bars", "calendar", "split_outcomes", "snapshot_at"):
+        assert w.bound[k], k
 
 
 def test_e9_the_count_report(monkeypatch, tmp_path):
@@ -379,19 +393,54 @@ def test_e9_the_count_report(monkeypatch, tmp_path):
     assert rep["events_by_year"][p.arc.events[0]["date"][:4]] == {"applied": 1, "stored": 0, "uncertain": 0, "default_applied": 0}
     text = json.dumps(rep)
     assert "ZQ" not in text and "RSA" not in text                               # counts only
-    again = rx.count_report(p.gather(), seats=2)
-    assert again == rep and rx.count_report(p.gather(), seats=1)["memberships_sha256"] != rep["memberships_sha256"]
+    assert rx.count_report(p.gather(), seats=2) == rep
+    assert rx.count_report(p.gather(), seats=1)["selection_sha256"] != rep["selection_sha256"]
+
+
+def test_e9_the_digest_binds_what_decides_a_tie():
+    """ChatGPT on 9013ed23: the same names with another proxy liquidity reverse a tie and left the report unchanged."""
+    def report(ratio):
+        e = rx.Event("ZQA.US", "2020-01-02", F(ratio), "applied", True)
+        c = [rx.Candidate("SA", "ZQA.US", 1, F(2000000), 63, 300, [e]), rx.Candidate("SB", "ZQB.US", 1, F(1500000), 63, 300)]
+        pools = {("2015-03-31", u): rx.Pool(c, rx.Components({}, frozenset(), {})) for u in rv.UNIVERSES}
+        none = {("2015-03-31", u): {} for u in rv.UNIVERSES}
+        return rx.count_report(rx.World(["2015-03-31"], [], pools, none, none, {}, set(), [], {}), seats=2)
+    one, two = report("2/1"), report("1/1")
+    assert one["selection_sha256"] != two["selection_sha256"]
+    one.pop("selection_sha256"), two.pop("selection_sha256")
+    assert one["rows"] == two["rows"]
+
+
+def test_e9_windows_are_read_in_batches_and_released(monkeypatch, tmp_path):
+    p = Published(monkeypatch, tmp_path)
+    want = rx.count_report(p.gather(), seats=2)
+    p.details = 0
+    monkeypatch.setattr(rx, "DETAIL_BATCH", 1)
+    assert rx.count_report(p.gather(), seats=2) == want and p.details >= 1
+
+
+def rebind(row, key, change):
+    """A publication whose text was changed together with its digest."""
+    x = json.loads(row[key])
+    change(x)
+    row[key] = json.dumps(x)
+    row[key + "_sha256"] = rv.sha_text(row[key])
 
 
 @pytest.mark.parametrize("fault, words", [
     ("report", "report does not match"), ("bound", "bound does not match"), ("identity", "newest identity"), ("splits", "split rows"),
-    ("pairs", "duplicate pairs"), ("counts", "candidates do not come out"), ("rows", "each formation and universe"),
-    ("drift", "drift"), ("input", "input changed"), ("conventions", "other conventions"), ("none", "no complete volume")])
+    ("pairs", "duplicate pairs"), ("elig_sha", "eligibility rows as stored"), ("elig_row", "eligibility rows as stored"),
+    ("elig_twice", "each formation and universe once"), ("elig_missing", "each formation and universe once"), ("drift", "drift"),
+    ("input", "input changed since the volume publication: accepted_bars"), ("other_inputs", "other inputs"),
+    ("identity_report", "input changed since the volume publication: identity"), ("version", "a version study X does not rest on"),
+    ("verified", "other conventions"), ("duplicates", "other conventions"), ("receipts", "as published: raw_receipts"),
+    ("coverage", "as published: coverage_sha256"), ("episodes", "as published: episodes_sha256"),
+    ("incomplete", "is not complete"), ("none", "no complete volume"), ("provenance", "what it was bound to")])
 def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, words):
     p = Published(monkeypatch, tmp_path)
     r = p.run_row
     if fault == "report":
-        r["report"] = r["report"] + " "
+        r["report"] += " "
     elif fault == "bound":
         r["bound_sha256"] = "0" * 64
     elif fault == "identity":
@@ -400,27 +449,89 @@ def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, w
         r["splits_sha256"] = "0" * 64
     elif fault == "pairs":
         r["dup_pairs_rows"] = 1
-    elif fault == "counts":
-        p.elig[0]["counts"] = json.dumps(dict(json.loads(p.elig[0]["counts"]), candidates=99))
-    elif fault == "rows":
+    elif fault == "elig_sha":
+        r["eligibility_sha256"] = "0" * 64
+    elif fault == "elig_row":
+        p.elig[0]["clear"] = not p.elig[0]["clear"]
+    elif fault == "elig_twice":
+        p.elig.insert(0, dict(p.elig[1], counts="{}"))
+    elif fault == "elig_missing":
         p.elig.pop()
-        r["eligibility_rows"] = 3
-    elif fault in ("drift", "conventions"):
-        rep = json.loads(r["report"])
-        rep.update({"drift": ["split_outcomes"]} if fault == "drift" else {"coverage_sha256": None})
-        r["report"] = json.dumps(rep)
-        r["report_sha256"] = rv.sha_text(r["report"])
-    elif fault == "input":
-        b = json.loads(r["bound"])
-        b["accepted_bars"]["n"] = 8
-        r["bound"] = json.dumps(b)
-        r["bound_sha256"] = rv.sha_text(r["bound"])
+    elif fault == "none":
+        p.run_row = None
+    elif fault == "provenance":
+        p.bound = json.dumps({"notices": {}})
+    elif fault in ("input", "other_inputs", "identity_report"):
+        rebind(r, "bound", {"input": lambda b: b["accepted_bars"].update(n=8), "other_inputs": lambda b: b.pop("names"),
+                            "identity_report": lambda b: b["identity"].update(report_sha256="0" * 64)}[fault])
     else:
-        inner = p.query
-        p.query = lambda sql: [] if f".{rv.TABLE_RUNS}` AS r" in sql else inner(sql)
+        rebind(r, "report", {"drift": lambda x: x.update(drift=["split_outcomes"]), "version": lambda x: x.update(script_version="1.2.1"),
+                             "verified": lambda x: x.update(verified_sha256="0" * 64), "duplicates": lambda x: x.update(duplicates_sha256="0" * 64),
+                             "receipts": lambda x: x["raw_receipts"].update(n=1), "coverage": lambda x: x.update(coverage_sha256="0" * 64),
+                             "episodes": lambda x: x.update(episodes_sha256="0" * 64), "incomplete": lambda x: x.update(complete=False)}[fault])
     with pytest.raises((rx.Stop, rv.Stop)) as e:
         p.gather()
-    assert words in str(e.value)
+    assert words in str(e.value), str(e.value)
+
+
+def test_e9_a_swapped_quarantine_is_seen(monkeypatch, tmp_path):
+    """ChatGPT on 9013ed23: the quarantine moved from one sole security to another, every count unchanged."""
+    p = Published(monkeypatch, tmp_path)
+    by = {e["symbol"]: e for e in p.arc.eps}
+    by["ZQD.US"]["status"], by["ZQA.US"]["status"] = "single", "quarantined"
+    with pytest.raises(rx.Stop) as e:
+        p.gather()
+    assert "episodes_sha256" in str(e.value) or "identity" in str(e.value)
+
+
+def test_e9_an_absent_coverage_row_is_not_an_incomplete_list(monkeypatch, tmp_path):
+    """ChatGPT on 9013ed23: without its coverage row an unresolved code became eligible."""
+    p = Published(monkeypatch, tmp_path)
+    p.arc.cov = [c for c in p.arc.cov if c["symbol"] != "ZQC.US"]
+    with pytest.raises((rx.Stop, rv.Stop)):
+        p.gather()
+    q = Published(monkeypatch, tmp_path)                                         # and also when the volume run saw no row either
+    t, bound = rv.bind_inputs(q.query, "p", "d", q.arc.present)
+    real = rx.reproduce
+
+    def without(*a, **k):
+        res = real(*a, **k)
+        res["coverage"].pop("ZQC.US")
+        return res
+
+    monkeypatch.setattr(rx, "reproduce", without)
+    with pytest.raises(rx.Stop) as e:
+        rx.gather(t, bound, q.query, forms_override=tv.FORMS)
+    assert "no coverage record" in str(e.value)
+
+
+@pytest.mark.parametrize("change", [{"n_valid": 48}, {"n_valid": 64}, {"first_d": "2001-01-02"}, {"first_d": None}, {"upto": 252}, {"upto": None}])
+def test_e9_a_candidate_without_detail_is_checked_too(monkeypatch, tmp_path, change):
+    p = Published(monkeypatch, tmp_path)
+    real = rx.reproduce
+
+    def changed(*a, **k):
+        res = real(*a, **k)
+        next(c for c in res["candidates"][tv.FORMS[0]] if c["symbol"] == "ZQB.US").update(change)
+        return res
+
+    monkeypatch.setattr(rx, "reproduce", changed)
+    with pytest.raises(rx.Stop) as e:
+        p.gather()
+    assert "eligibility it stands for" in str(e.value)
+
+
+def test_e9_production_needs_all_263_formations(monkeypatch, tmp_path):
+    p = Published(monkeypatch, tmp_path)
+    with pytest.raises((rx.Stop, rv.Stop)):
+        p.gather(forms=None)                                                    # tv patches formations() to two dates
+
+
+def test_e9_the_registry_is_checked_at_the_entry(monkeypatch, tmp_path):
+    p = Published(monkeypatch, tmp_path)
+    monkeypatch.setattr(rx, "CONFIG_SHA256", "0" * 64)
+    with pytest.raises(rx.Stop):
+        p.gather()
 
 
 @pytest.mark.parametrize("fault", ["short", "twice", "foreign_code", "volume", "no_formation", "missing"])

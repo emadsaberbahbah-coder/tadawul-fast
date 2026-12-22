@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_exploratory.py - study X: the registered stock rules on an explicit proxy universe.
 
-VERSION 0.2.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
+VERSION 0.3.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
 instant and the count report.
 
 WHY
@@ -19,10 +19,10 @@ WHAT THIS STAGE HOLDS
   components  X4: one seat for a component whose every pair is an exact duplicate; every other component is out.
   scenarios   X5: the proxy, 40 draws by hash, and the stresses S1, S2 and S3.
   the count   X7: for each formation and universe, the names definitely in, definitely out and sensitive.
-  gather      J1 as X7 amends it: the newest complete volume publication is reproduced at one snapshot through
-              research_volume's own functions. Its inputs must be unchanged, with no drift, and its split rows, its
-              duplicate pairs, its coverage and its candidate counts must come out the same, by their digests - or
-              nothing is counted.
+  gather      J1 as X7 amends it: the newest complete volume publication is decided again at one snapshot by
+              research_volume's own code. Its inputs and the whole identity evidence must be unchanged, with no drift,
+              and its report, split rows, eligibility rows and duplicate pairs must come out the same, by their
+              digests - or nothing is counted.
   report      counts only.
 No price path is read, no return is computed and no symbol is printed. The price paths and the single run are later
 stages.
@@ -41,7 +41,7 @@ import numpy as np
 
 import research_volume as rv   # same folder: the split rows, the candidates, the duplicate screen
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_exploratory_v1.json"
 CONFIG_SHA256 = "3af5e98859e72de2375e9cdb747eed5a2c6cf0fc5751c01a1eb11a997da3df3a"   # 1.0.0, literal
@@ -376,16 +376,24 @@ def certainty(cands: Sequence[Candidate], comp: Components, seats: int = SEATS) 
 def sql_volume_run(t: Any) -> str:
     """The newest complete volume publication: never an older one past a newer one."""
     return ("SELECT r.volume_run, r.identity_run, r.bound, r.bound_sha256, r.report, r.report_sha256, r.splits_rows, "
-            "r.splits_sha256, r.eligibility_rows, r.dup_pairs_rows, r.dup_pairs_sha256, r.registry_sha256, r.script_version, "
+            "r.splits_sha256, r.eligibility_rows, r.eligibility_sha256, r.dup_pairs_rows, r.dup_pairs_sha256, r.registry_sha256, r.script_version, "
             f"FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.decided_at, 'UTC') AS decided_at FROM {t.ref(rv.TABLE_RUNS, 'r')} "
             "WHERE r.complete ORDER BY r.decided_at DESC, r.volume_run DESC LIMIT 1")
 
 
-def sql_counts(t: Any, run: str) -> str:
+def sql_eligibility(t: Any, run: str) -> str:
+    """The published eligibility rows with every field their digest covers."""
     if not re.fullmatch(r"rv-\d{8}T\d{6}Z-[0-9a-f]{8}", run or ""):
         raise Stop("the volume run has an id this script cannot read")
-    return (f"SELECT CAST(x.formation_date AS STRING) AS f, x.universe, x.counts FROM {t.ref(rv.TABLE_ELIG, 'x')} "
-            f"WHERE x.volume_run = '{run}'")
+    cols = ", ".join("CAST(x.formation_date AS STRING) AS formation_date" if k == "formation_date" else f"x.{k}"
+                     for k in rv.ELIG_FIELDS)
+    return f"SELECT {cols} FROM {t.ref(rv.TABLE_ELIG, 'x')} WHERE x.volume_run = '{run}'"
+
+
+def sql_identity_bound(t: Any, run: str) -> str:
+    """What the identity publication itself was bound to: its reconciliation, notices and prior assignments."""
+    return (f"SELECT r.bound, r.report_sha256, r.config_sha256, r.registry_sha256, r.script_version "
+            f"FROM {t.ref(rv.ri.TABLE_RUNS, 'r')} WHERE r.identity_run = '{rv._check_run_id(run)}'")
 
 
 def sql_details(t: Any, run: str, list_id: str, wanted: Sequence[Tuple[str, str]]) -> str:
@@ -402,9 +410,13 @@ FROM form JOIN pick ON pick.security_id = form.security_id AND pick.k BETWEEN fo
 ORDER BY f, security_id, date"""
 
 
-def publication(row: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
-    """The volume publication, bound: its texts hash to their columns, it rests on the identity run and on the inputs
-    that hold now, nothing drifted, and it was made by a script that publishes evidence. Returns its report."""
+VOLUME_FROM = (1, 2, 2)        # the first research_volume whose report binds the identity mappings
+
+
+def publication(row: Dict[str, Any], bound: Dict[str, Any], verified_sha: str, duplicates_sha: str) -> Dict[str, Any]:
+    """The volume publication, bound: its texts hash to their columns, it rests on the whole identity evidence and on
+    the inputs that hold now, nothing drifted, and it was made under the conventions study X rests on. Returns its
+    report."""
     for k in ("bound", "report"):
         if rv.sha_text(str(row.get(k) or "")) != str(row.get(k + "_sha256") or ""):
             raise Stop(f"the volume publication's {k} does not match its SHA-256")
@@ -415,125 +427,177 @@ def publication(row: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
         raise Stop("an input drifted: nothing is counted")
     if str(row.get("identity_run")) != bound["identity"]["run"]:
         raise Stop("the volume publication does not rest on the newest identity publication")
-    for k in ("list_id", "names", "accepted_bars", "calendar", "split_outcomes"):
-        if was.get(k) != bound.get(k):
+    if set(was) != set(bound):
+        raise Stop("the volume publication is bound to other inputs than this script reads")
+    for k in sorted(set(bound) - {"snapshot_at"}):              # identity: its run, report digest, conventions, counts
+        if was[k] != bound[k]:
             raise Stop(f"an input changed since the volume publication: {k}")
-    if str(row.get("registry_sha256")) != rv.REGISTRY_SHA256 or not rep.get("coverage_sha256"):
+    version = str(rep.get("script_version") or "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version) or tuple(int(x) for x in version.split(".")) < VOLUME_FROM \
+            or version != str(row.get("script_version")):
+        raise Stop("the volume publication comes from a version study X does not rest on")
+    if (str(row.get("registry_sha256")), rep.get("registry_sha256"), rep.get("verified_sha256"), rep.get("duplicates_sha256")) != \
+            (rv.REGISTRY_SHA256, rv.REGISTRY_SHA256, verified_sha, duplicates_sha):
         raise Stop("the volume publication was made under other conventions")
     return rep
 
 
+def reproduce(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]], row: Dict[str, Any],
+              report: Dict[str, Any], verified: Sequence[Dict[str, str]], forms_override: Optional[Sequence[str]]
+              ) -> Dict[str, Any]:
+    """The whole volume publication decided again at this snapshot by research_volume's own code: its report, its split
+    rows, its eligibility rows and its duplicate pairs must be the published ones, by their digests and counts."""
+    res = rv.decide(t, bound, query, forms_override=forms_override, verified=verified)
+    mine = rv.make_report(res, bound)
+    for k in sorted(mine):
+        if report.get(k) != json.loads(json.dumps(mine[k])):
+            raise Stop(f"the volume report does not come out as published: {k}")
+    rows = query(sql_eligibility(t, str(row["volume_run"])))
+    keys = [(str(r["formation_date"]), str(r["universe"])) for r in rows]
+    if len(keys) != len(set(keys)) or set(keys) != {(f, u) for f in res["forms"] for u in rv.UNIVERSES} \
+            or len(rows) != int(row["eligibility_rows"]):
+        raise Stop("the volume publication does not hold each formation and universe once")
+    pairs = [r for x in res["formations"] for r in rv.pair_payload(x["formation_date"], x["universe"], x["dup_evidence"])]
+    for what, got, fields, n, sha in (
+            ("eligibility rows as stored", rows, rv.ELIG_FIELDS, row["eligibility_rows"], row["eligibility_sha256"]),
+            ("eligibility rows", rv.eligibility_payload(res["formations"]), rv.ELIG_FIELDS, row["eligibility_rows"], row["eligibility_sha256"]),
+            ("split rows", rv.split_payload(res["split_rows"]), rv.SPLIT_FIELDS, row["splits_rows"], row["splits_sha256"]),
+            ("duplicate pairs", pairs, rv.DUP_FIELDS, row["dup_pairs_rows"], row["dup_pairs_sha256"])):
+        if len(got) != int(n) or rv.rows_digest(got, fields) != str(sha):
+            raise Stop(f"the {what} do not come out as published")
+    if forms_override is None and (len(res["forms"]) != len(rv.expected_months()) or len(rows) != 526
+                                   or not all(rv.calendar_coverage(res["sessions"], res["forms"]).values())):
+        raise Stop("the publication does not cover the registry's 263 formations")
+    return res
+
+
 class World(NamedTuple):
     forms: List[str]
+    sessions: List[str]
     pools: Dict[Tuple[str, str], Pool]              # (formation, universe)
     left: Dict[Tuple[str, str], Dict[str, int]]     # candidates that cannot be ranked, by reason
     components: Dict[Tuple[str, str], Dict[str, int]]
     events: Dict[str, List[Event]]
     unresolved: Set[str]
-    volume_run: str
-    identity_run: str
+    episodes: List[Dict[str, Any]]
+    bound: Dict[str, Any]                           # what the report carries: runs, digests, provenance
 
 
 def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
            forms_override: Optional[Sequence[str]] = None) -> World:
-    """Everything the memberships need, read at the bound snapshot and checked against the volume publication."""
+    """Everything the memberships need, read at the bound snapshot and checked against the volume publication.
+    forms_override is for tests on short synthetic archives only."""
+    load_config()
+    verified, verified_sha = rv.load_verified()
     got = query(sql_volume_run(t))
     if len(got) != 1:
         raise Stop("there is no complete volume publication")
     row = got[0]
-    report = publication(row, bound)
+    report = publication(row, bound, verified_sha, rv.check_duplicates())
     run, list_id = bound["identity"]["run"], bound["list_id"]
-    tier_of, label_of, quarantined, codes_of = rv.check_episodes(query(rv.sql_episodes(t, run, list_id)), bound)
-    sp = rv.read_splits(t, bound, query)
-    if sp["coverage_digest"] != report["coverage_sha256"]:
-        raise Stop("the coverage of the codes is not the published one")
-    mine = rv.split_payload(sp["split_rows"])
-    if len(mine) != int(row["splits_rows"]) or rv.rows_digest(mine, rv.SPLIT_FIELDS) != str(row["splits_sha256"]):
-        raise Stop("the split rows do not come out as published")
-    events, unresolved = states(sp["split_rows"], sp["coverage"])
-    forms = list(forms_override) if forms_override is not None else rv.formations(sp["sessions"])
-    cands, _, dup_rows = rv.read_candidates(t, run, list_id, query, forms, tier_of, label_of, codes_of)
-    published = {}
-    for r in query(sql_counts(t, str(row["volume_run"]))):
-        published[(str(r["f"]), str(r["universe"]))] = json.loads(r["counts"])
-    if len(published) != int(row["eligibility_rows"]) or set(published) != {(f, u) for f in forms for u in rv.UNIVERSES}:
-        raise Stop("the volume publication does not hold each formation and universe once")
+    own = query(sql_identity_bound(t, run))
+    if len(own) != 1 or str(own[0]["report_sha256"]) != str(bound["identity"]["report_sha256"]) \
+            or not json.loads(own[0]["bound"]).get("reconcile"):
+        raise Stop("the identity publication does not show what it was bound to")
+    res = reproduce(t, bound, query, row, report, verified, forms_override)
+    forms, cands, coverage = res["forms"], res["candidates"], res["coverage"]
+    events, unresolved = states(res["split_rows"], coverage)
+    pos = {d: i for i, d in enumerate(res["sessions"])}
+    first_of = {f: res["sessions"][max(0, pos[f] - (rv.WINDOW - 1))] for f in forms}
 
     touch: Dict[Tuple[str, str], List[Event]] = {}
-    need: List[Tuple[str, str]] = []
+    need: Dict[str, List[str]] = {f: [] for f in forms}
     able: Dict[str, Set[str]] = {f: set() for f in forms}
     why: Dict[Tuple[str, str], str] = {}
     for f in forms:
         for c in cands[f]:
             sid = c["security_id"]
-            if sid in quarantined:
+            if any(x not in coverage for x in c["codes"]):
+                raise Stop("a candidate's code has no coverage record")          # absent is not incomplete
+            if c["first_d"] is None or not first_of[f] <= c["first_d"] <= f or c["upto"] is None or c["upto"] < rv.MIN_BARS \
+                    or not rv.MIN_TRADED <= c["n_valid"] <= rv.WINDOW or c["n_valid"] > c["upto"]:
+                raise Stop("a candidate row does not meet the eligibility it stands for")
+            if sid in res["quarantined_ids"]:
                 why[(f, sid)] = "identity"
-                continue
-            if any(x in unresolved for x in c["codes"]):
+            elif any(x in unresolved for x in c["codes"]):
                 why[(f, sid)] = "unresolved_code"
-                continue
-            able[f].add(sid)
-            if c["first_d"] is None:
-                raise Stop("a candidate has no first observation")
-            ev, detail = touching(events, c["codes"], c["first_d"], f)
-            if ev:
-                touch[(f, sid)] = ev
-                if detail:
-                    need.append((f, sid))
-    detail_of: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
-    for i in range(0, len(need), DETAIL_BATCH):
-        for r in query(sql_details(t, run, list_id, need[i:i + DETAIL_BATCH])):
-            detail_of.setdefault((str(r["f"]), str(r["security_id"])), []).append(r)
-    if set(detail_of) != set(need):
-        raise Stop("the daily detail does not hold exactly the windows asked for")
-    pos = {d: i for i, d in enumerate(sp["sessions"])}
+            else:
+                able[f].add(sid)
+                ev, detail = touching(events, c["codes"], c["first_d"], f)
+                if ev:
+                    touch[(f, sid)] = ev
+                    if detail:
+                        need[f].append(sid)
+
+    def detail_of(batch: Sequence[str]) -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
+        """The daily windows of a few formations: read, used and released before the next ones."""
+        want = [(f, s) for f in batch for s in need[f]]
+        out: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        if want:
+            for r in query(sql_details(t, run, list_id, want)):
+                out.setdefault((str(r["f"]), str(r["security_id"])), []).append(r)
+        if set(out) != set(want):
+            raise Stop("the daily detail does not hold exactly the windows asked for")
+        return out
+
+    batches: List[List[str]] = [[]]
+    size = 0
+    for f in forms:
+        if batches[-1] and size + len(need[f]) > DETAIL_BATCH:
+            batches.append([])
+            size = 0
+        batches[-1].append(f)
+        size += len(need[f])
     pools: Dict[Tuple[str, str], Pool] = {}
     left: Dict[Tuple[str, str], Dict[str, int]] = {}
     comps: Dict[Tuple[str, str], Dict[str, int]] = {}
-    pairs: List[Dict[str, Any]] = []
-    for f in forms:
-        window = set(sp["sessions"][max(0, pos[f] - (rv.WINDOW - 1)):pos[f] + 1])
-        made: Dict[str, Candidate] = {}
-        for c in cands[f]:
-            sid = c["security_id"]
-            obs = detail_of.get((f, sid))
-            det = None
-            if obs is not None:
-                days = [str(o["date"]) for o in obs]
-                if len(days) != c["n_valid"] or len(set(days)) != len(days) or not set(days) <= window or f not in days \
-                        or min(days) != c["first_d"] or {str(o["symbol"]) for o in obs} != set(c["codes"]):
-                    raise Stop("a window's daily detail does not match its candidate row")
-                det = [(str(o["symbol"]), str(o["date"]), rv.stored_number(o["close"]) * rv.stored_number(o["volume"])) for o in obs]
-            if c["upto"] is None or c["upto"] < rv.MIN_BARS:
-                raise Stop("a candidate has fewer observations than its eligibility needs")
-            made[sid] = Candidate(sid, c["symbol"], c["tier"], c["naive"], c["n_valid"], c["upto"], touch.get((f, sid), ()), det)
-            if made[sid].value(lambda e: False) != c["naive"]:
-                raise Stop("a window's daily detail does not give its stored median")
-        cands[f] = []                                                     # one form at a time: the rows are large
-        for uni, tiers in rv.UNIVERSES.items():
-            key = (f, uni)
-            mine_u = {s: c for s, c in made.items() if c.tier in tiers}
-            if len(mine_u) != int(published[key]["candidates"]):
-                raise Stop("the candidates do not come out as published")
-            evidence = rv.screen_pairs(dup_rows.get(f, []), tier_of, tiers)["evidence"]
-            pairs += rv.pair_payload(f, uni, evidence)
-            comp = components(evidence, mine_u, able[f] & set(mine_u))
-            can = [c for s, c in mine_u.items() if s in able[f]]
-            pools[key] = Pool(can, comp)
-            left[key] = {r: sum(1 for s in mine_u if why.get((f, s)) == r) for r in ("identity", "unresolved_code")}
-            left[key]["duplicate"] = sum(1 for c in can if c.sid in comp.out)
-            comps[key] = comp.counts
-    if len(pairs) != int(row["dup_pairs_rows"]) or rv.rows_digest(pairs, rv.DUP_FIELDS) != str(row["dup_pairs_sha256"]):
-        raise Stop("the duplicate pairs do not come out as published")
-    return World(forms, pools, left, comps, events, unresolved, str(row["volume_run"]), run)
+    evidence_of = {(x["formation_date"], x["universe"]): x["dup_evidence"] for x in res["formations"]}
+    for batch in batches:
+        detail = detail_of(batch)
+        for f in batch:
+            window = set(res["sessions"][pos[first_of[f]]:pos[f] + 1])
+            made: Dict[str, Candidate] = {}
+            for c in cands.pop(f):
+                sid = c["security_id"]
+                obs = detail.pop((f, sid), None)
+                det = None
+                if obs is not None:
+                    days = [str(o["date"]) for o in obs]
+                    if len(days) != c["n_valid"] or len(set(days)) != len(days) or not set(days) <= window or f not in days \
+                            or min(days) != c["first_d"] or {str(o["symbol"]) for o in obs} != set(c["codes"]):
+                        raise Stop("a window's daily detail does not match its candidate row")
+                    det = [(str(o["symbol"]), str(o["date"]), rv.stored_number(o["close"]) * rv.stored_number(o["volume"]))
+                           for o in obs]
+                made[sid] = Candidate(sid, c["symbol"], c["tier"], c["naive"], c["n_valid"], c["upto"], touch.get((f, sid), ()), det)
+                if made[sid].value(lambda e: False) != c["naive"]:
+                    raise Stop("a window's daily detail does not give its stored median")
+            for uni, tiers in rv.UNIVERSES.items():
+                key = (f, uni)
+                here = {s: c for s, c in made.items() if c.tier in tiers}
+                comp = components(evidence_of[key], here, able[f] & set(here))
+                can = [c for s, c in here.items() if s in able[f]]
+                pools[key] = Pool(can, comp)
+                left[key] = {r: sum(1 for s in here if why.get((f, s)) == r) for r in ("identity", "unresolved_code")}
+                left[key]["duplicate"] = sum(1 for c in can if c.sid in comp.out)
+                comps[key] = comp.counts
+    ident = json.loads(own[0]["bound"])
+    provenance = {"snapshot_at": bound["snapshot_at"], "volume_run": str(row["volume_run"]), "volume_report_sha256": str(row["report_sha256"]),
+                  "volume_script_version": str(row["script_version"]), "eligibility_sha256": str(row["eligibility_sha256"]),
+                  "splits_sha256": str(row["splits_sha256"]), "dup_pairs_sha256": str(row["dup_pairs_sha256"]),
+                  "identity_run": run, "identity_report_sha256": str(own[0]["report_sha256"]),
+                  "identity_config_sha256": str(own[0]["config_sha256"]), "identity_bound_sha256": rv.sha_text(str(own[0]["bound"])),
+                  "reconcile": ident["reconcile"], "episodes_sha256": res["episodes_digest"], "coverage_sha256": res["coverage_digest"],
+                  "raw_receipts": res["raw_receipts"], "accepted_bars": bound["accepted_bars"], "calendar": bound["calendar"],
+                  "split_outcomes": bound["split_outcomes"], "list_id": list_id, "verified_sha256": verified_sha}
+    return World(forms, res["sessions"], pools, left, comps, events, unresolved, res["episodes"], provenance)
 
 
 # --------------------------------------------------------------------- the count report
 def count_report(w: World, seats: int = SEATS) -> Dict[str, Any]:
     """Counts only, no symbol: for each formation and universe the candidates, those left out and why, the names
     definitely in, definitely out and sensitive, and how many seats of the proxy each other scenario gives to
-    another name. memberships_sha256 binds every membership of the 44 scenarios, so that the run measures the
-    universes that were counted here."""
+    another name. selection_sha256 binds what the run will select from: for every formation, universe and scenario,
+    each member's security, canonical code and exact liquidity, which decides the ties (ChatGPT, on 9013ed23)."""
     rows = []
     bind = hashlib.sha256()
     if set(w.pools) != {(f, u) for f in w.forms for u in rv.UNIVERSES} or len(w.pools) != len(w.forms) * len(rv.UNIVERSES):
@@ -541,9 +605,20 @@ def count_report(w: World, seats: int = SEATS) -> Dict[str, Any]:
     for f in w.forms:
         for uni in rv.UNIVERSES:
             pool = w.pools[(f, uni)]
-            sets = {sc: {c.sid for c in pool.members(sc, seats)} for sc in SCENARIOS}
+            still = {c.sid: f"{c.sid} {c.code} {c.stored.numerator}/{c.stored.denominator}" for c in pool.cands if not c.events}
+            sets: Dict[str, Set[str]] = {}
             for sc in SCENARIOS:
-                bind.update(f"{f}|{uni}|{sc}|{','.join(sorted(sets[sc]))}\n".encode("utf-8"))
+                got = pool.members(sc, seats)
+                sets[sc] = {c.sid for c in got}
+                lines = []
+                for c in got:
+                    line = still.get(c.sid)
+                    if line is None:
+                        v = c.value(lambda e: is_applied(e, sc))
+                        line = f"{c.sid} {c.code} {v.numerator}/{v.denominator}"
+                    lines.append(line)
+                bind.update(f"{f}|{uni}|{sc}|{len(lines)}\n".encode("utf-8"))
+                bind.update("\n".join(sorted(lines)).encode("utf-8") + b"\n")
             proxy = sets["proxy"]
             moved = {sc: len(proxy - sets[sc]) for sc in SCENARIOS[1:]}
             draws = [moved[s] for s in SCENARIOS if s.startswith("draw")]
@@ -557,7 +632,6 @@ def count_report(w: World, seats: int = SEATS) -> Dict[str, Any]:
             y = by.setdefault(e.date[:4], {APPLIED: 0, STORED: 0, UNCERTAIN: 0, "default_applied": 0})
             y[e.state] += 1
             y["default_applied"] += int(e.state == UNCERTAIN and e.default)
-    return {"study": "X", "config_sha256": CONFIG_SHA256, "script_version": __version__, "volume_run": w.volume_run,
-            "identity_run": w.identity_run, "formations": len(w.forms), "rows": rows, "scenarios": len(SCENARIOS),
-            "memberships_sha256": bind.hexdigest(),
+    return {"study": "X", "config_sha256": CONFIG_SHA256, "script_version": __version__, "bound": w.bound,
+            "formations": len(w.forms), "rows": rows, "scenarios": len(SCENARIOS), "selection_sha256": bind.hexdigest(),
             "events_by_year": dict(sorted(by.items())), "unresolved_codes": len(w.unresolved)}

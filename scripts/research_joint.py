@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_joint.py - the joint run of the research registry: the arithmetic (stage 1 of the build).
 
-VERSION 0.1.0 (2026-12-22)
+VERSION 0.2.0 (2026-12-22)
 
 WHY
 Owner, 22 Dec 2026 02:16 and 02:19 Riyadh: apply the rules to the past data as well and compare; look for the weakest
@@ -19,6 +19,8 @@ THE ARRAYS (Market)
   px[s, t]      the return price of security s on session t where it has a valid observation (a close and a volume
                 above zero), else NaN. Sessions are SPY's stored dates.
   haircut[s]    D1's haircut of the security (0.30 or 0.55; J6)
+  crossed       optional: for a security whose history crosses codes, the exact price of each session that a second
+                code gave, as the exact product of its stored decimal and its bridge (J16; 0.2.0)
 Everything else is derived: the last valid price carried forward, and the count of consecutive sessions without one.
 
 CONVENTIONS ADDED HERE
@@ -45,9 +47,10 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 Date = _dt.date
+U = 2.0 ** -53
 SCENARIOS = ("D0", "D1", "D2")
 RETURN_RULES = ("A2", "A4", "B1", "B2", "B3", "B5", "B6")      # the bootstrap's columns, in this order
 STOCK_RULES = ("B1", "B2", "B3", "B4", "B5", "B6", "B7")
@@ -63,7 +66,8 @@ class Stop(RuntimeError):
 
 # --------------------------------------------------------------------- the market
 class Market:
-    def __init__(self, sessions: Sequence[Date], codes: Sequence[str], px: np.ndarray, haircut: Sequence[float]):
+    def __init__(self, sessions: Sequence[Date], codes: Sequence[str], px: np.ndarray, haircut: Sequence[float],
+                 crossed: Optional[Dict[int, Dict[int, Fraction]]] = None):
         px = np.asarray(px, dtype=np.float64)
         if px.shape != (len(codes), len(sessions)):
             raise Stop("the price array does not match the names and the sessions")
@@ -77,10 +81,26 @@ class Market:
         self.px = px
         self.haircut = np.asarray(haircut, dtype=np.float64)
         n, t = px.shape
-        seen = np.where(np.isfinite(px), np.arange(t)[None, :], -1)
-        last = np.maximum.accumulate(seen, axis=1)
-        self.last = np.where(last >= 0, px[np.arange(n)[:, None], np.maximum(last, 0)], np.nan)   # last valid price
-        self.gap = np.where(last >= 0, np.arange(t)[None, :] - last, t + 1).astype(np.int32)       # 0: valid today
+        if self.haircut.shape != (n,) or not ((self.haircut >= 0) & (self.haircut <= 1)).all():
+            raise Stop("a haircut is missing or not a share")
+        clock = np.arange(t, dtype=np.int32)[None, :]
+        last = np.maximum.accumulate(np.where(np.isfinite(px), clock, np.int32(-1)), axis=1)
+        self.last = np.where(last >= 0, np.take_along_axis(px, np.maximum(last, 0), axis=1), np.nan)   # last valid price
+        self.gap = np.where(last >= 0, clock - last, np.int32(t + 1)).astype(np.int32)                 # 0: valid today
+        self.crossed = crossed or {}
+        for r, prices in self.crossed.items():
+            for k, x in prices.items():
+                if not math.isfinite(px[r, k]) or abs(float(x) - px[r, k]) > 4 * U * px[r, k]:
+                    raise Stop("an exact price does not match its stored one")
+
+    def exact_last(self, row: int, t: int) -> Fraction:
+        """The last valid price on or before session t, exactly: the stored decimal, or its product with the bridge."""
+        other = self.crossed.get(row)
+        if other is not None:
+            x = other.get(int(t - self.gap[row, t]))
+            if x is not None:
+                return x
+        return exact(self.last[row, t])
 
     def mark(self, rows: np.ndarray, t0: int, t1: int, scenario: str) -> np.ndarray:
         """The value of one unit of each row at the closes t0..t1-1: the last valid price, or the scenario's mark from
@@ -101,9 +121,6 @@ class Market:
 def exact(x: float) -> Fraction:
     """A stored number as the decimal it was given as (track A's C7)."""
     return Fraction(decimal.Decimal(repr(float(x))))
-
-
-U = 2.0 ** -53
 
 
 def ratio_bound(x: float) -> float:
@@ -147,7 +164,7 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
 
     def growth(a: int, b: int) -> Tuple[Dict[int, float], Callable[[int], Fraction]]:
         return ({n: last[n, a] / last[n, b] - 1.0 for n in names},
-                lambda n: exact(last[n, a]) / exact(last[n, b]) - 1)
+                lambda n: m.exact_last(n, a) / m.exact_last(n, b) - 1)
 
     for n in names:
         if not (m.gap[n, f] == 0 and f >= 252 and math.isfinite(last[n, f - 252])):
@@ -160,14 +177,19 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
         return ranked(names, v, x, liquidity, code, rule == "B2")[:held]
     if rule == "B3":
         top = {n: float(np.max(last[n, f - 251:f + 1])) for n in names}      # a session without a trade carries its price
-        return ranked(names, {n: last[n, f] / top[n] for n in names}, lambda n: exact(last[n, f]) / exact(top[n]),
-                      liquidity, code, True)[:held]
+
+
+        def nearness(n: int) -> Fraction:
+            high = exact(top[n]) if n not in m.crossed else max(m.exact_last(n, t) for t in range(f - 251, f + 1))
+            return m.exact_last(n, f) / high
+        return ranked(names, {n: last[n, f] / top[n] for n in names}, nearness, liquidity, code, True)[:held]
     if rule == "B4":
         v = {}
         for n in names:
             p = last[n, f - 252:f + 1]
             v[n] = float(np.var(p[1:] / p[:-1] - 1.0, ddof=1))
-        return ranked(names, v, lambda n: variance(last[n, f - 252:f + 1]), liquidity, code, False, variance_bound)[:held]
+        return ranked(names, v, lambda n: variance([m.exact_last(n, t) for t in range(f - 252, f + 1)]), liquidity, code,
+                      False, variance_bound)[:held]
     if rule == "B6":
         v1, x1 = growth(f - 21, f - 252)
         fifth = ranked(names, v1, x1, liquidity, code, True)[:math.ceil(len(names) / 5)]
@@ -183,9 +205,9 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
     raise Stop("unknown stock rule")
 
 
-def variance(p: Sequence[float]) -> Fraction:
+def variance(p: Sequence[Any]) -> Fraction:
     """The exact sample variance of the returns between consecutive prices (J8: only where intervals overlap)."""
-    d = [exact(x) for x in p]
+    d = [x if isinstance(x, Fraction) else exact(x) for x in p]
     r = [d[i] / d[i - 1] - 1 for i in range(1, len(d))]
     mean = sum(r, Fraction(0)) / len(r)
     return sum(((x - mean) ** 2 for x in r), Fraction(0)) / (len(r) - 1)
@@ -200,6 +222,9 @@ class Book:
         self.cost = self.notional = 0.0
         self.unfilled = self.locked_sales = self.provisional = self.restored = self.final = 0
         self.open_provisional = 0
+        self.turnover = 0.0                      # the notional of each trade over the wealth before it, summed
+        self.trades = self.exposed = 0           # scheduled trades; provisional holdings counted at each of them
+        self.exposed_weight = 0.0                # their value at the last price over all wealth at last prices, summed
         self.locked_weight = self.unfilled_weight = 0.0
 
 
@@ -265,6 +290,12 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     held = math.fsum(value[r] for r in locked)
     avail = math.fsum([cash] + [value[r] for r in free])
     total = avail + held
+    b.trades += 1
+    at_last = {r: units[r] * float(m.last[r, t]) for r in units}
+    prov = [r for r in units if m.gap[r, t] >= PROVISIONAL]
+    if prov:
+        b.exposed += len(prov)
+        b.exposed_weight += math.fsum(at_last[r] for r in prov) / (cash + math.fsum(at_last.values()))
     target = {r: avail / len(chosen) for r in chosen} if chosen else {}
     funded = avail > 0                                            # with nothing to spend no purchase exists
     new: Dict[int, float] = {}
@@ -286,6 +317,7 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     cost = rate * moved
     b.cost += cost
     b.notional += moved
+    b.turnover += moved / total if total > 0 else 0.0
     keep = 1.0 - cost / avail if avail > 0 else 1.0               # C1: the traded book and the bills pay it pro rata
     # The bills get the shares nobody took, counted and not subtracted: a difference of rounded amounts left 1e-16 of
     # cash, of either sign, in a book that had invested everything (ChatGPT's review of b8bdc189).

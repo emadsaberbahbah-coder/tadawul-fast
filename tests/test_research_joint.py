@@ -1,4 +1,4 @@
-"""tests/test_research_joint.py - scripts/research_joint.py 0.1.0: the arithmetic of the joint run, on synthetic markets.
+"""tests/test_research_joint.py - scripts/research_joint.py 0.2.0: the arithmetic of the joint run, on synthetic markets.
 
 Invented names only. No archive is read and no real return is computed.
   K1  the market arrays: the carried price, the missing-session count, the marks of D0, D1 and D2 at 9, 10 and 63
@@ -18,6 +18,7 @@ import datetime as dt
 import math
 import sys
 from fractions import Fraction
+from fractions import Fraction as F
 from pathlib import Path
 
 import numpy as np
@@ -458,8 +459,56 @@ def test_k8_the_gate_and_its_equalities():
 
 def test_k9_the_source_reads_and_writes_nothing():
     src = (ROOT / "scripts" / "research_joint.py").read_text(encoding="utf-8")
-    assert src.isascii() and rj.__version__ == "0.1.0"
+    assert src.isascii() and rj.__version__ == "0.2.0"
     for word in ("requests", "bigquery", "open(", "argparse", "print("):
         assert word not in src.lower().replace("opens ", ""), word
     assert rj.RETURN_RULES == ("A2", "A4", "B1", "B2", "B3", "B5", "B6") and "B7" not in rj.RETURN_RULES
     assert (rj.DRAWS, rj.BLOCK, rj.SEED, rj.LAGS) == (49999, 6.0, 20261216, 4)
+
+
+# --------------------------------------------------------------------------- 0.2.0: histories that cross codes; exposure
+def test_k10_a_price_from_a_second_code_is_ranked_exactly():
+    """J16: 1.1 x 3 is 3.3 exactly, but the float64 product is 3.3000000000000003. The exact product ties with a stored
+    3.3 and the dollar volume decides; read from the float64 it would not tie."""
+    bridge, raw = 3.0, 1.1
+    product = raw * bridge
+    exact = F(repr(raw)) * F(repr(bridge))
+    assert exact == F("3.3") and rj.exact(product) != exact
+    px = np.full((3, 300), 3.0)
+    px[0, 280], px[1, 280], px[2, 280] = product, 3.3, 2.9
+    plain = market(px)
+    held = rj.Market(plain.sessions, plain.codes, px, [0.3] * 3, {0: {280: exact}})
+    liquidity = {0: F(1), 1: F(2), 2: F(3)}
+    for rule in ("B1", "B2", "B3", "B4", "B5", "B7"):
+        f = 280 + (21 if rule == "B1" else 0)
+        got = rj.signal(rule, held, [0, 1, 2], f, liquidity, 3)
+        assert got.index(1) < got.index(0), rule                       # a tie: the higher dollar volume first
+    apart = rj.signal("B2", plain, [0, 1, 2], 280, liquidity, 3)
+    assert apart == ([0, 1, 2] if rj.exact(product) > F("3.3") else [1, 0, 2])
+    assert held.exact_last(0, 285) == F(3) and held.exact_last(0, 280) == exact
+    px[0, 281:285] = NAN
+    carried = rj.Market(plain.sessions, plain.codes, px, [0.3] * 3, {0: {280: exact}})
+    assert carried.exact_last(0, 284) == exact                         # a carried price keeps its exact value
+
+
+@pytest.mark.parametrize("bad", [{0: {280: F(4)}}, {0: {5: F(3)}}])
+def test_k10_an_exact_price_must_match_its_stored_one(bad):
+    px = np.full((2, 300), 3.0)
+    px[0, 5] = NAN
+    with pytest.raises(rj.Stop):
+        rj.Market(days(300), ["A", "B"], px, [0.3, 0.3], bad)
+
+
+def test_k10_a_haircut_is_a_share():
+    px = np.full((2, 300), 3.0)
+    for bad in ([0.3], [0.3, 1.2], [0.3, float("nan")]):
+        with pytest.raises(rj.Stop):
+            rj.Market(days(300), ["A", "B"], px, bad)
+
+
+def test_k10_turnover_and_exposure():
+    px = np.full((2, 260), 10.0)
+    px[0, 40:] = NAN
+    b = rj.simulate(market(px), {20: [0, 1], 60: [1], 150: [1]}, np.zeros(260), 0, 259, 0.0, "D1")
+    assert b.trades == 3 and b.exposed == 1                             # provisional at the trade of 61, final at 151
+    assert b.exposed_weight == pytest.approx(0.5) and b.turnover == pytest.approx(1.0 + 0.0 + 0.35 / 0.85)

@@ -85,6 +85,9 @@ Always: the report (counts only) as JSON at --out; 'recorded' says whether a ver
 
 SWITCH: repository Variable TFB_RESEARCH_VOLUME=off reads nothing (default on).
 
+v1.2.2 (2026-12-22)  no change of any decision: the report carries episodes_sha256, the digest of the identity mappings
+                     it was decided with (roles, status, intervals, tier, combination and bridge), so that a later change
+                     of them is seen; decide() hands back what it read, for study X's reproduction (ChatGPT, on 9013ed23).
 v1.2.1 (2026-12-22)  no change of any decision: the reading of the splits and of the candidates moves into
                      read_splits and read_candidates, which study X calls to reproduce this publication.
 v1.2.0 (2026-12-22)  A CONFIRMED SPLIT IS NOT A CONFIRMED VOLUME ADJUSTMENT (ChatGPT, 22 Dec 2026, on 283980c2; before
@@ -136,7 +139,7 @@ import research_history as rh        # same folder: the collector's tables
 import research_identity as ri       # same folder: the identity publication and the split matching
 import research_reconcile as rr      # same folder: the snapshot reader
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 
 QUERY_LABEL = "research-volume"
 UTC = _dt.timezone.utc
@@ -756,7 +759,7 @@ def sql_list_count(t: rr.Tables, list_id: str) -> str:
 
 
 def sql_episodes(t: rr.Tables, run: str, list_id: str) -> str:
-    return (f"SELECT ep.security_id, ep.symbol, ep.role, ep.status, ep.combined, ls.tier, "
+    return (f"SELECT ep.security_id, ep.symbol, ep.role, ep.status, ep.combined, ls.tier, ep.bridge, "
             f"CAST(ep.valid_from AS STRING) AS valid_from, CAST(ep.valid_to AS STRING) AS valid_to "
             f"FROM {t.ref(ri.TABLE_EPISODES, 'ep')} LEFT JOIN {t.ref(rh.TABLE_SYMBOLS, 'ls')} "
             f"ON ls.symbol = ep.symbol AND ls.track = 'stock' AND ls.list_id = '{_check_list_id(list_id)}' "
@@ -1295,10 +1298,14 @@ def read_candidates(t: rr.Tables, run: str, list_id: str, query: Callable[[str],
     return cands, reasons, dup_rows
 
 
+EPISODE_FIELDS = ("security_id", "symbol", "role", "status", "combined", "tier", "bridge", "valid_from", "valid_to")
+
+
 def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
            forms_override: Optional[Sequence[str]] = None, verified: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
     run, list_id = bound["identity"]["run"], bound["list_id"]
-    tier_of, label_of, quarantined, codes_of = check_episodes(query(sql_episodes(t, run, list_id)), bound)
+    eps = query(sql_episodes(t, run, list_id))
+    tier_of, label_of, quarantined, codes_of = check_episodes(eps, bound)
     sp = read_splits(t, bound, query, verified)
     plans, sessions = sp["plans"], sp["sessions"]
     forms = list(forms_override) if forms_override is not None else formations(sessions)
@@ -1354,6 +1361,8 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     return {"plans": plans, "split_rows": sp["split_rows"], "formations": out_f, "coverage": sp["coverage"],
             "quarantined": len(quarantined), "raw_mismatch": sp["raw_mismatch"], "forms": list(forms),
             "coverage_digest": sp["coverage_digest"], "raw_receipts": sp["raw_receipts"], "calendar": calendar,
+            "episodes": eps, "episodes_digest": rows_digest(eps, EPISODE_FIELDS), "sessions": sessions,
+            "candidates": cands, "dup_rows": dup_rows, "tier_of": tier_of, "quarantined_ids": quarantined,
             "range_ok": all(calendar.values())}
 
 
@@ -1467,6 +1476,7 @@ def make_report(res: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
                                 "isolated": sum(1 for s in res["split_rows"] if s["evidence"]["isolated"])}},
         "quarantined_securities": res["quarantined"],
         "raw_receipts": res.get("raw_receipts"), "coverage_sha256": res.get("coverage_digest"),
+        "episodes_sha256": res.get("episodes_digest"),
         "formations": len(set(dates)),
         "universes": {u: {"formations": len(xs), "clear": sum(1 for x in xs if x["clear"]),
                           "with_contenders": sum(1 for x in xs if x["contenders"]),
@@ -1614,6 +1624,16 @@ def split_payload(split_rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             for s in split_rows]
 
 
+def eligibility_payload(formations_: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The eligibility rows as they are stored."""
+    out = []
+    for x in formations_:
+        mj = members_json(x["members"])
+        out.append({"formation_date": x["formation_date"], "universe": x["universe"], "members": mj, "members_sha256": sha_text(mj),
+                    "counts": json.dumps(x["counts"], sort_keys=True), "clear": bool(x["clear"])})
+    return out
+
+
 def pair_payload(formation: str, universe: str, evidence: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The duplicate screen's pairs of one formation and universe as they are stored."""
     return [dict(ev, formation_date=formation, universe=universe) for ev in evidence]
@@ -1633,12 +1653,7 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     if srows:
         asd.load(session, project, dataset, location, TABLE_SPLITS, None, srows, run_id, schema=SCHEMA_SPLITS,
                  disposition="WRITE_APPEND")
-    erows = []
-    for x in res["formations"]:
-        mj = members_json(x["members"])
-        erows.append({"volume_run": run, "formation_date": x["formation_date"], "universe": x["universe"], "members": mj,
-                      "members_sha256": sha_text(mj), "counts": json.dumps(x["counts"], sort_keys=True),
-                      "clear": bool(x["clear"]), "decided_at": stamp})
+    erows = [dict(r, volume_run=run, decided_at=stamp) for r in eligibility_payload(res["formations"])]
     asd.load(session, project, dataset, location, TABLE_ELIG, None, erows, run_id, schema=SCHEMA_ELIG,
              disposition="WRITE_APPEND")
     drows = [dict(r, volume_run=run, decided_at=stamp) for x in res["formations"]
