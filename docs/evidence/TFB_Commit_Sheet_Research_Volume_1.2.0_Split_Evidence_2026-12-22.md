@@ -17,8 +17,17 @@
 
 The official eligibility becomes stricter, never looser. The formations stay not clear, as they were going to be. The tables do not exist yet, so the new column needs no migration.
 
+## ChatGPT's review of `00bdd8be` (22 Dec 2026)
+
+| Finding | Correction |
+|---|---|
+| A stray Saturday bar stood between the Friday and the Monday of a split, so the close no longer confirmed it | Only exchange sessions enter the series before `LAG` |
+| An evidence row with a foreign date for a known code was taken as "no observations" | The evidence keys must equal the accepted events exactly; an event without a bar has its own row with zero counts |
+| A verified entry must not outlive its data | An entry carries the exact ratio and both accepted fetch ids, and holds only while all three match |
+| Study X needs the coverage of every code, an empty list apart from a missing one | The report carries `coverage_sha256`: code, bar fetch, bar day, split fetch, coverage and number of events |
+
 ## Checks
 
-- 358 tests over the volume, identity and reconcile suites. The older suites verify the events of their synthetic archive, so they still test what an applied split does.
+- All tests pass over the volume, identity and reconcile suites. The older suites verify the events of their synthetic archive, so they still test what an applied split does.
 - The new query ran on the archive: 36,825 events with a bar on either side, 21,542 with 40 valid observations on both, 33,363 isolated, no window over 40.
 - No return, rank or membership is read or changed by the evidence.

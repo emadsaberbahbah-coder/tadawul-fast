@@ -12,5 +12,14 @@
   "the size of the volume change alone (research_volume publishes it as evidence; it is an inference)",
   "today's listing status"
  ],
+ "an_entry": {
+  "symbol": "the provider's code with .US",
+  "date": "the event's date as the provider gives it",
+  "ratio": "the exact ratio new/old as 'n/d'",
+  "bars_fetch": "the accepted bar fetch the verification was made on",
+  "split_fetch": "the accepted splits fetch it was made on",
+  "evidence": "where the proof is"
+ },
+ "binding": "An entry holds only for that ratio and those two fetches. A later fetch or a corrected ratio needs a new verification.",
  "events": []
 }
