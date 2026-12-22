@@ -2,6 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.230 (2026-12-23) -- WHAT BECAME OF EVERY DECISION
+#
+# v1.1.230: run tests/test_paper_ledger.py (NEW scripts/paper_ledger.py 1.0.0 and its workflow; off by default). No other
+# step changes.
+#
 # VERSION 1.1.228 (2026-12-23) -- A PAPER PORTFOLIO WITH CASH OF ITS OWN
 #
 # v1.1.228: run tests/test_paper_portfolio.py (NEW scripts/paper_portfolio.py 1.0.0, pure: nothing calls it yet). No other
@@ -2535,6 +2540,7 @@ jobs:
             tests/test_decision_receipt.py \
             tests/test_plan_publication.py \
             tests/test_paper_portfolio.py \
+            tests/test_paper_ledger.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

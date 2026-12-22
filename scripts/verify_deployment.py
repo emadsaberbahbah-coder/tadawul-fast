@@ -781,6 +781,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("plan_publication", "1.0.0", "the plan's publication record"),
     ("decision_receipt", "1.0.0", "the day's decision receipt"),
     ("paper_portfolio", "1.0.0", "the executable paper portfolio (O1)"),
+    ("paper_ledger", "1.0.0", "what became of every sealed decision (O1)"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).
