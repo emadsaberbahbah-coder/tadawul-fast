@@ -754,7 +754,18 @@ def _source_run(message: Any, *, research: bool = False) -> Optional[str]:
 
 
 _RANK_CELL = re.compile(r"\d+(?:\.0+)?|[\u2014\u2013-]")                # v1.4.2: a seat of the board: its number, or a grace seat's dash
-_RANKED_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.^=&_-]{0,40}")
+
+
+def _valid_symbol(symbol: str) -> bool:
+    """The one test of a symbol cell, for the names that are read and for the damage that is looked for (v1.4.2)."""
+    # BMV uses internal ampersands in tickers such as PE&OLES. Retain
+    # the canonical .MX namespace and company-name proof; never split
+    # that exact identity into aliases or admit shell/query punctuation.
+    mx_ampersand = (len(symbol) <= 41 and bool(re.fullmatch(
+        r"[A-Z0-9][A-Z0-9_-]*&[A-Z0-9][A-Z0-9_-]*\.MX", symbol)))
+    return (symbol not in {"SYMBOL", "TICKER", "NAME", "RANK"}
+            and (bool(re.fullmatch(r"[A-Z0-9^][A-Z0-9.^=_-]{0,40}", symbol))
+                 or mx_ampersand))
 
 
 def _identity_pairs(grid: List[List[Any]], *, research: bool = False,
@@ -787,24 +798,17 @@ def _identity_pairs(grid: List[List[Any]], *, research: bool = False,
         name = str(row[name_col] or "").strip() if len(row) > name_col else ""
         if research:                                                # v1.4.2: a ranked row without a readable symbol is damage,
             rank = str(row[0] if row else "").strip()               # not the end of the table: what follows it would be lost unseen
-            if _RANK_CELL.fullmatch(rank) and not _RANKED_SYMBOL.fullmatch(symbol):
+            if _RANK_CELL.fullmatch(rank) and not _valid_symbol(symbol):
                 if damaged is not None:
                     damaged.append(rank)
-                if not symbol and not name:
+                if (not symbol and not name) or symbol == "SYMBOL":
                     return pairs, True, False
         if research and ((not symbol and not name) or symbol == "SYMBOL"):
             ended = True
             break
         if not symbol and not name:
             continue
-        # BMV uses internal ampersands in tickers such as PE&OLES. Retain
-        # the canonical .MX namespace and company-name proof; never split
-        # that exact identity into aliases or admit shell/query punctuation.
-        mx_ampersand = (len(symbol) <= 41 and bool(re.fullmatch(
-            r"[A-Z0-9][A-Z0-9_-]*&[A-Z0-9][A-Z0-9_-]*\.MX", symbol)))
-        valid = (symbol not in {"SYMBOL", "TICKER", "NAME", "RANK"}
-                 and (bool(re.fullmatch(r"[A-Z0-9^][A-Z0-9.^=_-]{0,40}", symbol))
-                      or mx_ampersand))
+        valid = _valid_symbol(symbol)
         if valid and symbol in (lifecycle or {}):
             record = dict(lifecycle[symbol])
             if name and " ".join(name.casefold().split()) != " ".join(record["historical_name"].casefold().split()):
