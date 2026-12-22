@@ -7,11 +7,16 @@ compares the cell just before the write got the per-minute quota answer (HTTP 42
 that answer out; this one did not, and the feed stayed held until 17:42 UTC.
 WHAT: when that read fails with a transient fault it is tried again under the same rule and waits as the first read
 (may_retry_read, read_retry_wait: a quota answer twice, 65 s each). Nothing was written, so nothing can have landed.
-Before each new try the run looks again: a production run in flight, or a probe that cannot say, defers as it does
-before the first try; a release whose window has ended meanwhile is refused (release_window_ended). The compared
-values stay those of the run's first read: a cell that changed while waiting is refused, never re-read as the new
-truth. Only this read: a write, its readback and a changed cell are never tried again. out gains 'write_read_retries'
-when it happened.
+Before each new try the release is accepted again from the start (ChatGPT's review of 62044994): no production run in
+flight, before and after the audits; the source's provenance with the same run attempt; the SAME strict audits, passed
+again, on the same three receipts and so the same expiry. Anything else ends the run with no write (source_changed,
+evidence_changed, the audit's own reasons); what cannot be read defers.
+On every try, the first included, the last look is made on the comparison read itself, just before the write: in auto
+mode the block still names the same single source (source_changed), and the clock is still before the expiry
+(release_window_ended). 'issued' is that moment; the expiry stays the evidence's own.
+The compared values stay those of the run's first read: a cell that changed while waiting is refused, never re-read as
+the new truth. A write, its readback and a changed cell are never tried again. out gains 'write_read_retries' when a
+new try was made.
 ROLLBACK: git revert.
 
 VERSION 1.5.1 (2026-12-12) -- A READ THAT GETS NO ANSWER IS TRIED TWICE MORE, WITH LONGER WAITS.
@@ -1022,8 +1027,11 @@ class ReleaseConflict(ValueError):
 
 
 def publish_release(service: Any, spreadsheet_id: str, value: str, *, expected_slot: int,
-                    expected_pair: tuple, fin: Any = final) -> None:
-    """Compare-and-set, ONE bounded RAW update, exact readback."""
+                    expected_pair: tuple, fin: Any = final,
+                    authorize: Optional[Callable[[Any], str]] = None) -> str:
+    """Compare-and-set, ONE bounded RAW update, exact readback; returns the value written.
+    v1.6.0: `authorize(grid)` has the last word on the comparison read: it gives the value to write or raises
+    ReleaseConflict, and nothing but the update itself comes after it."""
     if not isinstance(value, str) or not RELEASE_VALUE_RE.fullmatch(value):
         raise ReleaseConflict("release writer refuses a value outside the release grammar")
     try:
@@ -1041,6 +1049,10 @@ def publish_release(service: Any, spreadsheet_id: str, value: str, *, expected_s
         raise conflict from exc
     if slot != expected_slot or current != tuple(expected_pair):
         raise ReleaseConflict("decision feed changed since it was read; release refused")
+    if authorize is not None:
+        value = authorize(grid)
+        if not isinstance(value, str) or not RELEASE_VALUE_RE.fullmatch(value):
+            raise ReleaseConflict("release writer refuses a value outside the release grammar")
     target = f"'_Status'!L{slot}:M{slot}"
     expected = [[fin.KEY, value]]
     values.update(spreadsheetId=spreadsheet_id, range=target,
@@ -1049,6 +1061,7 @@ def publish_release(service: Any, spreadsheet_id: str, value: str, *, expected_s
                         valueRenderOption="UNFORMATTED_VALUE").execute().get("values")
     if actual != expected:
         raise RuntimeError("decision feed release unconfirmed")
+    return value
 
 
 # --------------------------------------------------------------------------- run
@@ -1385,12 +1398,29 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
                 out["would_downgrade"] = downgrade_value(source, clock(), why, release_token)
         return _finish(out, code, "not_accepted")
 
-    value = None
-    if release_numeric:
-        value = compose_release_value(
-            source, anchor=window["anchor"], issued=clock(), release_run=release_id,
+    def composed(issued: datetime) -> str:
+        return compose_release_value(
+            source, anchor=window["anchor"], issued=issued, release_run=release_id,
             run_attempt=prov["run_attempt"], t10_at=window["t10_at"],
             pf_at=window["pf_at"], mp_at=window["mp_at"])
+
+    def authorize(grid_now: Any) -> str:
+        """v1.6.0: the last look, on the comparison read itself, just before the write."""
+        reason = None
+        if auto and discover_source(grid_now)[0] != source:
+            reason = "source_changed"
+        moment = clock()
+        if reason is None and moment >= window["expires"]:
+            reason = "release_window_ended"
+        if reason is None:
+            return composed(moment)
+        conflict = ReleaseConflict("release refused at the last look: " + reason)
+        conflict.reason = reason
+        raise conflict
+
+    value = None
+    if release_numeric:
+        value = composed(clock())
     else:
         out["reasons"].append("release_run_id_unavailable_value_not_composed")
     out["expires"] = t_stamp(window["expires"])
@@ -1418,7 +1448,8 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
     tries = 0
     while True:                                                     # v1.6.0: only the read before the write goes round again
         try:
-            publish_release(service, sheet_id, value, expected_slot=slot, expected_pair=pair, fin=fin)
+            out["value"] = publish_release(service, sheet_id, value, expected_slot=slot, expected_pair=pair, fin=fin,
+                                           authorize=authorize)
             break
         except ReleaseConflict as exc:
             reason, fault = getattr(exc, "reason", "compare_and_set_failed"), exc.__cause__
@@ -1433,15 +1464,45 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
             downgrade(source, "release_unconfirmed")
             return _finish(out, 3, "release_unconfirmed", "release_unconfirmed")
         await (settle_sleep or asyncio.sleep)(wait)
-        count, busy, error = _probe_inflight(probe)
-        out["in_flight"] = busy
-        if error is not None or count:
-            out["deferred"] = True
-            if error is not None:
-                out["probe_error"] = error
-            return _finish(out, 1, "deferred", "probe_unavailable" if error is not None else "production_run_in_flight")
-        if clock() >= window["expires"]:
-            return _finish(out, 3, "refused", "release_window_ended")
+        # accepted again from the start: what was true before the wait is not taken for true after it
+        for look in ("before the audits", "after the audits"):
+            count, busy, error = _probe_inflight(probe)
+            out["in_flight"] = busy
+            if error is not None or count:
+                out["deferred"] = True
+                if error is not None:
+                    out["probe_error"] = error
+                return _finish(out, 1, "deferred", "probe_unavailable" if error is not None else "production_run_in_flight")
+            if look == "after the audits":
+                break
+            try:
+                again = check_provenance(source, fetch_provenance(source))
+            except Exception as exc:  # noqa: BLE001
+                out["provenance"] = {"ok": False, "error": safe_error_text(exc)}
+                out["deferred"] = True
+                return _finish(out, 1, "deferred", "provenance_unavailable")
+            if not again["ok"] or again["run_attempt"] != prov["run_attempt"]:
+                out["provenance"] = again
+                return _finish(out, 3, "refused", *(again["reasons"] or ["source_changed"]))
+            try:
+                result = await strict_audits()
+            except Exception as exc:  # noqa: BLE001
+                out["fatal"] = safe_error_text(exc)
+                return _finish(out, 3, "fatal", "finalize_error")
+            for key, item in result.items():
+                if key in ("script_version", "exit_code"):
+                    out["finalize_" + key] = item
+                elif key not in ("feed_promoted", "blocker_published"):
+                    out[key] = item
+            ok, reasons = accepted(result, source)
+            if ok:
+                newer, window_reasons = release_window(result, clock())
+                reasons += window_reasons or ([] if newer == window else ["evidence_changed"])
+                ok = not reasons
+            out["accepted"] = ok
+            if not ok:
+                code = result.get("exit_code")
+                return _finish(out, code if type(code) is int and code in (1, 2, 3) else 3, "not_accepted", *reasons)
     out["released"] = out["feed_promoted"] = True
     out["display_pending_cockpit_refresh"] = True
     return _finish(out, 0, "released")
