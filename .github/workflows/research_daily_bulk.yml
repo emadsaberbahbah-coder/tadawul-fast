@@ -1,6 +1,8 @@
 # =============================================================================
 # 📈 Research Daily Bulk — every US share's session, kept going forward
 # =============================================================================
+# VERSION 1.0.6 (2026-12-22) -- the first session is 23 November: the weeks of 20
+#       and 27 November are then whole (five sessions more, 1,500 calls).
 # VERSION 1.0.5 (2026-12-22) -- the provider's day is shared at 60 %, like the
 #       other archive jobs: at 10 % both scheduled runs so far read nothing.
 #       Both gates stay OFF by default, the owner's to switch on.
@@ -59,7 +61,7 @@ on:
         default: false
         type: boolean
       first:
-        description: "First session to keep (YYYY-MM-DD; empty = the script's default, 2026-12-01)"
+        description: "First session to keep (YYYY-MM-DD; empty = the script's default, 2026-11-23)"
         required: false
         default: ""
         type: string

@@ -12,9 +12,9 @@ bars as traded, and the splits and dividends of each ex-date. This module turns 
 RULES (agreed order of evidence: a session counts only when it is committed)
   sessions   the collector's own checks (research_daily_bulk.py: manifest_digest, check_commits), on every row: one
              manifest a session, whose digest binds its fields; at most one commit row, with its own digest, naming
-             that manifest and not dated before it was made. Anything else stops the run. The stored bars, splits and
-             dividends of the manifest's three answers must be as many as it says, no name twice. A session is used
-             when its commit row is there and not later than the caller's clock.
+             that manifest and not dated before it was made. The stored bars and events must give the manifest's own
+             digests, every field of every row, no name twice. Anything else stops the run. A session is used when
+             its commit row is there and not later than the caller's clock.
   halts      a fact about one share and one day, read from every committed row on its own, before and apart from any
              price chain: a bar with no volume is a verified day without trading. It vetoes an entry, an exit or a
              mark on that day, whatever happened on any other. A day without a bar is not known, not a halt.
@@ -28,6 +28,7 @@ RULES (agreed order of evidence: a session counts only when it is committed)
                split      x old / new                      (shares before / after)
                dividend   x (1 - D / C)                    (C: the close as traded of the name's bar before)
              D is the provider's unadjusted value when given, else its value; several dividends of one ex-date add up.
+             An unadjusted value that is given and is not above zero is not the same as none: the event is refused.
              This is the provider's own adjustment, so the returns agree with adj_close of the other sources.
 
 Pure functions and queries. Nothing is written, ranked or decided here.
@@ -39,7 +40,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -50,7 +51,7 @@ __version__ = "1.0.0"
 FIRST_SESSION = rdb.FIRST_SESSION           # nothing older is ever loaded
 TABLES = ("research_bulk_bars", "research_bulk_events", "research_bulk_manifest", "research_bulk_commits")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]*\.US$")
+SYMBOL = re.compile(rdb._TICKER.pattern[:-1] + r"\.US$")            # the collector's own rule for a code
 
 
 class Stop(RuntimeError):
@@ -79,18 +80,36 @@ def sql_commits(p: str, d: str) -> str:
     return f"SELECT {rdb.LiveStore._cols(rdb.TABLE_COMMITS)} FROM `{p}.{d}.{rdb.TABLE_COMMITS}`"
 
 
+def _line(table: str) -> str:
+    """One row as research_daily_bulk.rows_digest() writes it: every field by its type, in the order of the schema."""
+    text = {"STRING": "{c}", "DATE": "CAST({c} AS STRING)", "FLOAT": "FORMAT('%t', {c})"}
+    return " || '\\x1f' || ".join(f"IFNULL({text[f['type']].format(c=f['name'])}, '~')" for f in rdb.TABLES[table][0])
+
+
 def sql_stored(p: str, d: str) -> str:
-    """What is stored under each manifest's three answers: bars, names, splits, dividends."""
-    return (f"WITH b AS (SELECT session, fetch_id, COUNT(*) AS n, COUNT(DISTINCT symbol) AS names "
-            f"FROM `{p}.{d}.research_bulk_bars` GROUP BY 1, 2), "
-            f"e AS (SELECT session, fetch_id, COUNTIF(kind = 'split') AS splits, COUNTIF(kind = 'dividend') AS dividends, "
-            f"COUNT(*) AS n FROM `{p}.{d}.research_bulk_events` GROUP BY 1, 2) "
+    """What is stored under each manifest's three answers: the rows, the names, and the digests of the bars and of the
+    events. BigQuery writes a number of sixteen digits with seventeen, and one from 1e15 on with an exponent, where
+    Python does not: a digest that differs is worked out again here (committed(), read) before it is refused."""
+    one = "TO_HEX(SHA256(STRING_AGG(line, '\\x1e' ORDER BY line)))"
+    return (f"WITH m AS (SELECT session, eod_fetch_id, splits_fetch_id, dividends_fetch_id FROM `{p}.{d}.research_bulk_manifest`), "
+            f"b AS (SELECT session, fetch_id, COUNT(*) AS n, COUNT(DISTINCT symbol) AS names, {one} AS digest FROM "
+            f"(SELECT session, fetch_id, symbol, {_line(rdb.TABLE_BARS)} AS line FROM `{p}.{d}.research_bulk_bars`) GROUP BY 1, 2), "
+            f"e AS (SELECT m.session, COUNT(*) AS n, COUNTIF(x.kind = 'split') AS splits, COUNTIF(x.kind = 'dividend') AS dividends, "
+            f"{one} AS digest FROM m JOIN (SELECT session, fetch_id, kind, {_line(rdb.TABLE_EVENTS)} AS line "
+            f"FROM `{p}.{d}.research_bulk_events`) x ON x.session = m.session AND x.fetch_id IN (m.splits_fetch_id, m.dividends_fetch_id) GROUP BY 1) "
             f"SELECT CAST(m.session AS STRING) AS session, IFNULL(b.n, 0) AS bars, IFNULL(b.names, 0) AS names, "
-            f"IFNULL(s.splits, 0) AS splits, IFNULL(v.dividends, 0) AS dividends, "
-            f"IFNULL(s.n, 0) + IFNULL(v.n, 0) AS events FROM `{p}.{d}.research_bulk_manifest` m "
-            f"LEFT JOIN b ON b.session = m.session AND b.fetch_id = m.eod_fetch_id "
-            f"LEFT JOIN e s ON s.session = m.session AND s.fetch_id = m.splits_fetch_id "
-            f"LEFT JOIN e v ON v.session = m.session AND v.fetch_id = m.dividends_fetch_id")
+            f"IFNULL(e.splits, 0) AS splits, IFNULL(e.dividends, 0) AS dividends, IFNULL(e.n, 0) AS events, "
+            f"b.digest AS bars_sha256, e.digest AS events_sha256 FROM m "
+            f"LEFT JOIN b ON b.session = m.session AND b.fetch_id = m.eod_fetch_id LEFT JOIN e ON e.session = m.session")
+
+
+def sql_rows(p: str, d: str, table: str, day: str, fetch_ids: Sequence[str]) -> str:
+    """Every field of one session's rows, as the collector reads them back."""
+    if table not in (rdb.TABLE_BARS, rdb.TABLE_EVENTS) or not all(rdb._SAFE.match(str(i)) for i in fetch_ids):
+        raise Stop("not a table or an answer of the daily read")
+    ids = ", ".join(f"'{i}'" for i in fetch_ids)
+    return (f"SELECT {rdb.LiveStore._cols(table)} FROM `{p}.{d}.{table}` WHERE session = {_days([day])} "
+            f"AND fetch_id IN ({ids})")
 
 
 def _days(days: Sequence[str]) -> str:
@@ -100,7 +119,7 @@ def _days(days: Sequence[str]) -> str:
 
 
 def _names(symbols: Sequence[str]) -> str:
-    if not symbols or not all(_SYM.match(s) for s in symbols):
+    if not symbols or not all(SYMBOL.match(s) for s in symbols):
         raise Stop("no symbol, or one that is not a US code")
     return ", ".join(f"'{s}'" for s in sorted(set(symbols)))
 
@@ -114,7 +133,7 @@ def sql_bars(p: str, d: str, symbols: Sequence[str], days: Sequence[str]) -> str
 
 def sql_events(p: str, d: str, symbols: Sequence[str], days: Sequence[str]) -> str:
     return (f"SELECT e.symbol, CAST(e.session AS STRING) AS session, e.kind, e.split_new, e.split_old, e.value, "
-            f"e.unadjusted_value, e.currency FROM `{p}.{d}.research_bulk_events` e JOIN `{p}.{d}.research_bulk_manifest` m "
+            f"e.unadjusted_value, e.currency, e.raw FROM `{p}.{d}.research_bulk_events` e JOIN `{p}.{d}.research_bulk_manifest` m "
             f"ON m.session = e.session AND e.fetch_id IN (m.splits_fetch_id, m.dividends_fetch_id) "
             f"WHERE e.session IN ({_days(days)}) AND e.symbol IN ({_names(symbols)})")
 
@@ -137,7 +156,7 @@ b AS (
   WHERE b.session BETWEEN DATE '{lo}' AND DATE '{hi}' AND b.symbol IN (SELECT symbol FROM s)),
 c AS (SELECT *, LAG(close) OVER (PARTITION BY symbol ORDER BY session) AS before FROM b),
 e AS (
-  SELECT e.symbol, e.session, e.kind, e.split_new, e.split_old, e.value, e.unadjusted_value, e.currency, c.before,
+  SELECT e.symbol, e.session, e.kind, e.split_new, e.split_old, e.value, e.unadjusted_value, e.currency, e.raw, c.before,
     c.session IS NOT NULL AS has_bar
   FROM `{p}.{d}.research_bulk_events` e
   JOIN m ON m.session = e.session AND e.fetch_id IN (m.splits_fetch_id, m.dividends_fetch_id)
@@ -146,7 +165,7 @@ e AS (
 g AS (
   SELECT u.formation, u.symbol, ARRAY_AGG(STRUCT(CAST(e.session AS STRING) AS session, e.kind AS kind,
     e.split_new AS split_new, e.split_old AS split_old, e.value AS value, e.unadjusted_value AS unadjusted_value,
-    e.currency AS currency, e.before AS before, e.has_bar AS has_bar) ORDER BY e.session) AS events
+    e.currency AS currency, e.raw AS raw, e.before AS before, e.has_bar AS has_bar) ORDER BY e.session) AS events
   FROM u JOIN e ON e.symbol = u.symbol AND e.session > u.entry AND e.session <= u.exit_day GROUP BY 1, 2)
 SELECT CAST(u.formation AS STRING) AS formation, u.symbol, CAST(u.entry AS STRING) AS entry,
   CAST(u.exit_day AS STRING) AS exit_day, x0.open AS open0, x0.close AS close0, x0.volume AS volume0,
@@ -169,9 +188,10 @@ class _Rows:
 
 
 def committed(manifests: Sequence[Dict[str, Any]], commits: Sequence[Dict[str, Any]], stored: Sequence[Dict[str, Any]],
-              now: _dt.datetime) -> Set[str]:
+              now: _dt.datetime, read: Optional[Callable[[str, str, Sequence[str]], Sequence[Dict[str, Any]]]] = None) -> Set[str]:
     """The sessions that count at `now`. The collector's rules (R5, R11, R12a) on every row, so that what it would
-    refuse is refused here too; then what is stored must be as much as the manifest says."""
+    refuse is refused here too; then the stored rows must be the manifest's own (R4): as many, and the same digests.
+    read(table, session, fetch ids): the rows themselves, for a digest that BigQuery's text of the numbers does not give."""
     by: Dict[str, Dict[str, Any]] = {}
     for m in manifests:
         day = str(m["session"])[:10]
@@ -200,8 +220,24 @@ def committed(manifests: Sequence[Dict[str, Any]], commits: Sequence[Dict[str, A
         got = {k: int(float(n.get(k) or 0)) for k in ("bars", "names", "splits", "dividends", "events")}
         if got != {**want, "names": want["bars"], "events": want["splits"] + want["dividends"]}:
             raise Stop(f"{day}: the stored rows are not as many as the manifest says: reconcile it; nothing is measured")
+        for table, name, kinds in ((rdb.TABLE_BARS, "bars_sha256", ("eod",)), (rdb.TABLE_EVENTS, "events_sha256", ("splits", "dividends"))):
+            seen = str(n.get(name) or rdb.rows_digest(table, []))
+            if seen != str(m[name]) and read is not None:
+                seen = rdb.rows_digest(table, read(table, day, [str(m[f"{k}_fetch_id"]) for k in kinds]))
+            if seen != str(m[name]):
+                raise Stop(f"{day}: the stored rows do not give the manifest's digest: reconcile it; nothing is measured")
         out.add(day)
     return out
+
+
+def _dividend(e: Dict[str, Any]) -> Optional[float]:
+    """The amount of one dividend in dollars; None when it cannot be told. The provider's own row says whether the
+    unadjusted value was given: the collector keeps one that is not above zero as none."""
+    value = _num(e.get("unadjusted_value"))
+    if value is None:
+        given = json.loads(str(e["raw"])).get("unadjustedValue") if e.get("raw") else None
+        value = _num(given) if given is not None else _num(e.get("value"))
+    return value if value is not None and value > 0 and str(e.get("currency") or "USD").upper() == "USD" else None
 
 
 def event_factor(events: Sequence[Dict[str, Any]], before: Optional[float], has_bar: bool) -> Optional[float]:
@@ -218,9 +254,8 @@ def event_factor(events: Sequence[Dict[str, Any]], before: Optional[float], has_
         return None
     total = 0.0
     for e in events:
-        raw = _num(e.get("unadjusted_value"))
-        value = raw if raw is not None else _num(e.get("value"))
-        if value is None or value <= 0 or str(e.get("currency") or "USD").upper() != "USD":
+        value = _dividend(e)
+        if value is None:
             return None
         total += value
     return 1.0 - total / before if total < before else None
