@@ -21,7 +21,7 @@ Date: 22 Dec 2026. The owner asked on 22 Dec at 10:20 that the system choose by 
 
 - A file counts whole or not at all: the server's length, no member twice, every member's checksum, the documented columns, keys that are there once. Its row in `research_sec_files` is written last; rows without it are never read.
 - Of a statement, each line is kept with its taxonomy and sign, and beside the lines every value of their tags with date, quarters, unit and segment. No value is chosen here.
-- The bulk file is read only when all 143 quarterly files are recorded. It carries the digest of those files and of the issuers that they name. Every history must be whole: its own number, all its parts with as many filings as it says, no accession twice.
+- The bulk file is read only when all 143 quarterly files are recorded. It carries the digest of those files and of the issuers that they name. Every history of every filer must be whole: its own number, all its parts with as many filings as it says, no accession twice.
 - Before a recorded file is relied on, the run checks that it is recorded once, with this registry and this parser, and counts its rows again. An answer of BigQuery other than yes or no stops the run.
 - A file that does not pass is named with its cause, and the run goes on to the next one and ends as failed. A refusal by the SEC ends the run at once.
 - A recorded quarter is not fetched again. `--again` says whether its bytes are still the same, and stops when they are not.
@@ -32,9 +32,11 @@ Date: 22 Dec 2026. The owner asked on 22 Dec at 10:20 that the system choose by 
 
 **Gate.** Off. It runs by hand, and only after the owner sets the repository Variable `TFB_PUBLISHED_RULES_COVERAGE=on`. Nothing live reads any of it.
 
-**Checks.** `tests/test_research_sec_sets.py`: 50, offline, on invented companies. `tests/test_published_rules_coverage_registry.py`: 5. The reader took 23 seconds and 1.5 GB for a made-up quarter of 2.7 million facts.
+**Checks.** `tests/test_research_sec_sets.py`: 60, offline, on invented companies. `tests/test_published_rules_coverage_registry.py`: 5. The reader took 23 seconds and 1.5 GB for a made-up quarter of 2.7 million facts.
 
 **ChatGPT's review of 6f72ccfc (HOLD, six findings and two smaller ones).** Each has its case as a test: the empty first quarter of 2009 as the SEC documents it; the bulk file before all quarters; a failed answer read as "no table", a file recorded twice, rows that do not add up; a renamed column, a broken or doubled member, a history with fewer filings than it says; a statement value that depended on the order of the file; 8-K covers, filers that only their history names, an owner without a readable number; a dry run of everything; the limit after a missing quarter.
+
+**ChatGPT's review of 29882939 (HOLD, six findings and two smaller ones).** Each has its case as a test too: a filer whose only cover is an 8-K; a broken history of a filer that is then left out, and a part named twice; the issuers of a recorded bulk file counted again by their digest; a quarter that fails its new check keeps the bulk file out; a bulk file without one form of a named issuer; the same place of a report under two statements; the same checks of every row with and without writing; share counts by class and by part of equity at once.
 
 **Not here:** the audit that counts coverage. It is the next part, on the same registry.
 
