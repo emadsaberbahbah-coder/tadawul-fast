@@ -8,7 +8,7 @@ Owner, 22 Dec 2026 02:16 and 02:19 Riyadh: apply the rules to the past data as w
 area and improve it. The weakest area is the choice of names: on the project's own weeks of records the choices do not
 beat the names they were taken from. The research registry (config/research_registry_v1_0_4.json) froze seven Return
 rules, B4 and the control B7 on 16 Dec, before any return, and its joint run (staging, step 4) is the first test of
-selection with enough history. The design is docs/evidence/TFB_Research_Joint_Run_Design_v1_2026-12-22.md (J1-J13).
+selection with enough history. The design is docs/evidence/TFB_Research_Joint_Run_Design_v1_1_2026-12-22.md (J1-J17).
 
 WHAT THIS STAGE HOLDS
 Pure functions on arrays, tested on synthetic markets only: the seven stock signals (B1-B7), the monthly books with the
@@ -21,7 +21,7 @@ THE ARRAYS (Market)
   haircut[s]    D1's haircut of the security (0.30 or 0.55; J6)
 Everything else is derived: the last valid price carried forward, and the count of consecutive sessions without one.
 
-CONVENTIONS ADDED HERE (for review with stage 2)
+CONVENTIONS ADDED HERE
   J14  A provisional exit that becomes final turns into cash at the scheduled trade without a trading cost: nothing is
        traded. The cost of a trade is C1's: the rate times the notional traded at pre-trade wealth, and the traded
        positions and the bills are then scaled by (1 - cost / available wealth); locked holdings are not.
@@ -29,8 +29,11 @@ CONVENTIONS ADDED HERE (for review with stage 2)
        generator; a month opens a new block when it is the first or its uniform is under 1/6; blocks wrap.
   J17  B6's valid days are the sessions of its window with a valid observation; a price carried over a session the
        name did not trade is neither an up day, a down day nor a valid day.
-  J16  A ranking is decided on float64 values first and exactly inside any group whose neighbours differ by less than
-       1e-9 of their size, so the order equals the exact one (J8) without 100 million exact divisions.
+  J16  A ranking is decided on float64 values, each with a bound on its rounding error; names whose intervals overlap
+       are put in order by exact fractions, ties included, so the order equals the exact one everywhere (J8 as ruled by
+       ChatGPT on 22 Dec 2026) without 100 million exact divisions. The bounds: a ratio of two prices less one is off
+       by at most 4 units in the last place of 1 + |x|; a variance v of 252 such returns by at most 2 sqrt(v) e +
+       e**2 + 600 u v with e = 1e-15 and u = 2**-53, taken here with a factor of four to spare.
 """
 from __future__ import annotations
 
@@ -51,9 +54,6 @@ STOCK_RULES = ("B1", "B2", "B3", "B4", "B5", "B6", "B7")
 NAMES = 30
 PROVISIONAL, FINAL = 10, 63                                     # sessions without a valid observation
 LAGS, DRAWS, BLOCK, SEED = 4, 49999, 6.0, 20261216
-NEAR = 1e-9
-_CTX = decimal.Context(prec=60)
-_ROUND = decimal.Context(prec=40)
 
 
 class Stop(RuntimeError):
@@ -102,17 +102,31 @@ def exact(x: float) -> Fraction:
     return Fraction(decimal.Decimal(repr(float(x))))
 
 
+U = 2.0 ** -53
+
+
+def ratio_bound(x: float) -> float:
+    return 32.0 * U * (1.0 + abs(x))
+
+
+def variance_bound(v: float) -> float:
+    e = 1e-15
+    return 4.0 * (2.0 * math.sqrt(max(v, 0.0)) * e + e * e + 600.0 * U * abs(v))
+
+
 def ranked(names: Sequence[int], value: Dict[int, float], precise: Callable[[int], Any], liquidity: Dict[int, Fraction],
-           code: Callable[[int], str], highest: bool) -> List[int]:
-    """The names in rank order. Ties: the higher median dollar volume, then the code. float64 decides; neighbours
-    closer than NEAR of their size are put in order by their exact values."""
+           code: Callable[[int], str], highest: bool, bound: Callable[[float], float] = ratio_bound) -> List[int]:
+    """The names in rank order. Ties: the higher median dollar volume, then the code. float64 decides where the error
+    intervals of two neighbours are apart; a run of overlapping intervals is ordered by exact values."""
     sign = -1.0 if highest else 1.0
     order = sorted(names, key=lambda n: (sign * value[n], code(n)))
     out: List[int] = []
     i = 0
     while i < len(order):
+        reach = sign * value[order[i]] + bound(value[order[i]])
         j = i + 1
-        while j < len(order) and abs(value[order[j]] - value[order[j - 1]]) <= NEAR * max(1.0, abs(value[order[j]])):
+        while j < len(order) and sign * value[order[j]] - bound(value[order[j]]) <= reach:
+            reach = max(reach, sign * value[order[j]] + bound(value[order[j]]))
             j += 1
         group = order[i:j]
         if len(group) > 1:
@@ -152,10 +166,7 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
         for n in names:
             p = last[n, f - 252:f + 1]
             v[n] = float(np.var(p[1:] / p[:-1] - 1.0, ddof=1))
-        # a variance of daily returns is near 1e-4: scaled so that NEAR is a relative distance
-        scale = 1.0 / max(1e-300, min(v.values(), default=1.0) or 1e-300)
-        return ranked(names, {n: x * scale for n, x in v.items()}, lambda n: variance(last[n, f - 252:f + 1]), liquidity,
-                      code, False)[:held]
+        return ranked(names, v, lambda n: variance(last[n, f - 252:f + 1]), liquidity, code, False, variance_bound)[:held]
     if rule == "B6":
         v1, x1 = growth(f - 21, f - 252)
         fifth = ranked(names, v1, x1, liquidity, code, True)[:math.ceil(len(names) / 5)]
@@ -166,25 +177,17 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
             s = 1 if v1[n] > 0 else -1 if v1[n] < 0 else 0
             days = int((m.gap[n, f - 251:f - 21 + 1] == 0).sum())           # J17: a carried session is not a valid day
             score[n] = Fraction(s * (down - up), days) if days else Fraction(0)
-        place = {n: i for i, n in enumerate(fifth)}               # B1's own order: score, dollar volume, code
+        place = {n: i for i, n in enumerate(fifth)}               # B1's own order: its score, dollar volume, the code
         return sorted(fifth, key=lambda n: (score[n], place[n]))[:held]
     raise Stop("unknown stock rule")
 
 
-def variance(p: Sequence[float]) -> decimal.Decimal:
-    """J8: the sample variance of the returns between consecutive prices, in 60-digit decimals, rounded to 40."""
-    d = [decimal.Decimal(repr(float(x))) for x in p]
-    r = [_CTX.subtract(_CTX.divide(d[i], d[i - 1]), decimal.Decimal(1)) for i in range(1, len(d))]
-    mean = _CTX.divide(_sum(r), decimal.Decimal(len(r)))
-    dev = [_CTX.subtract(x, mean) for x in r]
-    return _ROUND.plus(_CTX.divide(_sum([_CTX.multiply(x, x) for x in dev]), decimal.Decimal(len(r) - 1)))
-
-
-def _sum(xs: Sequence[decimal.Decimal]) -> decimal.Decimal:
-    out = decimal.Decimal(0)
-    for x in xs:
-        out = _CTX.add(out, x)
-    return out
+def variance(p: Sequence[float]) -> Fraction:
+    """The exact sample variance of the returns between consecutive prices (J8: only where intervals overlap)."""
+    d = [exact(x) for x in p]
+    r = [d[i] / d[i - 1] - 1 for i in range(1, len(d))]
+    mean = sum(r, Fraction(0)) / len(r)
+    return sum(((x - mean) ** 2 for x in r), Fraction(0)) / (len(r) - 1)
 
 
 # --------------------------------------------------------------------- the book

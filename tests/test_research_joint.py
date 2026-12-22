@@ -8,7 +8,7 @@ Invented names only. No archive is read and no real return is computed.
   K4  the lifecycle: locked at 1 to 9, provisional at 10, restored later (a zero mark included), final at 63 and paid at
       the next trade, open at the end of the data
   K5  a locked holding at a rebalance: ChatGPT's example of 22 Dec 2026 (100, 10 locked, 30 selected)
-  K6  a book of random names has no excess before costs
+  K6  a book of random names has no excess in an exchangeable market; a known turnover pays a known cost
   K7  the t, the bootstrap's blocks and the adjusted p, against a plain reference and under a true null
   K8  the gate: an equality never passes
 """
@@ -137,6 +137,22 @@ def test_k2_ties_go_to_the_dollar_volume_then_the_code():
     assert order == [0, 1] and rj.exact(a) > rj.exact(b)
     order = rj.ranked([0, 1], {0: 1.0, 1: 1.0}, lambda n: rj.exact([a, b][n]), liq(2), "xy".__getitem__, False)
     assert order == [1, 0]
+
+
+def test_k2_the_error_bounds_hold_and_a_difference_past_forty_digits_is_seen():
+    """J8 as ruled: ChatGPT built two variances 9.56e-47 apart that a 40-digit rounding called a tie."""
+    px = walk(12, 300, seed=31)
+    px[3] = np.round(10.0 + 0.0001 * (np.arange(300) % 2), 4)                # a price that hardly moves
+    px[4] = 25.0                                                              # one that never does
+    m = market(px)
+    for n in range(12):
+        p = m.last[n, 28:281]
+        v = float(np.var(p[1:] / p[:-1] - 1.0, ddof=1))
+        assert abs(rj.exact(v) - rj.variance(p)) <= Fraction(rj.variance_bound(v)), n
+        x = m.last[n, 259] / m.last[n, 28] - 1.0
+        assert abs(rj.exact(x) - (rj.exact(m.last[n, 259]) / rj.exact(m.last[n, 28]) - 1)) <= Fraction(rj.ratio_bound(x)), n
+    tiny = {0: Fraction(1, 10**4), 1: Fraction(1, 10**4) - Fraction(956, 10**49)}
+    assert rj.ranked([0, 1], {0: 1e-4, 1: 1e-4}, tiny.__getitem__, liq(2), "xy".__getitem__, False, rj.variance_bound) == [1, 0]
 
 
 def test_k2_a_name_without_the_history_stops_the_run():
@@ -280,21 +296,30 @@ def test_k5_an_unfilled_purchase_stays_in_bills():
 
 
 # ----------------------------------------------------------------------------- K6
-def test_k6_random_names_have_no_excess_before_costs():
+def test_k6_random_names_have_no_excess_in_an_exchangeable_market():
+    """Every name has the same law, so a book chosen without looking has the comparator's expected month. The tolerance
+    is fixed here: four standard errors of the 400 books' mean monthly excess (measured on arithmetic monthly returns,
+    where the expectation is exactly equal, not on compounded wealth)."""
     px = walk(120, 700, seed=21)
-    m = market(px)
-    bill = np.zeros(700)
+    m, bill = market(px), np.zeros(700)
     forms = list(range(30, 690, 21))
-    everyone = rj.simulate(m, {f: list(range(120)) for f in forms}, bill, 20, 699, 0.0, "D1").wealth[-1]
+    ends = [f + 1 - 20 for f in forms]                                    # trade close to trade close: whole holding months
+    everyone = rj.months_of(rj.simulate(m, {f: list(range(120)) for f in forms}, bill, 20, 699, 0.0, "D1").wealth, ends)
     g = np.random.Generator(np.random.PCG64(5))
-    free, paid = [], []
-    for _ in range(200):
-        picks = {f: [int(x) for x in g.permutation(120)[:30]] for f in forms}
-        free.append(math.log(rj.simulate(m, picks, bill, 20, 699, 0.0, "D1").wealth[-1] / everyone))
-        paid.append(math.log(rj.simulate(m, picks, bill, 20, 699, 0.003, "D1").wealth[-1] / everyone))
-    se = np.std(free, ddof=1) / math.sqrt(200)
-    # a 30-name book carries more volatility than 120 names, so its log growth trails by half the extra variance
-    assert abs(np.mean(free)) < 4 * se + 0.02 and np.mean(paid) < np.mean(free) - 0.05
+    x = []
+    for _ in range(400):
+        picks = {f: [int(v) for v in g.permutation(120)[:30]] for f in forms}
+        x.append(float((rj.months_of(rj.simulate(m, picks, bill, 20, 699, 0.0, "D1").wealth, ends) - everyone).mean()))
+    assert abs(np.mean(x)) <= 4 * np.std(x, ddof=1) / math.sqrt(400)
+
+
+def test_k6_a_known_turnover_costs_what_it_should():
+    """Flat prices, two sets of 30 names in turn: the first purchase trades 1, each rebuild sells all and buys all, 2."""
+    m, bill = market(np.full((60, 300), 10.0)), np.zeros(300)
+    forms = list(range(10, 290, 21))
+    sets = (list(range(30)), list(range(30, 60)))
+    b = rj.simulate(m, {f: sets[i % 2] for i, f in enumerate(forms)}, bill, 0, 299, 0.003, "D1")
+    assert b.wealth[-1] == pytest.approx((1 - 0.003) * (1 - 0.006) ** (len(forms) - 1), rel=1e-12)
 
 
 # ----------------------------------------------------------------------------- K7
