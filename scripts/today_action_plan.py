@@ -4,6 +4,16 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.19.3 (2026-12-23)
+  1.19.3: THE EXIT PLAN PAGE IS READ WHOLE OR NOTHING IS SOLD ON IT (ChatGPT, 23 Dec 2026, on invented rows; no such page is known: the Exit Plan
+    writes one row a security and counts them in its title). [TWO-ROWS] Each row was held against the broker's whole position, so two
+    rows of five shares and five at the broker read OK and asked for the sale of five and of two. Every row of a security that stands
+    on more than one now reads VERIFY, however its symbol is written. [WHOLE-TABLE] The reader stopped at the first blank row and at a
+    symbol with a space, and did not see the rows after it. It now reads to the next section's own heading, and when the title, the
+    header, the rows or that heading are not as the Exit Plan writes them, each once and in their order, the page says INCOMPLETE and every holding on it reads VERIFY. Both hold on a fresh page and
+    on an old one; no order is given for a part. [STOP-READ] A half sale, a raised stop, a review or a hold whose Stop cell is
+    not one whole price above zero read OK, without a price or with another one; it reads VERIFY. So does a half sale whose price is at or
+    under the stop for the shares that remain, and a sale on a holding under a cash offer whose sale is the owner's manual decision. A page that is whole reads as before. Rollback: git revert.
 v1.19.2 (2026-12-23)
   1.19.2: [NEWS-WORD] WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO (joint review with ChatGPT, 23 Dec 2026). A gate row dated
     after this run counted as just written, a GO older than the limit was shown as GO, a latest row without a verdict let an
@@ -682,7 +692,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.2"
+__version__ = "1.19.3"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -806,20 +816,78 @@ def page_time(values: Sequence[Sequence[Any]], now: _dt.datetime, rows: int = 3)
 # ----------------------------------------------------------------------------- #
 # Readers (pure)
 # ----------------------------------------------------------------------------- #
+_HOLDINGS_END = re.compile(r"TODAY'S PLAN PICKS - per-stock levels \(\d+\)$")     # exit_plan.page_rows(): the heading after the table, on every page
+EXIT_ACTIONS = ("SELL", "TAKE PROFIT", "RAISE STOP", "REVIEW", "CHECK", "HOLD", "NO RULE")      # exit_plan.ORDER
+KEEPS_A_STOP = ("TAKE PROFIT", "RAISE STOP", "REVIEW", "HOLD")                # what is asked for keeps shares under the plan's stop
+
+
+def holdings_rows(values: Sequence[Sequence[Any]], header: int) -> Tuple[List[Sequence[Any]], bool]:
+    """1.19.3 [WHOLE-TABLE] (pure): (the filled rows of the HOLDINGS section, whether its end was found): down to the next section's own heading,
+    alone in its row and with that section's header under it.
+    Nothing else ends it - no blank row, no symbol with a space, no row of one cell (ChatGPT P1s, 23 Dec: the rows after each of them
+    were not seen, and a sale was asked for as if the page had been read whole)."""
+    out: List[Sequence[Any]] = []
+    rows = list(values)
+    for n, r in enumerate(rows[header + 1:], header + 1):
+        if _HOLDINGS_END.match(text(cell(r, 0))) and not any(text(c) for c in list(r)[1:]):
+            under = [text(c) for c in rows[n + 1]] if n + 1 < len(rows) else []
+            if under[:3] == ["Symbol", "Entry", "Plan stop"]:
+                return out, True
+        if any(text(c) for c in r):
+            out.append(r)
+    return out, False
+
+
+def holdings_fault(values: Sequence[Sequence[Any]]) -> str:
+    """1.19.3 [WHOLE-TABLE] (pure): "" when the HOLDINGS table is whole: one title that counts its rows, the header right under it with no column
+    twice, that many rows, each with a symbol and an action, and the next section's heading; else what is wrong with it."""
+    need = ("Symbol", "Qty", "Stop", "Action", "Why")
+    h, col = find_table(values, need)
+    if h is None:
+        return "its HOLDINGS table was not found"
+    said = [(n, int(m.group(1))) for n, r in enumerate(values) for m in [re.match(r"HOLDINGS \((\d+)\)$", text(cell(r, 0)))] if m]
+    if len(said) != 1:
+        return "it has %s HOLDINGS title that counts its rows" % ("no" if not said else "more than one")
+    if said[0][0] != h - 1:
+        return "its HOLDINGS title does not stand over the header"
+    names = [text(c) for c in list(values)[h] if text(c)]
+    if len(names) != len(set(names)):
+        return "a column of its HOLDINGS table stands twice"
+    if find_table(values, need, h + 1)[0] is not None:
+        return "it has more than one HOLDINGS table"
+    rows, ended = holdings_rows(values, h)
+    if not ended:
+        return "the end of its HOLDINGS table was not found"
+    if sum(1 for r in values if _HOLDINGS_END.match(text(cell(r, 0)))) != 1:
+        return "the heading after its HOLDINGS table stands twice"
+    syms = [text(cell(r, col.get("Symbol"))).upper() for r in rows]
+    if any(not x or x == "SYMBOL" for x in syms):
+        return "a row of its HOLDINGS table has no symbol"
+    if any(not text(cell(r, col.get("Action"))) for r in rows):
+        return "a row of its HOLDINGS table has no action"
+    if any(text(cell(r, col.get("Action"))).upper() not in EXIT_ACTIONS for r in rows):
+        return "a row of its HOLDINGS table has an action that the Exit Plan does not give"
+    if len(rows) != said[0][1]:
+        return "its HOLDINGS table counts %d holding(s) and lists %d" % (said[0][1], len(rows))
+    return ""
+
+
 def read_holdings(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
     """The HOLDINGS table of the Exit_Plan page."""
     h, col = find_table(values, ("Symbol", "Qty", "Stop", "Action", "Why"))
     out: List[Dict[str, Any]] = []
     if h is None:
         return out
-    for r in list(values)[h + 1:]:
+    fault = holdings_fault(values)
+    rows, ended = holdings_rows(values, h)
+    for r in rows:
         sym = text(cell(r, col.get("Symbol"))).upper()
-        if not sym or " " in sym:
-            break
-        out.append({"symbol": sym, "name": text(cell(r, col.get("Name"))), "qty": num(cell(r, col.get("Qty"))),
+        if not sym or sym == "SYMBOL" or (not ended and not text(cell(r, col.get("Action")))):
+            continue                                                # holdings_fault() has seen it, and no holding is sold on such a page
+        out.append({"symbol": sym, "table_fault": fault, "name": text(cell(r, col.get("Name"))), "qty": num(cell(r, col.get("Qty"))),
                     "entry": num(cell(r, col.get("Entry"))),
                     "last": num(cell(r, col.get("Live"))) or num(cell(r, col.get("Last close"))),
-                    "pl_pct": text(cell(r, col.get("P/L %"))), "stop": num(cell(r, col.get("Stop"))),
+                    "pl_pct": text(cell(r, col.get("P/L %"))), "stop": price_cell(cell(r, col.get("Stop"))),
                     "was": num(cell(r, col.get("Was"))), "target": num(cell(r, col.get("Target"))),
                     "action": text(cell(r, col.get("Action"))).upper(), "why": text(cell(r, col.get("Why"))),
                     "broker_stop": num(cell(r, col.get("Broker stop"))),
@@ -1087,7 +1155,7 @@ def closed_market_ok(h: Dict[str, Any], broker: Dict[str, Any], ev: Optional[Dic
         return False
     if custody_differs(h, True) or not qty or not stop or cover is None or bs is None:
         return False
-    if broker.get("unread") or h.get("offer") or h.get("owner") or unsure_text(h):
+    if broker.get("unread") or h.get("offer") or h.get("owner") or h.get("rows_of_it") or h.get("table_fault") or unsure_text(h):
         return False
     # the price must be known and above the plan's stop AND every trigger at the broker: the tolerance between the two
     # stops says they are one stop, never that a price between them is above it (ChatGPT P1 on 7cd84c60)
@@ -1099,6 +1167,44 @@ def closed_market_ok(h: Dict[str, Any], broker: Dict[str, Any], ev: Optional[Dic
         return False
     return (own_stop_word(h, ev, tol_pct) == "ALIGNED"
             and (h.get("stop_seen") or h.get("stop_own") or "ALIGNED") == "ALIGNED")          # the word the page shows
+
+
+_PRICE_CELL = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def price_cell(v: Any) -> Optional[float]:
+    """1.19.3 [STOP-READ] (pure): a price as the Exit Plan writes it - the whole cell is one number, its commas stand between thousands - that is
+    still above zero with two decimals; else None ("35,74" was read as 3,574, "35.74%" and "35.74 unknown" as 35.74)."""
+    x = v if isinstance(v, (int, float)) and not isinstance(v, bool) else float(text(v).replace(",", "")) if _PRICE_CELL.match(text(v)) else None
+    return float(x) if x is not None and math.isfinite(x) and round(x, 2) > 0 else None
+
+
+def row_fault(h: Dict[str, Any]) -> str:
+    """1.19.3 [STOP-READ] (pure): why what this row asks for cannot be done as it stands, or "". A cash offer whose sale is the owner's manual
+    decision needs no stop and allows no sale of the rule; any other offer changes nothing here."""
+    act, om = h.get("action"), offer_manual(h)
+    if om:
+        return "a cash offer stands on it and its sale is your manual decision, but its row on the Exit Plan asks for a sale" if act in ("SELL", "TAKE PROFIT") else ""
+    if act in KEEPS_A_STOP and price_cell(h.get("stop")) is None:
+        return "its row on the Exit Plan has no stop that can be read"
+    if act == "TAKE PROFIT" and stop_under_on() and under_stop(h):
+        return "its price %s is at or under the stop %s that the shares left after the half sale are to keep: placed now, that stop sells them too" % (fmt(h.get("last")), fmt(h.get("stop")))
+    return ""
+
+
+def mark_two_rows(holdings: Sequence[Dict[str, Any]]) -> None:
+    """1.19.3 [TWO-ROWS]: "rows_of_it" on every holding whose security stands on more than one row of the page. The broker knows the shares, the
+    stop and the cover of a security, not of a row, so no row can be held against them. A row without a rule is of that
+    security too: it is held and verified with the others."""
+    seen: Dict[str, int] = {}
+    for h in holdings:
+        seen[_broker_key(h["symbol"])] = seen.get(_broker_key(h["symbol"]), 0) + 1
+    for h in holdings:
+        h.pop("rows_of_it", None)
+        if seen[_broker_key(h["symbol"])] > 1:
+            h["rows_of_it"] = seen[_broker_key(h["symbol"])]
+            if h.get("action") == "NO RULE":
+                h["action"] = "HOLD"
 
 
 def custody_differs(h: Dict[str, Any], broker_used: bool) -> bool:
@@ -2173,7 +2279,7 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
 
 def _holding_control(h: Dict[str, Any]) -> str:
     """1.7.0: OK | VERIFY: <reason> | n/a - whether the holding's figures were checked against the broker capture."""
-    if h.get("action") == "NO RULE":
+    if h.get("action") == "NO RULE" and not (h.get("rows_of_it") or h.get("table_fault")):
         return "n/a"                                                # no exit rule: nothing here is checked at IBKR
     if h.get("sold_at_broker"):                                     # 1.8.0
         return "VERIFY: sold at IBKR today - %sthe ledger still holds it" % (
@@ -3150,6 +3256,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     # 1.18.1 [CLOSED-MARKET]: the page is only old, and no part of a US session came after it or after the capture
     shut_since = (page_old and not custody_reason and ages.get("Exit_Plan") is not None and bool(x.get("exit_shut"))
                   and bool(broker.get("shut")) and closed_market_on())
+    mark_two_rows(holdings)                                         # 1.19.3 [TWO-ROWS]
     for h in holdings:
         h.pop("review_reason", None)
         h.pop("review_kind", None)
@@ -3167,6 +3274,12 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             h["review_reason"] = "the holding is absent from the broker capture"
         elif h.get("qty") is None or h.get("broker_qty") is None or abs(h["qty"] - h["broker_qty"]) > 1e-6:
             h["review_reason"] = "plan quantity %s differs from broker quantity %s" % (fmt(h.get("qty"), 0), fmt(h.get("broker_qty"), 0))
+        odd = ("it stands on %d rows of the Exit Plan, so the whole position has to be checked and no part of it sold" % h["rows_of_it"]
+               if h.get("rows_of_it") else "", "the Exit Plan page is not whole: %s" % h["table_fault"] if h.get("table_fault") else "",
+               row_fault(h))
+        if any(odd) and not h.get("sold_at_broker"):                # 1.19.3: also over an age, which would keep a sale
+            h["review_reason"] = "; ".join(w for w in (h.get("review_reason"), *odd) if w)
+            h.pop("review_kind", None)
         oh = owner_state(h, (x.get("owner") or {}).get(h["symbol"]), x.get("today") or _dt.date.min,
                          x.get("owner_mode", "off"), k.get("owner_days", 14), k.get("owner_loss", 15))   # 1.14.0
         if oh:
@@ -4107,7 +4220,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     missing = [n for n, need in (("Exit_Plan", ("Symbol", "Qty", "Stop", "Action", "Why")),
                                  ("Consistency_Check", ("Check", "Status", "Detail")),
                                  ("Evidence_Board", ("Market", "Above 50-day avg", "State")))
-               if find_table(pages[n], need)[0] is None]
+               if find_table(pages[n], need)[0] is None or (n == "Exit_Plan" and holdings_fault(pages[n]))]      # 1.19.3 [WHOLE-TABLE]
     plan = read_plan(ledger, local.date())
     if not plan["date"]:
         missing.append("_Daily_Plan")

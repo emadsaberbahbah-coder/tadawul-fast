@@ -45,7 +45,7 @@ def page(table, width=17, capture=True):
         head += " · broker orders from the IBKR capture of %s Riyadh" % CAP_AT
     return ([["EXIT PLAN - stop and target per holding, reviewed after every close"], [head], ["Rule: ..."],
              ["Today: HOLD 4"], [], ["HOLDINGS (%d)" % len(table)], HEAD[:width]] + [r[:width] for r in table]
-            + [[], ["PICKS"], ["Symbol", "Entry", "Plan stop"]])
+            + [[], ["TODAY'S PLAN PICKS - per-stock levels (0)"], ["Symbol", "Entry", "Plan stop"]])
 
 
 def stop(sym, px, n):
@@ -529,7 +529,7 @@ def test_s7_a_holding_to_verify_keeps_its_note_and_stands_on_no_word():
 
 # ----------------------------------------------------------------------------- version, pins, lanes
 def test_s8_version_pins_workflow_and_lane():
-    assert tap.__version__ in ("1.15.0", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2") and "1.15.0: [STOP-WORD]" in (tap.__doc__ or "")   # 1.16.0 [EXIT-SET]
+    assert tap.__version__ in ("1.15.0", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3") and "1.15.0: [STOP-WORD]" in (tap.__doc__ or "")   # 1.16.0 [EXIT-SET]
     read = lambda p: (ROOT / p).read_text(encoding="utf-8")  # noqa: E731
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in read("scripts/verify_deployment.py")
     wf = read(".github/workflows/today_action_plan.yml")
