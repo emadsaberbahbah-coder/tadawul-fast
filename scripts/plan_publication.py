@@ -11,6 +11,8 @@ table, the columns the plan reads, and what is wrong with it; calendar_state() s
 keeps both under "evidence", with the bands and readings it applied. source_faults() holds a source to them: a source that needed the
 record and did not have it whole has decided nothing (decision_receipt.py: a technical day of that source). A cut that does not say what
 its record was is held the same way. A name that the record does not measure inside a whole record is no fault: that fallback stands.
+A run of the calendar whose provider gave nothing is known by its rows: one without a date begins "provider error" or "provider disabled",
+one that keeps an earlier date says "[sync failed: ...]" beside that date's own source (run_calendar_sync 1.3.3; Codex P2 on #1359).
 Rollback: git revert (daily_plan 1.38.0 and decision_receipt 1.0.2 go with it).
 
 v1.0.0 (2026-12-23) - WHY: ChatGPT's review of the decision receipt (8e886418, P1-5 and P1-7). The page's headline and the rows
@@ -85,6 +87,7 @@ RECORD_COLUMNS = ("Market", "Horizon", "Band", "Period", "Low To %", "Mid To %",
 RECORD_BANDS, RECORD_PERIODS = ("all", "low", "mid", "high"), ("all", "forward")
 READINGS = ("too few calls", "lost money", "beat its index", "made money, behind its index")      # scripts/forecast_record.py, fixed 28 Nov 2026
 CALENDAR_FAILED = ("provider error", "provider disabled")                  # scripts/run_calendar_sync.py: how a row's Source begins when nothing was fetched
+CALENDAR_FAILED_NOTE = "[sync failed:"                                     # and what a row that keeps an earlier date says of such a run (1.3.3)
 WINDOW_H = 4.0                                                            # a decision is taken from here before the open (decision_receipt.py)
 CELL_MAX = 45000                                                          # a cell holds 50,000 characters: a longer record is cut in parts
 _SECRET = re.compile(r"KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD|_ID$|MAIL")
@@ -318,6 +321,13 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
     return out
 
 
+def calendar_failed(source: Any) -> bool:
+    """1.1.0: does this Source cell say that the run which wrote the row fetched nothing - by its first words, or, on a row that keeps an
+    earlier date, by the note beside that date's own source?"""
+    low = str("" if source is None else source).strip().lower()
+    return low.startswith(CALENDAR_FAILED) or CALENDAR_FAILED_NOTE in low
+
+
 def calendar_state(grid: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     """1.1.0: the health of the earnings calendar as its own rows say it: {"rows", "failed": the rows whose Source says that the provider gave nothing,
     "newest": the latest time a row was updated}. A page without a Source column says nothing of its health: "said" is False."""
@@ -329,7 +339,7 @@ def calendar_state(grid: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     upd = rows[n].index("Updated At (Riyadh)") if "Updated At (Riyadh)" in rows[n] else None
     body = [r for r in rows[n + 1:] if len(r) > s and r[s]]
     stamps = [r[upd] for r in body if upd is not None and len(r) > upd and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d", r[upd])]
-    return {"said": True, "rows": len(body), "failed": sum(1 for r in body if len(r) > src and r[src].lower().startswith(CALENDAR_FAILED)), "newest": max(stamps, default=None)}
+    return {"said": True, "rows": len(body), "failed": sum(1 for r in body if len(r) > src and calendar_failed(r[src])), "newest": max(stamps, default=None)}
 
 
 def window_open(day: str, at: str) -> bool:

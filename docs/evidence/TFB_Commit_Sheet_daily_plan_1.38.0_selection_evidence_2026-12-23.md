@@ -1,4 +1,4 @@
-# daily_plan 1.38.0, plan_publication 1.1.0 and decision_receipt 1.0.2: what is missing is not a pass
+# daily_plan 1.38.0, plan_publication 1.1.0, decision_receipt 1.0.2 and run_calendar_sync 1.3.3: what is missing is not a pass
 
 23 December 2026. Found by an outside review of the selection criteria that the owner asked for (it read main `2a0746bb` and ran its own
 synthetic checks). Claude verified each point in the code; ChatGPT reproduced each one independently on main and on the effective settings
@@ -59,7 +59,11 @@ An UNKNOWN name stays eligible **on paper**, as the tests of the main list alway
 <why> - eligible on paper only, never for a funded purchase`. The state, its reason and the calendar's health (rows, rows whose Source
 says that the provider gave nothing, the newest update) are kept in the publication record. A name that is UNKNOWN on a calendar whose
 provider had failed (`provider error` or `provider disabled` in the Source column, on its row or on any row of that run) is no
-observation: the main list's day is technical. The Calendar_Events page must carry its Source column to be whole - it does since
+observation: the main list's day is technical. A row that keeps an earlier date took that earlier answer's source alone, so a failed
+run that carried every row forward looked like an answer of today (the review bot's finding on this change). `run_calendar_sync.py`
+1.3.3 says the run's failure beside the date's own source - `... [sync failed: provider error] +carried` - and the next run that
+answers drops the note. A date that such a row still holds clears or blocks as before; a name without a date ahead is UNKNOWN on a
+calendar that failed. The Calendar_Events page must carry its Source column to be whole - it does since
 calendar sync 1.1.0. The rebound list's own earnings rule, with its recent-report exception, is unchanged.
 
 **The receipt.** `decision_receipt.py` 1.0.2 holds a cut that does not say what its forecast record was, or what the earnings evidence
@@ -90,4 +94,4 @@ sold or sent by any of the three scripts.
 ## Merge and rollback
 
 Merge outside the receipt's window (10:30 to 14:30 UTC) and not between a day's cut and its receipt: a cut made by 1.37.0 does not carry
-the new evidence and would be sealed as technical by 1.0.2. Rollback: `git revert` of this commit - the three scripts go together.
+the new evidence and would be sealed as technical by 1.0.2. Rollback: `git revert` of this change - the scripts go together.

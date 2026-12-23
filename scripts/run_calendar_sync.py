@@ -190,7 +190,18 @@ from zoneinfo import ZoneInfo
 # The provider, the tab, the values and the exit codes are unchanged; the
 # web service (private logs) is untouched. Added: _PublicLogFilter,
 # _quiet_public_log. Removed: 0.
-__version__ = "1.3.2"
+# v1.3.3 (2026-12-23): A RUN WHOSE PROVIDER GAVE NOTHING SAYS SO ON THE ROWS IT
+# CARRIES (Codex P2 on #1359). When the provider is disabled or fails, a row
+# without any date reads "provider error - blank dates"; but a row that keeps
+# an earlier future date took that earlier answer's source alone, so a page
+# on which every row was carried looked like an answer of today. The Daily
+# Plan (1.38.0) reads the Source column to tell "no date is known" from "the
+# calendar gave nothing". A carried row of such a run now ends its source with
+# "[sync failed: provider error]" (or "provider disabled") before "+carried".
+# The note is this run's alone: the next run that reads the row drops it, as
+# it drops "[events unknown:...]". Dates, counts, times and every row of a run
+# that answered are unchanged. Added: _SYNC_FAILED_NOTE_RE, _failed_word.
+__version__ = "1.3.3"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
 
@@ -217,6 +228,15 @@ def _env(name: str, default: str = "") -> str:
 _TICKER_RE = re.compile(r"^[A-Z0-9]{1,8}(?:[-.][A-Z0-9]{1,3})?\.[A-Z]{1,4}$")
 _UNKNOWN_EVENT_NOTE_RE = re.compile(
     r"\s*\[events unknown:(?:earnings|ex-div)(?:/(?:earnings|ex-div))?\]")
+_SYNC_FAILED_NOTE_RE = re.compile(r"\s*\[sync failed: [^\]]*\]")      # v1.3.3
+_FAILED_SOURCES = ("provider error", "provider disabled")             # how main() names a run that fetched nothing
+
+
+def _failed_word(source: str) -> str:
+    """v1.3.3: 'provider error' or 'provider disabled' when this run's source
+    says that nothing was fetched, else ''."""
+    low = str(source or "").strip().lower()
+    return next((w for w in _FAILED_SOURCES if low.startswith(w)), "")
 
 
 def _ticker_guard_enabled() -> bool:
@@ -599,8 +619,8 @@ def build_rows(symbols: List[str],
         row_src, row_stamp = source, stamp if (e or x) else ""
         if s in carried:
             row_stamp = _prior_asof(c.get("_carried_asof"))
-            prior_source = _UNKNOWN_EVENT_NOTE_RE.sub(
-                "", str(c.get("_carried_source") or "")).strip().removesuffix(" +carried")
+            prior_source = _SYNC_FAILED_NOTE_RE.sub("", _UNKNOWN_EVENT_NOTE_RE.sub(
+                "", str(c.get("_carried_source") or ""))).strip().removesuffix(" +carried")
             prior_source = prior_source or "prior source unknown"
             fields = set(str(c.get("_carried_fields") or "").split(","))
             fresh = [label for key, d, label in (("e", e, "earnings"), ("x", x, "ex-div"))
@@ -618,6 +638,11 @@ def build_rows(symbols: List[str],
             suffix = " +carried" if row_src.endswith(" +carried") else ""
             row_src = row_src.removesuffix(suffix) if suffix else row_src
             row_src += f" [events unknown:{'/'.join(unknown)}]" + suffix
+        # v1.3.3: a carried row keeps an earlier answer's source; this run's
+        # failure is said beside it, never in its place.
+        if s in carried and _failed_word(source):
+            suffix = " +carried" if row_src.endswith(" +carried") else ""
+            row_src = (row_src.removesuffix(suffix) if suffix else row_src) + f" [sync failed: {_failed_word(source)}]" + suffix
         rows.append([s, e or "", _days_until(e), x or "", _days_until(x),
                      row_stamp, row_src])
     return rows

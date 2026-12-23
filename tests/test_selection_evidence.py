@@ -9,7 +9,8 @@ main 2a0746bb and ruled that they are corrected before the paper record starts.
      bands the other name takes it - and now the cut says so, uses none of the record, and the day is no decision of its source
   S3 the score under strict: a blank, "72abc" and a number out of range wait, a new name and a kept pick alike; prefer is as it was;
      the rebound list is not asked for a score
-  S4 the earnings evidence: CLEAR, BLOCK, UNKNOWN; the 7-day rule is the one it was; a calendar whose provider gave nothing
+  S4 the earnings evidence: CLEAR, BLOCK, UNKNOWN; the 7-day rule is the one it was; a calendar whose provider gave nothing - also
+     when every row of that run keeps an earlier date (run_calendar_sync 1.3.3: the run says so beside the date's own source)
   S5 the receipt: a source that needed the record and did not have it whole is technical, the rebound list with it when it took the
      seats that were left; an UNKNOWN date on a calendar that answered is an observation, on one that failed it is not
   S6 pins and CI
@@ -26,6 +27,7 @@ from scripts import daily_plan as dp
 from scripts import decision_receipt as R
 from scripts import forecast_record as fr
 from scripts import plan_publication as pp
+from scripts import run_calendar_sync as sync
 from scripts import today_action_plan as tap
 from tests import test_daily_plan_v1310_rebound as RB
 from tests import test_decision_receipt as T
@@ -406,6 +408,46 @@ def test_s4_a_calendar_whose_provider_failed_is_no_clearance(monkeypatch, capsys
     assert first["primary"] == ["a candidate was judged on an earnings calendar whose provider had given nothing: no clearance rests on it"] and first["rebound_list"] == []
 
 
+def _synced(prior_rows, source, symbols=("QQA.US", "QQB.US"), fresh=None):
+    """The calendar page after one run of the sync on `prior_rows`: its header and the rows build_rows() writes."""
+    prior = sync.parse_prior([list(sync.HEADERS)] + prior_rows)
+    names, ctx, carried, _fill, _res = sync.apply_sticky(list(symbols), fresh or {}, prior)
+    return [list(sync.HEADERS)] + sync.build_rows(names, ctx, source, carried)
+
+
+def test_s4_a_failed_run_says_so_on_the_rows_it_carries(monkeypatch):
+    """Codex P2 on #1359: a failed sync that carries every row forward wrote no "provider error" anywhere: a name with a carried ex-dividend date
+    and no earnings date read "eodhd [events unknown:earnings] +carried", UNKNOWN on a calendar that had answered."""
+    far, soon = (dt.date.today() + dt.timedelta(days=40)).isoformat(), (dt.date.today() + dt.timedelta(days=12)).isoformat()
+    before = [["QQA.US", far, 40, "", "", "2026-11-08 15:16", ANSWERED], ["QQB.US", "", "", soon, 12, "2026-11-08 15:16", ANSWERED + " [events unknown:earnings]"]]
+    failed = _synced(before, "provider error \u2014 blank dates")
+    assert [r[6] for r in failed[1:]] == [ANSWERED + " [events unknown:ex-div] [sync failed: provider error] +carried",
+                                          ANSWERED + " [events unknown:earnings] [sync failed: provider error] +carried"]
+    assert [r[1:6] for r in failed[1:]] == [[far, 40, "", "", "2026-11-08 15:16"], ["", "", soon, 12, "2026-11-08 15:16"]]      # the dates, the counts and their time stay
+    assert pp.calendar_state(failed)["failed"] == 2 and [x["failed"] for x in dp.read_earnings(failed).values()] == [True, True]
+    assert all(pp.calendar_failed(s) for s in ("provider error \u2014 blank dates", "Provider disabled \u2014 blank dates", "x [sync failed: provider disabled] +carried"))
+    assert not any(pp.calendar_failed(s) for s in (ANSWERED, ANSWERED + " +carried", ANSWERED + " [events unknown:earnings] +carried", "", None, "the provider error log"))
+    off = _synced(before, "provider disabled \u2014 blank dates")
+    assert off[2][6] == ANSWERED + " [events unknown:earnings] [sync failed: provider disabled] +carried"
+    again = _synced(failed[1:], "provider error \u2014 blank dates")              # a second failed run: one note, not two
+    assert [r[6] for r in again[1:]] == [r[6] for r in failed[1:]]
+    healed = _synced(failed[1:], ANSWERED, fresh={"QQA.US": {"next_earnings_date": far}})      # the next run that answers drops the note
+    assert healed[1][6] == ANSWERED + " [events unknown:ex-div]" and healed[2][6] == ANSWERED + " [events unknown:earnings] +carried"
+    assert pp.calendar_state(healed)["failed"] == 0
+    other = _synced(before, "latest provider failed")                          # only the two words that the sync itself writes
+    assert "sync failed" not in other[1][6] + other[2][6] and sync.__version__ == "1.3.3"
+    assert sync.build_rows(["QQC.US"], {}, "provider error \u2014 blank dates")[0][6] == "provider error \u2014 blank dates [events unknown:earnings/ex-div]"      # a row without a date: as it was
+    # the plan on that page: the name with a date it still holds is CLEAR, the one without is UNKNOWN on a calendar that failed - no observation
+    page_ = [CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-08 15:16", ANSWERED + " [events unknown:ex-div] [sync failed: provider error] +carried"],
+             ["QQB.US", "", "", "2026-11-22", 12, "2026-11-08 15:16", ANSWERED + " [events unknown:earnings] [sync failed: provider error] +carried"]]
+    b = earn_cut(page_, monkeypatch)
+    seen = record(b)["cut"]["considered"]["primary"]
+    assert (seen["QQA.US"]["earn"], seen["QQA.US"]["earn_failed"]) == ("CLEAR", False)
+    assert (seen["QQB.US"]["earn"], seen["QQB.US"]["earn_why"], seen["QQB.US"]["earn_failed"]) == ("UNKNOWN", "the calendar's provider gave nothing", True)
+    assert record(b)["cut"]["evidence"]["calendar"]["failed"] == 2
+    assert R.names_faults(record(b), NOW + dt.timedelta(hours=1))[0]["primary"] == ["a candidate was judged on an earnings calendar whose provider had given nothing: no clearance rests on it"]
+
+
 def test_s4_a_calendar_without_its_source_column_is_not_whole(monkeypatch):
     b = earn_cut([CAL_HEAD[:5], ["QQA.US", "2026-12-24", 44, "", ""], ["QQB.US", "2026-12-28", 48, "", ""]], monkeypatch)
     assert record(b)["cut"]["evidence"]["calendar"]["said"] is False and "Calendar_Events" in pp.tables_fault(record(b)["cut"]["tables"])
@@ -472,9 +514,9 @@ def test_s5_the_earnings_evidence_of_the_main_list():
 
 # ----------------------------------------------------------------------------- S6
 def test_s6_pins_and_ci():
-    assert (dp.__version__, pp.__version__, R.__version__) == ("1.38.0", "1.1.0", "1.0.2") and "[SELECTION-EVIDENCE]" in dp.__doc__
+    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__) == ("1.38.0", "1.1.0", "1.0.2", "1.3.3") and "[SELECTION-EVIDENCE]" in dp.__doc__
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert all(p in pins for p in ('("daily_plan", "1.38.0", ', '("plan_publication", "1.1.0", ', '("decision_receipt", "1.0.2", '))
+    assert all(p in pins for p in ('("daily_plan", "1.38.0", ', '("plan_publication", "1.1.0", ', '("decision_receipt", "1.0.2", ', '("run_calendar_sync", "1.3.3", '))
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_selection_evidence.py" in ci and "VERSION 1.1.234" in ci
     workflow = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")

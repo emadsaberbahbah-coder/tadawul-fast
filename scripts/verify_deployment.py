@@ -394,7 +394,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # workflow-scoped, never on Render).
     # 2026-12-06 (pin only): 1.3.1 -> 1.3.2 (no holding in the public job log: yfinance's own error lines off,
     # the calendar provider's rejected codes printed as a count; the tab is unchanged).
-    ("run_calendar_sync", "1.3.2", "calendar sync"),
+    # 2026-12-23 (pin only): 1.3.2 -> 1.3.3 (a run whose provider gave nothing says so on the rows it carries; daily_plan 1.38.0 reads it).
+    ("run_calendar_sync", "1.3.3", "calendar sync"),
     # 2026-10-27 (C8 Phase 1; pin only): the read-only BigQuery archive.
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the _News_LLM tab, the language
     # model's reading of the news gate's headlines).

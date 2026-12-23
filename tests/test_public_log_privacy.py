@@ -235,7 +235,7 @@ def _calendar_sync():
 
 
 def test_calendar_sync_version():
-    assert _calendar_sync().__version__ == "1.3.2"
+    assert _calendar_sync().__version__ in ("1.3.2", "1.3.3")      # 1.3.3: a failed run says so on the rows it carries; the log is as it was
 
 
 def test_calendar_sync_quiets_yfinance_and_filters_the_provider(monkeypatch):

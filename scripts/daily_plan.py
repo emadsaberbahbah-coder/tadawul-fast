@@ -2064,7 +2064,7 @@ def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if sym and sym not in out:
             out[sym] = {"date": parse_date(cell(r, col.get("Next Earnings Date"))), "count": num(cell(r, col.get("Days To Earnings"))),
-                        "failed": text(cell(r, col.get("Source"))).lower().startswith(plan_publication.CALENDAR_FAILED)}
+                        "failed": plan_publication.calendar_failed(cell(r, col.get("Source")))}
     return out
 
 
