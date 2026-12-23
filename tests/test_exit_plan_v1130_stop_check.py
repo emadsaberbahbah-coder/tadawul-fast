@@ -43,6 +43,7 @@ def _env(monkeypatch):
         if name.startswith("TFB_EXIT_") or name == "TFB_CORPORATE_OFFERS_FILE":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_EXIT_EVIDENCE", "off")           # 1.16.0: this suite's bars end weeks before its clock; the rule has its own suite
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
 
@@ -512,7 +513,7 @@ def test_c12_workflow_pins_and_lane():
     assert env["TFB_EXIT_STOP_CHECK_TOL_PCT"] == "${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}"
     assert "# VERSION 1.13.0 (2026-12-08)" in raw and "# VERSION 1.12.0 (2026-12-06)" in raw
     doc = ep.__doc__ or ""
-    assert ep.__version__ in ("1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0") and "1.13.0 (8 Dec 2026)" in doc
+    assert ep.__version__ in ("1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0") and "1.13.0 (8 Dec 2026)" in doc
     assert "1.13.0 (8 Dec 2026): ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD [STOP-CHECK]" in doc
     for w in ep.STOP_CHECK_WORDS:
         assert "      %s " % w in doc or "      %s\n" % w in doc, w                  # every word is in the header

@@ -493,6 +493,23 @@ def test_d4_protection_says_what_is_wrong_and_what_is_not_known():
     assert "STOPS_ON_MORE_SHARES" in both and "could not be read" in both and words(capture=dict(stops((8.0, 10.0), ("x", 1))))["protection"] == "BLOCK"
 
 
+def test_d4_a_stop_at_the_state_rules_floor_is_no_raise_pending():
+    """ChatGPT P2 of 23 Dec 2026: the exit plan holds a first stop of 91 above the price under its state rule, down to 85, and reads the
+    broker's stop at 85 as ALIGNED; the receipt read STOP_RAISE_PENDING against 91."""
+    said = "close 90.00 is under the first stop 91.00; the state rule does not sell it while the close stays above 85.00 (the market is in a shock and still falling)"
+    held, at = holding(stop=91.0, why=said), (lambda px: {"stops": {"QQH.US": [[px, 10.0]]}})
+    assert words(holdings=[held], capture=at(85.0))["protection"] == "PASS" and words(holdings=[held], capture=at(91.0))["protection"] == "PASS"
+    assert words(holdings=[held], capture=at(84.0))["protection"] == "BLOCK" and "STOP_RAISE_PENDING" in why("protection", holdings=[held], capture=at(84.0))
+    assert words(holdings=[holding(stop=91.0)], capture=at(85.0))["protection"] == "BLOCK"                 # without the rule's sentence the first stop is the level
+    seen = "[observe] the state rule: a first stop would not be sold while the close stays above 85.00"
+    assert words(holdings=[holding(stop=91.0, why=seen)], capture=at(85.0))["protection"] == "BLOCK"       # the rule only watching holds nothing
+    two = [holding(qty=4.0, stop=91.0, why=said), holding(qty=6.0, stop=88.0)]                             # two lots of one name: the higher of their levels
+    assert words(holdings=two, capture=at(88.0))["protection"] == "PASS" and words(holdings=two, capture=at(85.0))["protection"] == "BLOCK"
+    assert R._level({"stop": 9.0}) == 9.0 and R._level({"stop": 9.0, "why": said}) == 85.0 and R._level({"why": said.replace("85.00", "1,085.50")}) == 1085.5
+    from scripts import today_action_plan as tap
+    assert R.STATE_PAUSE.pattern == tap.STATE_PAUSE.pattern and tap.state_pause_floor({"why": said}) == "85.00"
+
+
 def test_d4_a_working_purchase_is_the_plans_own_or_a_defect():
     """ChatGPT P1-9 of 1df5c93c: 500 shares at 90 beside a plan of 20 at 50.50 read PASS."""
     buy = lambda *x, name="QQA.US": words(capture={"buys": {name: [list(y) for y in x]}})["broker"]  # noqa: E731
@@ -1031,7 +1048,7 @@ def test_d8_the_step_has_every_setting_of_the_four_workflows_with_its_own_expres
 
 def test_d8_pins_and_ci():
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert R.__version__ == "1.0.0" and '("decision_receipt", "1.0.0", ' in pins and '("today_action_plan", "1.20.0", ' in pins and '("plan_publication", "1.0.0", ' in pins and '("daily_plan", "1.37.0", ' in pins
+    assert R.__version__ == "1.0.1" and '("decision_receipt", "1.0.1", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.0.0", ' in pins and '("daily_plan", "1.37.0", ' in pins
     assert "tests/test_decision_receipt.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 

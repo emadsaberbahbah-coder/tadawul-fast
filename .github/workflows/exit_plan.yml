@@ -264,6 +264,8 @@ jobs:
           # 1.13.0 [STOP-CHECK]: one word per holding - the stop orders at IBKR against the stop of record
           TFB_EXIT_STOP_CHECK: ${{ vars.TFB_EXIT_STOP_CHECK || 'on' }}
           TFB_EXIT_STOP_CHECK_TOL_PCT: ${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}
+          # 1.16.0 [EVIDENCE]: a calculation that lacked the last close or the enforced market state gives no action
+          TFB_EXIT_EVIDENCE: ${{ vars.TFB_EXIT_EVIDENCE || 'on' }}
           TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}
           EVENT_NAME: ${{ github.event_name }}

@@ -488,6 +488,83 @@ once, after the 07:30 run. Three changes make an hourly run safe:
     it reads HOLD with its initial stop and first target until the first
     close after the purchase (Codex P2 on #959).
 
+1.16.0 (2026-12-23): WHAT WAS NOT READ GIVES NO ACTION. On 23 Dec from 04:31 UTC the provider's daily bar of the
+session of 22 Dec carried an open, a high, a low and NO close, on every US share and on the market's fund. A bar
+without a close is dropped, so the page went back to the close of 21 Dec and said nothing: the market read "in a
+shock and rising" where the two runs after the close had read "weak"; a TAKE PROFIT issued on the close of 22 Dec
+became a RAISE STOP on the close before it; and the day's ledger row was replaced by one of the older close.
+  [EVIDENCE] TFB_EXIT_EVIDENCE = on (default) | observe | off. A row gives no action when what its calculation
+    needs was not read:
+      - a holding whose daily bars were not read, or are too few; a position only the broker knows that has no
+        entry price;
+      - a US share whose completed bars end before the last session the exchange's calendar has closed - or after
+        it, on a session that has not closed - or lack a session of that calendar between 45 days before the
+        purchase and their last bar, inside the answer or before its first bar: a later bar does not stand in for
+        a close that is missing, and the day an answer begins on does not say what is whole (a day the calendar
+        holds closed is no session). The purchase is the lot's own and, where the position's earlier record is
+        read, the one that record was written for. What the request cannot return is not established: there is
+        no bound of the request's own;
+      - a holding of any market whose bars end before a close this page has already recorded for the security, or
+        carry no adjusted close for a session in that span - or none at all: such a bar is read on the factor
+        1.0, a lot bought on that day is rebased by it, and a series that is missing whole establishes no factor;
+      - a US share while TFB_EXIT_STATE=enforce and the market's states were not read, end before that session, or
+        stand on inputs that are not whole. A state reads the fund's closes of 250 sessions and the VIX's close of
+        its own day: with one of those fund sessions missing - inside the answer or before its first bar - with a
+        close among them of a day the calendar holds closed, with an adjusted close missing among them or the
+        whole series of them, or with the day's VIX close missing, a state of that date is still given - another
+        one (market_regime 1.1.2 says which sessions it read). The 250 sessions are the calendar's, not the
+        answer's;
+      - a US lot bought on or after TFB_EXIT_STATE_FROM while the state of the session BEFORE its purchase was not
+        read, or does not stand on its own 250 sessions: that state sets the lot's first stop, and an earlier
+        session's does not stand in for it;
+      - a position whose ledger marks a TAKE PROFIT as issued on a row that is not a TAKE PROFIT row: the row that
+        issued it is not in the ledger (the night above), so the history cannot be relied on. It is a matter of
+        the position: it stays under another lot key. A row written for shares that have all been sold belongs to
+        an earlier position, and neither its marks nor its dispute run on into the next;
+      - a position on a run of the close a TAKE PROFIT was issued on, with another number of shares than it was
+        issued on - in the workbook, or at IBKR by a usable capture while the workbook still holds the old count:
+        half of what is held now may be a second sale, and this page does not read executions. And a
+        position the rule would give a TAKE PROFIT while the ledger holds one for it on an earlier close: it is
+        issued once, and a lot whose record does not carry the mark (a new lot key with TFB_EXIT_LOT_CARRY not on)
+        is not given it again;
+      - a lot the workbook spells another way than the ledger's rows for the same security ('QQA', 'QQA.US'): its
+        record is not read under the new spelling, and is not begun again. And a security the workbook holds
+        under two symbols at once: neither row is calculated on until it is one position.
+    One security has one name in these checks, however a tab writes it (security_key): the calendar - also for the
+    bar of a session still open - the last close recorded and what was issued are asked by it; a class share
+    stays its own ('QQA.B' is 'QQA-B', never 'QQAB'). The broker's capture is read the same way (_plain_key): the
+    positions and stops of 'QQA-B' and of 'QQAB' are no longer added up as one holding, and a class share only the
+    broker holds is listed under any of those spellings. The lots are read to the table's last row (600 rows
+    before): a second symbol of a security further down is seen.
+    Such a row reads CHECK and opens with "NOT READ - ": what was not read, and nothing of the calculation - no
+    action, no new stop, no target of it. Its Stop and its Was are the stop of record as the ledger holds it (the
+    highest for the lot or for the position's earlier lot, on the basis of the ledger's last row: no factor of a
+    run that lacked something rebases it), blank when the ledger holds none; its Target is the ledger's last. No working stop is set beside
+    a level on it: the last column keeps the words that are judged on the shares and their cover alone (no stop,
+    part covered, over covered, sold at the broker, not at IBKR, price not read, not known), also on a row with
+    no stop at all. No action of an earlier run is kept on such a row: whether it still holds for the position
+    cannot be told from here.
+    `observe` writes the words in front of the calculation and changes nothing; `off` is 1.15.0, value for value.
+  THE LEDGER: a row of the day gives way only to a row this run calculated whole, of the same security and the
+    same close. A holding that was NOT READ leaves its rows as they are, and so does a second close on the same
+    Riyadh day (a half day, summer time): the action issued on the first stays in the ledger. A TAKE PROFIT row
+    gives way to a TAKE PROFIT row alone: before any other action of its close it stays, and that row is written
+    after it. (1.15.0 dropped every row of the day that the run did not write again: one empty answer of the
+    provider emptied the day.) A ledger tab whose first row is not, cell for cell, a header this module wrote, or
+    whose rows hold a cell beyond that header's last column, stops the run before anything is calculated.
+    [LOT-CARRY] of the rows on the last day of the position's earlier record, the one published last is the
+    predecessor (max() answered with the first).
+  Not in this version: the recovery of a close the provider does not give, and a record of the close a TAKE
+    PROFIT was issued on, of its execution and of its withdrawal. Until the first, a US holding stays CHECK while
+    a session its levels read, or one of the 250 its market state reads, has no close; until the second, the
+    position whose ledger carries the mark without its row stays CHECK - the original decision and the broker's
+    executions are to be verified before any further sale. A share listed fewer than 45 days before its purchase
+    has no bars for part of that span and reads CHECK: its listing day is not known here from anything but the
+    answer itself. A year of bars is asked for: a lot bought more than about ten months ago lacks the sessions
+    before its purchase and reads CHECK until the recovery asks for two years. The exchange's calendar on this
+    page ends on 31 Dec 2027. The table of today's picks (information: no page takes an instruction from it) is
+    still calculated on the bars as they were read.
+
 GATE: TFB_EXIT_PLAN = off (default) | observe (compute and print, write and
 send nothing) | on. Rollback: repository variable TFB_EXIT_PLAN=off.
 """
@@ -514,7 +591,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -637,6 +714,12 @@ def state_mode() -> str:
     return v if v in ("observe", "enforce") else "off"
 
 
+def evidence_mode() -> str:
+    """1.16.0 [EVIDENCE]: TFB_EXIT_EVIDENCE = on (default; also an unknown word) | observe | off."""
+    v = _env("TFB_EXIT_EVIDENCE", "on").lower()
+    return v if v in ("observe", "off") else "on"
+
+
 def stop_check_mode() -> str:
     """1.13.0 [STOP-CHECK]: TFB_EXIT_STOP_CHECK = off (default; also an unknown word: the 1.12.0 page) | on."""
     return "on" if _env("TFB_EXIT_STOP_CHECK", "off").lower() in ("on", "1", "true", "yes") else "off"
@@ -713,6 +796,7 @@ def knobs() -> Dict[str, Any]:
         "lot_carry": lot_carry_mode(),                                                                  # 1.10.0
         "basis_snap": basis_snap_mode(),                                                                # 1.14.1
         "state_mode": state_mode(),                                                                     # 1.12.0
+        "evidence": evidence_mode(),                                                                    # 1.16.0
         "wide_atr_init": _env_num("TFB_EXIT_WIDE_ATR_INIT", 4.0, 1.0, 8.0),
         "wide_min_pct": _env_num("TFB_EXIT_WIDE_MIN_PCT", 10.0, 2.0, 30.0),
         "wide_max_pct": _env_num("TFB_EXIT_WIDE_MAX_PCT", 15.0, 2.0, 30.0),
@@ -1794,9 +1878,12 @@ def _stop_check_confirmed(symbol: str, res: Dict[str, Any], ev: Optional[Dict[st
     broker_evidence(); `older_stop` is a price the workbook's older broker tab gave when no capture could be used:
     it is named, and proves nothing. The words and their order are those of the module's header: the share count
     of IBKR is the fact the cover is judged on, and a position IBKR closed is a sale whatever the row reads."""
-    if not res.get("ok") or res.get("stop") is None:
+    unread = bool(res.get("not_read"))                  # 1.16.0 [EVIDENCE]: such a row is still judged on its shares and their cover
+    if (not res.get("ok") or res.get("stop") is None) and not unread:
         return "", ""
-    stop, listed = float(res["stop"]), float(res.get("shares") or 0.0)
+    stop = float(res["stop"]) if res.get("stop") is not None else None
+    listed = float(res.get("shares") or 0.0)
+    record = "the stop of record is %s" % fmt(stop) if stop is not None else "this row shows no stop of record"
     if not ev or not ev.get("ok"):
         return "NOT KNOWN", "%s: no working order at the broker is confirmed%s" % (
             (ev or {}).get("why") or "no IBKR capture was read",
@@ -1828,18 +1915,21 @@ def _stop_check_confirmed(symbol: str, res: Dict[str, Any], ev: Optional[Dict[st
         return "BY DECISION", ("the holding is under a cash offer and its sale is the owner's own: no stop is asked "
                                "for; working at IBKR: %s (%s)%s" % (working, seen, counts))
     if cover <= 1e-9:
-        return "NO STOP", "no sell stop is working at IBKR on its %s share(s) (%s); the stop of record is %s%s" % (
-            fmt(held, 0), seen, fmt(stop), counts)
+        return "NO STOP", "no sell stop is working at IBKR on its %s share(s) (%s); %s%s" % (
+            fmt(held, 0), seen, record, counts)
     if cover < held - 1e-6:
-        return "PART COVERED", ("at IBKR %s, of %s held: %s share(s) have no stop (%s); the stop of record is %s%s" % (
-            working, fmt(held, 0), fmt(held - cover, 0), seen, fmt(stop), counts))
+        return "PART COVERED", ("at IBKR %s, of %s held: %s share(s) have no stop (%s); %s%s" % (
+            working, fmt(held, 0), fmt(held - cover, 0), seen, record, counts))
     if cover > held + 1e-6:
         return "OVER COVERED", ("at IBKR %s, and %s held: a stop that fills on the other %s could open a short "
                                 "(%s)%s" % (working, fmt(held, 0), fmt(cover - held, 0), seen, counts))
     prices = sorted(px for px, _q in rows if px)
     if len(prices) < len(rows):
-        return "PRICE NOT READ", "at IBKR %s (%s): it cannot be set beside the stop of record %s%s" % (
-            working, seen, fmt(stop), counts)
+        return "PRICE NOT READ", ("at IBKR %s (%s): it cannot be set beside the stop of record %s%s" % (
+            working, seen, fmt(stop), counts) if stop is not None else
+            "at IBKR %s (%s): its price was not read%s" % (working, seen, counts))
+    if stop is None:                                   # 1.16.0: the shares and their cover are whole, and the row has no level to set the stop beside
+        return "", ""
     low, high, tol = prices[0], prices[-1], float(k.get("stop_check_tol", 1.0)) / 100.0
     floor = res.get("state_floor")
     if res.get("state_pause") and floor is not None:
@@ -1894,15 +1984,21 @@ def stop_check_counts(results: Sequence[Dict[str, Any]]) -> str:
 
 # 1.9.0 [CAPTURE-LOTS] ------------------------------------------------------------
 _SHARE_RE = re.compile(r"^[A-Z0-9]{1,6}(\.[A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}\.[A-Z]$")
+# 1.16.0 [EVIDENCE]: the same shares, a class written with any of the separators _plain_key reads as one ('QQA-B.US', 'QQA B')
+_SHARE_CLASS_RE = re.compile(r"^[A-Z0-9]{1,6}([.\- ][A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}[.\- ][A-Z]$")
 PROVISIONAL = "PROVISIONAL"
 
 
 def _plain_key(symbol: Any) -> str:
-    """A listing's letters and digits without the US suffix: 'AAA-B.US' and the broker's 'AAA.B' are one share."""
+    """A listing's letters and digits without the US suffix: 'AAA-B.US' and the broker's 'AAA.B' are one share.
+    1.16.0 [EVIDENCE]: the class stays apart - 'AAA-B.US', 'AAA.B' and 'AAA B' are 'AAA-B', and 'AAAB' is another share. (1.15.0, and
+    TFB_EXIT_EVIDENCE=off, drop the separator: the positions and the stops of the two were then added up as one holding.)"""
     s = text(symbol).upper()
     if s.endswith(".US"):
         s = s[:-3]
-    return re.sub(r"[^A-Z0-9]", "", s)
+    if evidence_mode() == "off":
+        return re.sub(r"[^A-Z0-9]", "", s)
+    return "-".join(part for part in re.split(r"[^A-Z0-9]+", s) if part)
 
 
 def book_symbol(symbol: Any, known: Sequence[str] = ()) -> str:
@@ -1956,7 +2052,8 @@ def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
             continue
         d = detail.get(sym) or {}
         ccy = text(d.get("ccy")).upper()
-        if (ccy and ccy != "USD") or not _SHARE_RE.match(sym):
+        # 1.16.0: _plain_key now keeps 'QQA-B' apart from a booked 'QQAB' - it has to be listed as the share it is, or it is on no row
+        if (ccy and ccy != "USD") or not (_SHARE_RE if evidence_mode() == "off" else _SHARE_CLASS_RE).match(sym):
             stats["not_share"] += 1
             continue
         stats["found"] += 1
@@ -1983,6 +2080,9 @@ def provisional_reading(res: Dict[str, Any], lot: Dict[str, Any]) -> None:
     """1.9.0: a provisional lot's row says what it is, first. The sentence about its buy day is replaced (the day is
     not known here), and the stop of the plan's ticket is set beside this page's first stop."""
     res["provisional"] = True
+    if res.get("not_read"):                            # 1.16.0 [EVIDENCE]: the row opens with NOT READ and names no level of this calculation
+        res["why"].insert(1, lot["note"])
+        return
     if res.get("ok") and res.get("fresh"):
         res["why"] = [w for w in res["why"] if not w.startswith("bought on ")]
         res["why"].insert(0, "the buy date is not in the ledger yet, so the close rules wait: the initial stop %s "
@@ -2035,25 +2135,39 @@ def tp1_flag(r: Dict[str, Any]) -> str:
         "yes" else "no"
 
 
+def _ledger_names(first: Sequence[Any]) -> Optional[List[str]]:
+    """The column names of a ledger whose first row is `first`: the 21 of today or one of the four older forms; None for any other row."""
+    head = [text(c) for c in first]
+    for names in (LEDGER_HEADERS, LEDGER_HEADERS_V112, LEDGER_HEADERS_V17, LEDGER_HEADERS_V16, LEDGER_HEADERS_V15):
+        if head[:len(names)] == names:                               # the longest first: each older form is a beginning of the next
+            return names
+    return None
+
+
+def ledger_unreadable(values: Sequence[Sequence[Any]]) -> bool:
+    """1.16.0 (pure): the ledger tab holds something and its first row is not, cell for cell, a header this module ever wrote (blank
+    cells at its end aside) - or a row under it holds a cell beyond that header's last column. parse_ledger() answers [] for such
+    a tab, or reads it as an older, shorter ledger and drops its last columns: a run that went on would read lots as new, or write
+    the rows back without those columns. A header that has lost its last name alone is the header of an older ledger, cell for
+    cell: the rows that still carry that column say it is not."""
+    rows = [r for r in values if any(text(c) for c in r)]
+    head = [text(c) for c in list(values)[0]] if rows else []
+    while head and not head[-1]:
+        head.pop()
+    if not rows:
+        return False
+    if head not in (LEDGER_HEADERS, LEDGER_HEADERS_V112, LEDGER_HEADERS_V17, LEDGER_HEADERS_V16, LEDGER_HEADERS_V15):
+        return True
+    return any(text(c) for r in list(values)[1:] for c in list(r)[len(head):])
+
+
 def parse_ledger(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
     """1.13.0: the 21-column ledger, a 1.8.0 - 1.12.0 one (20 columns, no Stop Check), a 1.7.x one (19, no Stop
     Without News), a 1.6.x one (18, no Judgment) or a 1.5.0 one (17, no Market): a column the ledger does not have
     reads as ''."""
     rows = list(values)
-    if not rows:
-        return []
-    head = [text(c) for c in rows[0]]
-    if head[:len(LEDGER_HEADERS)] == LEDGER_HEADERS:
-        names = LEDGER_HEADERS
-    elif head[:len(LEDGER_HEADERS_V112)] == LEDGER_HEADERS_V112:      # 1.13.0: no Stop Check column yet
-        names = LEDGER_HEADERS_V112
-    elif head[:len(LEDGER_HEADERS_V17)] == LEDGER_HEADERS_V17:
-        names = LEDGER_HEADERS_V17
-    elif head[:len(LEDGER_HEADERS_V16)] == LEDGER_HEADERS_V16:
-        names = LEDGER_HEADERS_V16
-    elif head[:len(LEDGER_HEADERS_V15)] == LEDGER_HEADERS_V15:
-        names = LEDGER_HEADERS_V15
-    else:
+    names = _ledger_names(rows[0]) if rows else None
+    if names is None:
         return []
     out = []
     for r in rows[1:]:
@@ -2158,7 +2272,8 @@ def carried_row(ledger: Sequence[Dict[str, Any]], symbol: str, key: str, today: 
         mine = [d for d in earlier if days and parse_date(d["Date"]) == max(days)]
     if not mine:
         return "", {}
-    other = text(max(mine, key=lambda d: parse_date(d["Date"]))["Lot"])
+    last_day = max(parse_date(d["Date"]) for d in mine)
+    other = text([d for d in mine if parse_date(d["Date"]) == last_day][-1]["Lot"])     # 1.16.0: of that day's rows, the one published last
     # 1.14.1 [BASIS-EXACT]: the earlier lot's rows stand on ITS factor - `factor_of`(its buy date), when given
     return other, prior_row(ledger, other, today, bars_to,
                             factor_of(_key_day(other)) if factor_of is not None else None)
@@ -2189,6 +2304,351 @@ def rebase_carried(prev: Dict[str, Any], bars: Sequence[Bar], old_day: Optional[
 # Output
 # ----------------------------------------------------------------------------- #
 ORDER = {"SELL": 0, "TAKE PROFIT": 1, "RAISE STOP": 2, "REVIEW": 3, "CHECK": 4, "HOLD": 5, "NO RULE": 6}
+
+
+EVIDENCE = "NOT READ - "                             # 1.16.0: how the Why of a row opens that gives no action (the action page reads it)
+# 1.16.0: the words of the stop check that are judged on the shares and the orders alone, and on no level of this page
+LEVEL_FREE = ("NOT KNOWN", "SOLD AT BROKER", "OVER COVERED", "NOT AT IBKR", "BY DECISION", "NO STOP", "PART COVERED", "PRICE NOT READ")
+BARS_FAULTS = ("no daily price history", "not enough daily bars for an ATR")       # exit_levels' two answers without a calculation
+CONTINUITY_DAYS = 45                         # 1.16.0: calendar days before a lot's purchase whose sessions its levels also read (the ATR at the entry)
+STATE_SESSIONS = 250                         # 1.16.0: the fund sessions one market state reads (market_regime.metrics: the fall from the highest of 250 closes)
+
+
+def security_key(symbol: Any) -> str:
+    """1.16.0 [EVIDENCE] (pure): one name for one security, however a tab writes it. A US share stands without the US suffix and
+    with a class share's dot as a hyphen: 'QQA' and 'QQA.US' are 'QQA'; 'QQA.B', 'QQA.B.US', 'QQA-B' and 'QQA-B.US' are 'QQA-B' -
+    and never 'QQAB', which is another share. A symbol of another market, or of none, stands as it is written ('2222.SR'). The
+    exchange's calendar, the last close recorded and what was issued are asked by this name: a lot the workbook spells another
+    way than the ledger is the same position."""
+    s = text(symbol).upper()
+    if market_of(s) != "us":
+        return s
+    return (s[:-3] if s.endswith(".US") else s).replace(".", "-")
+
+
+def sessions_to(day: _dt.date, n: int) -> Optional[List[_dt.date]]:
+    """1.16.0 [EVIDENCE] (pure): the `n` US sessions of the exchange's calendar that end on `day`, oldest first. None when they
+    reach before the calendar's first day or `day` lies after its last (us_sessions.TABLE_FROM, TABLE_TO): outside its table the
+    calendar reads a day by its weekday alone, and a closed day is not known there."""
+    first, out, d = _dt.date.fromisoformat(us_sessions.TABLE_FROM), [], day
+    if day > _dt.date.fromisoformat(us_sessions.TABLE_TO):
+        return None
+    while len(out) < n:
+        if d < first:
+            return None
+        if us_sessions.is_session(d):
+            out.append(d)
+        d -= _dt.timedelta(days=1)
+    return out[::-1]
+
+
+def unadjusted_days(payload: Dict[str, Any]) -> Optional[List[_dt.date]]:
+    """1.16.0 [EVIDENCE] (pure): the days of the bars parse_chart() keeps whose dividend adjustment it did not read, in a chart
+    that carries adjusted closes: the adjusted close is missing, is no number, or gives a factor parse_chart() does not apply.
+    parse_chart() gives such a bar the factor 1.0 without a word, so its prices stand on another basis than the bars beside it -
+    and a lot bought on that day is rebased by 1.0. None: the chart carries no adjusted close at all - every bar then stands on
+    1.0, which says nothing of the factor it should have."""
+    try:
+        r = payload["chart"]["result"][0]
+        ts = r.get("timestamp") or []
+        q = r["indicators"]["quote"][0]
+        off = int((r.get("meta") or {}).get("gmtoffset") or 0)
+        adj = r["indicators"]["adjclose"][0]["adjclose"]
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return None
+
+    def number(v: Any) -> Optional[float]:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) and f > 0 else None
+    if not isinstance(adj, (list, tuple)) or not isinstance(ts, (list, tuple)):      # not a series (a number, a word, a mapping): no adjusted close was read
+        return None
+    if not any(number(a) is not None for a in adj):
+        return None
+    unread: Dict[_dt.date, bool] = {}
+    try:
+        for i, t in enumerate(ts):
+            try:
+                o, h, lo, c = (float(q[key][i]) for key in ("open", "high", "low", "close"))
+            except (TypeError, ValueError, KeyError, IndexError):
+                continue
+            if not all(math.isfinite(x) and x > 0 for x in (o, h, lo, c)) or h < lo:
+                continue
+            a = number(adj[i]) if i < len(adj) else None
+            unread[_dt.datetime.fromtimestamp(int(t) + off, UTC).date()] = a is None or not 0.2 <= a / c <= 1.5
+    except Exception:  # noqa: BLE001 - an answer of any shape: what cannot be read is not read, and no other holding waits on it
+        return None
+    return sorted(d for d, lost in unread.items() if lost)
+
+
+def last_close_due(now: _dt.datetime) -> Optional[_dt.date]:
+    """1.16.0 [EVIDENCE] (pure): the last US session that has closed by `now`, by the exchange's calendar."""
+    day = now.astimezone(us_sessions.NEW_YORK).date()
+    for back in range(0, 11):
+        d = day - _dt.timedelta(days=back)
+        if us_sessions.bar_state(d, now) == "done":
+            return d
+    return None
+
+
+def session_before(day: Optional[_dt.date]) -> Optional[_dt.date]:
+    """1.16.0 [EVIDENCE] (pure): the US session before `day`, by the exchange's calendar."""
+    for back in range(1, 11):
+        d = day - _dt.timedelta(days=back) if day is not None else None
+        if d is not None and us_sessions.is_session(d):
+            return d
+    return None
+
+
+def record_stop(prev: Dict[str, Any], entry: Any, buy: Any) -> Optional[float]:
+    """1.16.0 [EVIDENCE] (pure): the stop of record on today's basis - the highest stop the ledger holds for the lot (prior_row's
+    StopNorm) times the lot's dividend factor, the adjusted entry over the buy price, as exit_levels rebases it. With no
+    calculation today (no bars) it is that stop on the basis of the ledger's last row, the last one verified: the highest raw
+    Stop may stand on an older basis, from before a dividend. None: the ledger holds no stop for the lot.
+    exit_levels itself is the registered rule of the exit replay and is not touched."""
+    if not prev:
+        return None
+    norm, e, b, basis = num(prev.get("StopNorm")), num(entry), num(buy), num(prev.get("Basis"))
+    if norm is None:
+        return num(prev.get("Stop"))
+    if e and b:
+        return norm * (e / b)
+    return norm * basis if basis else num(prev.get("Stop"))    # no bars today: the basis the ledger's last row was written on
+
+
+def missing_sessions(days: Sequence[_dt.date], since: _dt.date, until: _dt.date) -> List[_dt.date]:
+    """1.16.0 [EVIDENCE] (pure): the US sessions of the exchange's calendar from `since` to `until`, both included, that are not
+    among `days`. A day the calendar holds closed is no session; any other weekday is one."""
+    have, out, d = set(days), [], since
+    while d <= until:
+        if us_sessions.is_session(d) and d not in have:
+            out.append(d)
+        d += _dt.timedelta(days=1)
+    return out
+
+
+def _days_words(days: Sequence[_dt.date]) -> str:
+    return days[-1].isoformat() + (" and %d earlier" % (len(days) - 1) if len(days) > 1 else "")
+
+
+def fund_window_gap(fund_days: Sequence[_dt.date], day: _dt.date, unadjusted: Any = ...) -> str:
+    """1.16.0 [EVIDENCE] (pure): why the fund closes behind the market state of `day` are not the ones the state is defined on, or
+    "". market_regime.metrics() reads the last 250 closes up to the day (the fall from their highest, the 50-day average, the
+    returns of 20 and 5 sessions). They have to be the closes of the 250 sessions the exchange's calendar ends on that day: no
+    fewer, on whichever day the provider's answer begins, no close of a day the calendar holds closed among them, and none whose
+    adjustment was not read. `unadjusted` = unadjusted_days() of the fund's answer: the days without an adjusted close, or None
+    when the answer carries none at all - a series that is missing whole establishes no factor of 1. Not given (...): the reading
+    does not say, and the adjustment is not asked."""
+    want = sessions_to(day, STATE_SESSIONS)
+    if want is None:
+        return "its inputs are not whole: the %d sessions it reads do not all lie in the exchange's calendar on this page, which runs from %s to %s" % (
+            STATE_SESSIONS, us_sessions.TABLE_FROM, us_sessions.TABLE_TO)
+    have, asked = set(fund_days), set(want)
+    lost = [d for d in want if d not in have]
+    if lost:
+        return "its inputs are not whole: the S&P 500 fund has no close for the session of %s" % _days_words(lost)
+    odd = sorted(d for d in have if want[0] <= d <= day and d not in asked)
+    if odd:
+        return "its inputs are not whole: the S&P 500 fund carries a close dated %s, a day the exchange's calendar holds closed" % _days_words(odd)
+    if unadjusted is None:
+        return "its inputs are not whole: the S&P 500 fund's answer carries no adjusted close at all"
+    plain = sorted(d for d in (() if unadjusted is ... else unadjusted) if d in asked)
+    if plain:
+        return "its inputs are not whole: the S&P 500 fund carries no adjusted close for the session of %s" % _days_words(plain)
+    return ""
+
+
+def state_inputs_gap(sread: Dict[str, Any], st_by: Dict[_dt.date, Dict[str, Any]], day: Optional[_dt.date]) -> str:
+    """1.16.0 [EVIDENCE] (pure): why the market state of the session `day` does not stand on whole inputs, or "". The state is
+    calculated from the S&P 500 fund's closes of 250 sessions and from the VIX's own close of that day. With one of those fund
+    sessions missing - inside the answer or before its first bar - or with the day's VIX close missing, a state dated `day` is
+    still given: another one. The days come from the reading itself (market_regime 1.1.2: fund_days, vix_days) and are held
+    against the exchange's calendar (fund_window_gap). States handed in without their days, as a test hands them in, are judged
+    on the sessions that carry a state."""
+    if day is None or not st_by:
+        return ""
+    if sread.get("fund_days") is None:           # states handed in without their days: the sessions that carry a state, from the first of them
+        have = sorted(st_by)
+        lost = missing_sessions(have, have[0], day)
+        if lost:
+            return "its inputs are not whole: the S&P 500 fund has no close for the session of %s" % _days_words(lost)
+    else:
+        gap = fund_window_gap(sread["fund_days"], day, sread.get("fund_unadjusted", ...))
+        if gap:
+            return gap
+    vix = sread.get("vix_days")
+    if vix is not None and day not in set(vix):
+        return "its inputs are not whole: the VIX has no close for the session of %s" % day.isoformat()
+    return ""
+
+
+def entry_state_gap(day: Optional[_dt.date], st_by: Dict[_dt.date, Dict[str, Any]], k: Dict[str, Any],
+                    vix_days: Optional[Sequence[_dt.date]] = None, fund_days: Optional[Sequence[_dt.date]] = None,
+                    fund_unadjusted: Any = ...) -> str:
+    """1.16.0 [EVIDENCE] (pure): what a US lot's first stop lacks, or "". The state rule in force sets the first stop of a lot
+    bought on or after its starting date by the market's state on the session BEFORE the purchase. state_before() answers with
+    an earlier session when that one was not read; the first stop it gives is another one, and the ledger then keeps it for
+    good. So the state of that very session is asked for, with that day's own VIX close and with the fund closes of the 250
+    sessions that end on it (fund_window_gap), when the reading says which days it had."""
+    if k.get("state_mode") != "enforce" or day is None or day < k.get("state_from", _dt.date.max):
+        return ""
+    before = session_before(day)
+    said = "the US market's state on %s, the session before the purchase of %s, which sets the lot's first stop" % (
+        before.isoformat() if before is not None else "the session", day.isoformat())
+    if before is None or before not in st_by or (vix_days is not None and before not in set(vix_days)):
+        return said
+    gap = fund_window_gap(fund_days, before, fund_unadjusted) if fund_days is not None else ""
+    return "%s (%s)" % (said, gap) if gap else ""
+
+
+def unrecorded_take_profit(ledger: Sequence[Dict[str, Any]], symbol: str, held: Optional[Sequence[_dt.date]] = None) -> Dict[str, Any]:
+    """1.16.0 [EVIDENCE] (pure): the row that opens the symbol's last run of rows carrying "TP1 Reached = yes", when it is not a
+    TAKE PROFIT row; {} when it is one, or no row carries the mark. tp1_flag() sets the mark on the row that issues the TAKE
+    PROFIT and on every row after it, whichever lot key the position is then written under. A run that opens on any other row says
+    a TAKE PROFIT was issued and the row that issued it is not in the ledger (23 Dec: a later run of the day replaced it with a row
+    of the older close). It is a matter of the POSITION, under whichever spelling of the symbol (security_key): a changed lot key
+    does not end it. `held` = the buy dates of the lots held now. A row dated before the first of them was written for shares
+    that have all been sold: it belongs to another position, and a run of marks does not reach across that day - the marks of the
+    earlier position are not this one's, and its dispute neither. A row of that very day belongs to the earlier position when its
+    lot key is of an earlier purchase. Without `held` (a position only the broker knows) nothing says so, and every row counts."""
+    first: Dict[str, Any] = {}
+    before = False
+    for d in position_rows(ledger, symbol, held):
+        if d is None:
+            before = False                             # the earlier position's row: no mark of it runs on into this one
+            continue
+        marked = text(d["TP1 Reached"]).lower() == "yes"
+        if marked and not before:
+            first = d
+        before = marked
+    if not first or text(first.get("Action")).upper() == "TAKE PROFIT":
+        return {}
+    return dict(first)
+
+
+def position_rows(ledger: Sequence[Dict[str, Any]], symbol: str, held: Optional[Sequence[_dt.date]] = None) -> List[Optional[Dict[str, Any]]]:
+    """1.16.0 [EVIDENCE] (pure): the ledger's rows of the security (security_key) in their order, None in the place of a row that
+    was written for an earlier position: one dated before the first purchase of the lots held now (`held`), or dated on that day
+    under the lot key of an earlier purchase. Without `held` every row is the position's."""
+    key, since, out = security_key(symbol), (min(held) if held else None), []
+    for d in ledger:
+        if security_key(d["Symbol"]) != key:
+            continue
+        day, bought = parse_date(d.get("Date")), _key_day(text(d.get("Lot")))
+        earlier = since is not None and day is not None and (day < since or (day == since and bought is not None and bought < since))
+        out.append(None if earlier else d)
+    return out
+
+
+def issued_before(ledger: Sequence[Dict[str, Any]], symbol: str, bars_to: Optional[_dt.date],
+                  held: Optional[Sequence[_dt.date]] = None) -> str:
+    """1.16.0 [EVIDENCE] (pure): what stands against a TAKE PROFIT on this position today, or "": the ledger holds one for it on
+    an earlier close. The rule issues it once on a lot, and the lot's record carries the mark; a lot whose record does not - a
+    new lot key that is not carried (TFB_EXIT_LOT_CARRY not on), rows that are gone - would be given the half sale a second
+    time."""
+    rows = [d for d in position_rows(ledger, symbol, held) if d is not None and text(d.get("Action")).upper() == "TAKE PROFIT"
+            and bars_to is not None and (parse_date(d.get("Bars To")) or _dt.date.max) < bars_to]
+    if not rows:
+        return ""
+    was = num(rows[-1].get("Shares"))
+    return ("what became of the TAKE PROFIT this page issued on this position on the close of %s, on %s share(s): this lot's record "
+            "does not carry its mark, and the half sale is not given a second time. Verify what was sold before any further sale" % (
+                text(rows[-1].get("Bars To")), "%g" % was if was is not None else "a number the ledger does not give"))
+
+
+def issued_on_close(ledger: Sequence[Dict[str, Any]], symbol: str, bars_to: Optional[_dt.date], shares: Any,
+                    at_broker: Optional[float] = None) -> str:
+    """1.16.0 [EVIDENCE] (pure): what stands between this run and the TAKE PROFIT the ledger holds for the security on the close
+    `bars_to`, or "". A TAKE PROFIT is the instruction to sell half of the shares it was issued on. On a run of the same close
+    the rule gives it again - on the shares held NOW. With another number of shares than the first row of that close carries,
+    part of it may have been sold, or shares added: half of what is left is a second sale, and this page does not read the
+    broker's executions. So such a run gives no action, and the ledger keeps the row that issued it (the writer). `at_broker` =
+    the shares a usable capture shows at IBKR (None: not known): with another number there the half sale may be done while the
+    workbook still holds the old count, and the instruction is not repeated either."""
+    if bars_to is None:
+        return ""
+    key = security_key(symbol)
+    rows = [d for d in ledger if security_key(d["Symbol"]) == key and text(d.get("Action")).upper() == "TAKE PROFIT"
+            and parse_date(d.get("Bars To")) == bars_to]
+    if not rows:
+        return ""
+    was, now = num(rows[0].get("Shares")), num(shares)
+    same = was is not None and now is not None and abs(was - now) <= 1e-6
+    if same and (at_broker is None or abs(at_broker - was) <= 1e-6):
+        return ""
+    holds = ("the workbook still holds %g and IBKR holds %g" % (now, at_broker) if same else
+             "the position now holds %s" % ("%g" % now if now is not None else "a number that was not read"))
+    return ("what became of the TAKE PROFIT this page issued on the close of %s: it was issued on %s share(s) and %s, and this page "
+            "does not read the broker's executions. Verify what was sold before any further sale" % (
+                bars_to.isoformat(), "%g" % was if was is not None else "a number the ledger does not give", holds))
+
+
+def evidence_gaps(res: Dict[str, Any], due: Optional[_dt.date], read_to: Optional[_dt.date], state_gap: str, entry_gap: str = "",
+                  lost: Optional[Dict[str, Any]] = None, holes: Sequence[_dt.date] = (),
+                  more: Sequence[Tuple[str, str]] = ()) -> List[Tuple[str, str]]:
+    """1.16.0 [EVIDENCE] (pure): [(kind, what the row's calculation lacked)], [] when it lacked nothing. `due` = the last session
+    the calendar has closed (a US share; None for another market), `read_to` = the last close the ledger holds for the symbol,
+    `state_gap` = why the enforced market state does not stand for this run, `entry_gap` = entry_state_gap(), `lost` =
+    unrecorded_take_profit(), `holes` = the sessions inside the bars that have no complete bar. Kinds: "bars" - no calculation at
+    all; "close" - the bars end before a close that counts, or lack one inside: a later bar does not stand in for it; "state" -
+    the bars are whole and the market's state for their last close is not; "entry" - the state that sets the lot's first stop;
+    "record" - the ledger's own history of the position. `more` = what the run found beside these, each with its kind: "basis" -
+    the dividend adjustment the bars stand on; "issued" - a TAKE PROFIT of this close issued on another number of shares; "name" -
+    a record under another spelling of the symbol. No sentence carries a ';' or a ' - ': the row's Why is read by them."""
+    out: List[Tuple[str, str]] = []
+    if not res.get("ok"):
+        first = text((res.get("why") or [""])[0])
+        out.append(("bars", "the daily bars this row is calculated on (%s)" % (first if first in BARS_FAULTS else "no calculation")))
+    else:
+        want = max([d for d in (due, read_to) if d is not None], default=None)
+        late = want is not None and bool(res.get("bars_to")) and res["bars_to"] < want
+        if late:
+            out.append(("close", "the close of %s: the daily bars end on %s%s" % (
+                want.isoformat(), res["bars_to"].isoformat(),
+                ", and this page had already recorded a later close" if read_to is not None and res["bars_to"] < read_to else "")))
+        ahead = due is not None and bool(res.get("bars_to")) and res["bars_to"] > due
+        if ahead:
+            out.append(("close", "the close of %s: the daily bars end on that day, a session the exchange's calendar has not closed" % res["bars_to"].isoformat()))
+        if holes:
+            out.append(("close", "the close of %s: the daily bars carry no complete bar for that session" % _days_words(holes)))
+        if not late and not holes and not ahead:
+            if state_gap and res.get("bars_to"):
+                out.append(("state", "the US market's state for the close of %s (%s)" % (res["bars_to"].isoformat(), state_gap)))
+            elif entry_gap:
+                out.append(("entry", entry_gap))
+    if lost:
+        out.append(("record", "the decision behind the TAKE PROFIT that this page's ledger marks as issued: the mark first stands on the "
+                              "row of %s (bars to %s), which is not a TAKE PROFIT row, so the row that issued it is not in the ledger "
+                              "and the history is inconsistent. Verify the original decision and the broker's executions before any "
+                              "further sale" % (text(lost.get("Date")) or "an unknown day", text(lost.get("Bars To")) or "an unknown close")))
+    out.extend((kind, words) for kind, words in more if words)
+    return out
+
+
+def no_action(res: Dict[str, Any], gaps: Sequence[Tuple[str, str]], mode: str) -> None:
+    """1.16.0 [EVIDENCE] (in place): the row of a lot whose calculation lacked `gaps`. `observe`: the words, in front of the
+    calculation. `on`: CHECK and one sentence. Nothing of the calculation stays - its action, its stop and its target are set
+    aside under "calculated" - and nothing of an earlier run's action either: whether a recorded SELL, half sale or hold still
+    applies to the position as it is now (its shares, its lots, the close it was issued on, the state that held it) is not known
+    here. Stop and Was = the stop of record, None when the ledger holds no stop for the lot: a stop this run calculated is not
+    shown as one. Target = the ledger's last. `not_read` keeps the row out of the ledger."""
+    words = ", and ".join(w for _kind, w in gaps)
+    if mode != "on":
+        res["evidence_gap"] = words
+        res["why"].insert(0, "[observe] %s%s - the row would give no action and show only the stop of record" % (EVIDENCE, words))
+        return
+    prev = res.get("prev") or {}
+    stop = res.get("record_stop")
+    res["calculated"] = {key: res.get(key) for key in ("action", "stop", "target")}
+    res["evidence_gap"], res["not_read"], res["action"] = words, True, "CHECK"
+    res["stop"], res["prev_stop"], res["target"], res["tighten"] = stop, stop, num(prev.get("Target")), []
+    for key in ("state_pause", "state_floor", "market_turned", "news_tightened", "sj", "judgment", "atr_note"):
+        res.pop(key, None)
+    res["why"] = [EVIDENCE + words + " - " + (
+        "no action is given until then and the stop of record stands" if stop is not None else
+        "no action is given until then and no stop is shown, since the ledger holds none for this lot")]
 
 
 def market_turn_rule(k: Dict[str, Any]) -> str:
@@ -2286,8 +2746,9 @@ def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: 
     for r in sorted(results, key=lambda x: (ORDER.get(x["action"], 9), x["symbol"])):
         tail = [r.get("stop_check", "")] if check else []
         if not r.get("ok"):
+            kept = fmt(r.get("stop")) if r.get("not_read") else ""                    # 1.16.0: the stop of record, when the ledger holds one
             rows.append([r["symbol"], r.get("name", ""), fmt(r.get("shares"), 0), fmt(r.get("entry")), "", "", "", "",
-                         "", "", "", "", "", r["action"], "; ".join(r["why"]), ""] + tail)
+                         "", "", kept, kept, fmt(r.get("target")) if r.get("not_read") else "", r["action"], "; ".join(r["why"]), ""] + tail)
             continue
         rows.append([r["symbol"], r.get("name", ""), fmt(r.get("shares"), 0), fmt(r["entry"]), fmt(r["last"]),
                      fmt(r.get("live")) if r.get("live") is not None else "—", "%+.1f" % r["pl_pct"] if r.get("pl_pct") is not None else "—", fmt(r["hc"]), "%.1f" % r["atr_pct"], "%+.1f" % r["r_high"],
@@ -2331,8 +2792,8 @@ def mail_bodies(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info
     lines = [info["headline"], info["summary"], ""]
     trs = []
     for r in sorted(results, key=lambda x: (ORDER.get(x["action"], 9), x["symbol"])):
-        stop = fmt(r.get("stop")) if r.get("ok") else ""
-        tgt = fmt(r.get("target")) if r.get("ok") else ""
+        stop = fmt(r.get("stop")) if r.get("ok") or r.get("not_read") else ""
+        tgt = fmt(r.get("target")) if r.get("ok") or r.get("not_read") else ""
         last = fmt(r.get("last")) if r.get("ok") else ""
         lines.append("%-8s %-11s last %-9s stop %-9s target %-9s %s" % (r["symbol"], r["action"], last, stop, tgt,
                                                                          "; ".join(r["why"])))
@@ -2388,6 +2849,17 @@ def fetch_chart(ysym: str, opener: Callable[..., Any], timeout: float = 20.0) ->
                 return {}
         _SLEEP(1.0)
     return {}
+
+
+def fetch_bars_read(ysym: str, opener: Callable[..., Any], now_ts: Optional[float] = None, timeout: float = 20.0,
+                    session_as: Optional[str] = None) -> Tuple[List[Bar], Optional[float], Optional[List[_dt.date]]]:
+    """1.16.0: (completed bars, live price, unadjusted_days() of the same answer) - one read of the chart. `session_as` = the
+    security's own name (security_key) for the split of the open session: a US share is read by the exchange's calendar however
+    the workbook spells it ('QQA.B' was asked of the provider's session times, and with none its session so far was a close)."""
+    payload = fetch_chart(ysym, opener, timeout)
+    bars = parse_chart(payload)
+    done, live = (bars, None) if now_ts is None else split_open_session(payload, bars, now_ts, session_as or ysym)
+    return done, live, unadjusted_days(payload)
 
 
 def fetch_bars(ysym: str, opener: Callable[..., Any], now_ts: Optional[float] = None,
@@ -2499,7 +2971,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             return 2
     for attempt in range(1, READ_ATTEMPTS + 1):
         try:
-            lots = read_lots(_read(book, "_Portfolio_CostBasis", "A1:Z600"))
+            # 1.16.0 [EVIDENCE]: every row of the table, as the Daily Plan reads it - a lot under row 600 was no lot (1.15.0, and off)
+            lots = read_lots(_read(book, "_Portfolio_CostBasis", "A1:Z600" if k["evidence"] == "off" else "A1:Z"))
             grids = []
             for tab in ("My_Portfolio", "Global_Markets", "Market_Leaders"):
                 try:
@@ -2517,7 +2990,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                                                    same_capture=k["tab_orders"] != "legacy")       # 1.14.2
             plan_grid = _read(book, "_Daily_Plan", "A1:AB2001")
             picks = read_plan_picks(plan_grid, today)
-            ledger = parse_ledger(_read(book, LEDGER_TAB, "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1)))
+            ledger_grid = _read(book, LEDGER_TAB, "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1))
+            ledger = parse_ledger(ledger_grid)
             break
         except Exception as e:  # noqa: BLE001
             if type(e).__name__ == "WorksheetNotFound" or attempt == READ_ATTEMPTS:
@@ -2528,6 +3002,10 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             _out("read failed (%s) - attempt %d of %d, retrying in %d s" % (type(e).__name__, attempt,
                                                                           READ_ATTEMPTS, wait))
             _SLEEP(wait)
+    if ledger_unreadable(ledger_grid) and k["evidence"] != "off":     # 1.16.0: before anything is calculated on a history that was not read
+        _out("ERROR: the %s tab holds rows under a header this module does not know: its record cannot be read and would be "
+             "overwritten; nothing calculated, nothing written - restore the header row" % LEDGER_TAB)
+        return 2
     if news_span:                                                 # 1.7.1: row numbers only - no name, no headline
         _out("news: rows %d-%d of _News_Items read (the newest %d)" % (news_span[0], news_span[1],
                                                                       news_span[1] - news_span[0] + 1))
@@ -2556,6 +3034,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     labels: Dict[str, Dict[str, Any]] = {}
     if k["market_turn"] != "off":                                                  # 1.6.0 [MARKET-TURN]
         labels = market if market is not None else read_market(now, opener)
+    close_due = last_close_due(now)                                                # 1.16.0 [EVIDENCE]
+    state_gap = ""
+    sread: Dict[str, Any] = {}
     st_by: Dict[_dt.date, Dict[str, Any]] = {}                                     # 1.12.0 [STATE]
     if k["state_mode"] != "off":
         sread = states if states is not None else read_states(now, opener)
@@ -2566,6 +3047,15 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         else:
             _out("US market states not read (%s): the state rule changes nothing this run" % (
                 sread.get("why") or "no read"))
+        if k["state_mode"] == "enforce" and k["evidence"] != "off":                # 1.16.0 [EVIDENCE]: a rule in force needs its state
+            if not st_by:
+                state_gap = "not read"
+            elif close_due is not None and max(st_by) < close_due:
+                state_gap = "read to %s, the session of %s has closed" % (max(st_by).isoformat(), close_due.isoformat())
+            else:                                                                  # dated today, and on what does it stand
+                state_gap = state_inputs_gap(sread, st_by, max(st_by))             # the state the rows are given: the last one read
+            if state_gap:
+                _out("evidence (1.16.0, %s): the US market's state does not stand for this run - %s" % (k["evidence"], state_gap))
     st_days = sorted(st_by)
 
     from core import corporate_offers as _co  # noqa: PLC0415 - stdlib only
@@ -2588,14 +3078,31 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     bars_cache: Dict[str, Tuple[List[Bar], Optional[float]]] = {}
     now_ts = now.timestamp()
 
+    adj_unread: Dict[str, Optional[List[_dt.date]]] = {}                           # 1.16.0 [EVIDENCE]: the bars whose adjustment was not read
+
     def fetched(sym: str) -> Tuple[List[Bar], Optional[float]]:
-        if sym not in bars_cache:
+        if sym not in bars_cache and k["evidence"] == "off":
             bars_cache[sym] = fetch_bars(yahoo_symbol(sym), opener, now_ts)
+        elif sym not in bars_cache:
+            done, live, adj_unread[sym] = fetch_bars_read(yahoo_symbol(sym), opener, now_ts,
+                                                          session_as=security_key(sym) if market_of(sym) == "us" else None)
+            bars_cache[sym] = (done, live)
         return bars_cache[sym]
 
     def bars_for(sym: str) -> List[Bar]:
         return fetched(sym)[0]
 
+    read_to: Dict[str, _dt.date] = {}                                              # 1.16.0 [EVIDENCE]: the last close recorded for each security
+    for d in ledger:
+        seen, name = parse_date(d.get("Bars To")), security_key(d["Symbol"])
+        if seen is not None and seen > read_to.get(name, _dt.date.min):
+            read_to[name] = seen
+    # 1.16.0 [EVIDENCE]: one security under two symbols of the workbook - two rows, two records, one position at the broker
+    twice: Dict[str, List[str]] = {}
+    for other in list(lots) + list(prov):
+        twice.setdefault(security_key(other), []).append(text(other).upper())
+    seen_ev = evidence if evidence is not None else (broker_evidence(capture, now, k["ibkr_max_h"], k.get("ibkr_session_max_h"))
+                                                     if k["evidence"] != "off" else None)
     results: List[Dict[str, Any]] = []
     for sym, lot in sorted(lots.items()) + sorted(prov.items()):
         inf = dict(info_map.get(sym) or {})
@@ -2608,8 +3115,18 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                              "%s: no stop rule for fixed income" % inf["asset"]]})
             continue
         if is_prov and not lot.get("entry"):               # no average price and no plan entry: nothing to set
-            sink.append({"symbol": sym, "name": inf.get("name") or "", "shares": lot["shares"], "entry": None,
-                         "ok": False, "action": "CHECK", "provisional": True, "why": [lot["note"]]})
+            res = {"symbol": sym, "name": inf.get("name") or "", "shares": lot["shares"], "entry": None,
+                   "ok": False, "action": "CHECK", "provisional": True, "why": [lot["note"]]}
+            if k["evidence"] != "off":                     # 1.16.0 [EVIDENCE]: said as what it is, and its cover at the broker with it
+                no_action(res, [("price", "the entry price of this position, which neither the broker's capture nor the Daily Plan gives")],
+                          k["evidence"])
+                if res.get("not_read"):
+                    res["why"].append(lot["note"])
+                    word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k) if k["stop_check"] == "on" else ("", "")
+                    res["stop_check"] = word if word in LEVEL_FREE else ""
+                    if res["stop_check"]:
+                        res["why"].append("stop check %s: %s" % (word, said))
+            sink.append(res)
             continue
         inf["news_neg"] = (news.get(sym) or {}).get("n", 0)
         inf["earn_days"] = (cal.get(sym) or {}).get("earn_days")
@@ -2691,9 +3208,65 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         note = dividend_note(sym, lot["shares"], res.get("last"), cal.get(sym) or {}, k)   # 1.2.0 [DIV-TAX]
         if note:
             res["why"].append(note)
+        if k["evidence"] != "off":                                                     # 1.16.0 [EVIDENCE]: before the broker's orders are read against the stop
+            us, name = market_of(sym) == "us", security_key(sym)
+            seen_to = None if is_prov else read_to.get(name)
+            listed = us and us_sessions.us_stock(name)                                 # read by the exchange's calendar
+            bought = None if is_prov else lot.get("dates") or [lot["date"]]            # the purchases of the lots held now: where the position begins
+            lost = unrecorded_take_profit(ledger, sym, bought)
+            holes: List[_dt.date] = []
+            found: List[Tuple[str, str]] = []
+            if sym_bars:
+                # every session its levels read, from before the purchase to the last bar - on whichever day the answer begins, and
+                # however far back that lies: what the request cannot return is not established. The purchase is the lot's own
+                # and, where the position's earlier record is read, the one that record was written for (its factor rebases it).
+                first = [d for d in (lot.get("date"), _key_day(c_key) if c_prev else None) if d is not None]
+                since = min(first + [sym_bars[-1][0]]) - _dt.timedelta(days=CONTINUITY_DAYS)
+                if listed:
+                    holes = missing_sessions([b[0] for b in sym_bars], since, sym_bars[-1][0])
+                plain = adj_unread.get(sym, [])            # None: the answer carries no adjusted close at all
+                if plain is None:
+                    found.append(("basis", "the dividend adjustment of its daily bars: the answer carries no adjusted close at all"))
+                unread = [d for d in plain or [] if since <= d <= sym_bars[-1][0]]
+                if unread:
+                    found.append(("basis", "the dividend adjustment of the session of %s: the daily bars carry no adjusted close for it, "
+                                           "so its prices and the basis of a lot bought then are not known" % _days_words(unread)))
+            if res.get("ok"):
+                there, bkey = None, _plain_key(lot.get("broker_symbol") or sym)          # the shares a usable capture shows at IBKR
+                if seen_ev and seen_ev.get("ok"):
+                    there = (seen_ev.get("positions") or {}).get(bkey, 0.0 if bkey in (seen_ev.get("closed") or ()) else None)
+                found.append(("issued", issued_on_close(ledger, sym, res.get("bars_to"), lot.get("shares"), there)))
+            if len(twice.get(name, ())) > 1:
+                found.append(("name", "which of the workbook's rows is this position: it holds the security under the symbols %s, and "
+                                      "one position is written under one symbol. Until it is, neither row is calculated on" % (
+                                          " and ".join(sorted(twice[name])))))
+            if res.get("ok") and res.get("action") == "TAKE PROFIT":
+                found.append(("issued", issued_before(ledger, sym, res.get("bars_to"), bought)))
+            # the position's own rows (an earlier position's are not its record), and the spellings they stand under
+            written = {text(d["Symbol"]).upper() for d in position_rows(ledger, sym, bought) if d is not None}
+            if written and not is_prov and sym.upper() not in written:
+                found.append(("name", "the record of this position: the ledger holds it under the symbol %s and the workbook now writes "
+                                      "%s, so its stop of record and what was issued on it are not read. Write the symbol as the ledger "
+                                      "has it" % (" and ".join(sorted(written)), sym.upper())))
+            lacks = evidence_gaps(res, close_due if listed else None, seen_to, state_gap if us else "",
+                                  entry_state_gap(lot.get("date"), st_by, k, sread.get("vix_days"), sread.get("fund_days"), sread.get("fund_unadjusted", ...))
+                                  if us and st_by else "", lost, holes, found)
+            if lacks:
+                # the stop of record as the ledger last verified it: the highest it holds, on the basis of its last row. Nothing
+                # of today's bars rebases it - a factor of a run that lacked something is not one to rebase by
+                asis: Dict[str, Any] = {}
+                if not is_prov:
+                    to = sym_bars[-1][0] if sym_bars else None
+                    asis = prior_row(ledger, lot_key(sym, lot), today, to)             # each row on its own stored basis
+                    if not asis and k["lot_carry"] == "on":                           # the position's earlier record, as it was written
+                        asis = carried_row(ledger, sym, lot_key(sym, lot), today, to, lot.get("dates"))[1]
+                res["record_stop"] = record_stop(asis, None, None)
+                no_action(res, lacks, k["evidence"])
         if k["stop_check"] == "on":                                                    # 1.13.0 [STOP-CHECK]
             word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k,
                                     bstop if from_capture is None else None)
+            if res.get("not_read") and word not in LEVEL_FREE:   # 1.16.0: no working stop is judged beside a level this run did not calculate
+                word, said = "", ""
             res["stop_check"] = word
             if word and word != "ALIGNED":             # the sentence carries both levels: the 1.0.0 note gives way
                 res["why"] = [w for w in res["why"] if not (w.startswith("broker stop ")
@@ -2720,6 +3293,11 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 stamp, bars_to.isoformat() if bars_to else "n/a", broker_note),
             "summary": "Today: " + (" · ".join("%s %d" % (a, counts[a]) for a in sorted(counts, key=lambda x: ORDER.get(
                 x, 9))) or "no holdings")}
+    gaps = sum(1 for r in results if r.get("evidence_gap"))                            # 1.16.0 [EVIDENCE]
+    if gaps:
+        info["summary"] += " · NOT READ: %d holding%s%s" % (gaps, "" if gaps == 1 else "s", " (observe)" if k["evidence"] != "on" else "")
+    if k["evidence"] != "off":
+        _out("evidence (1.16.0, %s): %d of %d holding(s) lacked what the calculation needs" % (k["evidence"], gaps, len(results)))
     turned = sum(1 for r in results if r.get("market_turned"))
     if turned and k["market_turn"] == "observe":                                       # 1.6.0 [MARKET-TURN]
         info["summary"] += " · market not calm: %d holding%s (observe)" % (turned, "" if turned == 1 else "s")
@@ -2780,13 +3358,25 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         _out("%s - nothing written, nothing sent | %s" % ("dry run" if dry_run else "observe", log_subject))
         return 0
     day = today.isoformat()
-    keep = [d for d in ledger if text(d["Date"]) != day]
+    whole = [r for r in results if r.get("ok") and not r.get("provisional") and not r.get("not_read")]     # 1.9.0: booked lots only; 1.16.0: calculated whole
+    if k["evidence"] == "off":
+        keep = [d for d in ledger if text(d["Date"]) != day]
+    else:
+        # 1.16.0 [EVIDENCE]: a row of the day gives way only to a row this run calculated whole, of the same security AND the same
+        # close. A TAKE PROFIT row gives way to a TAKE PROFIT row alone - the same instruction, on the same shares (issued_on_close
+        # lets no other through): before any other action of that close it stays, and the new row is written after it.
+        again = {(security_key(r["symbol"]), r.get("bars_to")): r["action"] for r in whole}
+
+        def gives_way(d: Dict[str, Any]) -> bool:
+            action = again.get((security_key(d["Symbol"]), parse_date(d.get("Bars To")))) if text(d["Date"]) == day else None
+            return action is not None and (text(d.get("Action")).upper() != "TAKE PROFIT" or action == "TAKE PROFIT")
+        keep = [d for d in ledger if not gives_way(d)]
     new = [[day, stamp, r["symbol"], r.get("lot", ""), _round(r.get("entry")), r.get("shares"), _round(r.get("last")),
             _round(r.get("hc")), _round(r.get("atr")), _round(r.get("r")), _round(r.get("stop")),
             _round(r.get("target")), tp1_flag(r), r["action"], "; ".join(r.get("tighten") or []),
             r["bars_to"].isoformat() if r.get("bars_to") else "", _round(r.get("basis")), r.get("market", ""),
             r.get("judgment", ""), _round(r.get("stop_no_news")), r.get("stop_check", "")]     # 1.13.0: the word
-           for r in results if r.get("ok") and not r.get("provisional")]     # 1.9.0: booked lots only
+           for r in whole]
     tight = [r for r in results if r.get("ok") and not r.get("provisional") and r.get("news_tightened")]
     _out("news shadow (1.8.0): %d of %d lot(s) tightened by negative news; %d of them with a stop above the stop "
          "without the news" % (len(tight), len(new),

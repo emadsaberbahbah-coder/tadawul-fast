@@ -2,6 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.232 (2026-12-23) -- WHAT THE EXIT PLAN DID NOT READ GIVES NO ACTION
+#
+# v1.1.232: run tests/test_exit_plan_v1160_evidence.py with the exit plan's suites (scripts/exit_plan.py 1.16.0 [EVIDENCE],
+# scripts/today_action_plan.py 1.20.1 [NOT-READ], scripts/decision_receipt.py 1.0.1, scripts/market_regime.py 1.1.2: on 23 Dec the
+# provider's daily bar of the last session carried no close and the pages went back a day). No other step changes.
+#
 # VERSION 1.1.231 (2026-12-23) -- THE BRIEF KNOWS THE US CLOSED DAYS
 #
 # v1.1.231: no step changes; tests/test_daily_brief_send_window.py covers run_daily_brief 1.20.1 [US-CLOSED].
@@ -2555,6 +2561,7 @@ jobs:
             tests/test_stop_cover_confirmed.py \
             tests/test_exit_plan_v1141_basis_exact.py \
             tests/test_exit_plan_v1142_tab_orders.py \
+            tests/test_exit_plan_v1160_evidence.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \
