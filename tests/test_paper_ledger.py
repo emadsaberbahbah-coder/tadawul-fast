@@ -7,6 +7,7 @@
   L5 a second run appends nothing; a later one adds; a figure that changed is one restatement and the first row stays
   L6 rehearsals and decisions of record are never in one portfolio
   L7 prices that are only late are waited for
+  L9 the review of c138a6f8: events on a day without trading, own equity, what the ledger is bound to, the whole read-back
   L8 main(): off writes nothing, on appends once and reads back; the log names no symbol and no amount
 """
 import datetime as dt
@@ -238,6 +239,92 @@ def test_l7_one_source_a_name_and_a_day_without_volume():
     assert len(L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[1:11])}, [], NONE).rows) == 10 and L.one_source({}, [], NONE) is None
 
 
+# ---------------------------------------------------------------- L9 the review of c138a6f8
+RAW = lambda days, v=5.0: [{"date": d.isoformat(), "open": 100, "high": 101, "low": 99, "close": 100, "adj_close": 100, "volume": v} for d in days]  # noqa: E731
+
+
+def test_l9_a_dividend_of_a_day_without_trading_is_not_paid_in_a_horizon():
+    """The portfolio stops there, and a horizon of the name or of SPY paid it at the next open."""
+    day = DAYS[27]
+    rows_ = [(d, *((100, 100.4, 99.6, 100, 0.98) if d < day else (98, 98.4, 97.6, 98, 1.0))) for d in DAYS if d != day]
+    paid = {"dividends": {day: [(Decimal("2"), "ordinary")]}, "splits": {}}
+    shut = name(rows_, events=paid)._replace(halts={day})
+    for sym, m in (("KD1.US", {"KD1.US": shut}), (L.SPY, {L.SPY: shut})):
+        with pytest.raises(L.xr.Unresolved, match="an event on a day without trading"):
+            L.held_return(sym, market(m), E, 100.0, 10, 5, X)
+    whole = name([(d, *((100, 100.4, 99.6, 100, 0.98) if d < day else (98, 98.4, 97.6, 98, 1.0))) for d in DAYS], events=paid)
+    assert L.held_return("KD1.US", market({"KD1.US": whole}), E, 100.0, 10, 5, dict(X, fee_min=0.0, fee_per_share=0.0, keep=1.0)) == pytest.approx(0.0)
+
+
+def test_l9_a_bar_on_a_verified_day_without_trading_is_told():
+    got = L.one_source({"deep": RAW(DAYS[:40])}, [DAYS[30]], NONE)
+    assert DAYS[30] in {r[0] for r in got.rows} and got.halts == {DAYS[30]}
+    m = market({"KD1.US": got._replace(volume={d: 1e9 for d in DAYS[:40]}), L.SPY: name(flat())}, sessions=DAYS[:40])
+    made = L.compute([receipt(primary=[("KD1.US", "BUY")])], m, 20000.0, DAYS[33])
+    assert [r["session"] for r in rows(made, "portfolio", "KD1.US", "contradiction") if r["way"] == "primary"] == [DAYS[30].isoformat()]
+
+
+def test_l9_each_source_by_its_own_equity():
+    """A rebound name was sized by the primary portfolio, and by its last value after that portfolio had ended."""
+    up = name(flat(**{"d%d" % k: (200, 200.4, 199.6, 200) for k in range(26, 60)}))
+    r = [receipt(primary=[("KD1.US", "BUY", {"Qty": 15})]), receipt(DAYS[30], primary=[("KD2.US", "NO BUY")], rebound=[("KD3.US", "BUY")], prices={"KD2.US": 100.0})]
+    got = L.compute(r, market(names("KD2.US", "KD3.US", **{"KD1.US": up})), 20000.0, DAYS[31])
+    size = {s: body(rows(got, sym=s, event="filled")[0])["ticket"]["qty"] for s in ("KD2.US", "KD3.US")}
+    assert size["KD3.US"] == 19 and size["KD2.US"] > 19                      # 20,000 for the one, what the primary portfolio had become for the other
+    gap = name([x for x in flat() if x[0] != DAYS[28]])                      # a session without evidence: the primary portfolio ends there
+    got = L.compute(r, market(names("KD2.US", "KD3.US", **{"KD1.US": gap})), 20000.0, DAYS[31])
+    assert body(rows(got, sym="KD2.US", event="not_measurable")[0])["why"].startswith("the equity") and rows(got, sym="KD3.US", event="filled")
+
+
+def test_l9_a_shorter_look_and_a_silent_source_change_nothing():
+    r = [receipt(primary=[("KD1.US", "BUY")])]
+    m, m2 = market(names("KD1.US")), market(names(**{"KD1.US": name(flat(d29=(100, 100.5, 99.5, 99.99)))}))
+    table = L.to_append([], L.compute(r, m, 20000.0, DAYS[40])["rows"])
+    held = []
+    assert L.to_append(table, L.compute(r, m2, 20000.0, DAYS[35])["rows"], DAYS[35].isoformat(), held) == [] and {w for _k, w in held} == {"it would end before what stands"}
+    held = []
+    silent = market({"KD1.US": name(flat())._replace(events=None), L.SPY: name(flat())})
+    assert L.to_append(table, L.compute(r, silent, 20000.0, DAYS[41])["rows"], DAYS[41].isoformat(), held) == [] and "evidence that an earlier run had is missing" in {w for _k, w in held}
+    assert any(x["row_kind"] == "revision" for x in L.to_append(table, L.compute(r, m2, 20000.0, DAYS[41])["rows"], DAYS[41].isoformat()))         # a changed price is told
+
+
+def test_l9_bound_to_its_settings_and_to_each_receipt():
+    r = dict(receipt(primary=[("KD1.US", "BUY")]), parts={"primary": {"receipt_id": "r1"}}, withdrawn={})
+    has = L.settings_of(20000.0, E.isoformat(), "s")
+    ties = L.bind([], [r], [r], has, "of record")
+    assert [x["event"] for x in ties] == ["settings", "decision"] and L.bind(ties, [r], [r], has, "of record") == []
+    assert set(ties[0]) == {c["name"] for c in L.SCHEMA} - {"written_at", "run_id", "script_version"}
+    for every, settings, why in (([r], dict(has, capital=200000.0), "settings"), ([], has, "cannot be proven"), ([dict(r, parts={"primary": {"receipt_id": "r2"}})], has, "another one"),
+                                 ([dict(r, withdrawn={("primary", "KD1.US"): "x"})], has, "another one")):
+        with pytest.raises(L.Unbound, match=why):
+            L.bind(ties, every, every, settings, "of record")
+    assert L.to_append(ties, []) == []                                       # what binds is no stream
+    assert [x["event"] for x in L.bind(ties, [r], [r], dict(has, capital=1.0), "rehearsal")] == ["settings"]        # the rehearsals have settings of their own
+
+
+def test_l9_the_name_carries_its_receipt():
+    r = dict(receipt(primary=[("KD1.US", "BUY")]), parts={"primary": {"receipt_id": "r1", "evidence": {}}})
+    assert {body(x)["receipt"] for x in rows(L.compute([r], market(names("KD1.US")), 20000.0, DAYS[30]))} == {"r1"}
+
+
+def test_l9_the_read_back_compares_every_column_and_the_number_of_rows():
+    one = {k["name"]: "a" for k in L.SCHEMA}
+    one.update(revision=0, symbol=None)
+    assert L.read_back([dict(one, revision="0")], [one])
+    for back in ([], [one, one], [dict(one, body="b")], [dict(one, symbol="x")]):
+        assert not L.read_back(back, [one])
+
+
+def test_l9_the_summary_keeps_apart_what_is_not_the_same():
+    r = receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2}), ("KD3.US", "NO BUY")], rebound=[("KD4.US", "BUY", {"Entry": 90.0, "Zone High": 90.9, "Stop": 82.0})], prices={"KD3.US": 100.0})
+    r["withdrawn"] = {("primary", "KD2.US"): E.isoformat() + "T14:00:00+00:00"}
+    said = "\n".join(L.summary(L.compute([r], market(names("KD1.US", "KD2.US", "KD3.US", "KD4.US")), 20000.0, DAYS[30]), [r], [], []))
+    for line in ("names, of record, primary, recommended: the simulated order filled (1)", "names, of record, primary, recommended and withdrawn: the simulated order filled (1)",
+                 "names, of record, primary, not recommended: the simulated order filled (1)", "names, of record, rebound_list, recommended: the simulated order did not fill (1)"):
+        assert line in said, said
+    assert "KD" not in said and "bought:" not in said
+
+
 # ---------------------------------------------------------------- L8
 class Tables:
     project, dataset, location, session = "p", "d", "US", None
@@ -250,7 +337,7 @@ class Tables:
 
     def query(self, sql):
         if L.TABLE in sql:
-            return [{"id": r["id"]} for r in self.ledger] if sql.startswith("SELECT id ") else [dict(r) for r in self.ledger]
+            return [dict(r) for r in self.ledger]
         return self.sealed if dr.TABLE in sql else self.bars
 
 
@@ -301,6 +388,13 @@ def test_l8_main(monkeypatch, capsys):
     for word in ("KD1", "KD2", "k-e-y", "21333", "80000"):
         assert word not in said
     n = len(t.ledger)
+    assert sorted(r["event"] for r in t.ledger if r["row_kind"] == "bound") == ["decision", "settings"]
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_START_SAR="800000")
+    assert rc == 1 and "the settings are not those" in said and len(t.ledger) == n
+    seal, t.sealed = t.sealed, _sealed(DAYS[26], receipt(DAYS[26], primary=[("KD1.US", "BUY")]))
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "cannot be proven any more" in said and len(t.ledger) == n
+    t.sealed = seal
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
     assert rc == 0 and t.loads == 1 and len(t.ledger) == n and "0 new; 0 stream(s) told again" in said
     t.ledger = None
