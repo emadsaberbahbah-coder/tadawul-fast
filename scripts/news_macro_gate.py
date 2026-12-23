@@ -1341,11 +1341,7 @@ def parse_finnhub(payload: Any, scope: str, label: str) -> List[Dict[str, Any]]:
         url = str(row.get("url") or "").strip()
         if not title:
             continue
-        try:
-            stamp = int(row.get("datetime") or 0)
-        except (TypeError, ValueError):
-            stamp = 0
-        published = _dt.datetime.fromtimestamp(stamp, UTC) if stamp > 0 else None
+        published = article_time("finnhub", row.get("datetime"))      # v1.16.0: one damaged time no longer loses the whole answer
         dom = domain_of(url)
         if not dom or dom == "finnhub.io":
             name = " ".join(str(row.get("source") or "").lower().split())
@@ -1560,12 +1556,20 @@ def _plain_text(cell: Any) -> str:
 
 
 def _current_form(cell: Any) -> str:
-    """v1.16.0 PURE: which of CURRENT_FORMS a cell means, however it is spelt ("8-k", "8-K ", "8 K" with another dash, "8-KA"); "" for
-    another form. A cell that begins like a current report and is none of the SEC's other forms is taken for one."""
+    """v1.16.0 PURE: which current report a cell means, in the SEC's own spelling, however it is spelt here ("8-k", "8-K ", "8 K" with
+    another dash, "8-KA"); "" for another form. What begins like one and is no form of the SEC's is taken for an 8-K or a 6-K."""
+    if cell in CURRENT_FORMS or cell in OTHER_8K_FORMS:
+        return cell
     bare = re.sub(r"[^0-9A-Z]", "", _plain_text(cell).upper())
-    if bare[:2] not in ("8K", "6K") or bare in {re.sub(r"[^0-9A-Z]", "", f) for f in OTHER_8K_FORMS}:
+    if bare[:2] not in ("8K", "6K"):
         return ""
-    return "%s-K%s" % (bare[0], "/A" if bare[2:] == "A" else "")
+    known = {re.sub(r"[^0-9A-Z]", "", f): f for f in (*CURRENT_FORMS, *OTHER_8K_FORMS)}
+    return known.get(bare) or "%s-K%s" % (bare[0], "/A" if bare.endswith("A") else "")
+
+
+def _item_codes(cell: Any) -> List[str]:
+    """The items of Form 8-K that a cell names, however they are parted or written."""
+    return [x for x in dict.fromkeys(_ITEM_CODE.findall(_plain_text(cell))) if x in FORM_8K_ITEMS]
 
 
 def _edgar_day(cell: Any) -> Optional[_dt.date]:
@@ -1573,6 +1577,15 @@ def _edgar_day(cell: Any) -> Optional[_dt.date]:
         return _dt.datetime.strptime(cell, "%Y-%m-%d").date() if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", cell) else None
     except (TypeError, ValueError):
         return None
+
+
+def _instant(cell: Any) -> Optional[_dt.datetime]:
+    """The moment a cell names in any usual spelling, also one that the SEC does not use; None when it names none."""
+    try:
+        t = _dt.datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", _plain_text(cell).strip()))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 def _edgar_accepted(cell: Any) -> Optional[_dt.datetime]:
@@ -1592,10 +1605,14 @@ def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.d
             return NOT_THE_ISSUER
         rec = payload["filings"]["recent"]
         lists = [rec[k] for k in ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "items", "primaryDocument")]
+        parts = payload["filings"].get("files", [])                  # the older parts of a long list, each with its first and last day
     except (KeyError, TypeError):
         return "no list of filings" if isinstance(payload, dict) and "cik" in payload else NOT_THE_ISSUER
     if not all(isinstance(x, list) for x in lists) or not lists[0] or len({len(x) for x in lists}) != 1:
         return "a list of filings that is empty or not whole"
+    ends = [_edgar_day(x.get("filingTo")) if isinstance(x, dict) else None for x in parts] if isinstance(parts, list) else [None]
+    if any(d is None or d >= since.date() for d in ends):
+        return "a further part of the list that reaches these days was not read"
     if not all(isinstance(c, str) for x in lists for c in x):
         return "a cell that is not text"
     acc, filed, accepted, forms, items, _docs = lists
@@ -1606,7 +1623,11 @@ def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.d
         if day is None or at is None or not f.strip():
             return "a filing without a form or a time"
         kind = _current_form(f)
-        if not kind or max(day, at.date()) < since.date():
+        if max(day, at.date()) < since.date():
+            continue
+        if not kind:
+            if _item_codes(i):                                       # another form has no items of Form 8-K: one of the two cells is wrong
+                return "another form with the items of an 8-K"
             continue
         if f != kind:
             return "a form that is not spelt as the SEC spells it"
@@ -1634,20 +1655,21 @@ def parse_edgar_submissions(payload: Any, symbol: str, cik: int,
     out = []
     for i, cell in enumerate(forms):
         form = _current_form(cell)
-        if not form:
-            continue
 
         def col(name: str) -> Any:
             vals = rec.get(name)
             return vals[i] if isinstance(vals, list) and i < len(vals) and vals[i] is not None else ""
-        accepted, filed = _edgar_accepted(col("acceptanceDateTime")), _edgar_day(col("filingDate"))
+        items = _item_codes(col("items"))
+        if not form and not items:
+            continue
+        form = form or "Form %s" % str(cell)[:20]                    # an adverse item stands, whatever the form beside it says
+        accepted, filed = _instant(col("acceptanceDateTime")), _edgar_day(col("filingDate"))
         if accepted is not None and now is not None and accepted > now:
             continue
         times = [t for t in (accepted, _dt.datetime(filed.year, filed.month, filed.day, tzinfo=UTC) if filed else None) if t is not None]
         when = next((t for t in times if t >= since and (now is None or t <= now)), None)
         if when is None:
             continue
-        items = list(dict.fromkeys(_ITEM_CODE.findall(_plain_text(col("items")))))
         acc, doc = str(col("accessionNumber")), str(col("primaryDocument"))
         url = (f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc}"
                if acc and doc else "")
@@ -2172,7 +2194,7 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
             continue
         sym = c["scope"]
         for m in c["members"]:
-            if m.get("source") != "edgar" or not m.get("published"):
+            if m.get("source") != "edgar" or not m.get("published") or m["published"] > now:      # v1.16.0: what is to come is no evidence
                 continue
             age_d = (now - m["published"]).total_seconds() / 86400.0
             items = set(m.get("items") or [])
@@ -2185,7 +2207,7 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
             if "2.02" in items and age_d <= 10:
                 flag(sym, "INFO", f"earnings released ({m['form']} 2.02, {age_d:.0f}d ago)")
         news = [m for m in c["members"] if m.get("source") != "edgar"
-                and in_window(m.get("published"), now - _dt.timedelta(hours=72), now)]     # v1.12.0 (A1)
+                and in_window(m.get("published"), now - _dt.timedelta(hours=72), now) and m["published"] <= now]     # v1.12.0 (A1); v1.16.0: the coverage's own cutoff
         if not news:
             continue
         grade = information_grade(news)
@@ -2783,6 +2805,10 @@ VENUE_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "XETRA": ("XETRA", "ETR", "FRA"), "F": ("FRA",)}
 
 
+# the ticker is the whole symbol only when nothing that could belong to one follows: "X^P", "X-1", "X/1", "X_UN", "X.PRA", "X PR A" are others
+_TICKER_END = r"(?=$|[\s)\],;:!?|'\"\u2019\u201d]|\.(?:\s|$))(?!\s+(?:PR|PR[A-Z]|PFD|WS|WTS?|RTS?|UN)\b)"
+
+
 def issuer_linked(title: str, symbol: str, name: str, strict: bool = False) -> Optional[bool]:
     """v1.1.0 [ISSUER-LINK] PURE: is this headline about the issuer of `symbol`? None = cannot judge (no name).
     v1.16.0: a ticker beside the name of an exchange links only on this listing's own exchange, and as the whole symbol ("X-P" is
@@ -2791,11 +2817,11 @@ def issuer_linked(title: str, symbol: str, name: str, strict: bool = False) -> O
     parts = str(symbol or "").upper().split(".")
     base, venue = parts[0], (parts[1] if len(parts) > 1 else "")
     if base:
-        tick = re.escape(base)
+        tick = re.escape(base).replace(r"\-", r"[.\-/]")
         prefixes = "|".join(VENUE_PREFIXES.get(venue, () if strict else _TICKER_PREFIXES)) or "(?!)"
         own = (r"(?:\." + re.escape(venue) + r")?") if venue else ""
         # 'DHT.UN' is another listing: a ticker followed by a different '.XX' does not link
-        if re.search(r"(?:" + ("" if strict else r"\(|\$|") + r"\b(?:" + prefixes + r")\s*:\s*)" + tick + own + r"(?![A-Za-z0-9]|[.\-/][A-Za-z])", t):
+        if re.search(r"(?:" + ("" if strict else r"\(|\$|") + r"\b(?:" + prefixes + r")\s*:\s*)" + tick + own + _TICKER_END, t):
             return True
     core = _name_core(name)
     if not core:
@@ -2851,23 +2877,34 @@ def apply_issuer_link(items: List[Dict[str, Any]], names: Dict[str, str], mode: 
     return kept, info
 
 
-# the list of articles of an answer, and the type of each field that is read of one
-_ANSWERS: Dict[str, Tuple[str, Dict[str, type]]] = {
-    "gdelt": ("articles", {"title": str, "url": str, "seendate": str}), "finnhub": ("", {"headline": str, "url": str, "datetime": int}),
-    "marketaux": ("data", {"title": str, "url": str, "published_at": str}), "eodhd_news": ("", {"title": str, "link": str, "date": str})}
+# the list of articles of an answer; the fields each article must have as text, its time, and the other fields that are read when they are there
+_ANSWERS: Dict[str, Tuple[str, Tuple[str, str], str, Tuple[str, ...]]] = {
+    "gdelt": ("articles", ("title", "url"), "seendate", ("domain", "language")), "finnhub": ("", ("headline", "url"), "datetime", ("source",)),
+    "marketaux": ("data", ("title", "url"), "published_at", ("source", "language")), "eodhd_news": ("", ("title", "link"), "date", ())}
+
+
+def article_time(src: str, v: Any) -> Optional[_dt.datetime]:
+    """The time of one article in the source's own form; None for anything else (a count of milliseconds is no time in seconds)."""
+    if src == "finnhub":
+        return _dt.datetime.fromtimestamp(v, UTC) if type(v) is int and 10 ** 9 <= v < 10 ** 10 else None
+    return (_parse_gdelt_time(v) if src == "gdelt" else _feed_time(v)) if isinstance(v, str) else None
 
 
 def answer_fault(src: str, payload: Any) -> str:
-    """v1.16.0 PURE: '' when a JSON answer of `src` is its list of articles with every field that is read in its own type, else what is
-    wrong. GDELT answers a search without a match with an empty object."""
-    where, fields = _ANSWERS[src]
-    if src == "gdelt" and payload == {} and isinstance(payload, dict):
+    """v1.16.0 PURE: '' when a JSON answer of `src` is its list of articles, says no error, and every article has the fields that are read of
+    it, each of its own kind; else what is wrong. GDELT answers a search without a match with an empty object."""
+    where, words, when, more = _ANSWERS[src]
+    if src == "gdelt" and isinstance(payload, dict) and not payload:
         return ""
+    if isinstance(payload, dict) and (any(payload.get(k) for k in ("error", "errors", "message", "fault")) or str(payload.get("status") or "ok").lower() not in ("ok", "success")):
+        return "an answer that says an error"
     rows = payload.get(where) if where and isinstance(payload, dict) else payload if not where else None
     if not isinstance(rows, list):
         return "an answer without its list of articles"
-    if not all(isinstance(r, dict) and all(type(r.get(k)) is t for k, t in fields.items()) for r in rows):
-        return "an article whose fields are not whole"
+    for r in rows:
+        if (not isinstance(r, dict) or not all(isinstance(r.get(k), str) and r[k].strip() for k in words) or not re.match(r"https?://[^\s/]+", r[words[1]].strip())
+                or article_time(src, r.get(when)) is None or not all(r.get(k) is None or isinstance(r[k], str) for k in more)):
+            return "an article whose fields are not whole"
     return ""
 
 

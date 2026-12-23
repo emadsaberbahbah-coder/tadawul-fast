@@ -126,6 +126,8 @@ def test_w2_only_an_article_about_the_issuer_inside_the_window_counts():
 @pytest.mark.parametrize("title,link,strict", [
     ("Other Mining (TSX:QQB) announces results", False, False), ("Qubit (NYSE:QQB-P) dividend", False, False), ("Qubit (NYSE: QQB/P) dividend", False, False),
     ("Other plc (LON:QQB) falls", False, False), ("Shares of (NASDAQ:QQB) rise", True, True), ("NYSE: QQB jumps", True, True), ("Shares (QQB) rise", True, False),
+    *(("Qubit (NYSE:QQB%s) dividend" % x, False, False) for x in ("^P", "-1", "/1", "_UN", ".PRA", "+", "=", "#A", " PR A", " PRA", " WS")),      # ChatGPT P1-2 of 9b2e01a8
+    *(("NYSE:QQB%s" % x, True, True) for x in ("", ".", ", up 4%", "'s profit", "; NYSE:ZQZ", "? No", ")", " UNder")),
     ("Buy $QQB now", True, False), ("Dual listing (TSX:QQB) (NYSE:QQB)", True, True), ("Qubit Works (TSX:QQB) wins", True, True)])
 def test_w2_a_ticker_links_on_its_own_exchange_alone(title, link, strict):
     """ChatGPT P1-2 of 0f8568d9: two articles about a company of another exchange cleared this one."""
@@ -153,7 +155,8 @@ def test_w2_a_damaged_answer_is_a_failure_and_not_a_search_without_a_match(src):
         return gate.name_news(col.asked, got, {"QQB.US": "Qubit Works Inc"}, NOW), src in col.failed, got
     assert ask(WRAP[src]([good]))[0] == ({"QQB.US": {src: 1}}, {}) and ask(WRAP[src]([]))[0] == ({"QQB.US": {src: 0}}, {})
     for bad in ({"error": "please retry"}, {"message": "please retry"}, "please retry", None, WRAP[src]([dict(good, **{key: ["Qubit Works wins"]})]), WRAP[src]([dict(good, **{key: None})]),
-                WRAP[src](["x"]), WRAP[src]([good, {k: v for k, v in good.items() if k != "url" and k != "link"}]), WRAP[src]({"a": 1})):
+                WRAP[src](["x"]), WRAP[src]([dict(good, **{next(k for k in good if k in ("url", "link")): " "})]), WRAP[src]([dict(good, **{next(k for k in good if k in ("url", "link")): "javascript:x"})]),
+                WRAP[src]([dict(good, **{list(good)[2]: "soon"})]), WRAP[src]([good, dict(good, **{list(good)[2]: 1794369600000})]), WRAP[src]([good, {k: v for k, v in good.items() if k != "url" and k != "link"}]), WRAP[src]({"a": 1})):
         (found, failed), said, got = ask(bad)
         assert found == {} and failed == {"QQB.US": [src]} and said, bad
         assert not any("[" in i["title"] for i in got)
@@ -163,6 +166,33 @@ def test_w2_a_damaged_answer_is_a_failure_and_not_a_search_without_a_match(src):
         assert ask({})[0] == ({"QQB.US": {src: 0}}, {})                      # its own way to say none
     if src == "marketaux":                                                   # over the number of requests of a day
         assert ask(WRAP[src]([good]), most=1, syms=("QQB.US", "QQC.US"))[0] == ({"QQB.US": {src: 1}}, {"QQC.US": [src]})
+
+
+def test_w2_an_error_beside_an_article_and_a_field_of_another_kind():
+    """ChatGPT P1-4 of 9b2e01a8."""
+    for src, more in (("gdelt", ("domain", "language")), ("finnhub", ("source",)), ("marketaux", ("source", "language"))):
+        good = ARTICLE[src]
+        assert gate.answer_fault(src, WRAP[src]([dict(good, **{k: "en" for k in more})])) == ""
+        assert all(gate.answer_fault(src, WRAP[src]([dict(good, **{k: ["en"]})])) for k in more)
+    for src in ("gdelt", "marketaux"):
+        for error in ({"error": "please retry"}, {"message": "please retry"}, {"errors": [1]}, {"status": "error"}):
+            assert "says an error" in gate.answer_fault(src, dict(WRAP[src]([ARTICLE[src]]), **error)), error
+
+
+@pytest.mark.parametrize("turn", [False, True])
+def test_w2_a_damaged_article_loses_the_credit_and_not_the_bankruptcy(turn):
+    """ChatGPT P1-3 of 9b2e01a8: a time in milliseconds on one article threw the whole answer away, the bankruptcy with it."""
+    bad = {"headline": "Qubit Works files for bankruptcy", "url": "https://www.reuters.com/a", "datetime": int(NOW.timestamp()) - 3600, "source": "Reuters"}
+    rows = [bad, dict(ARTICLE["finnhub"], datetime=1794369600000)][::-1 if turn else 1]
+
+    class Web:
+        def get(self, url, **k):
+            return Resp(200, rows if "company-news" in url else [])
+    col = gate.Collector(Web(), lambda _s: None, NOW)
+    got = col.finnhub(["QQB.US"], "k")
+    assert [i["title"] for i in got] == [bad["headline"]] and gate.name_news(col.asked, got, {"QQB.US": "Qubit Works Inc"}, NOW) == ({}, {"QQB.US": ["finnhub"]})
+    names = gate.evaluate(gate.cluster_items(gate.classify_all(got, gate.Classifier(gate.load_taxonomy()), NOW)), [], {}, NOW)["names"]
+    assert [f["level"] for f in names["QQB.US"]] == ["BLOCK"]
 
 
 def test_w2_each_source_says_which_company_it_was_asked_about(armed):
@@ -240,6 +270,18 @@ def test_w3_every_working_purchase_is_asked_about():
         assert len(got) == 1 and "working at IBKR: 20 shares at 50.20." in got[0]["do"] and d["cash_left"] == page(read(report(scope=(sym,))), status, picks=picks)["cash_left"]
         tile = [t for t in tap.day_tiles(d, 0, [], []) if t[0] == "NEWS GATE"][0]
         assert tile[1] == "GO, WITH A BLOCK" and sym.split(".")[0] in tile[2] and tile[3] == "warn"
+    # ChatGPT P1-1 of 9b2e01a8: a day order of a session that has closed is to be verified, on this path too
+    for day_part, words in ((20.0, ("A day order to buy", "Confirm at IBKR whether it filled or expired")), (8.0, ("8 shares of them in day orders, 12 in orders that stay", "whether the day part")), (0.0, ("is working at IBKR",))):
+        for status, picks in (("WAIT", True), ("INVALIDATED", True), ("WAIT", False)):
+            plan = {"picks": [dict(pick(ccy="USD"), status=status)] if picks else [], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}
+            d = tap.build([], plan, {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=("paper", "")), extra={"cash": 1.0, "news": read(rep), "broker": {
+                "used": True, "why": "", "all_buys": {sym: [(50.2, 20.0)]}, "all_day_buys": {sym: day_part}, "us_closed": True, "open_orders": {}}})
+            do = [s["do"] for s in d["steps"] if s["symbol"] == sym][0]
+            assert all(w in do for w in words) and "ews gate BLOCK" in do and ("working at IBKR" in do) is (day_part == 0)
+            sub = [t[2] for t in tap.day_tiles(d, 0, [], []) if t[0] == "BUYS TODAY"][0]
+            assert "1 other name(s) with a purchase order at IBKR" in sub
+    none = page(read(report(scope=())), "WAIT", buys={}, picks=False)       # nothing checked and nothing bought is no clearance
+    assert [t[1:4:2] for t in tap.day_tiles(none, 0, [], []) if t[0] == "NEWS GATE"] == [("GO, MACRO ONLY", "warn")]
     quiet = page(read(report(scope=("QQC.US",))), "WAIT")                    # nothing against it, and not looked at: the tile says so
     assert not [s for s in quiet["steps"] if s["symbol"] == sym] and [t[1] for t in tap.day_tiles(quiet, 0, [], []) if t[0] == "NEWS GATE"] == ["GO, PART READ"]
     assert not [s for s in page(read(rep), "WAIT", buys={})["steps"] if s["symbol"] == sym]
@@ -355,6 +397,12 @@ DAMAGE = {  # what is done to the answer -> is the BLOCK in it still there to be
     "form and a full stop": (lambda good, rec: rec.update(form=["8-K/A."]), True), "full-width digits": (lambda good, rec: rec.update(items=["4.\uff10\uff12,9.01"]), True),
     "an item that no form has": (lambda good, rec: rec.update(items=["4.20"]), False), "full-width date": (lambda good, rec: rec.update(filingDate=["2026-10-2\uff10"]), True),
     "no CIK": (lambda good, rec: good.pop("cik"), False), "CIK as a fraction": (lambda good, rec: good.update(cik=1000001.99), False), "CIK with a line": (lambda good, rec: good.update(cik="1_000_001"), False),
+    "another form with its items": (lambda good, rec: rec.update(form=["4"]), True), "8-k12b": (lambda good, rec: rec.update(form=["8-k12b"]), True),      # ChatGPT P1-5 of 9b2e01a8
+    "accepted later, with an offset": (lambda good, rec: rec.update(filingDate=["2026-10-28"], acceptanceDateTime=["2026-10-28T23:59:00+00:00"]), False),   # P1-6
+    "accepted later, with a space": (lambda good, rec: rec.update(filingDate=["2026-10-28"], acceptanceDateTime=["2026-10-28T23:59:00.000Z "]), False),
+    "accepted soon": (lambda good, rec: rec.update(acceptanceDateTime=["soon"]), True),
+    "a further part of these days": (lambda good, rec: good["filings"].update(files=[{"name": "x", "filingFrom": "2026-10-01", "filingTo": "2026-10-10"}]), True),
+    "a further part without its days": (lambda good, rec: good["filings"].update(files=[{"name": "x"}]), True),
     "filed a year before": (lambda good, rec: rec.update(filingDate=["2025-10-20"]), True), "filed in the future": (lambda good, rec: rec.update(filingDate=["2026-11-20"]), True)}
 
 
@@ -372,6 +420,32 @@ def test_w5_filings_are_read_only_when_the_answer_is_whole_and_the_issuers(chang
     c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
     assert ("BADCO" in c["filings"]) is (change == "whole") and ("BADCO" in c["blocks"]) is kept and "FRST" in c["filings"]
     assert ("edgar" in rep["sources_failed"]) is (change != "whole")
+
+
+def test_w5_a_successors_report_is_read_and_an_old_part_is_no_fault(armed):
+    """An 8-K12B under its own spelling is a current report with items; the parts of the list before the window need no reading."""
+    good = json.loads(json.dumps(BAD_SUB))
+    good["filings"]["recent"]["form"] = ["8-K12B"]
+    good["filings"]["files"] = [{"name": "x", "filingFrom": "2010-10-01", "filingTo": "2020-10-10"}]
+    http = FakeHTTP()
+    get = http.get
+    http.get = lambda url, **k: Resp(200, good) if "CIK0001000001" in url else get(url, **k)
+    (_rc, rep), sh = _run(http=http)
+    c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
+    assert "BADCO" in c["filings"] and "8-K12B" in c["blocks"]["BADCO"][0]
+
+
+@pytest.mark.parametrize("ago,block", [(1.0, True), (-0.5, False), (71.9, True), (72.1, False)])
+def test_w5_one_cutoff_for_coverage_and_for_a_block(ago, block):
+    """ChatGPT P1-6 of 9b2e01a8: a headline of half an hour from now was no coverage and a BLOCK."""
+    at = NOW - dt.timedelta(hours=ago)
+    items = [{"source": "finnhub", "scope": "QQB.US", "title": "Qubit Works files for bankruptcy", "url": "https://www.reuters.com/a", "domain": "reuters.com", "published": at, "lang": "en"}]
+    found = gate.name_news({("QQB.US", "finnhub"): True}, items, {"QQB.US": "Qubit Works Inc"}, NOW)[0]
+    got = gate.evaluate(gate.cluster_items(gate.classify_all(items, gate.Classifier(gate.load_taxonomy()), NOW)), [], {}, NOW)
+    assert found == {"QQB.US": {"finnhub": int(block)}} and any(f["level"] == "BLOCK" for f in got["names"].get("QQB.US", [])) is block
+    filing = {"source": "edgar", "scope": "QQB.US", "title": "8-K", "url": "u", "form": "8-K", "items": ["4.02"], "published": at}
+    got = gate.evaluate(gate.cluster_items(gate.classify_all([filing], None, NOW)), [], {}, NOW)
+    assert bool(got["names"].get("QQB.US")) is (ago > 0)
 
 
 @pytest.mark.parametrize("turn", [False, True])
@@ -400,7 +474,7 @@ def test_w5_the_number_of_an_issuer():
         assert gate.cik_of(v) == 0, v
         assert gate.parse_ticker_map([{"cik_str": v, "ticker": "BADCO", "title": "x"}])["BADCO"] == (0, "")
     assert gate.cik_of("0001325670") == gate.cik_of(1325670) == 1325670
-    assert not gate._current_form("8-K12B") and not gate._current_form("10-K") and not gate._current_form("SC 13D") and gate._current_form("6-k/a") == "6-K/A"
+    assert gate._current_form("8-K12B") == gate._current_form("8-k12b") == "8-K12B" and gate._current_form("8-K99") == "8-K" and not gate._current_form("10-K") and not gate._current_form("SC 13D") and gate._current_form("6-k/a") == "6-K/A"
 
 
 @pytest.mark.parametrize("second", [{"cik_str": 42, "ticker": "BADCO", "title": "x"}, {"cik_str": "?", "ticker": "badco ", "title": "x"}])
@@ -420,3 +494,14 @@ def test_w5_a_ticker_of_two_issuers_clears_nobody(second, turn, armed):
     (_rc, rep), sh = _run(http=http)
     c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
     assert "BADCO" not in c["filings"] and "BADCO" in c["checked"] and "no one issuer" in rep["sources_failed"]["edgar"]
+
+
+def test_w3_the_capture_keeps_every_purchase_and_its_day_part():
+    """ChatGPT P1-1 of 9b2e01a8: the page is read the next morning; the order of a name without an open pick was called working."""
+    at = dt.datetime(2026, 11, 10, 20, 55, tzinfo=dt.timezone.utc)
+    cap = {"ok": True, "age_h": 9.0, "as_of": at, "cash_usd": 1000.0, "settled_usd": 1000.0, "positions": {}, "stops": {}, "limits": {}, "unread": [],
+           "buys": {"QQB.US": [(50.2, 20.0)], "QQC.US": [(10.0, 5.0)]}, "day_buys": {"QQB.US": 20.0}}
+    got = tap.apply_capture([], {"picks": [], "is_today": True}, cap, 24.0, at + dt.timedelta(hours=9))
+    assert got["all_buys"] == cap["buys"] and got["all_day_buys"] == {"QQB.US": 20.0} and got["day_buys"] == {} and got["us_closed"] is True
+    held = tap.apply_capture([], {"picks": [], "is_today": True}, dict(cap, buys={}, day_buys={}), 24.0, at + dt.timedelta(hours=9))
+    assert got["reserved"] > held["reserved"] == 0
