@@ -664,7 +664,21 @@ def test_w5_a_publisher_has_one_vote(turn):
     way = lambda items: [c["direction"] for c in gate.cluster_items(gate.classify_all([dict(i) for i in items], gate.Classifier(gate.load_taxonomy()), NOW)) if c["event_type"] == "earnings"]  # noqa: E731
     assert way(falls) == way(one) == [0]
     macro = [dict(i, scope="MACRO") for i in said_by(*SAY)]
-    assert gate.one_voice(macro) == macro and gate.one_voice([dict(m, domain="") for m in macro]) == [dict(m, domain="") for m in macro]
+    assert gate.one_voice(macro) == gate.origins(macro) and len(gate.one_voice([dict(m, domain="", scope="QQB.US") for m in macro])) == 4
+
+
+def test_w5_no_order_of_the_stories_changes_a_word():
+    """ChatGPT P1-1 and P1-2 of 14e59e9b: a rumour of the same publisher that came first, and one headline that two publishers carry."""
+    from itertools import permutations
+    same = "Qubit Works files for bankruptcy protection in court"
+    sets = ((("reuters.com", "Qubit Works reportedly files for bankruptcy"), ("reuters.com", "Qubit Works files for bankruptcy")),
+            (("reuters.com", same), ("bloomberg.com", same), ("reuters.com", "Qubit Works seeks Chapter 11 protection today"), ("a-site.com", "Qubit Works denies bankruptcy filing")),
+            (("reuters.com", same), ("bloomberg.com", same), ("bloomberg.com", "Qubit Works seeks Chapter 11 protection today"), ("a-site.com", "Qubit Works denies bankruptcy filing")))
+    for rows in sets:
+        assert {tuple(judged(said_by(*p))[1]) for p in permutations(rows)} == {("BLOCK",)}, rows
+    copies = said_by(("a-site.com", same), ("b-site.com", same), ("c-site.com", same))                       # one headline is one voice, whoever carries it
+    every = gate.classify_all(copies, gate.Classifier(gate.load_taxonomy()), NOW)
+    assert len(gate.one_voice(every)) == 1
 
 
 @pytest.mark.parametrize("sources", [("google_news", "google_news"), ("google_news", "finnhub"), ("finnhub", "google_news"), ("finnhub", "marketaux")])
@@ -697,7 +711,9 @@ def test_w5_a_story_given_out_again_is_remembered_from_its_last_time(sources, le
 def test_w5_seconds_and_the_status_of_a_feed():
     """ChatGPT P2 of 24a9c940."""
     i = dict(said_by(SAY[0])[0], id="1", first_seen=NOW, published=NOW.astimezone(dt.timezone.utc).replace(second=30))
-    at = i["published"].replace(second=0) + dt.timedelta(minutes=1)
-    assert gate.item_row(i, "r")[2] == gate.fmt_utc(at) and gate.item_row(dict(i, scope="MACRO"), "r")[2] == gate.fmt_utc(i["published"]) and gate.item_row(dict(i, published=at), "r")[2] == gate.fmt_utc(at)
+    at = i["published"].replace(second=0)
+    cell = gate.item_row(i, "r")[2]
+    assert cell == gate.fmt_utc(at) + ":30" and gate._parse_stamp(cell, dt.timezone.utc) == i["published"].replace(microsecond=0)      # remembered to the second
+    assert gate.item_row(dict(i, scope="MACRO"), "r")[2] == gate.fmt_utc(at) == gate.item_row(dict(i, published=at), "r")[2]
     good = ("Qubit Works wins", "https://www.reuters.com/a", (NOW - dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"))
     assert gate.feed_fault(rss(good, extra="<status>error</status>")) and not gate.feed_fault(rss(good, extra="<status>ok</status>"))
