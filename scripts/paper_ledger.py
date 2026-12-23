@@ -48,7 +48,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 for _p in (str(ROOT / "scripts"), str(ROOT)):
@@ -399,20 +399,43 @@ def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: 
 
 
 # --------------------------------------------------------------------------- reading and writing
-def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]], need: Sequence[_dt.date] = ()) -> Optional[pf.Name]:
-    """The evidence of one name from ONE source: the first, the deep history before the research tables, that holds every day of `need`
-    (the days before its first decision, and that session), a day without trading counting as held. When none does, the one that holds
-    the most of them. The choice looks at nothing after that session, so a later day never moves a name to other prices. A day that any source shows without
-    volume is a day without trading in all of them; a bar with a volume on such a day stays, so that the contradiction is told."""
+def _dead(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date]) -> set:
+    """The days without trading: the verified ones, and a day that any source shows without volume."""
     dead = set(halts)
     for rows in raw.values():
         dead |= {_dt.date.fromisoformat(str(r["date"])[:10]) for r in rows if pf._number(r.get("volume")) == 0}
+    return dead
+
+
+def choose(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], need: Sequence[_dt.date]) -> Optional[str]:
+    """The ONE source a name is followed on: the first, the deep history before the research tables, that holds every day of `need` (the
+    days before its first decision, and that session), a day without trading counting as held. When none does, the first of those that
+    hold the most of them. It looks at nothing after that session. None: no source has a row of the name."""
+    dead = _dead(raw, halts)
     holds = {s: len({_dt.date.fromisoformat(str(r["date"])[:10]) for r in raw[s]}.union(dead) & set(need)) for s in xr.SOURCES if raw.get(s)}
-    best = max(holds, key=lambda s: holds[s], default=None)                     # the first of those that hold as many
-    if best is None:
+    return max(holds, key=lambda s: holds[s], default=None)
+
+
+def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]], need: Sequence[_dt.date] = (), bound: Optional[str] = None) -> Optional[pf.Name]:
+    """The evidence of one name from one source: `bound`, the one that the ledger chose for it at its first decision, else choose(). A name
+    whose bound source holds nothing of it any more has no prices: it never moves to the prices of another. A bar with a volume on a day
+    without trading stays, so that the contradiction is told."""
+    best = bound or choose(raw, halts, need)
+    if best is None or not raw.get(best):
         return None
     volume = {_dt.date.fromisoformat(str(r["date"])[:10]): pf._number(r.get("volume")) for r in raw[best]}
-    return pf.Name(xr.rows_of(raw[best]), {d: v for d, v in volume.items() if v is not None}, dead, events)
+    return pf.Name(xr.rows_of(raw[best]), {d: v for d, v in volume.items() if v is not None}, _dead(raw, halts), events)
+
+
+def bind_sources(written: Sequence[Dict[str, Any]], chosen: Dict[str, Optional[str]], begins: Dict[str, str], cls: str) -> List[Dict[str, Any]]:
+    """The rows that bind each name to the source it was first followed on, where there is none yet. One for a name, whatever the class."""
+    have = {r["symbol"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
+    out = []
+    for s in sorted(chosen):
+        if chosen[s] and s not in have:
+            ref = pf.row_id("O1", "bound", "source", s)
+            out.append(dict(_bound(cls, begins[s], "source", {"source": chosen[s]}), symbol=s, ref=ref, id=pf.row_id(ref, 0)))
+    return out
 
 
 def settled(market: pf.Market, last_day: _dt.date) -> _dt.date:
@@ -464,6 +487,11 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         if not receipts:
             _out("no decision of a finished session since %s; %d session(s) without a receipt" % (first, len(missing)))
             return 0
+        select = ("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
+                  "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))
+        written = tables.query(select) if tables.present(TABLE) else []
+        if len({r["id"] for r in written}) != len(written):
+            raise RuntimeError("the ledger holds a row twice")
         reg = xr.registry()
         if xr.rule_digest(reg["rule"]["functions"]) != reg["rule"]["functions_sha256"]:
             raise RuntimeError("the live exit rule is not the registered one: register it again before the next run")
@@ -483,7 +511,10 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         for n in (n for r in receipts for n in names_of(r)):
             begins.setdefault(n["symbol"], n["session"])
         need = {s: [d for d in days if d.isoformat() <= b][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):] for s, b in begins.items()}
-        market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, [_dt.date.fromisoformat(d) for d in dead.get(s) or []], events.get(s), need[s])] if n},
+        halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
+        was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
+        source = {s: was.get(s) or choose(raw.get(s) or {}, halts[s], need[s]) for s in names}                # once chosen, a name stays on its source
+        market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), need[s], source[s])] if n},
                            states["by_day"], dict(reg["rule"]["settings"], state_from=_dt.date.min))
         through = settled(market, through)
         _out("prices are whole to %s; the last finished session is %s" % (through, last_day))
@@ -494,13 +525,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         got = compute(receipts, market, capital, through)
         for line in summary(got, receipts, conflicts, missing):
             _out(line)
-        here = tables.present(TABLE)
-        select = ("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
-                  "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))
-        written = tables.query(select) if here else []
-        if len({r["id"] for r in written}) != len(written):
-            raise RuntimeError("the ledger holds a row twice")
-        ties = bind(written, every, receipts, settings_of(capital, first, reg["rule"]["functions_sha256"]), got["class"])
+        ties = bind_sources(written, source, begins, got["class"]) + bind(written, every, receipts, settings_of(capital, first, reg["rule"]["functions_sha256"]), got["class"])
         held: List[Tuple[Any, str]] = []
         new = ties + to_append(written, got["rows"], through.isoformat(), held)
         _out("%d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
