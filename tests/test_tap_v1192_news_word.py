@@ -642,3 +642,62 @@ def test_w5_a_time_at_the_edge_of_the_calendar_is_one_articles_fault(edge):
         got = ask(col)
         assert gate.name_news(col.asked, got, {"QQB.US": "Qubit Works Inc"}, NOW) == ({}, {"QQB.US": [src]}) and judged(got)[1] == ["BLOCK"], src
     assert gate._feed_time(edge) is None
+
+
+SAY = (("reuters.com", "Qubit Works files for bankruptcy"), ("bloomberg.com", "Qubit Works seeks Chapter 11 protection"),
+       ("example.com", "Qubit Works denies bankruptcy filing"), ("example.com", "Qubit Works refutes bankruptcy reports"))
+
+
+def said_by(*rows, hours=1.0):
+    return [{"scope": "QQB.US", "source": "google_news", "title": t, "url": "https://www.%s/a" % d, "domain": d, "lang": "en", "published": NOW - dt.timedelta(hours=hours)} for d, t in rows]
+
+
+@pytest.mark.parametrize("turn", [False, True])
+def test_w5_a_publisher_has_one_vote(turn):
+    """ChatGPT P1-1 of 24a9c940: one site denied it twice, two of four voices, and the BLOCK was gone."""
+    order = (lambda *x: x[::-1]) if turn else (lambda *x: x)
+    assert judged(said_by(*order(*SAY[:3])))[1] == ["BLOCK"] == judged(said_by(*order(*SAY)))[1]
+    other = (("a-site.com", SAY[2][1]), ("b-site.com", SAY[3][1]))                                            # two sites are two voices, as before
+    assert judged(said_by(*order(*SAY[:2], *other)))[1] == []
+    falls = said_by(*order(("reuters.com", "Qubit Works misses earnings estimates"), ("example.com", "Qubit Works beats earnings estimates"), ("example.com", "Qubit Works easily beats earnings estimates")))
+    one = said_by(*order(("reuters.com", "Qubit Works misses earnings estimates"), ("example.com", "Qubit Works beats earnings estimates")))
+    way = lambda items: [c["direction"] for c in gate.cluster_items(gate.classify_all([dict(i) for i in items], gate.Classifier(gate.load_taxonomy()), NOW)) if c["event_type"] == "earnings"]  # noqa: E731
+    assert way(falls) == way(one) == [0]
+    macro = [dict(i, scope="MACRO") for i in said_by(*SAY)]
+    assert gate.one_voice(macro) == macro and gate.one_voice([dict(m, domain="") for m in macro]) == [dict(m, domain="") for m in macro]
+
+
+@pytest.mark.parametrize("sources", [("google_news", "google_news"), ("google_news", "finnhub"), ("finnhub", "google_news"), ("finnhub", "marketaux")])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_w5_a_story_given_out_again_is_remembered_from_its_last_time(sources, legacy):
+    """ChatGPT P1-2 of 24a9c940: seen first with a time that was about to expire, then with one of this morning, and forgotten with the first."""
+    base = said_by(SAY[0])[0]
+    old, new = dict(base, source=sources[0], published=NOW - dt.timedelta(hours=71.97)), dict(base, source=sources[1], published=NOW - dt.timedelta(hours=1))
+    rows = {}
+
+    def once(items, now):
+        memory = [dict(base, id=k, source=v["source"], published=v["published"], memory=True, first_seen=NOW) for k, v in rows.items() if now - dt.timedelta(hours=72) <= v["published"] <= now]
+        every, levels = judged(items + memory, now)
+        fresh, _left = gate.pick_new(every, rows, 200)
+        rows.update({gate.item_id(i["url"], "", "", "QQB.US") if legacy and not rows else i["id"]: i for i in fresh})
+        return len(fresh), levels
+    assert once([old], NOW) == (1, ["BLOCK"])
+    assert once([new], NOW + dt.timedelta(minutes=2)) == (1, ["BLOCK"])
+    assert once([], NOW + dt.timedelta(minutes=4)) == (0, ["BLOCK"]) and once([], NOW + dt.timedelta(hours=70.9)) == (0, ["BLOCK"]) and once([], NOW + dt.timedelta(hours=71.1)) == (0, [])
+    for both in ([old, new], [new, old]):
+        rows.clear()
+        legacy = False
+        assert once(both, NOW)[1] == ["BLOCK"] and once([], NOW + dt.timedelta(minutes=4))[1] == ["BLOCK"]
+    kept, _n = gate.fold_new_sources([dict(old, scope="MACRO", source="gdelt"), dict(new, scope="MACRO", source="finnhub")])
+    assert len(kept) == 1                                                    # a macro copy is folded as before
+    one, two = gate.classify_all([dict(old)], gate.Classifier(gate.load_taxonomy()), NOW), gate.classify_all([dict(old), dict(new)], gate.Classifier(gate.load_taxonomy()), NOW)
+    assert gate.information_grade(one) == gate.information_grade(two)        # said again is not confirmed
+
+
+def test_w5_seconds_and_the_status_of_a_feed():
+    """ChatGPT P2 of 24a9c940."""
+    i = dict(said_by(SAY[0])[0], id="1", first_seen=NOW, published=NOW.astimezone(dt.timezone.utc).replace(second=30))
+    at = i["published"].replace(second=0) + dt.timedelta(minutes=1)
+    assert gate.item_row(i, "r")[2] == gate.fmt_utc(at) and gate.item_row(dict(i, scope="MACRO"), "r")[2] == gate.fmt_utc(i["published"]) and gate.item_row(dict(i, published=at), "r")[2] == gate.fmt_utc(at)
+    good = ("Qubit Works wins", "https://www.reuters.com/a", (NOW - dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"))
+    assert gate.feed_fault(rss(good, extra="<status>error</status>")) and not gate.feed_fault(rss(good, extra="<status>ok</status>"))

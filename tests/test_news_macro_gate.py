@@ -2735,7 +2735,9 @@ def test_g21_a4_a_copy_votes_once_on_direction():
     copies = [dict(items[1], domain=d, tier="F") for d in ("a.io", "b.io")]
     assert ng.cluster_items(items)[0]["direction"] == 0
     assert ng.cluster_items(items + copies)[0]["direction"] == 0        # was +1: the copies outvoted the wire
-    assert ng.cluster_items(items + [dict(items[1], title="Primis Financial lifts its outlook after strong quarter")])[0]["direction"] == 1
+    more = dict(items[1], title="Primis Financial lifts its outlook after strong quarter")
+    assert ng.cluster_items(items + [dict(more, domain="barrons.com")])[0]["direction"] == 1
+    assert ng.cluster_items(items + [more])[0]["direction"] == 0         # v1.16.0: the same publisher again is no second voice
 
 
 def test_g21_a6_a_stale_quote_is_left_out_and_missing_inputs_are_said():
