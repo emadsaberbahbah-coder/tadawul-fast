@@ -244,6 +244,39 @@ missing evidence for a pass:
                        whose calendar had failed makes its source's day technical. The rebound list's own rule is unchanged.
 No setting is added and none changes. The Calendar_Events page must carry its Source column to be whole (it does since 1.1.0 of the
 calendar sync). Rollback: git revert, with plan_publication 1.1.0 and decision_receipt 1.0.2.
+AFTER CHATGPT'S REVIEW OF THE FIRST CORRECTION (fa11e129, 23 Dec: the strict score accepted; five ways that missing evidence still
+reached a decision, each reproduced through the plan and the receipt). All of the following holds with the record of the cut on
+(TFB_PLAN_PUBLICATION, on in every workflow): it is with that record that a day is a decision at all. With it off the plan is 1.37.0's
+but for the score and the record's label.
+  P1-1  A TECHNICAL DAY GIVES NOTHING TO THE NEXT. 10 Nov, the record missing: QQA picked, technical. 11 Nov, the record whole: QQA at
+        68 kept its seat at the level of a pick that stays (67) and before every other name - an economic BUY that rested on a day
+        which had recommended nothing. At the cut the plan now asks plan_publication.technical() which of its lists could decide: the
+        main page verified and its table whole, every table that is read whole, the forecast record whole where a rule needs it, an
+        earnings answer for every name that had to be judged, the numbers of a profit test that decides, and for the rebound list also
+        the main list itself, whose seats it takes. A list that could not decide makes no pick: the names it would have picked are
+        written as DIAGNOSTIC rows - their levels for a reader; no quantity, no amount, no risk, no status - and every row of the list
+        begins its labels with "TECHNICAL DAY of the ...". The next cut reads kept picks and kept sizes from Kind PICK alone, and a row
+        under that label is no listing in the history that the confirm rule counts: the day stands there as one on which no name was
+        listed. The exit plan, the action plan, the paper book, the pre-open check and the consistency check read Kind PICK too, so
+        none of them takes such a name for a recommendation. Lots that the broker reports are read from the cost-basis ledger, as
+        before, whatever the plan said of the name. The page shows the names under "TECHNICAL TODAY - NOT PICKS".
+  P1-2  A REQUEST THAT FAILED IS NOT AN EMPTY ANSWER (calendar_provider 1.5.0, run_calendar_sync 1.3.4). Each row of the calendar says
+        how and when its own earnings request went. A name of the main list is CLEAR or BLOCK by a date that has its time and its
+        source; UNKNOWN and eligible on paper when its request was answered, not more than 36 hours before the cut, with no report
+        ahead; UNKNOWN and not eligible, by rule, when the provider cannot answer for it or when a fresh calendar was never asked
+        about it (it came to the main page after the calendar ran); and UNKNOWN and FAILED in every other case - then the name waits
+        ("not ready: its next report is not known - ...") and, if no other rule had already turned it away, its list is technical.
+  P1-3  ONE TABLE OF THE FORECAST RECORD IS JUDGED AND READ. plan_publication.record_state() returns the rows that it judged, and a rule
+        that decides reads those and no other parse of the page. It holds the table to its own shape - one header, the horizons the
+        record has, the thirds beside their row of all calls and adding up to it, limits that agree and stand in order, readings that
+        their own counts and results give, shares between 0 and 100 - and to what its producer wrote: the row count and the digest of
+        the rows' keys (forecast_record 1.0.2). A record built more than 36 hours before the cut is none (ruling d).
+  P1-4  A NUMBER OF THE PROFIT TEST THAT IS NOT THERE IS NO PASS. profit_reading() returns the verdict with every number it was read on;
+        a share that is missing or is no share is a fault, the verdict is FAIL, and the record of the cut keeps the numbers, also with
+        the labels off and on the rebound list's pass. A row that reads "no index read" is whole: FAIL, no fault. A test that only
+        observes binds nothing (P2-2): record_needed() asks whether a rule DECIDES on the record.
+  P1-5  A DATE THAT AN EARLIER RUN SAW counts with its time, not after the cut, and its source by name; without them it clears
+        nothing, and inside the window it still blocks.
 
 1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
 page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
@@ -1331,15 +1364,22 @@ def fee_share_pct(price: float, k: Dict[str, Any]) -> float:
 
 
 def record_needed(k: Dict[str, Any]) -> bool:
-    """1.38.0 [SELECTION-EVIDENCE] PURE: does a rule of this cut decide on the Forecast_Record - the record rule (enforce) or the profit test?
-    The honest labels alone (observe) decide nothing."""
-    return k.get("honest", "off") == "enforce" or profit_needs_record(k)
+    """1.38.0 [SELECTION-EVIDENCE] PURE: does a rule of this cut DECIDE on the Forecast_Record - the record rule (enforce) or the profit test
+    when it holds a name back (on)? The honest labels and a profit test that only says what it would do (observe) decide nothing (P2-2 of
+    fa11e129: an observing test made a day technical)."""
+    return k.get("honest", "off") == "enforce" or profit_decides(k)
 
 
 def profit_needs_record(k: Dict[str, Any]) -> bool:
     """1.24.0 [PROFIT-TEST] PURE: the profit test reads the Forecast_Record whether or not the honest labels are on
-    (Codex P2 on #1144: with TFB_PLAN_HONEST=off the test read nothing and every name was 'not read')."""
+    (Codex P2 on #1144: with TFB_PLAN_HONEST=off the test read nothing and every name was 'not read'). 1.38.0: reading
+    is not deciding - profit_decides()."""
     return k.get("reentry_test", "off") != "off" and k.get("reentry_basis", "price") == "profit"
+
+
+def profit_decides(k: Dict[str, Any]) -> bool:
+    """1.38.0 PURE: the profit test decides on the Forecast_Record: it is on, and its basis is the chance of profit."""
+    return k.get("reentry_test", "off") == "on" and k.get("reentry_basis", "price") == "profit"
 
 
 def reentry_basis() -> str:
@@ -1464,6 +1504,7 @@ def knobs() -> Dict[str, Any]:
         "unverified_h": _env_num("TFB_PLAN_UNVERIFIED_AFTER_H", 15, 0, 24),
         "cut_h": _env_num("TFB_PLAN_CUT_FROM_H", 7, 0, 23),
         "publication": _env("TFB_PLAN_PUBLICATION", "off").lower() == "on",       # 1.37.0 [PUBLICATION]
+        "evidence": _env("TFB_PLAN_PUBLICATION", "off").lower() == "on",          # 1.38.0: with the record of the cut on, what is missing is no pass
         "quote_max_h": _env_num("TFB_PLAN_QUOTE_MAX_AGE_H", 96, 0, 720),          # 1.5.0: 0 = no age check
         "quote_time": _env("TFB_PLAN_QUOTE_TIME", "required").lower() not in ("optional", "off", "0", "false", "no"),  # 1.9.1
         "quote_future_min": _env_num("TFB_PLAN_QUOTE_FUTURE_MIN", 5, 0, 60),     # 1.26.0: 0 = no check
@@ -2057,35 +2098,78 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
 
 def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
     """1.38.0 [SELECTION-EVIDENCE] PURE: what the calendar holds of each name's next report - {SYMBOL: {"date": its day or None, "count": the
-    stored day count or None, "failed": its row says that the provider gave nothing}}. The first row of a symbol speaks for it."""
+    stored day count or None, "failed": its row says that the provider gave nothing, "answer": how the calendar's own request for it went
+    (plan_publication.earnings_answer), "seen": when the row's dates were seen (its Updated At, Riyadh) or None, "source": whose answer
+    its earnings date is, or ''}}. The first row of a symbol speaks for it."""
     out: Dict[str, Dict[str, Any]] = {}
     h, col = table_index(cal, ("Symbol", "Days To Earnings"))
     for r in list(cal)[h + 1:] if h is not None else []:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if sym and sym not in out:
+            src, at = cell(r, col.get("Source")), text(cell(r, col.get("Updated At (Riyadh)")))
+            try:
+                seen = _dt.datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH) if at else None
+            except ValueError:
+                seen = None
             out[sym] = {"date": parse_date(cell(r, col.get("Next Earnings Date"))), "count": num(cell(r, col.get("Days To Earnings"))),
-                        "failed": plan_publication.calendar_failed(cell(r, col.get("Source")))}
+                        "failed": plan_publication.calendar_failed(src), "answer": plan_publication.earnings_answer(src), "seen": seen,
+                        "source": plan_publication.earnings_source(src)}
     return out
 
 
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")
 
 
-def earnings_state(row: Optional[Dict[str, Any]], today: Optional[_dt.date], days_max: float, page_failed: bool = False) -> Dict[str, Any]:
-    """1.38.0 [SELECTION-EVIDENCE] PURE: {"state", "why", "failed"} of one name of the main list. CLEAR: a date ahead, beyond the window.
-    BLOCK: the report is in 0 to days_max days - by its date, or by the stored count where the row has no date (the 1.0.1 rule, unchanged).
-    UNKNOWN: anything else - no row, no date, a date that is past, a count without a date: none of them places the next report. failed: the
-    name is UNKNOWN on a calendar whose provider gave nothing, so nothing can be said of it at all."""
+def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], days_max: float, calendar: Optional[Dict[str, Any]],
+                      cut_at: Optional[_dt.datetime]) -> Dict[str, Any]:
+    """1.38.0 [SELECTION-EVIDENCE] PURE, after the review of fa11e129 (P1-2, P1-5): one name of the main list against the calendar AND what
+    stands behind the calendar's word - {"state": CLEAR | BLOCK | UNKNOWN, "why", "eligible": may it be bought on paper as far as its report
+    goes, "failed": nothing can be said of it, because an answer that was due is not there, "answer", "asked": when its request was made,
+    "kept", "seen": when its date was seen}.
+    A DATE counts when it is an answer with its time and its source: seen not after the cut, from a source that is named. That holds for a
+    date of the calendar's last run and for one that a later run kept (P1-5). Such a date clears or blocks by its day. A date without that
+    still blocks inside the window - a report that may be days away is not bought into - and beyond it says nothing: UNKNOWN, failed.
+    NO DATE counts as "nothing is scheduled" only when the calendar's own request for the name was answered, at a time that still stands at
+    the cut (plan_publication.answer_age: not after it, not more than 36 hours before it): UNKNOWN, eligible on paper. A name that the
+    provider cannot answer for (rejected, not covered) at such a time, and one that a calendar which is fresh was never asked about (no
+    row: it was not on the calendar's pages when it ran), is not eligible, by rule: UNKNOWN, not failed. Everything else - a request
+    that failed or was not made, a row that does not say how and when its request went, an answer that is old or of a later time than
+    the cut - is UNKNOWN and failed: the name is not bought, and a list that had to judge it has decided nothing."""
+    cal = calendar or {}
     d, n = (row or {}).get("date"), (row or {}).get("count")
-    if d is not None and today is not None and d >= today:
-        days = (d - today).days
-        return {"state": "BLOCK" if days <= days_max else "CLEAR", "why": "its next report is on %s" % d.isoformat(), "failed": False}
+    ans = (row or {}).get("answer") or {"outcome": "not said", "at": None, "why": "", "kept": False}
+    seen = (row or {}).get("seen")
+    out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": False, "answer": ans["outcome"], "asked": ans.get("at"), "kept": bool(ans.get("kept")),
+           "seen": plan_publication.stamp(seen) if isinstance(seen, _dt.datetime) else None}
+    days = (d - today).days if d is not None and today is not None else None
+    if days is not None and days >= 0:
+        proven = isinstance(seen, _dt.datetime) and cut_at is not None and seen <= cut_at and bool((row or {}).get("source"))
+        if proven or days <= days_max:
+            out.update(state="BLOCK" if days <= days_max else "CLEAR", eligible=days > days_max,
+                       why="its next report is on %s%s" % (d.isoformat(), "" if proven else " - a date without a time before the cut or without a source: it blocks, it could not clear"))
+            return out
+        out.update(failed=True, why="the calendar's date for it (%s) has no time before the cut, or no source: it clears nothing" % d.isoformat())
+        return out
     if d is None and n is not None and 0 <= n <= days_max:
-        return {"state": "BLOCK", "why": "the calendar counts %d day(s) to its report" % n, "failed": False}
-    failed = bool((row or {}).get("failed")) or bool(page_failed)
-    why = ("the calendar's provider gave nothing" if failed else "it is not on the calendar" if row is None else "the calendar's date is past" if d is not None
-           else "the calendar holds a day count and no date" if n is not None else "the calendar holds no date for it")
-    return {"state": "UNKNOWN", "why": why, "failed": failed}
+        out.update(state="BLOCK", why="the calendar counts %d day(s) to its report" % n)
+        return out
+    if row is None:
+        if cal.get("fresh"):
+            out["why"] = "the calendar was not asked about it: it was not on the calendar's pages when it last ran"
+        else:
+            out.update(failed=True, why="the calendar holds no row for it, and %s" % (text(cal.get("why")) or "the calendar does not say when it last ran"))
+        return out
+    old = plan_publication.answer_age(ans.get("at"), cut_at)
+    words = "%s%s" % (ans["outcome"], (": " + ans["why"]) if ans.get("why") else "")
+    if (row or {}).get("failed") or ans["outcome"] in ("failed", "not asked", "not said"):
+        out.update(failed=True, why="the calendar's request for it gave no answer (%s)" % ("the run fetched nothing" if (row or {}).get("failed") else words))
+    elif old:
+        out.update(failed=True, why="no date is known for it, and the calendar's word on it (%s) does not stand: %s" % (words, old))
+    elif ans["outcome"] in plan_publication.EARNINGS_NEVER:
+        out["why"] = "the calendar's provider cannot answer for it (%s)" % words
+    else:
+        out.update(eligible=True, why="the calendar's provider was asked and names no report%s" % (" ahead" if d is None else " after %s" % d.isoformat()))
+    return out
 
 
 def lot_rate(symbol: str, ccy: str, fx_cell: Any) -> Optional[float]:
@@ -2260,24 +2344,49 @@ def entry_reads(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     return {s: v for s, (_, v) in best.items() if v}
 
 
-def profit_test(now: Optional[Dict[str, Any]], then: Optional[Dict[str, Any]], price: Optional[float],
-                paid: Optional[float], unsized: str, k: Dict[str, Any]) -> Tuple[str, str]:
-    """1.24.0 [PROFIT-TEST] PURE: (PASS | FAIL | UNREAD, words) for a name back after a loss whose losing streak is
-    under the limit. now is honest_read() at one month; then is entry_reads()'s reading at the losing entry."""
+def _share(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and 0 <= v <= 100
+
+
+def profit_reading(now: Optional[Dict[str, Any]], then: Optional[Dict[str, Any]], price: Optional[float],
+                   paid: Optional[float], unsized: str, k: Dict[str, Any]) -> Dict[str, Any]:
+    """1.24.0 [PROFIT-TEST] PURE: the test of a name back after a loss whose losing streak is under the limit, with what it was read on -
+    {"verdict": PASS | FAIL | UNREAD, "words", "rose", "beat", "calls", "reading", "floor": the share that had to rise, "beat_min",
+    "margin", "then_rose", "then_date", "low": at or below the price it was last bought at, "fault"}. now is honest_read() at one month;
+    then is entry_reads()'s reading at the losing entry.
+    1.38.0 (P1-4 of fa11e129): a number of the test that is not there is no pass. "fault" says which: the row of calls like it has no share
+    that rose, no share that beat the index although its reading speaks of one, or a share outside 0 to 100, now or at the losing entry.
+    The verdict is then FAIL - the name is not bought on a test that could not be made - and a list that had to judge it has decided
+    nothing. A row whose reading is "no index read" is whole and says that there is no index to beat: FAIL, no fault. A name that the
+    record does not measure, or measures on too few calls, is UNREAD as before."""
     row = (now or {}).get("row") or {}
     rose, beat, calls = row.get("rose"), row.get("beat"), int(row.get("calls") or 0)
-    if not now or now.get("honest") is None or rose is None or beat is None:
-        return "UNREAD", "the record does not measure buy calls like it at one month (%s)" % (
-            (now or {}).get("why") or "no reading")
-    if calls < k.get("reentry_min_calls", 20):
-        return "UNREAD", "the record holds only %d buy call(s) like it (needs %d)" % (calls, k.get("reentry_min_calls", 20))
     low = bool(price and paid and price <= paid)
     margin = k.get("reentry_margin", 5.0) * (2 if low else 1)
-    fails = []
     floor = k.get("reentry_rose_min", 55.0) + (margin if low and not then else 0.0)   # no entry reading: the floor
+    out = {"verdict": "UNREAD", "words": "", "rose": rose, "beat": beat, "calls": calls, "reading": text(row.get("reading")), "floor": floor,
+           "beat_min": k.get("reentry_beat_min", 50.0), "margin": margin, "then_rose": (then or {}).get("rose"), "then_date": (then or {}).get("date"),
+           "low": low, "fault": ""}
+    if not now or now.get("honest") is None:
+        out["words"] = "the record does not measure buy calls like it at one month (%s)" % ((now or {}).get("why") or "no reading")
+        return out
+    index_less = text(row.get("reading")) == "no index read"
+    out["fault"] = ("the record's row of calls like it has no share that rose" if rose is None else
+                    "the record's row of calls like it has no share that beat its index, and its reading is not 'no index read'" if beat is None and not index_less else
+                    "a share of the record's row of calls like it is not between 0 and 100" if not _share(rose) or (beat is not None and not _share(beat)) else
+                    "the share kept from the losing entry is not between 0 and 100" if then and not _share(then.get("rose")) else "")
+    if out["fault"]:
+        out.update(verdict="FAIL", words="the test could not be made: " + out["fault"])
+        return out
+    if calls < k.get("reentry_min_calls", 20):
+        out["words"] = "the record holds only %d buy call(s) like it (needs %d)" % (calls, k.get("reentry_min_calls", 20))
+        return out
+    fails = []
     if rose < floor:
         fails.append("only %s%% of buy calls like it rose (needs %s%%)" % (fmt(rose, 0), fmt(floor, 0)))
-    if beat < k.get("reentry_beat_min", 50.0):
+    if beat is None:
+        fails.append("the record has no index to set buy calls like it against")
+    elif beat < k.get("reentry_beat_min", 50.0):
         fails.append("only %s%% beat %s (needs %s%%)" % (fmt(beat, 0), row.get("index") or "its index",
                                                       fmt(k.get("reentry_beat_min", 50.0), 0)))
     if then and rose < then["rose"] + margin:
@@ -2291,9 +2400,18 @@ def profit_test(now: Optional[Dict[str, Any]], then: Optional[Dict[str, Any]], p
     then_words = ("against %s%% at the losing entry of %s" % (fmt(then["rose"], 0), then["date"]) if then
                   else "no reading kept from the losing entry")
     if fails:
-        return "FAIL", "; ".join(fails) + "; " + where
-    return "PASS", "%s%% of %d buy calls like it rose and %s%% beat %s, %s; %s" % (
-        fmt(rose, 0), calls, fmt(beat, 0), row.get("index") or "its index", then_words, where)
+        out.update(verdict="FAIL", words="; ".join(fails) + "; " + where)
+        return out
+    out.update(verdict="PASS", words="%s%% of %d buy calls like it rose and %s%% beat %s, %s; %s" % (
+        fmt(rose, 0), calls, fmt(beat, 0), row.get("index") or "its index", then_words, where))
+    return out
+
+
+def profit_test(now: Optional[Dict[str, Any]], then: Optional[Dict[str, Any]], price: Optional[float],
+                paid: Optional[float], unsized: str, k: Dict[str, Any]) -> Tuple[str, str]:
+    """1.24.0 [PROFIT-TEST] PURE: (PASS | FAIL | UNREAD, words) - profit_reading()'s verdict and words."""
+    read = profit_reading(now, then, price, paid, unsized, k)
+    return read["verdict"], read["words"]
 
 
 def withholding_pct(symbol: str, ccy: str, wht: float) -> float:
@@ -2530,8 +2648,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 retest = "its last %d sale(s) in a row closed at a loss" % trip["losses"]
             elif k.get("reentry_basis", "price") == "profit":                     # 1.24.0 [PROFIT-TEST]
                 now = honest_read(q["symbol"], src, k["record"], "1M") if k.get("record") else None
-                verdict, words = profit_test(now, (k.get("entry_reads") or {}).get(text(q["symbol"]).upper()),
-                                             c["price"] if priced else None, paid, unsized, k)
+                c["retest_read"] = profit_reading(now, (k.get("entry_reads") or {}).get(text(q["symbol"]).upper()),       # 1.38.0: with what it was read on
+                                                  c["price"] if priced else None, paid, unsized, k)
+                verdict, words = c["retest_read"]["verdict"], c["retest_read"]["words"]
                 if verdict == "FAIL":
                     retest = "the chance of profit is not clearly higher - " + words
                 else:
@@ -2554,6 +2673,12 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 c["retest"] = "UNREAD"
                 c["labels"].append("%sre-entry test: not read - %s" % (
                     said, "no price today" if paid else "the ledger does not give the price it was last bought at"))
+        # 1.38.0 [SELECTION-EVIDENCE]: with the evidence of the cut on record, a name of the main list is read against the calendar AND what
+        # stands behind the calendar's word. "needed": the name came as far as the rules that read the calendar, and nothing of the engine's
+        # own held it back - only then can a missing answer have changed the day
+        earn = (earnings_evidence((k.get("earnings") or {}).get(text(q["symbol"]).upper()), k.get("plan_date"), k["earn_days"], k.get("calendar"),
+                                  k.get("cut_at")) if k.get("evidence") and "earnings" in k and not q.get("rebound") else None)
+        deferred, gate = bool(reason), False
         if q["symbol"] in lots.get("held", {}):
             reason = "already held"
         elif q["symbol"] in lots.get("recent", {}):
@@ -2568,23 +2693,26 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             reason = "re-entry test: " + retest
         elif smode == "on" and unsized:                                           # 1.23.0: not sized yet
             reason = "main page seat not sized yet: " + unsized
-        elif ed is not None and 0 <= ed <= k["earn_days"]:
-            reason = "earnings in %d day(s)" % ed
-        elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"] and not on_session
-              and amt / c["price"] * 100.0 >= k["exdiv_pct"]):
-            reason = "ex-dividend %.1f%% in %d day(s)" % (amt / c["price"] * 100.0, xd)
-        elif dt and dt["wht_pct"] > 0 and dt["cost_pct"] >= k["div_tax_min"]:
-            reason = ("ex-dividend in %d day(s): %s a share (%.1f%%); bought before it, %g%% is withheld = %.2f%% of the "
-                      "price - buy after the ex-date" % (dt["days"], fmt(dt["amount"]), dt["yield_pct"], dt["wht_pct"],
-                                                          dt["cost_pct"]))
+        else:
+            gate = True
+            if ed is not None and 0 <= ed <= k["earn_days"]:
+                reason = "earnings in %d day(s)" % ed
+            elif earn is not None and not deferred and earn["state"] != "BLOCK" and not earn["eligible"]:      # 1.38.0: no answer, no purchase
+                reason = "not ready: its next report is not known - %s" % earn["why"]
+            elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"] and not on_session
+                  and amt / c["price"] * 100.0 >= k["exdiv_pct"]):
+                reason = "ex-dividend %.1f%% in %d day(s)" % (amt / c["price"] * 100.0, xd)
+            elif dt and dt["wht_pct"] > 0 and dt["cost_pct"] >= k["div_tax_min"]:
+                reason = ("ex-dividend in %d day(s): %s a share (%.1f%%); bought before it, %g%% is withheld = %.2f%% of the "
+                          "price - buy after the ex-date" % (dt["days"], fmt(dt["amount"]), dt["yield_pct"], dt["wht_pct"],
+                                                              dt["cost_pct"]))
         if dt and not reason and dt["wht_pct"] > 0:
             c["labels"].append("ex-dividend in %d day(s): %g%% withholding costs %.2f%%" % (dt["days"], dt["wht_pct"],
                                                                                          dt["cost_pct"]))
-        if "earnings" in k and not q.get("rebound"):                              # 1.38.0 [SELECTION-EVIDENCE]: the main list's names
-            c["earn"] = earnings_state((k.get("earnings") or {}).get(text(q["symbol"]).upper()), k.get("plan_date"), k["earn_days"],
-                                       bool((k.get("calendar") or {}).get("failed")))
-            if c["earn"]["state"] == "UNKNOWN":
-                c["labels"].append("earnings UNKNOWN: %s - eligible on paper only, never for a funded purchase" % c["earn"]["why"])
+        if earn is not None:
+            c["earn"] = dict(earn, needed=gate and not deferred)
+            if earn["state"] == "UNKNOWN" and earn["eligible"]:
+                c["labels"].append("earnings UNKNOWN: %s - eligible on paper only, never for a funded purchase" % earn["why"])
         elif ed is None:
             c["labels"].append("earnings date not on the calendar")
         st = k.get("state") or {}                                                 # 1.27.0 [STATE]
@@ -3490,6 +3618,7 @@ def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, 
     for c in p2["pipeline"]:
         why = text(c.get("waiting")).split(":")[0].split("(")[0].strip() or "another rule"
         out["left"][why] = out["left"].get(why, 0) + 1
+    out["judged"] = [*p2["picks"], *p2["pipeline"]]                               # 1.38.0: every name the second pass judged
     plan["second_source"] = {"mode": out["mode"], "picked": out["picked"], "tried": out["tried"]}
     return done()
 
@@ -3562,19 +3691,31 @@ def fmt(v: Any, nd: int = 2) -> str:
 # ----------------------------------------------------------------------------- #
 # Ledger rows
 # ----------------------------------------------------------------------------- #
-def ledger_rows(plan: Dict[str, Any], plan_date: str, cut_at: str, render: str, quality: str) -> List[List[Any]]:
+def ledger_rows(plan: Dict[str, Any], plan_date: str, cut_at: str, render: str, quality: str,
+                technical: Optional[Dict[str, str]] = None) -> List[List[Any]]:
+    """1.38.0 (P1-1 of fa11e129): `technical` names the lists whose evidence was not whole at this cut, with the reason. A name such a list
+    would have picked is written as a DIAGNOSTIC row - its levels for a reader, no quantity, no amount, no risk - and every row of the
+    list begins its labels with plan_publication.technical_label(). No reader of the ledger takes a DIAGNOSTIC row for a pick: not the
+    next cut (kept picks, kept sizes), not the exit plan, the action plan, the paper book or the receipt."""
     rows: List[List[Any]] = []
+    technical = technical or {}
     for kind, items in (("PICK", plan["picks"]), ("PIPELINE", plan["pipeline"])):
         for c in items:
             pick = kind == "PICK"
+            source = "rebound_list" if pick and c.get("rebound") else "primary"
+            why = technical.get(source, "")
+            sized = pick and not why
+            said = " · ".join(c.get("labels") or [])
+            if why:                                                            # the label that every reader knows the day by comes first
+                said = plan_publication.technical_label(source, why) + (" · " + said if said else "")
             rows.append([
-                plan_date, cut_at, render, quality, kind, c["rank"], c["symbol"], c.get("name", ""),
+                plan_date, cut_at, render, quality, plan_publication.DIAGNOSTIC if pick and why else kind, c["rank"], c["symbol"], c.get("name", ""),
                 c.get("market", ""), c.get("sector", ""), c.get("ccy", ""),
                 c["entry"] if pick else (c.get("price") or ""), c["zone_low"] if pick else "",
-                c["zone_high"] if pick else "", c["qty"] if pick else "", c["alloc_sar"] if pick else "",
+                c["zone_high"] if pick else "", c["qty"] if sized else "", c["alloc_sar"] if sized else "",
                 c["stop"] if pick else "", (c["tp1"] or "") if pick else "", (c["tp2"] or "") if pick else "",
-                c["risk_sar"] if pick else "", c.get("score") if c.get("score") is not None else "",
-                c.get("roi12") if c.get("roi12") is not None else "", " · ".join(c.get("labels") or []),
+                c["risk_sar"] if sized else "", c.get("score") if c.get("score") is not None else "",
+                c.get("roi12") if c.get("roi12") is not None else "", said,
                 "" if pick else c.get("waiting", ""), "", "", "", "",
                 "",                                                            # 1.35.1: Filled - blank at the cut
             ])
@@ -3817,8 +3958,18 @@ def page_rows(today_rows: List[Dict[str, Any]], prev_picks: Sequence[str], info:
                         "%s %s" % (fmt(d["Entry"]), text(d["Ccy"])), zone, fmt(d["Qty"], 0), fmt(d["Alloc SAR"], 0),
                         fmt(d["Stop"]), fmt(d["TP1"]), fmt(d["TP2"]), fmt(d["Risk SAR"], 0), text(d["Status"]),
                         note]))
+    diag = [d for d in today_rows if text(d["Kind"]) == plan_publication.DIAGNOSTIC]         # 1.38.0: a technical day's names, said as that
     if not picks:
-        out.append(pad(["", info.get("no_picks", "No name passed the execution gates today; see the pipeline.")]))
+        out.append(pad(["", info.get("no_picks", "No recommendation today: the evidence of the list was not whole at the cut - see TECHNICAL TODAY below."
+                                     if diag else "No name passed the execution gates today; see the pipeline.")]))
+    if diag:
+        out.append(pad([]))
+        out.append(pad(["TECHNICAL TODAY (%d) — NOT PICKS: their list's evidence was not whole at the cut. No size, no order, no kept pick tomorrow" % len(diag)]))
+        out.append(pad(["#", "Symbol", "Name", "Sector", "Entry", "Entry zone", "", "", "Stop", "TP1", "TP2", "", "", "Why / notes"]))
+        for i, d in enumerate(diag, 1):
+            out.append(pad([i, text(d["Symbol"]), text(d["Name"]), text(d["Sector"]), "%s %s" % (fmt(d["Entry"]), text(d["Ccy"])),
+                            "%s – %s %s" % (fmt(d["Zone Low"]), fmt(d["Zone High"]), text(d["Ccy"])), "", "", fmt(d["Stop"]), fmt(d["TP1"]), fmt(d["TP2"]), "", "",
+                            text(d["Labels"])]))
     out.append(pad([]))
     out.append(pad(["PIPELINE (%d) — qualified on merit, not picked today" % len(pipe)]))
     out.append(pad(["Rank", "Symbol", "Name", "Sector", "Price", "ROI 12M %", "Score", "Waiting for", "Labels"]))
@@ -3999,11 +4150,16 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     prior_sizes = {text(d["Symbol"]).upper(): num(d.get("Qty")) for d in older                # 1.16.0 [KEEP-SIZE]
                    if prev_dates and text(d["Plan Date"]) == prev_dates[-1] and text(d["Kind"]) == "PICK"
                    and text(d["Status"]) != "EXECUTED" and (num(d.get("Qty")) or 0) > 0}
+    # 1.38.0 (P1-1 of fa11e129): a day of a list that was technical gave no recommendation. Its names are DIAGNOSTIC rows, so they are no
+    # previous picks and keep no size (both read Kind PICK); and no row under the technical label counts as a day on which a name was
+    # listed - the day stands in the history as one on which nothing was, as the confirm rule reads a day without the name
     history: Dict[str, List[str]] = {}                                # 1.18.0 [CONFIRM]: plan day -> names listed
     for d in older:
         pday = parse_date(d["Plan Date"])
         if pday is not None and text(d["Symbol"]):
-            history.setdefault(pday.isoformat(), []).append(text(d["Symbol"]).upper())
+            names = history.setdefault(pday.isoformat(), [])
+            if text(d["Kind"]) != plan_publication.DIAGNOSTIC and not plan_publication.is_technical(d.get("Labels")):
+                names.append(text(d["Symbol"]).upper())
     info: Dict[str, Any] = {}
     reb_seen: Dict[str, Any] = {}                                     # 1.37.0 [PUBLICATION]: what became of the second source's page
     cut_kind, at_cut = "", {}                                         # 1.37.0 [PUBLICATION]: what this run decided (cut | empty), on what
@@ -4073,10 +4229,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     try:
                         rec_grid = _read(book, RECORD_TAB, "A1:Z400")
                         k["record_state"] = plan_publication.record_state(rec_grid or [], now)
-                        k["record"] = read_record(rec_grid)
+                        # 1.38.0 (P1-3 of fa11e129): a rule that decides reads the very rows that were judged whole - never a second parse
+                        k["record"] = k["record_state"]["table"] if k["record_state"]["whole"] else read_record(rec_grid)
                     except Exception as e:  # noqa: BLE001 - the labels are left out; the cut goes on
                         k["record"] = {}
-                        k["record_state"] = {"whole": False, "why": "the %s tab was not read (%s)" % (RECORD_TAB, type(e).__name__), "faults": []}
+                        k["record_state"] = {"whole": False, "why": "the %s tab was not read (%s)" % (RECORD_TAB, type(e).__name__), "faults": [], "table": {}}
                         _out("honest %s: the %s tab was not read (%s%s)" % (k["honest"], RECORD_TAB,
                                                                           type(e).__name__, _status_of(e)))
                     # 1.38.0 [SELECTION-EVIDENCE]: a record that a rule needs and that is not whole is not used at all
@@ -4085,9 +4242,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         _out("FORECAST RECORD NOT WHOLE (%s): the record rule and the profit test are not applied, the picks say "
                              "so, and the day of a source that needs the record is no decision of record" % k["record_fault"])
                     elif record_needed(k):
-                        _out("forecast record whole: built %s, scored through %s, %d row(s)" % (
-                            k["record_state"].get("built"), k["record_state"].get("through"), k["record_state"].get("rows") or 0))
-                k["earnings"], k["calendar"] = read_earnings(events[0]), plan_publication.calendar_state(events[0])      # 1.38.0
+                        _out("forecast record whole: built %s (%s h before the cut), scored through %s (%s US session(s) behind), %d row(s)" % (
+                            k["record_state"].get("built"), k["record_state"].get("age_h"), k["record_state"].get("through"),
+                            k["record_state"].get("sessions_behind"), k["record_state"].get("rows") or 0))
+                k["earnings"], k["calendar"] = read_earnings(events[0]), plan_publication.calendar_state(events[0], now)      # 1.38.0
                 if k.get("loss_limit", "off") != "off":                  # 1.19.0 [LOSS-LIMIT]: one read per cut
                     try:
                         twr = read_twr(_read(book, NAV_TAB, "A1:B3000"))
@@ -4141,6 +4299,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                if k.get("stop_match") == "on" else None)
                         _out(second["line"])
                         reb_seen["done"], reb_seen["tried"] = True, int(second.get("tried") or 0)
+                        reb_seen["judged"] = second.get("judged") or []       # 1.38.0: as decide() read them, for the record of the cut
                     except Exception as e:  # noqa: BLE001 - the engine's own plan is never lost to the second source
                         del plan["picks"][n_own:]
                         _out("rebound source on: failed (%s) - the plan is cut without it" % type(e).__name__)
@@ -4244,10 +4403,14 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         c["labels"].append("the forecast record was not whole (%s): the record rule and the profit test were not "
                                            "applied to this cut" % k["record_fault"])
                 earned = [c["earn"] for c in plan["picks"] + plan["pipeline"] if c.get("earn")]
-                _out("earnings evidence: calendar %s row(s), %s without an answer of the provider; of %d name(s) of the main list %s" % (
-                    k["calendar"].get("rows"), k["calendar"].get("failed") if k["calendar"].get("said") else "not said", len(earned),
-                    ", ".join("%d %s" % (sum(1 for e in earned if e["state"] == st_), st_) for st_ in EARN_STATES)
-                    + "; %d UNKNOWN on a calendar that had failed" % sum(1 for e in earned if e["failed"])))
+                if k.get("evidence"):
+                    _out("earnings evidence: calendar %s row(s), last run %s (%s); of %d name(s) of the main list %s; %d not eligible by rule, "
+                         "%d without an answer that was due (%d of them had to be judged)" % (
+                             k["calendar"].get("rows"), k["calendar"].get("newest") or "not said",
+                             "fresh" if k["calendar"].get("fresh") else text(k["calendar"].get("why")) or "not fresh", len(earned),
+                             ", ".join("%d %s" % (sum(1 for e in earned if e["state"] == st_), st_) for st_ in EARN_STATES),
+                             sum(1 for e in earned if e["state"] == "UNKNOWN" and not e["eligible"] and not e["failed"]),
+                             sum(1 for e in earned if e["failed"]), sum(1 for e in earned if e["failed"] and e["needed"])))
                 if text((k.get("regime") or {}).get("note")).startswith("market regime not read"):
                     for c in plan["picks"]:                # 1.10.0: a rule that could not be applied is said
                         c["labels"].append(k["regime"]["note"])
@@ -4259,29 +4422,40 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     for c in plan["pipeline"]:
                         if text(c.get("waiting")).startswith("cash:"):
                             c["waiting"] = "%s · %s" % (c["waiting"], note)
+            technical: Dict[str, str] = {}                               # 1.38.0 (P1-1 of fa11e129): the lists whose day is technical, and why
             if plan is not None and k.get("publication"):                # 1.37.0: before the live prices are laid over these
                 names = [c["symbol"] for c in plan["picks"] + plan["pipeline"]]
                 judged = {text(c["symbol"]).upper(): c for c in plan["picks"] + plan["pipeline"] if not c.get("rebound")}      # 1.38.0: as decide() read them
+                judged2 = {text(c["symbol"]).upper(): c for c in reb_seen.get("judged") or []}                                # and the second pass
                 at_cut = {"at": plan_publication.stamp(clock()), "sources": {
                               "primary": plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in qualified]), "rebound_list": rebound_evidence(k, reb_seen)},
-                          "considered": {"primary": evidence_of([q["symbol"] for q in qualified], sources, cal, judged), "rebound_list": evidence_of(reb_seen.get("asked") or [], sources, cal)},
+                          "considered": {"primary": evidence_of([q["symbol"] for q in qualified], sources, cal, judged, k),
+                                         "rebound_list": evidence_of(reb_seen.get("asked") or [], sources, cal, judged2, k)},
                           "evidence": cut_evidence(k, [q["symbol"] for q in qualified], reb_seen),
                           "tables": tables,
                           "sizing": {"names": evidence_of(names, sources, cal), "quote_max_h": k.get("quote_max_h"), "cash": cash_evidence(
                               cash, cash_from, num(panel_value(board, "Cash Available (SAR)")), snap, snap_at, cap, ibkr_why)}}
+                at_cut["disposition"] = plan_publication.technical(dict(at_cut, quality=quality))
+                technical = {src_: why for src_, why in at_cut["disposition"].items() if why}
+                for src_, why in technical.items():                      # words of rules and tables: no symbol, no amount
+                    n_diag = sum(1 for c in plan["picks"] if ("rebound_list" if c.get("rebound") else "primary") == src_)
+                    _out("TECHNICAL DAY of the %s: %s - %d name(s) it would have picked are written as %s rows: no pick, no size, no kept "
+                         "pick tomorrow" % (plan_publication.LISTS.get(src_, src_), why, n_diag, plan_publication.DIAGNOSTIC))
             if plan is None:
                 pass
             elif not qualified and not plan["picks"]:                    # 1.37.0: a purchase of the rebound list is a plan too
                 info["no_picks"] = "No plan yet today: the main page lists no qualified name."
                 cut_kind = "empty" if quality == "VERIFIED" else ""  # 1.37.0: at_cut says whether its table was whole and empty
             else:
-                rows = ledger_rows(plan, day, stamp, state["run_at"], quality)
+                rows = ledger_rows(plan, day, stamp, state["run_at"], quality, technical)
                 cut_kind = "cut" if rows else "empty"
                 today_rows = [{LEDGER_HEADERS[i]: r[i] for i in range(len(LEDGER_HEADERS))} for r in rows]
                 at_cut["rows"] = [list(r)[:plan_publication.COLUMNS] for r in rows]      # 1.37.0: as decided, before any status
                 # 1.7.0: the account's totals stay out of the run log (the repository's logs are public)
-                _out("CUT %s from the render of %s (%s): %d pick(s), %d in the pipeline | cash from the %s" % (
-                    day, state["run_at"], quality, len(plan["picks"]), len(plan["pipeline"]), cash_from))
+                n_diag = sum(1 for r in rows if r[4] == plan_publication.DIAGNOSTIC)      # 1.38.0: a technical list's names are no picks
+                _out("CUT %s from the render of %s (%s): %d pick(s), %s%d in the pipeline | cash from the %s" % (
+                    day, state["run_at"], quality, len(plan["picks"]) - n_diag, ("%d shown as diagnostic, " % n_diag) if n_diag else "",
+                    len(plan["pipeline"]), cash_from))
     if today_rows:
         live = live_overlay(today_rows, sources) if k["live"] else {}
         if live and log_detail():
@@ -4362,10 +4536,13 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
 
 
 def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]],
-                judged: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Dict[str, Any]]:
+                judged: Optional[Dict[str, Dict[str, Any]]] = None, k: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
     """1.37.0 [PUBLICATION] PURE: {SYMBOL: its price, the time of that price, the time of its row (the call and the high), the days to its report and its ex-date} as they stand now.
-    1.38.0: with `judged` (the cut's own candidates), also what the earnings evidence of each was (earn, earn_why, earn_failed), whether its score was
-    one, and what the forecast record read for it at one month (record: its third and that third's reading, or None when it is not measured)."""
+    1.38.0: with `judged` (the cut's own candidates), also what the earnings evidence of each was (earn, earn_why, earn_failed, and after the
+    review of fa11e129 whether the name had to be judged on it - earn_needed - with the answer, its time and whether the date was kept),
+    whether its score was one, what the forecast record read for it at one month (record: its third and that third's reading, or None
+    when it is not measured), and the profit test of a name back after a loss with every number it was read on (retest; "decides": the
+    test is on, so a number that was not there is a fault of the day)."""
     iso = lambda v: plan_publication.stamp(v) if isinstance(v, _dt.datetime) and v.tzinfo else None  # noqa: E731
     out = {}
     for sym in (text(x).upper() for x in symbols):
@@ -4373,9 +4550,12 @@ def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal:
         out[sym] = {"price": src.get("price"), "quote_at": iso(src.get("quote_at")), "row_at": iso(src.get("row_at")), "earn_days": ev.get("earn_days"), "exdiv_days": ev.get("exdiv_days")}
         if judged is not None:
             c = judged.get(sym) or {}
-            earn, read = c.get("earn") or {}, (c.get("honest") or [None])[0]
-            out[sym].update(earn=earn.get("state"), earn_why=earn.get("why"), earn_failed=earn.get("failed"), score_ok=c.get("score_ok"),
-                            record={"band": read.get("band"), "reading": text((read.get("row") or {}).get("reading"))} if read and read.get("honest") is not None else None)
+            earn, read, test = c.get("earn") or {}, (c.get("honest") or [None])[0], c.get("retest_read")
+            out[sym].update(earn=earn.get("state"), earn_why=earn.get("why"), earn_failed=earn.get("failed"), earn_needed=earn.get("needed"),
+                            earn_answer=earn.get("answer"), earn_asked=earn.get("asked"), earn_kept=earn.get("kept"), earn_seen=earn.get("seen"), score_ok=c.get("score_ok"),
+                            record={"band": read.get("band"), "reading": text((read.get("row") or {}).get("reading"))} if read and read.get("honest") is not None else None,
+                            retest=dict({x: test.get(x) for x in ("verdict", "rose", "beat", "calls", "reading", "floor", "beat_min", "margin", "then_rose", "then_date", "low", "fault")},
+                                        decides=(k or {}).get("reentry_test", "off") == "on") if test else None)
     return out
 
 
@@ -4385,17 +4565,18 @@ def cut_evidence(k: Dict[str, Any], primary: Sequence[str], reb_seen: Dict[str, 
     against) and the health of the earnings calendar. A source needs the record when a rule that decides reads it for a name of that source:
     the main list under the record rule or the profit test, the rebound list under the profit test."""
     st, rec = k.get("record_state") or {}, k.get("record") or {}
-    need = {"primary": record_needed(k) and bool(primary), "rebound_list": profit_needs_record(k) and int(reb_seen.get("tried") or 0) > 0}
+    need = {"primary": record_needed(k) and bool(primary), "rebound_list": profit_decides(k) and int(reb_seen.get("tried") or 0) > 0}
     markets = sorted({m for m in (market_of(x, rec.get("suffix") or {}) for x in [*primary, *(reb_seen.get("asked") or [])]) if m})
     applied = {"%s|%s" % (m, h): {"cuts": list((rec.get("cuts") or {}).get((m, h)) or (None, None)),
                                   "bands": {b: [row["calls"], row["days"], row["delivered"], row["reading"]] for b in plan_publication.RECORD_BANDS
                                             for row in [(rec.get("rows") or {}).get((m, h, b))] if row}}
                for m in markets for h, _ in HONEST_HORIZONS}
-    return {"forecast_record": {"mode": k.get("honest", "off"), "profit_test": profit_needs_record(k), "required": need, "read": bool(st),
+    return {"forecast_record": {"mode": k.get("honest", "off"), "profit_test": k.get("reentry_test", "off") if profit_needs_record(k) else "off", "required": need, "read": bool(st),
                                 "whole": st.get("whole") if st else None, "why": text(st.get("why")), "faults": list(st.get("faults") or [])[:8], "built": st.get("built"),
+                                "age_h": st.get("age_h"), "max_age_h": plan_publication.RECORD_MAX_H, "sessions_behind": st.get("sessions_behind"),
                                 "columns": {"read": list(plan_publication.RECORD_COLUMNS), "missing": list(st.get("missing") or []), "twice": list(st.get("twice") or [])},
-                                "through": st.get("through"), "sha256": st.get("sha256"), "rows": st.get("rows"), "markets": st.get("markets"), "applied": applied},
-            "calendar": dict(k.get("calendar") or {"said": False})}
+                                "through": st.get("through"), "sha256": st.get("sha256"), "keys": st.get("keys"), "rows": st.get("rows"), "markets": st.get("markets"), "applied": applied},
+            "calendar": dict(k.get("calendar") or {"said": False}, max_age_h=plan_publication.CALENDAR_MAX_H)}
 
 
 def rebound_evidence(k: Dict[str, Any], seen: Dict[str, Any]) -> Dict[str, Any]:
@@ -4442,7 +4623,7 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:
             cut = dict(who, at=at_cut["at"], state=cut_kind, cut_at=text(today_rows[0]["Cut At (Riyadh)"]) if today_rows else riyadh_str(at), render=text(state["run_at"]), render_at=text(state.get("render_at")), tables=at_cut["tables"],
-                       evidence=at_cut.get("evidence"),                                   # 1.38.0 [SELECTION-EVIDENCE]
+                       evidence=at_cut.get("evidence"), disposition=at_cut.get("disposition"),      # 1.38.0 [SELECTION-EVIDENCE]
                        quality="VERIFIED" if state["verified"] else "UNVERIFIED", commit=_env("GITHUB_SHA") or None, sources=at_cut["sources"], sizing=at_cut["sizing"], considered=at_cut["considered"],
                        settings=plan_publication.settings(env), files=plan_publication.files(root))
         there = sheets_quota.call(lambda: _read(book, plan_publication.TAB, "A1:D60"), _SLEEP, _out, "reading the publication record")

@@ -7,6 +7,11 @@ plan_publication 1.1.0). A source that needed the forecast record at the cut and
 any other fault of that list. A name of the main list that was judged on an earnings calendar whose provider had given nothing makes the
 main list's day technical: an UNKNOWN date on a calendar that answered is an observation on paper, one on a calendar that failed is not. A
 cut that does not say what the earnings evidence of its candidates was is held the same way. No seal, readiness word or log line changes.
+After ChatGPT's review of that correction (fa11e129, P1-1, P1-2, P1-4): the receipt asks plan_publication.technical() the question that
+the plan asked at the cut, and the two answers must be one. A DIAGNOSTIC row - a name that a list would have picked on a day when its
+evidence was not whole - is no pick and no NO BUY: its decision reads NO DECISION and its list's day is technical, whatever else the
+cut says. A failed earnings answer counts where the name had to be judged on it (earn_needed; a cut that does not say is held as one
+in which it was), and a profit test that decides and whose numbers were not there counts for the list of its name, the rebound list too.
 
 v1.0.1 (2026-12-23) - A HOLDING THE EXIT PLAN DID NOT READ HAS NO LEVEL TO HOLD THE BROKER'S STOP AGAINST. exit_plan 1.16.0 gives
 such a row CHECK and the ledger's stop of record; the action plan marks the holding (exit_not_read). Protection then counts its stop
@@ -223,7 +228,7 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
     ended = {m.get("row") for m in record.get("transitions") or [] if m.get("to") in ("INVALIDATED", "EXECUTED") and m.get("at") != status.get("at")}      # not judged again
     for n, row in enumerate(plan_publication.originals(made)):
         pick, sym = row.get("Kind") == "PICK", row.get("Symbol") or ""
-        source = source_of(row.get("Labels")) if pick else "primary"
+        source = source_of(row.get("Labels")) if row.get("Kind") in ("PICK", plan_publication.DIAGNOSTIC) else "primary"      # a diagnostic row is of its own list
         x, y = (sizing.get("names") or {}).get(sym) or {}, (status.get("names") or {}).get(sym) or {}
         t = _when_iso(x.get("quote_at"))
         if pick and (ticket_fault(row) or not re.fullmatch(r"[1-9]\d*", str(row.get("Rank") or ""))):      # P1-7 of 3809db5c: whatever became of it
@@ -246,8 +251,8 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
             first[source].append("a call or a high that the cut was made on is of a later time than the cut")
         if source == "primary" and any(x.get("earn") not in EARN_STATES for x in part.values()):      # 1.0.2: the rebound list has a rule of its own
             first[source].append("the cut does not say what the earnings evidence of a candidate was")
-        elif source == "primary" and any(x.get("earn_failed") for x in part.values()):
-            first[source].append("a candidate was judged on an earnings calendar whose provider had given nothing: no clearance rests on it")
+        elif plan_publication.names_fault(made, source):                       # an answer that a name needed, or a number of its profit test, was not there
+            first[source].append(plan_publication.names_fault(made, source))
     return first, last
 
 
@@ -364,6 +369,11 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
         first, last = names_faults(record, now)
         for source in own:
             own[source] += first.get(source, [])
+        again = plan_publication.technical(made)                              # 1.0.2: what the plan itself could see at the cut; the two must be one word
+        if isinstance(made.get("disposition"), dict) and made["disposition"] != again:
+            both.append("the cut's own word on which list was technical is not what its evidence gives")
+        for source in own:
+            own[source] += [again[source]] if again.get(source) else []
         if own["primary"] and list_.get("read") and list_.get("page_sha256") and "rebound_list" in own:
             own["rebound_list"].append("it was bought from with the seats that the primary list left, and that list's evidence was not whole")
         for source in own:
@@ -377,15 +387,22 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
                 moved.setdefault(m.get("row"), []).append(wrong)
         seen: Dict[Tuple[str, str], int] = {}
         for n, (first, r) in enumerate(zip(plan_publication.originals(made), plan_publication.by_name(grid, day.isoformat()))):      # the verified rows alone (P1-4)
-            pick, sym, source = first["Kind"] == "PICK", first["Symbol"], source_of(first["Labels"]) if first["Kind"] == "PICK" else "primary"
+            pick, sym = first["Kind"] == "PICK", first["Symbol"]
+            source = source_of(first["Labels"]) if first["Kind"] in ("PICK", plan_publication.DIAGNOSTIC) else "primary"
             seen[(source, sym)] = seen.get((source, sym), 0) + 1
             if source in done:
                 continue                                                      # that source has decided: no name
             say = own.setdefault(source, []).append
             for w in moved.get(n, []):
                 say(w)
-            if first["Kind"] not in ("PICK", "PIPELINE") or not _SYMBOL.match(sym):
+            if first["Kind"] not in ("PICK", "PIPELINE", plan_publication.DIAGNOSTIC) or not _SYMBOL.match(sym):
                 both.append("a row of the plan has no name or no kind")
+            elif first["Kind"] == plan_publication.DIAGNOSTIC:                # 1.0.2 (P1-1 of fa11e129): never a NO BUY of a list that decided nothing
+                say("the plan made no recommendation of this list: its evidence was not whole at the cut, and the names it would have picked are diagnostic rows")
+                if r["Status"].strip() or not plan_publication.is_technical(first["Labels"]):
+                    say("a diagnostic row carries a status, or does not say why its list's day is technical")
+            elif plan_publication.is_technical(first["Labels"]) != bool(again.get(source)):
+                say("a row says that its list's day is technical and the cut's evidence does not, or the other way round")
             elif pick:
                 status = r["Status"].upper()
                 if status not in STATUS:
@@ -628,13 +645,14 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
     done = settled(record, day, reg) if record else {}
     for n, r in enumerate(rows):
         sym, pick, status = r.get("Symbol") or "", r.get("Kind") == "PICK", (r.get("Status") or "").upper()
-        source = source_of(r.get("Labels")) if pick else "primary"
+        shown = r.get("Kind") == plan_publication.DIAGNOSTIC                  # 1.0.2: a name of a list whose day the plan itself held to be technical
+        source = source_of(r.get("Labels")) if pick or shown else "primary"
         if source in done:                                                    # its decision of the day was made on an earlier whole cut: no name
             sources[source]["cut_after_its_no_buy"] = sources[source].get("cut_after_its_no_buy", 0) + 1
             continue
         was = first[n] if n < len(first) and first[n].get("Symbol") == sym and not fault.get(source) else None
         sources[source]["decisions"].append({
-            "row": n, "symbol": sym, "decision": STATUS.get(status, "NOT KNOWN") if pick else "NO BUY",
+            "row": n, "symbol": sym, "decision": STATUS.get(status, "NOT KNOWN") if pick else "NO DECISION" if shown else "NO BUY",
             "original": was, "recommended": {k: was.get(k) for k in RECOMMENDED} if pick and was else None,
             "status_now": status, "waits_for": str(r.get("Waiting For") or r.get("Status Reason") or ""),
             "ledger_row": r, "pages": reads.get(sym) if pick or sym in reads else None,

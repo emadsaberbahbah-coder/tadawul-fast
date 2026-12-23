@@ -254,7 +254,7 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # codes for the calendar, both gated).
     # 2026-11-03 (same rule): 1.3.2 -> 1.4.0 (fetch_next_exdiv_detail, additive;
     # its only caller is run_calendar_sync 1.3.0 behind TFB_CAL_DIVIDENDS).
-    ("core.providers.calendar_provider", "__version__", "1.4.0",
+    ("core.providers.calendar_provider", "__version__", "1.5.0",
      "calendar provider"),
     # v1.0.16: was ("ENGINE_VERSION", "") -> always INFO, never enforced. The
     # attribute does not exist in that module (only __version__), so the read
@@ -395,7 +395,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-06 (pin only): 1.3.1 -> 1.3.2 (no holding in the public job log: yfinance's own error lines off,
     # the calendar provider's rejected codes printed as a count; the tab is unchanged).
     # 2026-12-23 (pin only): 1.3.2 -> 1.3.3 (a run whose provider gave nothing says so on the rows it carries; daily_plan 1.38.0 reads it).
-    ("run_calendar_sync", "1.3.3", "calendar sync"),
+    ("run_calendar_sync", "1.3.4", "calendar sync"),
     # 2026-10-27 (C8 Phase 1; pin only): the read-only BigQuery archive.
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the _News_LLM tab, the language
     # model's reading of the news gate's headlines).
@@ -678,7 +678,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-28 (new script, pinned on arrival): the Forecast_Record tab - v_forecast_record copied into the
     # workbook, where the Daily Plan (1.12.0) reads each name's honest forecast (observe; markets only, no symbol).
     # 2026-12-13 (pin only): 1.0.0 -> 1.0.1 (share of promise left blank where the promise is under 0.10 points).
-    ("forecast_record", "1.0.1", "forecast record"),
+    # 2026-12-23 (pin only): 1.0.1 -> 1.0.2 (the page says its row count and the digest of its keys).
+    ("forecast_record", "1.0.2", "forecast record"),
     # 2026-12-02 (new script, pinned on arrival): the Call_Outcomes tab - every invest, watch and do-not-invest call
     # against what the price did next (1D to 1Y and to date, against its index), and the missed opportunities.
     ("call_outcomes", "1.0.0", "call outcomes"),

@@ -5,8 +5,9 @@
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
 # v1.1.234: run tests/test_selection_evidence.py with the plan's publication suites (scripts/daily_plan.py 1.38.0 [SELECTION-EVIDENCE],
-# scripts/plan_publication.py 1.1.0, scripts/decision_receipt.py 1.0.2, scripts/run_calendar_sync.py 1.3.3: a forecast record that is not
-# whole, a score that is no number and an earnings calendar whose provider failed are no pass). No other step changes.
+# scripts/plan_publication.py 1.1.0, scripts/decision_receipt.py 1.0.2, scripts/run_calendar_sync.py 1.3.4,
+# core/providers/calendar_provider.py 1.5.0, scripts/forecast_record.py 1.0.2: a forecast record that is not whole, a score that is no
+# number, an earnings request that failed and a day that decided nothing are no pass). No other step changes.
 #
 # VERSION 1.1.233 (2026-12-23) -- THE LEAN JOB HAS TIME TO FINISH
 #

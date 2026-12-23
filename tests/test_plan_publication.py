@@ -21,12 +21,14 @@ MORE = [c for c in pp.TABLES["Global_Markets"] if c not in (*SRC[0], "Last Updat
 ROWS = [SRC[0] + ["Last Updated (UTC)"] + MORE, ["QQA.US", "QQA", "USD", "Technology", "51.82", "", "2026-11-10 07:00:00"], ["QQB.US", "QQB", "USD", "Energy", "25.00", "", ""]]
 LEADERS = [ROWS[0], ["ZQZ.US", "ZQZ", "USD", "Energy", "9.00", "", "2026-11-10 07:00:00"]]
 CAL_HEAD = CAL[0] + ["Updated At (Riyadh)", "Source"]                      # 1.1.0: the calendar says whether its provider answered
-ANSWERED = "eodhd via calendar_provider v1.4.0"
+ANSWERED = "eodhd via calendar_provider v1.5.0 [earnings: answered at 2026-11-09 15:16]"      # run_calendar_sync 1.3.4: each row says how and when its own request went
+NO_DATE = "eodhd via calendar_provider v1.5.0 [events unknown:earnings/ex-div] [earnings: answered at 2026-11-09 15:16]"      # asked, and nothing is scheduled
 
 
 def tabs(qual=QUAL, **over):
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
-    return book(Top_10_Investments=Sheet(board(qual=qual)), Calendar_Events=Sheet([CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED]]),
+    asked = [[q[1], "", "", "", "", "", NO_DATE] for q in qual if q[1] != "QQA.US"]      # 1.38.0: a name the calendar was never asked about is not bought
+    return book(Top_10_Investments=Sheet(board(qual=qual)), Calendar_Events=Sheet([CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED], *asked]),
                 _Portfolio_CostBasis=Sheet([list(pp.TABLES["_Portfolio_CostBasis"])]), **over)
 
 
@@ -102,7 +104,7 @@ def test_b4_a_day_cut_before_the_record_existed_keeps_none(monkeypatch):
 
 def test_b5_a_fault_changes_nothing(monkeypatch, capsys):
     plain, b = tabs(), tabs()
-    run(plain, on="", monkeypatch=monkeypatch)
+    run(plain, monkeypatch=monkeypatch)                                       # 1.38.0: with the record on, a name is also held to its evidence - the plan to compare with is that one
     monkeypatch.setattr(pp, "cells", lambda _r: (_ for _ in ()).throw(RuntimeError("x")))
     assert run(b, monkeypatch=monkeypatch) == 0 and "publication record not written: RuntimeError" in capsys.readouterr().out
     assert b.tabs["_Daily_Plan"].values == plain.tabs["_Daily_Plan"].values and b.tabs["Daily_Plan"].values == plain.tabs["Daily_Plan"].values
@@ -406,7 +408,12 @@ def test_b17_a_purchase_of_the_rebound_list_alone_is_a_plan(monkeypatch):
     monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
 
     def cut(**more):
-        b = book(Top_10_Investments=Sheet(board(qual=[])), Global_Markets=Sheet(MORE), **more)
+        # 1.38.0 (P1-1 of fa11e129): a list whose tables were not whole makes no pick, so the tables of this cut are whole
+        head = list(MORE[0]) + [c for c in pp.TABLES["Global_Markets"] if c not in MORE[0]]
+        whole = {"Global_Markets": Sheet([head] + [list(r) + [""] * (len(head) - len(r)) for r in MORE[1:]]), "Market_Leaders": Sheet(LEADERS),
+                 "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Calendar_Events": Sheet([CAL_HEAD, ["ZQZ.US", "", "", "", "", "", NO_DATE]]),
+                 "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}
+        b = book(Top_10_Investments=Sheet(board(qual=[])), **dict(whole, **more))
         assert dp.run_once(False, book=b, now=NOW, regime=FALLING)[0] == 0
         return b, [r for r in b.tabs["_Daily_Plan"].values[1:] if r[4] == "PICK"]
     made = pp.producer_record("rebound_watch", {"TFB_A": "1"}, ROOT, NOW - dt.timedelta(hours=1), page())

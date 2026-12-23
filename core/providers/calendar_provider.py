@@ -2,9 +2,32 @@
 # core/providers/calendar_provider.py
 """
 ================================================================================
-Calendar Provider — v1.4.0 (NEXT DIVIDEND DETAIL: AMOUNT, CURRENCY, PAY DATE)
+Calendar Provider — v1.5.0 (HOW EACH EARNINGS REQUEST WENT)
 ================================================================================
 NEW module (owner greenlight 2026-07-05; Forward-Looking Layer plan, Phase F1).
+
+v1.5.0 (2026-12-23) — a request that failed is not an empty answer.
+WHY: ChatGPT's review of PR #1359 at fa11e129 (P1-2). fetch_earnings_map
+returns {} for a timeout, for an HTTP error, for an answer that is an error
+object and for an honest "nothing is scheduled" alike, so the calendar tab
+could not tell a name without a report in sight from a name nobody had been
+answered about, and the Daily Plan cleared both.
+WHAT: fetch_earnings_report(symbols, days_ahead) -> (dates, asked). dates is
+fetch_earnings_map's own answer, value for value. asked[SYMBOL] = {"outcome",
+"why"} for every symbol given: "answered" (its code was in a request that
+came back as an earnings list, with or without a date for it), "failed" (the
+request raised, timed out, or its answer was no earnings list), "rejected"
+(the provider answered 404 for that one code), "not covered" (it has no code
+at the provider, or its market is the Saudi one, which the provider does not
+cover) or "not asked" (no key, the run's request limit). An answer that is a dict
+without an "earnings" list, or anything that is no list, is no answer: the
+batch is logged as failed where it used to read as empty. fetch_earnings_map
+is that function's first value. fetch_event_context_report(symbols) (+ the
+_sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
+name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
+and every other function are v1.4.0. Functions added: _earnings_items,
+_why_failed, fetch_earnings_report, fetch_event_context_report,
+fetch_event_context_report_sync. Removed: 0. Rollback: git revert.
 
 v1.4.0 (2026-11-03) — the next declared dividend's AMOUNT, not only its date.
 WHY (3 Nov 2026): Calendar_Events, written 2 Nov 16:28 Riyadh, read
@@ -260,7 +283,7 @@ try:  # v1.1.0 (Fix F2): optional — fallback no-ops when absent
 except Exception:  # pragma: no cover - environment dependent
     _yf = None  # type: ignore
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 PROVIDER_NAME = "calendar"
 
 logger = logging.getLogger("core.providers.calendar_provider")
@@ -277,6 +300,9 @@ __all__ = [
     "fetch_ipos_sync",
     "fetch_last_earnings_map",
     "fetch_last_earnings_sync",
+    "fetch_earnings_report",
+    "fetch_event_context_report",
+    "fetch_event_context_report_sync",
     "fetch_next_exdiv_detail",
     "fetch_next_exdiv_detail_sync",
 ]
@@ -411,6 +437,34 @@ def _client() -> httpx.AsyncClient:
 
 
 # ----------------------------------------------------------------------------- #
+# v1.5.0 - what an earnings answer is, and how a request that gave none went
+# ----------------------------------------------------------------------------- #
+def _earnings_items(payload: Any) -> List[Any]:
+    """The items of a /calendar/earnings answer: the list itself, or the list
+    under "earnings". Anything else (an error object, text, null) is no answer
+    and raises ValueError. PURE."""
+    items = payload.get("earnings") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        raise ValueError("the answer is not an earnings list")
+    return items
+
+
+def _why_failed(exc: BaseException) -> str:
+    """A request's failure in words that hold no address, key or payload:
+    its HTTP status, 'timeout', 'not an earnings list', else the error's
+    class name. PURE."""
+    code = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(code, int):
+        return "HTTP %d" % code
+    name = type(exc).__name__
+    if "timeout" in name.lower():
+        return "timeout"
+    if isinstance(exc, ValueError):
+        return "not an earnings list"
+    return name
+
+
+# ----------------------------------------------------------------------------- #
 # v1.3.1 - a 404 batch is split so the codes EODHD accepts are kept
 # ----------------------------------------------------------------------------- #
 def _split_404_enabled() -> bool:
@@ -442,6 +496,7 @@ async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
     their codes are counted in state['capped']."""
     if state["calls"] >= state["cap"]:
         state["capped"] += len(batch)
+        state.setdefault("capped_codes", []).extend(batch)     # v1.5.0: never asked
         return []
     state["calls"] += 1
     params = dict(base)
@@ -459,8 +514,13 @@ async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
         left = await _earnings_items_split(client, base, batch[:mid], state)
         right = await _earnings_items_split(client, base, batch[mid:], state)
         return left + right
-    items = payload.get("earnings") if isinstance(payload, dict) else payload
-    return list(items or [])
+    try:
+        items = _earnings_items(payload)
+    except ValueError:                       # v1.5.0: no earnings list answers nothing
+        state.setdefault("unread", []).extend(batch)
+        return []
+    state.setdefault("answered", []).extend(batch)
+    return list(items)
 
 
 async def _earnings_split_payload(client: httpx.AsyncClient, base: Dict[str, Any],
@@ -569,20 +629,37 @@ def _earnings_batches(codes: List[str], chunk: int) -> List[List[str]]:
 # ----------------------------------------------------------------------------- #
 # Earnings calendar (batched: chunks of symbols per request)
 # ----------------------------------------------------------------------------- #
-async def fetch_earnings_map(symbols: List[str],
-                             days_ahead: Optional[int] = None) -> Dict[str, str]:
-    """{ORIGINAL_SYMBOL: 'YYYY-MM-DD' next earnings date}. Empty when disabled,
-    on any error, or for symbols with nothing scheduled in the window."""
+async def fetch_earnings_report(symbols: List[str],
+                                days_ahead: Optional[int] = None
+                                ) -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
+    """v1.5.0: (dates, asked). dates: {ORIGINAL_SYMBOL: 'YYYY-MM-DD' next
+    earnings date} - empty when disabled, on any error, or for symbols with
+    nothing scheduled in the window. asked: {ORIGINAL_SYMBOL: {"outcome":
+    "answered" | "failed" | "rejected" | "not covered" | "not asked", "why": words}} for every
+    symbol given, so a failure can never read as an empty answer. "not
+    covered": the provider has no code for the symbol, or no coverage of its
+    market - no run can answer for it."""
+    syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
+    asked: Dict[str, Dict[str, str]] = {}
+
+    def rest(outcome: str, why: str) -> None:
+        for s in syms:
+            asked.setdefault(s, {"outcome": outcome, "why": why})
+
     if not is_enabled():
-        return {}
+        rest("not asked", "the provider is switched off or has no key")
+        return {}, asked
     try:
         code_map, ksa = _split_symbols(symbols)
         if ksa:
             logger.debug("[calendar_provider v%s] KSA symbols skipped "
                          "(EODHD has no Saudi coverage): %s",
                          __version__, ",".join(sorted(ksa)))
+            for s in ksa:
+                asked[s] = {"outcome": "not covered", "why": "the provider does not cover the Saudi market"}
         if not code_map:
-            return {}
+            rest("not covered", "it has no code at the provider")
+            return {}, asked
         today = _today()
         horizon = _iso(today + _dt.timedelta(
             days=days_ahead or _env_int("TFB_CALENDAR_DAYS_AHEAD", 45, hi=365)))
@@ -590,12 +667,16 @@ async def fetch_earnings_map(symbols: List[str],
         code_map, alias, translated = _earnings_codes(code_map)   # v1.3.2 (off: unchanged)
         codes = sorted(code_map)
         out: Dict[str, str] = {}
+        how: Dict[str, Tuple[str, str]] = {}             # v1.5.0: request code -> (outcome, why)
         split_on = _split_404_enabled()                  # v1.3.1
         state = _split_state() if split_on else {}
         if split_on and translated:                      # v1.3.2: named in the WARNING line
             state["translated"] = translated
         async with _client() as client:
             for batch in _earnings_batches(codes, chunk):    # v1.3.2 (off: the v1.3.1 slices)
+                seen = len(state["rejected"]) if split_on else 0
+                if split_on:                             # v1.5.0: what this batch's requests said
+                    state["answered"], state["unread"], state["capped_codes"] = [], [], []
                 try:
                     if split_on:                         # v1.3.1: a 404 batch is split
                         payload = await _earnings_split_payload(
@@ -605,13 +686,32 @@ async def fetch_earnings_map(symbols: List[str],
                             "from": _iso(today), "to": horizon,
                             "symbols": ",".join(batch),
                         })
+                    items = _earnings_items(payload)     # v1.5.0: an error object is no empty answer
                 except Exception as e:
                     logger.error("[calendar_provider v%s] earnings batch failed "
                                  "(%d syms): %s", __version__, len(batch),
                                  safe_error_text(e, secret_values=(_api_key(),)))
+                    for c in batch:
+                        how[c] = ("failed", _why_failed(e))
+                    for c in (state["rejected"][seen:] if split_on else []):
+                        how[c] = ("rejected", "the provider does not know its code")
                     continue
-                items = payload.get("earnings") if isinstance(payload, dict) else payload
-                for it in items or []:
+                if split_on:
+                    for c in state["answered"]:
+                        how[c] = ("answered", "")
+                    for c in state["unread"]:
+                        how[c] = ("failed", "not an earnings list")
+                    for c in state["capped_codes"]:
+                        how[c] = ("not asked", "the run's request limit was reached")
+                    for c in state["rejected"][seen:]:
+                        how[c] = ("rejected", "the provider does not know its code")
+                    if state["unread"]:
+                        logger.error("[calendar_provider v%s] earnings answer was no "
+                                     "earnings list for %d code(s)", __version__, len(state["unread"]))
+                else:
+                    for c in batch:
+                        how[c] = ("answered", "")
+                for it in items:
                     if not isinstance(it, dict):
                         continue
                     code = str(it.get("code") or it.get("symbol") or "").strip().upper()
@@ -624,15 +724,27 @@ async def fetch_earnings_map(symbols: List[str],
                         out[orig] = _iso(d)
         if split_on:
             _log_split_state("earnings", state)
-        return out
+        for code, orig in code_map.items():
+            outcome, why = how.get(code, ("not asked", "no request held its code"))
+            asked[orig] = {"outcome": outcome, "why": why}
+        rest("not covered", "it has no code at the provider")
+        return out, asked
     except Exception as e:  # blanket: a calendar hiccup must never propagate
         logger.error("[calendar_provider v%s] fetch_earnings_map failed: %s",
                      __version__, safe_error_text(e, secret_values=(_api_key(),)))
-        return {}
+        why = _why_failed(e)
+        return {}, {s: {"outcome": "failed", "why": why} for s in syms}
 
 
-# ----------------------------------------------------------------------------- #
-# v1.3.0 - the most recent PAST earnings report (batched like the forward map)
+async def fetch_earnings_map(symbols: List[str],
+                             days_ahead: Optional[int] = None) -> Dict[str, str]:
+    """{ORIGINAL_SYMBOL: 'YYYY-MM-DD' next earnings date}. Empty when disabled,
+    on any error, or for symbols with nothing scheduled in the window.
+    v1.5.0: fetch_earnings_report's dates - how the requests went is its
+    second value."""
+    return (await fetch_earnings_report(symbols, days_ahead))[0]
+
+
 # ----------------------------------------------------------------------------- #
 def _num(raw: Any) -> Optional[float]:
     """Finite float or None (bools, blanks and text are not numbers)."""
@@ -1114,6 +1226,55 @@ async def fetch_event_context(symbols: List[str]) -> Dict[str, Dict[str, Optiona
         return base
 
 
+async def fetch_event_context_report(symbols: List[str]
+                                     ) -> Tuple[Dict[str, Dict[str, Optional[str]]], Dict[str, Any]]:
+    """v1.5.0: (fetch_event_context's own answer, {"earnings": {SYMBOL:
+    {"outcome", "why"}}}) - the same requests, with how each symbol's earnings
+    request went (fetch_earnings_report). A name whose date the Yahoo fallback
+    gave is answered by it; one no request answered and the fallback did not
+    fill stays as its request left it."""
+    syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
+    base: Dict[str, Dict[str, Optional[str]]] = {
+        s: {"next_earnings_date": None, "next_ex_div_date": None} for s in syms
+    }
+    asked: Dict[str, Dict[str, str]] = {
+        s: {"outcome": "not asked", "why": "the calendar is switched off"} for s in syms}
+    if not syms or not _flag_enabled():
+        return base, {"earnings": asked}
+    if not is_enabled():
+        logger.info("[calendar_provider v%s] EODHD key missing — "
+                    "Yahoo-only degraded mode", __version__)
+    try:
+        ksa = sorted(s for s in syms if _is_ksa(s))
+        if ksa:
+            logger.info("[calendar_provider v%s] EODHD has no Saudi coverage "
+                        "for: %s — trying the v1.1.0 Yahoo fallback",
+                        __version__, ",".join(ksa))
+        (earn, said), exdiv = await asyncio.gather(
+            fetch_earnings_report(syms), fetch_next_exdiv_map(syms)
+        )
+        for s in syms:
+            if s in said:
+                asked[s] = dict(said[s])
+        for s, d in earn.items():
+            if s in base:
+                base[s]["next_earnings_date"] = d
+        for s, d in exdiv.items():
+            if s in base:
+                base[s]["next_ex_div_date"] = d
+        blank = {s for s in syms if base[s]["next_earnings_date"] is None}
+        await _yahoo_calendar_fill(base, _today())
+        for s in blank:
+            if base[s]["next_earnings_date"] is not None:
+                asked[s] = {"outcome": "answered", "why": "by the Yahoo fallback"}
+        return base, {"earnings": asked}
+    except Exception as e:
+        logger.error("[calendar_provider v%s] fetch_event_context failed: %s",
+                     __version__, safe_error_text(e, secret_values=(_api_key(),)))
+        why = _why_failed(e)
+        return base, {"earnings": {s: {"outcome": "failed", "why": why} for s in syms}}
+
+
 # ----------------------------------------------------------------------------- #
 # Sync wrappers (for worker/CLI callers outside an event loop)
 # ----------------------------------------------------------------------------- #
@@ -1130,6 +1291,11 @@ def _run_sync(coro: Any) -> Any:
 
 def fetch_event_context_sync(symbols: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
     return _run_sync(fetch_event_context(symbols))
+
+
+def fetch_event_context_report_sync(symbols: List[str]
+                                    ) -> Tuple[Dict[str, Dict[str, Optional[str]]], Dict[str, Any]]:
+    return _run_sync(fetch_event_context_report(symbols))
 
 
 def fetch_ipos_sync(days_ahead: int = 30) -> List[Dict[str, Any]]:

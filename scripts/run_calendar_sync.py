@@ -60,6 +60,7 @@ import logging
 import os
 import re
 import sys
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -201,7 +202,33 @@ from zoneinfo import ZoneInfo
 # The note is this run's alone: the next run that reads the row drops it, as
 # it drops "[events unknown:...]". Dates, counts, times and every row of a run
 # that answered are unchanged. Added: _SYNC_FAILED_NOTE_RE, _failed_word.
-__version__ = "1.3.3"
+# v1.3.4 (2026-12-23): EVERY ROW SAYS HOW ITS EARNINGS REQUEST WENT, AND A PAGE
+# THAT COULD NOT BE READ STOPS THE RUN (ChatGPT's review of #1359 at fa11e129,
+# P1-2 and P1-5). The provider answered {} for a timeout, an HTTP error and an
+# error object as it does for "nothing is scheduled", and 1.3.3 knew a failure
+# only when the whole call raised: a run in which the earnings request failed
+# wrote the source of a run that answered. And a decision page that could not
+# be read was skipped with a warning: the tab was replaced by the calendar of
+# the other page alone, and the names of the page that was not read lost
+# their rows without a word.
+# WHAT: (1) the run asks calendar_provider 1.5.0's fetch_event_context_report
+# and ends each row's source with "[earnings: answered at <time of this run>]",
+# "[earnings: failed at <time> - <why>]", "[earnings: rejected at <time>]",
+# "[earnings: not covered at <time> - <why>]" or "[earnings: not asked at
+# <time> - <why>]" - a row without a date has no other time, and a run in
+# which no date came would otherwise have none at all; "; date kept" follows
+# when the row's earnings date is an earlier answer's (its own time stays in
+# Updated At and its source before the notes, as before). The note is this
+# run's alone and is dropped when the row is read again. A run that cannot say per symbol - the
+# provider is off, its call raised, or it is one that does not report -
+# writes the rows of 1.3.3, without the note: a reader holds such a row to be
+# unanswered (plan_publication.earnings_answer: "not said"). (2) A page of
+# TFB_CALENDAR_PAGES that cannot be read after three tries ends the run with
+# exit 2 before anything is fetched or written: the tab stays as the last
+# whole run left it, with that run's own times. Dates, counts, times, the
+# carry rules and the exit codes of a run that read its pages are unchanged.
+# Added: _EARNINGS_NOTE_RE, _earnings_note, _read_page. Rollback: git revert.
+__version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
 
@@ -230,6 +257,9 @@ _UNKNOWN_EVENT_NOTE_RE = re.compile(
     r"\s*\[events unknown:(?:earnings|ex-div)(?:/(?:earnings|ex-div))?\]")
 _SYNC_FAILED_NOTE_RE = re.compile(r"\s*\[sync failed: [^\]]*\]")      # v1.3.3
 _FAILED_SOURCES = ("provider error", "provider disabled")             # how main() names a run that fetched nothing
+_EARNINGS_NOTE_RE = re.compile(r"\s*\[earnings: [^\]]*\]")           # v1.3.4
+_PAGE_TRIES = 3                                                       # v1.3.4: a decision page is read this often before the run stops
+_PAGE_WAIT_S = 20
 
 
 def _failed_word(source: str) -> str:
@@ -237,6 +267,38 @@ def _failed_word(source: str) -> str:
     says that nothing was fetched, else ''."""
     low = str(source or "").strip().lower()
     return next((w for w in _FAILED_SOURCES if low.startswith(w)), "")
+
+
+def _earnings_note(said: Optional[Dict[str, Any]], kept: bool, stamp: str = "") -> str:
+    """v1.3.4: how this run's earnings request for one symbol went, as the
+    note that ends its source: the outcome, the time of this run (a row
+    without a date has no other time), why, and whether the row's earnings
+    date is an earlier answer's (kept). said is the provider's {"outcome",
+    "why"} for it; None = the provider does not say. PURE."""
+    outcome = str((said or {}).get("outcome") or "not said").strip().lower()
+    why = " ".join(str((said or {}).get("why") or "").replace("]", " ").replace("[", " ").replace(";", ",").split())
+    if outcome not in ("answered", "failed", "rejected", "not covered", "not asked"):
+        outcome, why = "not said", ""
+    return " [earnings: %s%s%s%s]" % (outcome, (" at " + stamp) if stamp else "",
+                                      (" - " + why) if why and outcome not in ("answered", "rejected") else "",
+                                      "; date kept" if kept else "")
+
+
+def _read_page(book: Any, page: str) -> List[List[Any]]:
+    """v1.3.4: one decision page, read up to _PAGE_TRIES times. Raises the
+    last error: a page that cannot be read is not skipped."""
+    last: Optional[Exception] = None
+    for attempt in range(1, _PAGE_TRIES + 1):
+        try:
+            return book.worksheet(page).get("A1:DZ2000")
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if attempt < _PAGE_TRIES and type(e).__name__ != "WorksheetNotFound":
+                _out(f"page {page}: read failed ({type(e).__name__}) - try {attempt} of {_PAGE_TRIES}")
+                time.sleep(_PAGE_WAIT_S)
+            else:
+                break
+    raise last if last is not None else RuntimeError("not read")
 
 
 def _ticker_guard_enabled() -> bool:
@@ -609,7 +671,10 @@ def last_report_cells(symbol: str, merged: Dict[str, Dict[str, Any]]) -> List[An
 def build_rows(symbols: List[str],
                ctx: Dict[str, Dict[str, Optional[str]]],
                source: str,
-               carried: Optional[set] = None) -> List[List[Any]]:
+               carried: Optional[set] = None,
+               asked: Optional[Dict[str, Dict[str, Any]]] = None) -> List[List[Any]]:
+    """v1.3.4: with `asked` (how each symbol's earnings request went in this
+    run) every row's source ends with that; without it the rows are 1.3.3's."""
     stamp = _dt.datetime.now(_RIYADH).strftime("%Y-%m-%d %H:%M")
     carried = carried or set()
     rows: List[List[Any]] = []
@@ -619,8 +684,8 @@ def build_rows(symbols: List[str],
         row_src, row_stamp = source, stamp if (e or x) else ""
         if s in carried:
             row_stamp = _prior_asof(c.get("_carried_asof"))
-            prior_source = _SYNC_FAILED_NOTE_RE.sub("", _UNKNOWN_EVENT_NOTE_RE.sub(
-                "", str(c.get("_carried_source") or ""))).strip().removesuffix(" +carried")
+            prior_source = _EARNINGS_NOTE_RE.sub("", _SYNC_FAILED_NOTE_RE.sub("", _UNKNOWN_EVENT_NOTE_RE.sub(
+                "", str(c.get("_carried_source") or "")))).strip().removesuffix(" +carried")
             prior_source = prior_source or "prior source unknown"
             fields = set(str(c.get("_carried_fields") or "").split(","))
             fresh = [label for key, d, label in (("e", e, "earnings"), ("x", x, "ex-div"))
@@ -643,6 +708,11 @@ def build_rows(symbols: List[str],
         if s in carried and _failed_word(source):
             suffix = " +carried" if row_src.endswith(" +carried") else ""
             row_src = (row_src.removesuffix(suffix) if suffix else row_src) + f" [sync failed: {_failed_word(source)}]" + suffix
+        if asked is not None:                 # v1.3.4: how this run's own request for the name went
+            kept = bool(e) and s in carried and "e" in set(str(c.get("_carried_fields") or "").split(","))
+            said = asked.get(s) if s in asked else {"outcome": "not asked", "why": "it is not on the pages of this run"}
+            suffix = " +carried" if row_src.endswith(" +carried") else ""
+            row_src = (row_src.removesuffix(suffix) if suffix else row_src) + _earnings_note(said, kept, stamp) + suffix
         rows.append([s, e or "", _days_until(e), x or "", _days_until(x),
                      row_stamp, row_src])
     return rows
@@ -868,10 +938,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     symbols: List[str] = []
     for p in pages:
         try:
-            vals = book.worksheet(p).get("A1:DZ2000")
+            vals = _read_page(book, p)
         except Exception as e:
-            _out(f"WARN: cannot read page {p}: {e}")
-            continue
+            # v1.3.4: a calendar of the other pages alone would read as whole
+            _out(f"ERROR: cannot read page {p} ({type(e).__name__}) — nothing fetched, the tab is left "
+                 "as the last whole run wrote it")
+            return 2
         got = harvest_symbols(vals)
         _dropped = list(getattr(harvest_symbols, "last_dropped", []) or [])
         _out(f"page {p}: {len(got)} symbols"
@@ -885,19 +957,33 @@ def main(argv: Optional[List[str]] = None) -> int:
     _out(f"decision symbols total: {len(symbols)}")
 
     source = f"eodhd calendar via calendar_provider"
+    # v1.3.4: how each symbol's earnings request went. None = this run cannot say per symbol (the provider is off, its
+    # call raised, or it is one that does not report): the rows are then 1.3.3's, and a reader holds a row without the
+    # note to be unanswered.
+    asked: Optional[Dict[str, Dict[str, Any]]] = None
     try:
         from core.providers.calendar_provider import (  # noqa: PLC0415
             fetch_event_context_sync, is_enabled, __version__ as pv)
+        _cp = sys.modules.get("core.providers.calendar_provider")
         if not is_enabled():
             _out("provider disabled (TFB_CALENDAR_ENABLED!=1 or key missing) "
                  "— writing blank dates")
             ctx, source = {}, "provider disabled — blank dates"
         else:
-            ctx = fetch_event_context_sync(symbols)
+            report = getattr(_cp, "fetch_event_context_report_sync", None)
+            if callable(report):
+                ctx, said = report(symbols)
+                asked = {s: dict((said.get("earnings") or {}).get(s) or {"outcome": "not said"}) for s in symbols}
+                went: Dict[str, int] = {}
+                for a in asked.values():
+                    went[str(a.get("outcome"))] = went.get(str(a.get("outcome")), 0) + 1
+                _out("earnings requests: " + ", ".join(f"{n} {w}" for w, n in sorted(went.items())))
+            else:
+                ctx = fetch_event_context_sync(symbols)
             source = f"eodhd via calendar_provider v{pv}"
     except Exception as e:
         _out(f"WARN: provider failed ({e}) — writing blank dates")
-        ctx, source = {}, f"provider error — blank dates"
+        ctx, source, asked = {}, f"provider error — blank dates", None
 
     # v1.2.0: the last-report lane (DEFAULT OFF = v1.1.4 byte for byte).
     lr_on = _last_report_enabled()
@@ -940,7 +1026,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if len(symbols) > _MAX_CALENDAR_BODY_ROWS:
         _out("ERROR: merged calendar exceeds bounded full-table capacity — preserving tab")
         return 2
-    rows = build_rows(symbols, ctx, source, carried)
+    rows = build_rows(symbols, ctx, source, carried, asked)
     filled = sum(1 for r in rows if r[1] or r[3])
     _out(f"rows: {len(rows)} | with at least one date: {filled} | "
          f"carried={n_fill} resurrected={n_res} | "
