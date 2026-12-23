@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.1 (2026-12-23) - A HOLDING THE EXIT PLAN DID NOT READ HAS NO LEVEL TO HOLD THE BROKER'S STOP AGAINST. exit_plan 1.16.0 gives
+such a row CHECK and the ledger's stop of record; the action plan marks the holding (exit_not_read). Protection then counts its stop
+with those that could not be read (UNKNOWN), and no longer reports a raise pending against a figure that is not today's. A share
+without any stop stays a BLOCK. The holding's lot in the receipt carries the mark.
+A HOLDING THE STATE RULE HOLDS IS HELD AGAINST THAT RULE'S FLOOR. On such a row the exit plan keeps the first stop above the price and
+says "the state rule does not sell it while the close stays above <floor>"; it reads a broker's stop at the floor as ALIGNED. The
+receipt compared that stop with the first stop and reported STOP_RAISE_PENDING where nothing is to be raised. No other word changes.
+
 v1.0.0 (2026-12-23) - WHY: config/operating_registry_v1.json (O1) lets the system's choices be judged from 4 Jan 2027 on
 what was decided before each session: the picks, the names passed over with their reason, the holdings' instructions, the
 days without a purchase and the days on which the evidence failed. The action plan's own archive keeps every run; none of
@@ -68,7 +76,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 FORMAT = "1"
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -522,7 +530,10 @@ def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _
         unsure += bool((cap.get("stops_unsure") or {}).get(k))
         good = [x for x in orders if len(x) >= 2 and _is_num(x[0]) and x[0] > 0 and _is_num(x[1]) and x[1] > 0]
         torn = len(good) < len(orders) or bool((cap.get("stops_unsure") or {}).get(k)) or bool(cap.get("unread"))
-        cover, level = sum(float(x[1]) for x in good), (securities.get(k) or {}).get("stop")
+        sec = securities.get(k) or {}
+        cover, level = sum(float(x[1]) for x in good), sec.get("level") if "level" in sec else sec.get("stop")
+        if (securities.get(k) or {}).get("not_read"):                        # 1.0.1: the exit plan gave no action on it - its stop is the ledger's record, not today's level
+            level = None
         shares = sum(float(x[1]) for x in orders if len(x) >= 2 and _is_num(x[1]) and x[1] > 0)      # of every confirmed stop, its price read or not (P1-3 of da0d4ce1)
         if shares - 1e-6 > q or q < 0:
             bad.append("STOPS_ON_MORE_SHARES_THAN_HELD")
@@ -545,6 +556,19 @@ def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _
     return _rest(out, d, day, say)
 
 
+STATE_PAUSE = re.compile(r"the state rule does not sell it while the close stays above ([0-9][0-9,]*(?:\.[0-9]+)?)")     # the action plan's own pattern (a test)
+
+
+def _level(h: Dict[str, Any]) -> Any:
+    """1.0.1: the level a broker's stop on this holding is held against - its stop, or on a row the exit plan's state rule holds, that
+    rule's floor (read from the row's Why, as the action plan reads it)."""
+    m = STATE_PAUSE.search(str(h.get("why") or ""))
+    try:
+        return float(m.group(1).replace(",", "")) if m else h.get("stop")
+    except ValueError:
+        return h.get("stop")
+
+
 def securities_of(d: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """The holdings, once a security whatever its lots (P1-8 of 1df5c93c: two lots of one name sold twelve shares of ten): the shares in
     all, the highest stop of record, and the shares that the instruction touches as the final decision page gives them. Shares that are
@@ -552,10 +576,12 @@ def securities_of(d: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
     final = {str(r.get("symbol")): r for r in d.get("final") or []}
     for h in d.get("holdings") or []:
-        x = out.setdefault(str(h.get("symbol") or ""), {"lots": [], "qty": 0.0, "stop": None})
+        x = out.setdefault(str(h.get("symbol") or ""), {"lots": [], "qty": 0.0, "stop": None, "level": None, "not_read": False})
         x["lots"].append(h)
+        x["not_read"] = bool(x["not_read"] or h.get("exit_not_read"))         # 1.0.1: one lot the exit plan did not read leaves the security's level unknown
         x["qty"] = None if x["qty"] is None or not _is_num(h.get("qty")) else x["qty"] + h["qty"]
         x["stop"] = max(v for v in (x["stop"], h.get("stop")) if _is_num(v)) if any(_is_num(v) for v in (x["stop"], h.get("stop"))) else None
+        x["level"] = max(v for v in (x["level"], _level(h)) if _is_num(v)) if any(_is_num(v) for v in (x["level"], _level(h))) else None
     for sym, x in out.items():
         f = final.get(sym) or {}
         touched: Any = f.get("qty") if f.get("decision") in SALES else 0      # the page's own figure for the whole position: one allocation, two readers
@@ -572,7 +598,7 @@ def _rest(out: Dict[str, Dict[str, str]], d: Dict[str, Any], day: _dt.date, say:
 
 
 HOLDING = ("symbol", "action", "why", "qty", "stop", "target", "last", "broker_stop", "broker_cover", "broker_qty", "at_broker",
-           "broker_unread", "broker_unsure", "review_reason", "closed_at_broker", "open_sells")
+           "broker_unread", "broker_unsure", "review_reason", "closed_at_broker", "open_sells", "exit_not_read")
 
 
 def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: Dict[str, str], root: Path = ROOT) -> Dict[str, Any]:

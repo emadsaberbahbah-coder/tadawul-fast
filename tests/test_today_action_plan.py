@@ -1844,7 +1844,7 @@ def test_t17_control_status_and_order_status_per_stock():
     x = fin["DDI.US"]
     assert x["decision"] == "HOLD" and x["control"] == "VERIFY: plan quantity 240 differs from broker quantity 239"
     assert x["do"].startswith("Verify DDI.US at IBKR before acting")
-    assert x["order"] == "stop 14.24 working on 240 share(s), below the plan's 14.80"
+    assert x["order"] == "stop 14.24 working on 240 share(s), 1 more than the 239 held at IBKR, below the plan's 14.80"      # 1.20.1: counted in the broker's shares
     assert (fin["GLPI.US"]["control"], fin["GLPI.US"]["order"]) == ("OK", "stop 35.74 working on 79 share(s)")
     assert (fin["5023.SR"]["control"], fin["5023.SR"]["order"]) == ("n/a", "")       # no exit rule: nothing checked
     assert (fin["EFC.US"]["control"], fin["EFC.US"]["order"]) == ("n/a", "")         # a pick that waits: no order asked

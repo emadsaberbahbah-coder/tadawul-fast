@@ -2,7 +2,12 @@
 """
 scripts/market_regime.py - the US market regime, for the live plan
 ==================================================================
-VERSION 1.1.1 (2026-12-23) - first written 2026-11-18 (1.0.0)
+VERSION 1.1.2 (2026-12-23) - first written 2026-11-18 (1.0.0)
+1.1.2: read_states() also says which sessions each of its two series was read on ("fund_days", "vix_days") and on which
+of the fund's sessions the dividend adjustment was not read ("fund_unadjusted"; None: the answer carries no adjusted
+close at all, which establishes no factor). A state is dated by the fund's last bar whatever lies behind it: with a fund close missing among the 250
+it reads, a close standing unadjusted beside adjusted ones, or the day's own VIX close missing, the state of that date
+is another one. The reader of the states can now tell (exit_plan 1.16.0). No label, state or figure changes.
 1.1.1: SPY's completed bars follow the exchange's calendar, half days and closed days included (exit_plan 1.15.0,
 scripts/us_sessions.py). The VIX, an index with hours of its own, stays with the provider's session times.
 1.1.0 [STATE]: the three market states of the study of 6 Dec 2026 (calm, weak, shock) with "rising" (the
@@ -47,9 +52,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.exit_plan import YAHOO_HOSTS, YAHOO_UA, parse_chart, split_open_session  # noqa: E402
+from scripts.exit_plan import YAHOO_HOSTS, YAHOO_UA, parse_chart, split_open_session, unadjusted_days  # noqa: E402
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 UTC = _dt.timezone.utc
 LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 PATH = "/v8/finance/chart/{sym}?range=2y&interval=1d"
@@ -143,6 +148,12 @@ def _default_opener(req: urllib.request.Request, timeout: float):  # pragma: no 
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+class _Bars(list):
+    """The completed bars of one answer. `unadjusted` = exit_plan.unadjusted_days() of that answer: the days whose dividend
+    adjustment was not read; None when the answer carries no adjusted close at all."""
+    unadjusted: Optional[List[_dt.date]] = None
+
+
 def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float = 20.0) -> List[Any]:
     for host in YAHOO_HOSTS:
         req = urllib.request.Request("https://" + host + PATH.format(sym=ysym),
@@ -152,7 +163,9 @@ def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float =
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             bars = parse_chart(payload)
             if bars:
-                return list(split_open_session(payload, bars, now_ts, ysym)[0])
+                out = _Bars(split_open_session(payload, bars, now_ts, ysym)[0])
+                out.unadjusted = unadjusted_days(payload)                               # 1.1.2
+                return out
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == 404:
                 return []
@@ -185,7 +198,7 @@ def read(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]
 
 def read_states(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]] = None,
                 deep_pct: float = DEEP_PCT, max_age_days: int = 5) -> Dict[str, Any]:
-    """1.1.0 [STATE]: {"ok", "by_day", "last"} - the state of every session read (states_by_day), or
+    """1.1.0 [STATE]: {"ok", "by_day", "last", "fund_days", "vix_days", "fund_unadjusted"} - the state of every session read (states_by_day), or
     {"ok": False, "why"}. One read of the same two series as read(), with read()'s freshness test: a history whose
     last session is more than `max_age_days` old is refused, so an old shock or an old calm never stands for today
     (Codex P2 on #1199)."""
@@ -196,5 +209,10 @@ def read_states(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..
         return {"ok": False, "why": "S&P 500 fund history not read (%d sessions)" % len(spy)}
     if (now.date() - spy[-1][0]).days > max_age_days:
         return {"ok": False, "why": "the last S&P 500 fund session read is %s" % spy[-1][0].isoformat()}
-    by_day = states_by_day(spy, _bars("%5EVIX", opener, now.timestamp()), deep_pct)
-    return {"ok": True, "by_day": by_day, "last": spy[-1][0]}
+    vix = _bars("%5EVIX", opener, now.timestamp())
+    by_day = states_by_day(spy, vix, deep_pct)
+    out = {"ok": True, "by_day": by_day, "last": spy[-1][0],
+           "fund_days": [b[0] for b in spy], "vix_days": [b[0] for b in vix]}        # 1.1.2: what the states stand on
+    if isinstance(spy, _Bars):                                                       # ... and the fund's adjustment, when the reading says
+        out["fund_unadjusted"] = spy.unadjusted
+    return out

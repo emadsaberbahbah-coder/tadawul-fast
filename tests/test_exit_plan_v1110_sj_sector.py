@@ -31,6 +31,7 @@ def _env(monkeypatch):
         if name.startswith("TFB_EXIT_") or name == "TFB_CORPORATE_OFFERS_FILE":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_EXIT_EVIDENCE", "off")           # 1.16.0: this suite's bars end weeks before its clock; the rule has its own suite
     monkeypatch.setenv("TFB_EXIT_LOG_DETAIL", "on")
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
@@ -247,7 +248,7 @@ def test_s7_a_fund_not_read_adds_nothing_and_the_log_names_none(monkeypatch, cap
 
 # ----------------------------------------------------------------------------- S8 knobs, info, workflow, pins
 def test_s8_knobs_info_workflow_pins(monkeypatch):
-    assert ep.__version__ in ("1.11.0", "1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0") and "1.11.0 (6 Dec 2026): A US SHARE'S FALL" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.11.0", "1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0") and "1.11.0 (6 Dec 2026): A US SHARE'S FALL" in (ep.__doc__ or "")
     assert ep.knobs()["sj_sector"] == "observe"
     for word, want in (("off", "off"), ("0", "off"), ("No", "off"), ("observe", "observe"), ("on", "observe"), ("x", "observe")):
         monkeypatch.setenv("TFB_EXIT_SJ_SECTOR", word)

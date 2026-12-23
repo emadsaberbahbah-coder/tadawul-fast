@@ -4,6 +4,19 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.1 (2026-12-23)
+  1.20.1: [NOT-READ] A ROW THE EXIT PLAN COULD NOT CALCULATE IS VERIFIED, NOT ACTED ON. exit_plan 1.16.0 gives CHECK and
+    a Why sentence "NOT READ - <what> - <what follows>" when the bars, the last close, the market state its rule needs or
+    the ledger's own history of the lot could not be relied on; the row then carries the ledger's stop of record, or no
+    stop, and nothing of a calculation. Such a holding reads HOLD - Verify with what was not read, and gets one step: no
+    stop is placed, raised or added on it (exit_not_read, row_fault). The sentence is found wherever it stands in the
+    Why, so a row that another note opens is verified too. With it the page says what the broker's capture shows of the
+    shares and their stops when they do not match (cover_words) - in the shares IBKR holds, not the workbook's, and only of
+    a capture that confirms an order now by the Exit Plan's own rule (exit_plan.broker_evidence): on a capture too old for
+    an open session it says that which orders work is not known. The order column counts the same way on every row: in
+    the shares IBKR holds when they are not the workbook's, and "not known" on such a capture. The holding carries
+    exit_not_read for the day's receipt.
+    No other decision, page or archive row changes. Rollback: git revert.
 v1.20.0 (2026-12-23)
   1.20.0: [RECEIPT] THIS RUN, FOR THE DAY'S DECISION RECEIPT. With TFB_RECEIPT_OUT set to a path (the workflow), a live run
     leaves there, on the runner, what it read and decided: its own data and today's rows of the plan's ledger, word for
@@ -697,7 +710,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.20.0"
+__version__ = "1.20.1"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -1186,10 +1199,48 @@ def price_cell(v: Any) -> Optional[float]:
     return float(x) if x is not None and math.isfinite(x) and round(x, 2) > 0 else None
 
 
+EXIT_NOT_READ = "NOT READ - "                                                    # exit_plan.EVIDENCE (1.16.0): the row's calculation was not given
+
+
+def exit_not_read(h: Dict[str, Any]) -> str:
+    """1.20.1 [NOT-READ] (pure): what the Exit Plan says it did not read for this row, or "". Such a row reads CHECK and its Why carries a
+    sentence "NOT READ - <what> - <what follows>": the first of the Why, or - on a row another note opens - one that follows a '; '. The
+    sentence itself carries no ';', and its last ' - ' stands before what follows."""
+    why = text(h.get("why"))
+    at = 0 if why.startswith(EXIT_NOT_READ) else why.find("; " + EXIT_NOT_READ)
+    if h.get("action") != "CHECK" or at < 0:
+        return ""
+    said = why[at:].lstrip("; ")[len(EXIT_NOT_READ):].split("; ")[0]
+    return said.rsplit(" - ", 1)[0].strip()
+
+
+def cover_words(h: Dict[str, Any]) -> str:
+    """1.20.1 [NOT-READ] (pure): what the broker's capture says of the shares and their confirmed stops when they do not match, or "" -
+    said on a holding whose level is not known, where no stop can be held against a price. The shares are the ones IBKR holds
+    (broker_qty), not the workbook's: an order covers shares at the broker. With a capture that confirms nothing now
+    (cover_unknown: the Exit Plan's own rule on the capture this page read, exit_plan.broker_evidence) no stop is called confirmed."""
+    unknown = text(h.get("cover_unknown"))
+    if unknown:
+        return "which stop orders work at IBKR is not known (%s)" % unknown
+    cover, qty = h.get("broker_cover"), h.get("broker_qty") if h.get("broker_qty") is not None else h.get("qty")
+    if cover is None or not qty:
+        return ""
+    if cover <= 1e-9:
+        return "no stop order is confirmed working at IBKR on the %s shares held there" % fmt(qty, 0)
+    if cover < qty - 1e-6:
+        return "the confirmed stop at IBKR covers %s of the %s shares held there, and %s have none" % (fmt(cover, 0), fmt(qty, 0), fmt(qty - cover, 0))
+    if cover > qty + 1e-6:
+        return "the stop orders at IBKR cover %s shares and %s are held there, %s more than it holds" % (fmt(cover, 0), fmt(qty, 0), fmt(cover - qty, 0))
+    return ""
+
+
 def row_fault(h: Dict[str, Any]) -> str:
     """1.19.3 [STOP-READ] (pure): why what this row asks for cannot be done as it stands, or "". A cash offer whose sale is the owner's manual
     decision needs no stop and allows no sale of the rule; any other offer changes nothing here."""
     act, om = h.get("action"), offer_manual(h)
+    if exit_not_read(h):                                                        # 1.20.1 [NOT-READ]
+        cover = cover_words(h)
+        return "the Exit Plan gave no action because it did not read %s%s" % (exit_not_read(h), ", and %s" % cover if cover else "")
     if om:
         return "a cash offer stands on it and its sale is your manual decision, but its row on the Exit Plan asks for a sale" if act in ("SELL", "TAKE PROFIT") else ""
     if act in KEEPS_A_STOP and price_cell(h.get("stop")) is None:
@@ -2305,6 +2356,8 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
         return "SOLD at IBKR today (position 0)" + ("; sell order still working: %s" % left if left else "")
     if h.get("at_broker") is False:
         return "not in the IBKR capture"
+    if h.get("cover_unknown"):                                      # 1.20.1: a capture that confirms no order now - the same word as the verification
+        return "stop orders at IBKR not known (%s)" % h["cover_unknown"]
     state = stop_state(h, tol_pct)
     if not state:
         return "broker orders not read" if h.get("broker_cover") is None else ""
@@ -2316,11 +2369,17 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
     out = "stop %s working on %s share(s)" % (fmt(bs) if bs is not None else "(price not read)", fmt(cover, 0))
     if bs is not None and (h.get("broker_unread") or 0) > 1e-6:      # 1.11.0 [STOP-UNREAD]
         out += ", price not read on %s" % fmt(h["broker_unread"], 0)
-    if state == "partial":
+    there = h.get("broker_qty")                                     # 1.20.1: an order covers shares at IBKR - counted in the shares held there
+    differs = there is not None and abs(there - qty) > 1e-6         # ... when they are not the workbook's
+    if differs:
+        out += (" of the %s held at IBKR" % fmt(there, 0) if cover < there - 1e-6 else
+                ", %s more than the %s held at IBKR" % (fmt(cover - there, 0), fmt(there, 0)) if cover > there + 1e-6 else
+                ", all %s held at IBKR" % fmt(there, 0))
+    if state == "partial" and not differs:
         out += " of %s" % fmt(qty, 0)
     elif state == "low" and h.get("stop_word") == "ALIGNED" and state_pause_floor(h):   # 1.15.0 [STOP-WORD]
         out += ", at the state rule's floor %s (Exit Plan stop check: ALIGNED)" % state_pause_floor(h)
-    elif state == "low":
+    elif state == "low" and not h.get("exit_not_read"):             # 1.20.1 [NOT-READ]: no level of today to set it beside
         out += ", below the plan's %s" % fmt(h.get("stop"))
     return out
 
@@ -3283,6 +3342,10 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         h.pop("review_kind", None)
         h.pop("sold_at_broker", None)
         h.pop("owner", None)
+        h["exit_not_read"] = bool(exit_not_read(h))                # 1.20.1 [NOT-READ]: its stop is the ledger's, not a level of today's calculation
+        h.pop("cover_unknown", None)
+        if stop_ev is not None and not stop_ev.get("ok"):          # 1.20.1: the capture read here confirms no order now, by the Exit Plan's own rule
+            h["cover_unknown"] = text(stop_ev.get("why")) or "the IBKR capture cannot be used"
         h["offer_info"] = book.get(h["symbol"])                    # 1.9.0: the registry's standing offer
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
         if exit_reason:
