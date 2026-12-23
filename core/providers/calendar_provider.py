@@ -26,6 +26,24 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of 91494745 (P1-1 to P1-4; ruling 8), still 1.5.0: EVERY
+UPCOMING DAY IS HANDED ON, NOT THE EARLIEST ALONE. With reports on the 9th
+and the 12th the answer was "the 9th"; a calendar that is read a day later
+then knows of no report at all. _earnings_read() gives every upcoming day
+of a code (`more`), both Yahoo readers give every day of their reading
+(_Reading.days, _Day.days), _yahoo_calendar_fill() unites the suppliers'
+days, and asked[SYMBOL]["then"] names the (two) reports after the first.
+THE REPORT'S DAY IS report_date AND NOTHING ELSE: the provider's "date" is
+the end of the fiscal period - it stood in for an announcement, and a period
+that ends on 31 December cleared a name. An entry without a report_date has
+no report date. "MALFORMED" IS NOT "FAILED": an answer that could not be had
+(HTTP 503, a timeout, no list, another request's answer) leaves what was
+known yesterday standing for its time; a report that was read and is none
+(a day that is no date or is missing, a name field that is no name, an
+entry that is nobody's, a Yahoo value that is no date) does not - it may be
+a nearer report. AN ENTRY WITH A DAMAGED NAME BESIDE A READABLE ONE keeps
+its day for that one code (it must still block); readable names of two
+codes stay unresolved.
 After the review of da2b4d5e (P1-5, P1-6, P2), still 1.5.0: A DAY THAT HAS
 PASSED IS LEFT OUT BEFORE THE EARLIEST IS CHOSEN (_yf_calendar_dates: 7 and
 12 Nov read on 10 Nov give the 12th - the 7th was taken, thrown away as
@@ -429,6 +447,7 @@ def _today() -> _dt.date:
     return _dt.datetime.now(_dt.timezone.utc).date()
 
 
+
 def _iso(d: _dt.date) -> str:
     return d.strftime("%Y-%m-%d")
 
@@ -488,7 +507,8 @@ def _client() -> httpx.AsyncClient:
 # v1.5.0 - what an earnings answer is, and how a request that gave none went
 # ----------------------------------------------------------------------------- #
 def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
-                   also: Optional[Dict[str, str]] = None) -> Dict[str, Tuple[str, str, str]]:
+                   also: Optional[Dict[str, str]] = None,
+                   more: Optional[Dict[str, List[str]]] = None) -> Dict[str, Tuple[str, str, str]]:
     """v1.5.0, after ChatGPT's review of 5b57d31b (P1-4, P1-5): what ONE decoded
     /calendar/earnings answer says of each code of the request it answers -
     {code: (outcome, why, earliest upcoming date or '')}. PURE.
@@ -505,7 +525,30 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     date that could be read for a code of this request is kept whatever
     failed - a report that is near must still block - and an entry of a code
     that was not asked is given to nobody.
-    also: {untranslated code: the code that was asked for it} (v1.3.2)."""
+    also: {untranslated code: the code that was asked for it} (v1.3.2).
+    After ChatGPT's review of 91494745 (P1-1 to P1-4):
+    more, when a dict is handed in, takes {code: every upcoming day read for
+    it, earliest first}: the earliest is the date of the answer, and the days
+    after it are not thrown away - the earliest may have passed by the time
+    the calendar is read.
+    The report's day is the entry's "report_date" and nothing else: the
+    provider's "date" is the END OF THE FISCAL PERIOD, and an entry without a
+    report_date has no report date.
+    An outcome is "failed" when the answer could not be had or is not this
+    request's (no list, an error beside it, another request's symbols, an
+    entry of a code that was not asked), and "malformed" when the answer was
+    read and holds something that is no report: an entry whose own day is no
+    date or is missing, or whose name fields are damaged beside a readable
+    one (its code), or an entry that cannot be given to one code - no
+    readable name, names of two codes (every code of the request: whose
+    report it is, is not known). A transport outage leaves
+    what was known yesterday standing for its time; an unreadable report
+    does not - it may be a nearer one.
+    An entry with a damaged name field beside readable ones still gives its
+    day to the ONE code that the readable names give: that code's report is
+    malformed, the answer has failed for the others, and a day that was read
+    for an issuer who is not in doubt must still block. Readable names of two
+    codes stay unresolved."""
     asked = {c: c for c in batch}
     for raw, cal in (also or {}).items():
         if cal in asked:
@@ -518,9 +561,10 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     spelled: Dict[str, List[str]] = {}
     for c in batch:
         spelled.setdefault(loose(c), []).append(c)
-    dates: Dict[str, str] = {}
+    days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
     own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
     whole = ""                                     # what is wrong with the answer as a whole
+    entry = ""                                     # ... because of an entry that cannot be given to one code
     items = payload.get("earnings") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
         return {c: ("failed", "not an earnings list", "") for c in batch}
@@ -538,10 +582,14 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
         # that says QQB in one field and QQA in another is the report of neither
         # (P2 of da2b4d5e: a name field that is THERE and holds a null, an empty text or anything that is no text is no name - it is not skipped)
-        names = [it[k] for k in ("code", "symbol", "ticker") if k in it] if isinstance(it, dict) else []
-        if not names or any(not isinstance(n, str) or not n.strip() for n in names):
-            whole = whole or "the answer holds an entry that names no code"
+        given = [it[k] for k in ("code", "symbol", "ticker") if k in it] if isinstance(it, dict) else []
+        names = [n for n in given if isinstance(n, str) and n.strip()]
+        if not names:
+            entry = entry or "the answer holds an entry that names no code"
             continue
+        damaged = len(names) != len(given)          # P1-3 of 91494745: a name field beside the readable one(s) is null, empty or no text
+        if damaged:
+            whole = whole or "the answer holds an entry with a name that is no name"
         found = set()
         for n in names:
             code = n.strip().upper()
@@ -550,27 +598,34 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
                 one = spelled[loose(code)][0]
             found.add(one)
         if None in found:
-            whole = whole or "the answer holds a code that was not asked"
+            whole = whole or "the answer holds a code that was not asked"      # its issuer is known, and is not this request's: the answer is not this request's own
             continue
         if len(found) != 1:
-            whole = whole or "the answer holds an entry whose names are of two codes"
+            entry = entry or "the answer holds an entry whose names are of two codes"
             continue
         mine = found.pop()
-        # P2 of da2b4d5e: the report's day is the entry's "report_date" when the entry has that field, whatever it holds - a false, a null
-        # or a number there is no date, and the entry's "date" (the provider's period end) is not read in its place; an entry without the
-        # field is read by its "date", as it was
-        raw_date = it["report_date"] if "report_date" in it else it.get("date")
+        if damaged:                                 # its issuer is not in doubt: the report is this code's, it is malformed, and its day is still read (it must block)
+            own.setdefault(mine, "the answer holds an entry with a name that is no name")
+        # P1-2 of 91494745 (ruling 8): the report's day is "report_date". The provider's "date" is the fiscal period's end and is
+        # never read in its place; an entry without the field has no report date.
+        raw_date = it.get("report_date") if "report_date" in it else None
         t = raw_date.strip() if isinstance(raw_date, str) else ""           # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
         d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
         if d is None:
-            own.setdefault(mine, "its report date is not a date")
+            own.setdefault(mine, "its report date is not a date" if "report_date" in it else "it has no report date")
             continue
         if d < today:
             continue
-        if not dates.get(mine) or _iso(d) < dates[mine]:   # keep the EARLIEST upcoming
-            dates[mine] = _iso(d)
-    return {c: (("failed", whole or own[c], dates.get(c, "")) if (whole or c in own)
-                else ("answered", "", dates.get(c, ""))) for c in batch}
+        if _iso(d) not in days.setdefault(mine, []):
+            days[mine].append(_iso(d))
+    for c in days:
+        days[c].sort()
+    if more is not None:
+        more.update({c: list(v) for c, v in days.items()})
+    first = {c: v[0] for c, v in days.items() if v}   # the EARLIEST upcoming
+    return {c: (("malformed", entry or own[c], first.get(c, "")) if (entry or c in own)      # the stricter word first: an unreadable report beside a failure is still one
+                else ("failed", whole, first.get(c, "")) if whole
+                else ("answered", "", first.get(c, ""))) for c in batch}
 
 
 def _why_failed(exc: BaseException) -> str:
@@ -610,7 +665,8 @@ def _split_state() -> Dict[str, Any]:
 
 async def _earnings_answers(client: httpx.AsyncClient, base: Dict[str, Any],
                             batch: List[str], state: Optional[Dict[str, Any]], today: _dt.date,
-                            also: Optional[Dict[str, str]] = None
+                            also: Optional[Dict[str, str]] = None,
+                            more: Optional[Dict[str, List[str]]] = None
                             ) -> Dict[str, Tuple[str, str, str]]:
     """v1.5.0 (P1-4 of 5b57d31b): what the provider says of each code of
     `batch` - {code: (outcome, why, date or '')} - by one request, or, with
@@ -638,18 +694,18 @@ async def _earnings_answers(client: httpx.AsyncClient, base: Dict[str, Any],
                 return {batch[0]: ("rejected", "the provider does not know its code", "")}
             state["split"] += 1
             mid = len(batch) // 2
-            out = await _earnings_answers(client, base, batch[:mid], state, today, also)
-            out.update(await _earnings_answers(client, base, batch[mid:], state, today, also))
+            out = await _earnings_answers(client, base, batch[:mid], state, today, also, more)
+            out.update(await _earnings_answers(client, base, batch[mid:], state, today, also, more))
             return out
         logger.error("[calendar_provider v%s] earnings batch failed "
                      "(%d syms): %s", __version__, len(batch),
                      safe_error_text(e, secret_values=(_api_key(),)))
         return {c: ("failed", _why_failed(e), "") for c in batch}
-    got = _earnings_read(payload, batch, today, also)
-    bad = sorted({why for outcome, why, _d in got.values() if outcome == "failed"})
+    got = _earnings_read(payload, batch, today, also, more)
+    bad = sorted({why for outcome, why, _d in got.values() if outcome in ("failed", "malformed")})
     if bad:
         logger.error("[calendar_provider v%s] earnings answer not whole for %d of %d code(s): %s",
-                     __version__, sum(1 for o, _w, _d in got.values() if o == "failed"), len(batch), "; ".join(bad))
+                     __version__, sum(1 for o, _w, _d in got.values() if o in ("failed", "malformed")), len(batch), "; ".join(bad))
     return got
 
 
@@ -798,12 +854,14 @@ async def fetch_earnings_report(symbols: List[str],
     """v1.5.0: (dates, asked). dates: {ORIGINAL_SYMBOL: 'YYYY-MM-DD' next
     earnings date} - empty when disabled, on any error, or for symbols with
     nothing scheduled in the window. asked: {ORIGINAL_SYMBOL: {"outcome":
-    "answered" | "failed" | "rejected" | "not covered" | "not asked", "why": words}} for every
+    "answered" | "failed" | "malformed" | "rejected" | "not covered" | "not asked", "why": words}} for every
     symbol given, so a failure can never read as an empty answer. "not
     covered": the provider has no code for the symbol, or no coverage of its
     market - no run can answer for it. A symbol may carry a date AND a failed
-    outcome: its answer was damaged and a date could still be read from it -
-    the date must block, the answer clears nothing."""
+    or malformed outcome: its answer was damaged and a date could still be
+    read from it - the date must block, the answer clears nothing. A symbol
+    with more than one upcoming report also has "then": the (two) days after
+    its date, earliest first (P1-1 of 91494745)."""
     syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
     asked: Dict[str, Dict[str, str]] = {}
 
@@ -832,6 +890,7 @@ async def fetch_earnings_report(symbols: List[str],
         code_map, alias, translated = _earnings_codes(code_map)   # v1.3.2 (off: unchanged)
         codes = sorted(code_map)
         out: Dict[str, str] = {}
+        every: Dict[str, List[str]] = {}                 # v1.5.0 (P1-1 of 91494745): symbol -> every upcoming day that was read for it
         how: Dict[str, Tuple[str, str]] = {}             # v1.5.0: request code -> (outcome, why)
         split_on = _split_404_enabled()                  # v1.3.1
         state = _split_state() if split_on else {}
@@ -842,8 +901,9 @@ async def fetch_earnings_report(symbols: List[str],
             for batch in _earnings_batches(codes, chunk):    # v1.3.2 (off: the v1.3.1 slices)
                 # v1.5.0 (P1-4, P1-5 of 5b57d31b): each request answers for its own codes alone, and an
                 # answer is read whole or it has failed (_earnings_answers, _earnings_read)
+                seen: Dict[str, List[str]] = {}
                 got = await _earnings_answers(client, {"from": _iso(today), "to": horizon}, batch,
-                                              state if split_on else None, today, also)
+                                              state if split_on else None, today, also, seen)
                 for code in batch:
                     outcome, why, date = got.get(code, ("not asked", "no request held its code", ""))
                     how[code] = (outcome, why)
@@ -852,11 +912,16 @@ async def fetch_earnings_report(symbols: List[str],
                         prev = _parse_date(out.get(orig))
                         if prev is None or _parse_date(date) < prev:
                             out[orig] = date
+                    if orig:                              # P1-1 of 91494745: and the days after it
+                        every[orig] = sorted(set(every.get(orig, [])) | set(seen.get(code, [])) | ({date} if date else set()))
         if split_on:
             _log_split_state("earnings", state)
         for code, orig in code_map.items():
             outcome, why = how.get(code, ("not asked", "no request held its code"))
             asked[orig] = {"outcome": outcome, "why": why}
+            later = [d for d in every.get(orig, []) if d > out.get(orig, "")][:2] if out.get(orig) else []
+            if later:                                     # the (two) reports after the first: the first may have passed when the calendar is read
+                asked[orig]["then"] = later
         rest("not covered", "it has no code at the provider")
         return out, asked
     except Exception as e:  # blanket: a calendar hiccup must never propagate
@@ -1176,9 +1241,37 @@ class _YahooNotADate(ValueError):
     exdiv): a report that is near must still block - but a reading with
     such a value in it is no answer, and clears nothing."""
 
-    def __init__(self, earn: Optional[_dt.date] = None, exdiv: Optional[_dt.date] = None):
+    def __init__(self, earn: Optional[_dt.date] = None, exdiv: Optional[_dt.date] = None, days: Any = ()):
         super().__init__("a value of the Yahoo reading is not a date")
-        self.earn, self.exdiv = earn, exdiv
+        self.earn, self.exdiv, self.days = earn, exdiv, tuple(days)
+
+
+class _Reading(tuple):
+    """(next_earnings, next_exdiv) as _yf_calendar_dates always gave it - with
+    .days: EVERY earnings day of the reading that is not past, earliest first
+    (P1-1 of 91494745: the first may have passed when the calendar is read)."""
+
+    def __new__(cls, earn: Optional[_dt.date], exdiv: Optional[_dt.date], days: Any = ()) -> "_Reading":
+        self = super().__new__(cls, (earn, exdiv))
+        self.days = tuple(days)
+        return self
+
+
+class _Day(_dt.date):
+    """The earliest future earnings day as _yf_earnings_dates_future always
+    gave it - with .days: every future day of the reading, earliest first."""
+
+    def __new__(cls, day: _dt.date, days: Any = ()) -> "_Day":
+        self = super().__new__(cls, day.year, day.month, day.day)
+        self.days = tuple(days)
+        return self
+
+
+def _days_of(value: Any) -> List[_dt.date]:
+    """Every day that a Yahoo reading gave: its .days, or - of a plain date,
+    as an older reader or a test gives one - that one day."""
+    days = getattr(value, "days", None)
+    return list(days) if days is not None else ([value] if isinstance(value, _dt.date) else [])
 
 
 def _whole_date(v: Any) -> Tuple[Optional[_dt.date], bool]:
@@ -1248,12 +1341,12 @@ def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date
         bad = bad or not ok
         if d is not None:
             days.append(d)
-    ahead = [d for d in days if d >= today]
-    earn: Optional[_dt.date] = min(ahead) if ahead else min(days) if days else None
+    ahead = sorted({d for d in days if d >= today})
+    earn: Optional[_dt.date] = ahead[0] if ahead else min(days) if days else None
     exdiv, ok = _whole_date(cal.get("Ex-Dividend Date"))
     if bad or not ok:
-        raise _YahooNotADate(earn, exdiv)
-    return earn, exdiv
+        raise _YahooNotADate(earn, exdiv, ahead)
+    return _Reading(earn, exdiv, ahead)
 
 
 def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
@@ -1268,15 +1361,17 @@ def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
     if idx is None:
         return None
     today = _today()
-    best: Optional[_dt.date] = None
+    ahead: set = set()
     bad = False
     for x in idx:
         d, ok = _whole_date(x)                 # v1.5.0 (P1-6 of da2b4d5e): the whole value, not its first ten letters
         bad = bad or not ok
-        if d is not None and d >= today and (best is None or d < best):
-            best = d
+        if d is not None and d >= today:
+            ahead.add(d)
+    days = sorted(ahead)
+    best: Optional[_dt.date] = _Day(days[0], days) if days else None
     if bad:
-        raise _YahooNotADate(best)
+        raise _YahooNotADate(best, None, days)
     return best
 
 
@@ -1285,26 +1380,33 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
                               out_earn: Dict[str, str],
                               out_exdiv: Dict[str, str],
                               throttled: List[int],
-                              not_dates: Optional[set] = None) -> None:
+                              not_dates: Optional[set] = None,
+                              out_days: Optional[Dict[str, List[str]]] = None) -> None:
     """One symbol through the thread-pooled yfinance call, bounded by the
     shared semaphore and the module timeout. Only FUTURE dates land.
     not_dates (v1.5.0, P1-6 of da2b4d5e): takes the symbol when one of its
     readings held a value that is no date - what could be read beside it
     still lands (a near report blocks), and the caller says that the
-    reading is no answer."""
+    reading is no answer.
+    out_days (P1-1 of 91494745): takes every future earnings day that either
+    reading gave for the symbol, earliest first. The date that lands is the
+    earliest of them all - of two readings that disagree, the earlier day."""
     async with sem:
         ysym = _yahoo_symbol_for_cal(orig)
         tmo = float(_env_int("TFB_CALENDAR_TIMEOUT_SEC", 12, lo=2, hi=120))
         earn: Optional[_dt.date] = None
         exdiv: Optional[_dt.date] = None
+        seen: set = set()                      # every day that either reading gave
         # Tier 1 (v1.2.0 F2b): get_earnings_dates — survives datacenter
         # throttling that kills Ticker.calendar. Earnings only.
         try:
             earn = await asyncio.wait_for(
                 asyncio.to_thread(_yf_earnings_dates_future, ysym),
                 timeout=tmo)
+            seen.update(_days_of(earn))
         except _YahooNotADate as bad:
             earn = bad.earn
+            seen.update(bad.days or _days_of(earn))
             if not_dates is not None:
                 not_dates.add(orig)
         except Exception as e:
@@ -1316,10 +1418,13 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
         # backup. Throttles here are classified too, never silently eaten.
         try:
             try:
-                c_earn, exdiv = await asyncio.wait_for(
+                got = await asyncio.wait_for(
                     asyncio.to_thread(_yf_calendar_dates, ysym), timeout=tmo)
+                c_earn, exdiv = got
+                seen.update(_days_of(got) if getattr(got, "days", None) is not None else _days_of(c_earn))
             except _YahooNotADate as bad:
                 c_earn, exdiv = bad.earn, bad.exdiv
+                seen.update(bad.days or _days_of(c_earn))
                 if not_dates is not None:
                     not_dates.add(orig)
             # v1.5.0 (P1-6 of a66133c9): when the two readings name different days ahead, the EARLIER one stands - a report that may
@@ -1333,8 +1438,13 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
                 throttled[0] += 1
             logger.debug("[calendar_provider] yahoo calendar %s: %s", orig,
                          safe_error_text(e))
+        ahead = sorted(d for d in seen if isinstance(d, _dt.date) and d >= today)
+        if ahead:
+            earn = ahead[0]                    # the earliest of every day that was read (P1-1 of 91494745)
         if earn is not None and earn >= today:
             out_earn[orig] = _iso(earn)
+            if out_days is not None:
+                out_days[orig] = [_iso(d) for d in (ahead or [earn])]
         if exdiv is not None and exdiv >= today:
             out_exdiv[orig] = _iso(exdiv)
 
@@ -1351,7 +1461,12 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
     the symbols whose Yahoo reading held a value that is no date}. For such a
     caller an adverse date is never dropped (P1-5): Yahoo was asked about a
     name because its ex-dividend date was missing, and names an earlier
-    report than the primary did - the earlier one stands."""
+    report than the primary did - the earlier one stands.
+    After the review of 91494745 (P1-1): report["primary"], when the caller
+    hands it in, is {symbol: every upcoming day the primary gave}; the fill
+    then leaves in report["days"] {symbol: every upcoming day that EITHER
+    supplier gave, earliest first} - the date of the name is the first, and
+    the ones after it are kept beside it."""
     try:
         if not _yahoo_fallback_enabled():
             return 0, 0
@@ -1371,8 +1486,9 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
         f_exdiv: Dict[str, str] = {}
         _throttled = [0]
         not_dates: set = set()
+        f_days: Dict[str, List[str]] = {}
         await asyncio.gather(*[
-            _yahoo_calendar_one(sem, s, today, f_earn, f_exdiv, _throttled, not_dates)
+            _yahoo_calendar_one(sem, s, today, f_earn, f_exdiv, _throttled, not_dates, f_days)
             for s in missing
         ])
         n_e = n_d = 0
@@ -1385,7 +1501,10 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
                 earlier[s] = str(base[s]["next_earnings_date"])
                 base[s]["next_earnings_date"] = d
         if report is not None:
-            report.update(earlier=earlier, not_dates=set(not_dates))
+            primary = report.get("primary") if isinstance(report.get("primary"), dict) else {}
+            days = {s: sorted(set(primary.get(s) or []) | set(f_days.get(s) or []) | ({str(d["next_earnings_date"])} if d.get("next_earnings_date") else set()))
+                    for s, d in base.items()}
+            report.update(earlier=earlier, not_dates=set(not_dates), days={s: v for s, v in days.items() if v})
         for s, d in f_exdiv.items():
             if base.get(s, {}).get("next_ex_div_date") is None:
                 base[s]["next_ex_div_date"] = d
@@ -1480,23 +1599,30 @@ async def fetch_event_context_report(symbols: List[str]
             if s in base:
                 base[s]["next_ex_div_date"] = d
         blank = {s for s in syms if base[s]["next_earnings_date"] is None}
-        filled: Dict[str, Any] = {}
+        primary_days = {s: [base[s]["next_earnings_date"], *(asked.get(s, {}).get("then") or [])] for s in syms if base[s]["next_earnings_date"]}
+        filled: Dict[str, Any] = {"primary": primary_days}
         await _yahoo_calendar_fill(base, _today(), filled)
         earlier, not_dates = filled.get("earlier") or {}, filled.get("not_dates") or set()
         for s in syms:
-            first = dict(asked.get(s) or {})                        # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
+            first = {k: v for k, v in (asked.get(s) or {}).items() if k != "then"}      # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
             how = "the primary request %s%s" % (first.get("outcome") or "not said", (": " + str(first["why"])) if first.get("why") else "")
             if s in not_dates:
                 # P1-6 of da2b4d5e: the Yahoo reading held a value that is no date. What could be read of it stays on the row - a
                 # report that is near still blocks - and the reading is no answer: it clears nothing. That holds too where the
-                # primary request had answered: what the value stood for - an earlier report, perhaps - is not known
-                asked[s] = {"outcome": "failed", "supplier": "yahoo", "primary": first,
+                # primary request had answered: what the value stood for - an earlier report, perhaps - is not known.
+                # P1-4 of 91494745: and it is "malformed", not "failed" - a report that could not be read is no outage, and a
+                # distant date that was known yesterday does not clear the name either.
+                asked[s] = {"outcome": "malformed", "supplier": "yahoo", "primary": first,
                             "why": "the Yahoo fallback's answer holds a value that is not a date, %s" % how}
             elif s in blank and base[s]["next_earnings_date"] is not None:
                 asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first, "why": "by the Yahoo fallback, %s" % how}
             elif s in earlier:                                      # P1-5 of da2b4d5e: an adverse date that was obtained is kept, whoever gave it
                 asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first,
                             "why": "by the Yahoo fallback, which names an earlier report than the primary request's (%s)" % earlier[s]}
+            # P1-1 of 91494745: the reports after the name's first, from either supplier - the first may have passed when the calendar is read
+            every = (filled.get("days") or {}).get(s) or primary_days.get(s) or []
+            later = [d for d in every if base[s]["next_earnings_date"] and d > base[s]["next_earnings_date"]][:2]
+            asked[s] = dict({k: v for k, v in asked[s].items() if k != "then"}, **({"then": later} if later else {}))
         return base, {"earnings": asked}
     except Exception as e:
         logger.error("[calendar_provider v%s] fetch_event_context failed: %s",

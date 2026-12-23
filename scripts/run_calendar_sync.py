@@ -308,6 +308,34 @@ from zoneinfo import ZoneInfo
 # without a time, as in (8).
 # Added: prior_record, kept_dates, restore_prior, _DATES_MAX. Removed:
 # prior_publication_fault.
+# After the review of 91494745 (P1-1, P1-4, P1-5; ruling 4), still 1.3.4:
+# (15) THE REPORT AFTER THE ROW'S OWN IS KEPT BESIDE IT. The row holds one
+# date - the earliest that is ahead on the sync's day. When that day is the
+# calendar's own day, or tomorrow, it has passed by the time the plan cuts,
+# and a second report two days later was nowhere. The provider now names
+# the reports after a name's first (asked[...]["then"], from every supplier
+# together); the earliest that is still ahead BY THE SYNC'S OWN DAY (Riyadh;
+# the provider counts in UTC - _days_ahead) is the row's date, and the next
+# one stands in its earnings note: "; then YYYY-MM-DD". It is carried with
+# the date it belongs to (parse_prior "e_then": when the row's date has
+# passed, the report after it IS the row's date), kept in the run's record
+# (kept_dates: [day, seen, source, then]) and restored from there. Beside a
+# nearer date that is KEPT, a later day that this run read - from an answer
+# that failed, from the fallback - stands as the report after as well: it
+# can block when the kept date has passed, and it clears nothing by itself.
+# (16) AN UNREADABLE REPORT TAKES THE TIME FROM A KEPT DATE. The outcome
+# "malformed" (calendar_provider) is written as it is; a date that is kept
+# beside it stays - it blocks when it is near - and loses the time it was
+# seen: "; date kept" alone. No later run that gets no answer can clear the
+# name on that date again.
+# (17) A NAME THAT STANDS TWICE ON THE TAB (parse_prior "twice") has the
+# EARLIEST date of its rows, the next one as the report after it, and no
+# time - in whatever order the rows stand. The last row used to win: with
+# 12 Nov first and 24 Dec last the name cleared.
+# (18) A COPY THAT IS NOT KEPT IS SAID (ruling 4): when the page's earnings
+# days do not fit the run's record the run says so in its log, and so does
+# the step that writes the record (plan_publication.main).
+# Added: _prior_earnings_then, _days_ahead. Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -350,26 +378,29 @@ def _failed_word(source: str) -> str:
 
 
 _NOTE_STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d"
-_EARNINGS_SEEN_RE = re.compile(r"\[earnings: (answered|failed|rejected|not covered|not asked|not listed|not said)(?: at (%s))?[^\];]*(; date kept(?: from (%s))?)?\]"
-                               % (_NOTE_STAMP, _NOTE_STAMP))
+_EARNINGS_SEEN_RE = re.compile(r"\[earnings: (answered|failed|malformed|rejected|not covered|not asked|not listed|not said)(?: at (%s))?[^\];]*(; date kept(?: from (%s))?)?"
+                               r"(?:; then (\d{4}-\d\d-\d\d))?\]" % (_NOTE_STAMP, _NOTE_STAMP))
 
 
-def _earnings_note(said: Optional[Dict[str, Any]], kept: bool, stamp: str = "", kept_from: str = "") -> str:
+def _earnings_note(said: Optional[Dict[str, Any]], kept: bool, stamp: str = "", kept_from: str = "", then: str = "") -> str:
     """v1.3.4: how this run's earnings request for one symbol went, as the
     note that ends its source: the outcome, the time of this run (a row
     without a date has no other time), why, and whether the row's earnings
     date is an earlier answer's (kept) - with the time that answer was seen
     (kept_from), when it is known. said is the provider's {"outcome", "why"}
-    for it; None = the provider does not say. PURE."""
+    for it; None = the provider does not say. then (P1-1 of 91494745): the
+    report after the row's own date, of the same answer - the row's date may
+    have passed when the calendar is read. PURE."""
     outcome = str((said or {}).get("outcome") or "not said").strip().lower()
     why = " ".join(str((said or {}).get("why") or "").replace("]", " ").replace("[", " ").replace(";", ",").split())
-    if outcome not in ("answered", "failed", "rejected", "not covered", "not asked", "not listed"):
+    if outcome not in ("answered", "failed", "malformed", "rejected", "not covered", "not asked", "not listed"):
         outcome, why = "not said", ""
     by_other = outcome == "answered" and bool((said or {}).get("supplier"))      # P1-6 of a66133c9: a date of the fallback names its supplier and what the primary request did
-    return " [earnings: %s%s%s%s]" % (outcome, (" at " + stamp) if stamp else "",
-                                      (" - " + why) if why and (by_other or outcome not in ("answered", "rejected", "not listed")) else "",
-                                      ("; date kept from " + kept_from) if kept and re.fullmatch(_NOTE_STAMP, kept_from or "")
-                                      else "; date kept" if kept else "")
+    return " [earnings: %s%s%s%s%s]" % (outcome, (" at " + stamp) if stamp else "",
+                                        (" - " + why) if why and (by_other or outcome not in ("answered", "rejected", "not listed")) else "",
+                                        ("; date kept from " + kept_from) if kept and re.fullmatch(_NOTE_STAMP, kept_from or "")
+                                        else "; date kept" if kept else "",
+                                        ("; then " + then) if re.fullmatch(r"\d{4}-\d\d-\d\d", then or "") else "")      # P1-1 of 91494745: the report after the row's own
 
 
 def _prior_earnings_seen(source: Any) -> str:
@@ -383,6 +414,28 @@ def _prior_earnings_seen(source: Any) -> str:
     if m.group(3):
         return m.group(4) or ""
     return (m.group(2) or "") if m.group(1) == "answered" else ""
+
+
+def _prior_earnings_then(source: Any) -> str:
+    """The report after a prior row's own date, by that row's own note; ''
+    when the row names none. PURE."""
+    m = _EARNINGS_SEEN_RE.search(str(source or ""))
+    return (m.group(5) or "") if m else ""
+
+
+def _days_ahead(*days: Any) -> List[str]:
+    """The days among `days` (texts, or lists of them) that are whole dates
+    and not past BY THE SYNC'S OWN DAY (Riyadh), each once, earliest first.
+    P1-1 of 91494745: the provider counts its days in UTC; a day that the
+    provider still held to be ahead and that has passed here is left out
+    before the row's date is chosen, and the one after it takes its place."""
+    out = set()
+    for d in days:
+        for one in (d if isinstance(d, (list, tuple)) else [d]):
+            ok = _future_date(one)
+            if ok:
+                out.add(ok)
+    return sorted(out)
 
 
 PLAN_PAGE = "Top_10_Investments"       # the Daily Plan's own page (daily_plan.PAGE): its qualified table is what the plan judges
@@ -458,8 +511,9 @@ def kept_dates(rows: List[List[Any]]) -> Dict[str, Any]:
     """After ChatGPT's review of da2b4d5e (P1-3, P1-4): the earnings days of
     the page that a run writes, as its RECORD keeps them beside the digest
     of the page - {"dates": {SYMBOL: [day, when it was seen by its row's own
-    note ('' when the row does not say), which of "sources"]}, "sources":
-    whose answers they are}. A digest shows that a page was changed; it
+    note ('' when the row does not say), which of "sources", the report after
+    it that the row names ('' when it names none)]}, "sources": whose answers
+    they are}. A digest shows that a page was changed; it
     cannot say what stood there. With this copy the next run can: a date
     that was known is not lost with the cell that held it. A copy that
     would not fit its cell is not kept ("dates": None) - the next run then
@@ -475,7 +529,7 @@ def kept_dates(rows: List[List[Any]]) -> Dict[str, Any]:
         src = plan_publication.earnings_source(note)
         if src not in sources:
             sources.append(src)
-        dates[sym] = [day, _prior_earnings_seen(note), sources.index(src)]
+        dates[sym] = [day, _prior_earnings_seen(note), sources.index(src), _prior_earnings_then(note)]      # the day, when it was seen, whose answer, the report after it
     out = {"dates": dates, "sources": sources}
     return out if len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= _DATES_MAX else {"dates": None, "sources": []}
 
@@ -500,18 +554,25 @@ def restore_prior(prior: Dict[str, Dict[str, Any]], record: Optional[Dict[str, A
     out = {s: dict(p) for s, p in prior.items()}
     n = 0
     for sym, v in dates.items():
-        if not (isinstance(sym, str) and isinstance(v, list) and len(v) == 3 and isinstance(v[0], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v[0])
+        if not (isinstance(sym, str) and isinstance(v, list) and len(v) == 4 and isinstance(v[0], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v[0])
                 and isinstance(v[1], str) and (v[1] == "" or re.fullmatch(_NOTE_STAMP, v[1]))
-                and isinstance(v[2], int) and not isinstance(v[2], bool) and 0 <= v[2] < len(sources)):
+                and isinstance(v[2], int) and not isinstance(v[2], bool) and 0 <= v[2] < len(sources)
+                and isinstance(v[3], str) and (v[3] == "" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", v[3]))):
             return None
-        day = _future_date(v[0])
-        if day is None:
+        known = _days_ahead(v[0], v[3])        # the copy's day and the report after it: what of them is still ahead
+        if not known:
             continue
         p = out.setdefault(sym.strip().upper(), {})
         there = _future_date(p.get("e"))
-        if there and there < day:
-            continue                           # the tab names a nearer report than the record does: the nearer day stands, as the word of nobody
-        p.update(e=day, e_seen=v[1], e_ok=True, source=sources[v[2]], asof=p.get("asof") or v[1])
+        if there and there < known[0]:
+            # the tab names a nearer report than the record does: the nearer day stands, as the word of nobody - and what the
+            # record knew stays beside it, as the report after
+            after = [d for d in _days_ahead(p.get("e_then"), known) if d > there]
+            p.update(e_seen="", **({"e_then": after[0]} if after else {}))
+            continue
+        p.pop("e_then", None)
+        p.update(e=known[0], e_seen=v[1], e_ok=True, source=sources[v[2]], asof=p.get("asof") or v[1], **({"e_then": known[1]} if len(known) > 1 else {}))
+        p.pop("twice", None)
         n += 1
     return out, n
 
@@ -547,7 +608,8 @@ def reconcile_classes(symbols: List[str], ctx: Dict[str, Dict[str, Optional[str]
                 continue
             giver = next(x for x in members if _future_date((ctx.get(x) or {}).get("next_earnings_date")) == dates[0])
             fields = {f for f in str(c.get("_carried_fields") or "").split(",") if f} | {"e"}
-            c.update({"next_earnings_date": dates[0], "_carried_fields": ",".join(sorted(fields)), "_carried_e_seen": "",
+            after = [d for d in _days_ahead(c.get("next_earnings_date"), c.get("_then")) if d > dates[0]]      # its own later day stays, as the report after
+            c.update({"next_earnings_date": dates[0], "_carried_fields": ",".join(sorted(fields)), "_carried_e_seen": "", "_then": after[0] if after else "",
                       "_carried_source": str(c.get("_carried_source") or "") or "the other spelling of its share class (%s)" % giver})
             carried.add(m)
             took += 1
@@ -774,7 +836,10 @@ def harvest_symbols(values: List[List[Any]]) -> List[str]:
 
 def parse_prior(values: List[List[Any]]) -> Dict[str, Dict[str, str]]:
     """v1.1.0: {SYM: {"e": date, "x": date}} from the existing tab —
-    FUTURE dates only (rule 3: the past is never carried)."""
+    FUTURE dates only (rule 3: the past is never carried). "e_then": the
+    report after "e" that the row's note names (P1-1 of 91494745); a name
+    that stands twice has the earliest of its rows' dates, without a time,
+    whatever the order of the rows (P1-5; "twice")."""
     out: Dict[str, Dict[str, str]] = {}
     parse_prior.junk_purged = 0
     if not values:
@@ -806,16 +871,40 @@ def parse_prior(values: List[List[Any]]) -> Dict[str, Dict[str, str]]:
         if _ticker_guard_enabled() and not _is_ticker_shaped(sym):
             parse_prior.junk_purged += 1
             continue
-        rec: Dict[str, str] = {}
+        rec: Dict[str, Any] = {}
         for key, cix in (("e", ce), ("x", cx)):
             d = _future_date(row[cix] if 0 <= cix < len(row) else "")
             if d is not None:
                 rec[key] = d
+        src = str(row[cp] if 0 <= cp < len(row) else "").strip()
+        # P1-1 of 91494745: the row's own date and the report after it (its note's "then") - the earliest of them that is still
+        # ahead is the row's next report, and the other one, if it is ahead too, stays the report after it
+        ahead = _days_ahead(rec.get("e"), _prior_earnings_then(src))
+        if ahead:
+            rec["e"] = ahead[0]
+            if len(ahead) > 1:
+                rec["e_then"] = ahead[1]
         if rec:
             rec["asof"] = _prior_asof(row[ca] if 0 <= ca < len(row) else "")
-            rec["source"] = str(row[cp] if 0 <= cp < len(row) else "").strip()
+            rec["source"] = src
             if rec.get("e"):                  # v1.3.4: when that earnings date was first seen, by the row's own note
                 rec["e_seen"] = _prior_earnings_seen(rec["source"])
+            if sym in out:
+                # P1-5 of 91494745: a tab that holds a name twice is no run's page (a run writes each name once), and which of its
+                # rows stands last decides nothing. Of the dates of both rows the EARLIEST is the name's next report and the next
+                # one the report after it - in whatever order the rows stand - and the date has no time: two rows are the word of
+                # nobody (it blocks when it is near and clears nothing).
+                was = out[sym]
+                both = _days_ahead(was.get("e"), was.get("e_then"), rec.get("e"), rec.get("e_then"))
+                xs = _days_ahead(was.get("x"), rec.get("x"))
+                merged = dict(was if (was.get("e") or "9999") <= (rec.get("e") or "9999") else rec)
+                merged.pop("e", None), merged.pop("e_then", None), merged.pop("x", None)
+                if both:
+                    merged.update(e=both[0], e_seen="", **({"e_then": both[1]} if len(both) > 1 else {}))
+                if xs:
+                    merged["x"] = xs[0]
+                merged["twice"] = True
+                rec = merged
             out[sym] = rec
     return out
 
@@ -851,9 +940,14 @@ def apply_sticky(symbols: List[str],
     entry that the record itself answers for ("e_ok": restore_prior) keeps
     the time the record gives it."""
     ctx_out = {s: dict(ctx.get(s) or {}) for s in symbols}
-    for c in ctx_out.values():
-        for key in ("next_earnings_date", "next_ex_div_date"):
-            c[key] = _future_date(c.get(key))
+    for s, c in ctx_out.items():
+        # P1-1 of 91494745: this run's days for the name - its date and the reports that the provider names after it - by the
+        # SYNC'S day. The earliest that is still ahead here is the row's date; the next one is kept beside it ("_then").
+        ahead = _days_ahead(c.get("next_earnings_date"), ((said or {}).get(s) or {}).get("then"))
+        c["next_earnings_date"] = ahead[0] if ahead else None
+        c["_then"] = ahead[1] if len(ahead) > 1 else ""
+        c["_days"] = ahead                    # every day that this run read for the name and that is still ahead here
+        c["next_ex_div_date"] = _future_date(c.get("next_ex_div_date"))
     carried: set = set()
     n_fill = 0
     for s in symbols:
@@ -870,6 +964,12 @@ def apply_sticky(symbols: List[str],
             elif prior_key == "e" and d and c.get(key) and d < c[key] and not _primary_answered(said, s):
                 c[key] = d                    # P1-6: the nearer report that was known stays; a failed answer's later date is not taken for it
                 fields.append(prior_key)
+        if "e" in fields:
+            # a carried date brings the report after it along - and a later day that THIS run read (an answer that failed, the
+            # fallback's) is not thrown away either: of them all the earliest after the row's date stands beside it. It can block
+            # when the row's date has passed; it clears nothing by itself (daily_plan.earnings_evidence).
+            after = [d for d in _days_ahead(p.get("e_then"), c.get("_days")) if d > c["next_earnings_date"]]
+            c["_then"] = after[0] if after else ""
         if fields:
             c["_carried_fields"] = ",".join(fields)
             c["_carried_asof"] = _prior_asof(p.get("asof"))
@@ -884,7 +984,7 @@ def apply_sticky(symbols: List[str],
         if s in ctx_out or not (e or x):
             continue
         symbols_out.append(s)
-        ctx_out[s] = {"next_earnings_date": e, "next_ex_div_date": x,
+        ctx_out[s] = {"next_earnings_date": e, "next_ex_div_date": x, "_then": next(iter(_days_ahead(p.get("e_then"))), "") if e else "",
                       "_carried_fields": ",".join(k for k, d in (("e", e), ("x", x)) if d),
                       "_carried_asof": _prior_asof(p.get("asof")),
                       "_carried_source": str(p.get("source") or "").strip(),
@@ -1031,8 +1131,13 @@ def build_rows(symbols: List[str],
             kept = bool(e) and s in carried and "e" in set(str(c.get("_carried_fields") or "").split(","))
             said = asked.get(s) if s in asked else {"outcome": "not listed"}      # it is not on the pages of this run
             suffix = " +carried" if row_src.endswith(" +carried") else ""
+            then = str(c.get("_then") or "")
+            # P1-4 of 91494745: a reading of this name's report that was no report takes the TIME from the date that is kept beside
+            # it. The date stays - it blocks when it is near - and from here on it is a date without a time: no later run that gets
+            # no answer (an outage) can clear the name on it again.
+            unread = str((said or {}).get("outcome") or "").strip().lower() == "malformed"
             row_src = (row_src.removesuffix(suffix) if suffix else row_src) + _earnings_note(
-                said, kept, stamp, str(c.get("_carried_e_seen") or "") if kept else "") + suffix
+                said, kept, stamp, str(c.get("_carried_e_seen") or "") if kept and not unread else "", then if (e and then > e) else "") + suffix
         rows.append([s, e or "", _days_until(e), x or "", _days_until(x),
                      row_stamp, row_src])
     return rows
@@ -1478,7 +1583,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         _out(f"wrote {len(rows)} rows -> {tab}")
         try:                                   # v1.3.4: what this run wrote, for its producer record; never fails the run
             from scripts import plan_publication  # noqa: PLC0415
-            plan_publication.leave_proof(tab, [list(headers)] + rows, harvest_record(page_counts, harvested, run_stamp, asked is not None, rows))
+            left = harvest_record(page_counts, harvested, run_stamp, asked is not None, rows)
+            if left["harvest"].get("dates") is None:      # ruling 4 on 91494745: recovery coverage that is not there is said
+                _out("WARN: the copy of this page's earnings days is too long for the run's record and is not kept: "
+                     "the next run cannot restore a changed tab from it")
+            plan_publication.leave_proof(tab, [list(headers)] + rows, left)
         except Exception as e:  # noqa: BLE001 - a record that is missing is seen by its reader
             _out(f"WARN: the run's record was not prepared ({type(e).__name__})")
     except Exception as e:

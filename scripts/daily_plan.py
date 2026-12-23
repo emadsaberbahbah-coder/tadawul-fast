@@ -360,6 +360,23 @@ withdrawal, sealed quantity, missing receipt and separate-source cases now pass"
         plan_publication's (board_head: the table is read and judged by ONE header; producer_kept). read_qualified() takes its
         header from plan_publication.board_head().
 
+AFTER THE REVIEW OF 91494745 (23 Dec: "the retention corrections pass"; five more cases, all of the earnings calendar, one of them a
+regression; rulings on eight points - "preserving earnings evidence across time and conflicting readings"):
+  P1-1  THE EARLIEST REPORT THAT REMAINS AT THE CUT (earnings_evidence, read_earnings, read_calendar). The calendar held ONE date - the
+        earliest on the day it ran. With reports on the 9th and the 12th it kept the 9th; on the 10th that had passed, the row read
+        "nothing ahead", and the name was bought two days before its report. The row's note now names the report after its own
+        ("; then YYYY-MM-DD"); when the row's date has passed at the cut that one is the name's next report - for the evidence rule
+        and for every reader of the day count (the block, the status of a pick). It BLOCKS inside the window, whoever named it;
+        beyond the window it clears nothing by itself, and the name is judged on its own request.
+  P1-4  NO DATE CLEARS A NAME WHOSE LAST READING WAS NO REPORT. The request outcome "malformed" (a value that is no date, an entry
+        without a report date, an entry that is nobody's) is not "failed": an outage leaves what was known standing for its time; an
+        unreadable report may be a nearer one. A date that was known still blocks when it is near; beyond the window it clears
+        nothing, carried or fresh (plan_publication.EARNINGS_UNREAD; names_fault refuses a record that says otherwise).
+  The rest is the calendar's and the provider's: report_date alone is the report's day (P1-2), a damaged name field beside a readable
+        one keeps its day for that one code (P1-3), a name that stands twice on the tab has its earliest date whatever the order of
+        the rows (P1-5). And of the three that "may follow separately" one is here: a PICK that is OPEN under the technical day's
+        label is of no list (decision_receipt.ledger_facts) - the ledger is against the proved decision.
+
 1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
 page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
 cut were kept nowhere. The record is one chain a day: the first cut is never replaced, and every later change of a status is kept with
@@ -2151,8 +2168,13 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
         for r in list(cal)[h + 1:]:
             sym = text(cell(r, col.get("Symbol"))).upper()
             if sym:
-                out[sym] = {"earn_days": _days_until(cell(r, col.get("Next Earnings Date")),
-                                                     cell(r, col.get("Days To Earnings")), today),
+                ed = _days_until(cell(r, col.get("Next Earnings Date")), cell(r, col.get("Days To Earnings")), today)
+                # 1.38.0 (P1-1 of 91494745): the row's own date has passed since the calendar ran and its note names the report after
+                # it - that one is the name's next report, for every reader of this count (the block, the status of a pick)
+                then = parse_date(plan_publication.earnings_answer(cell(r, col.get("Source"))).get("then")) if today is not None and (ed is None or ed < 0) else None
+                if then is not None and then >= today:
+                    ed = float((then - today).days)
+                out[sym] = {"earn_days": ed,
                             "exdiv_days": _days_until(cell(r, col.get("Next Ex-Div Date")),
                                                       cell(r, col.get("Days To ExDiv")), today),
                             "div_amount": None}
@@ -2172,7 +2194,7 @@ def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
     stored day count or None, "failed": its row says that the provider gave nothing, "answer": how the calendar's own request for it went
     and when its date was seen (plan_publication.earnings_answer, earnings_seen), "seen": the row's Updated At (Riyadh) or None - ONE
     time for the row's two dates, kept for a reader and read by no rule (P1-7 of 5b57d31b) - "source": whose answer its earnings date is,
-    or ''}}. The first row of a symbol speaks for it."""
+    or '', "then": the report after the row's own date that its note names, or None}}. The first row of a symbol speaks for it."""
     out: Dict[str, Dict[str, Any]] = {}
     h, col = table_index(cal, ("Symbol", "Days To Earnings"))
     for r in list(cal)[h + 1:] if h is not None else []:
@@ -2183,9 +2205,11 @@ def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
                 seen = _dt.datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH) if at else None
             except ValueError:
                 seen = None
+            ans = plan_publication.earnings_answer(src)
+            then = parse_date(ans.get("then"))                        # the report after the row's own, when its note names one (P1-1 of 91494745)
             out[sym] = {"date": parse_date(cell(r, col.get("Next Earnings Date"))), "count": num(cell(r, col.get("Days To Earnings"))),
-                        "failed": plan_publication.calendar_failed(src), "answer": plan_publication.earnings_answer(src), "seen": seen,
-                        "source": plan_publication.earnings_source(src)}
+                        "failed": plan_publication.calendar_failed(src), "answer": ans, "seen": seen,
+                        "source": plan_publication.earnings_source(src), **({"then": then} if then is not None else {})}
     return out
 
 
@@ -2204,6 +2228,12 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
     NOTHING BUT A BLOCK is taken from a page that is not shown to be the whole work of the run its record speaks of (calendar["complete"]:
     the record of the run, the digest of the page as it was read, its time, its code, its harvest - P1-5 of a66133c9): no date clears on
     it, no answer excuses and no rule turns away - the name has no answer.
+    THE EARLIEST REPORT THAT REMAINS AT THE CUT (P1-1 of 91494745): the row's own date, or - when that has passed since the calendar ran -
+    the report that its note names after it ("then"). That one BLOCKS inside the window, whoever named it; beyond the window it clears
+    nothing by itself, and the name is judged on its own request.
+    NO DATE CLEARS A NAME WHOSE LAST READING WAS NO REPORT (P1-4 of 91494745; "malformed": a value that is no date, an entry that is
+    nobody's): what it stood for may be a nearer report. A date that was known before still blocks when it is near; an outage of the
+    provider ("failed") is not this - what was known then stands for its time.
     A DATE BEYOND THE WINDOW CLEARS only as an answer that still stands at the cut: seen - by the row's own earnings note, never by the
     row's one time for two dates - not after the cut and not more than 36 hours before it, the last of them included, from the calendar's
     named provider. A date that a later run kept has the time of the answer that first gave it: carrying renews nothing.
@@ -2219,10 +2249,21 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
     seen, source = plan_publication.earnings_seen(ans), bool((row or {}).get("source"))
     out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": False, "answer": ans["outcome"], "asked": ans.get("at"), "kept": bool(ans.get("kept")), "seen": seen, "absent": False,
            "note": text(ans.get("why"))}
+    then, after = (row or {}).get("then"), None
+    if today is not None and then is not None and then >= today and (d is None or d < today):
+        # P1-1 of 91494745: THE EARLIEST REPORT THAT REMAINS AT THE CUT. The row's own date has passed since the calendar ran (or the
+        # row has none); the report that its note names after it has not - that one is the name's next report. Inside the window it
+        # BLOCKS, whoever named it. Beyond the window it is known and clears nothing by itself: the name is judged on its own request.
+        if (then - today).days <= days_max:
+            out.update(state="BLOCK", why="its next report is on %s" % then.isoformat())
+            return out
+        after, n = then, None                                         # the stored count is the passed date's
+    unread = ans["outcome"] == plan_publication.EARNINGS_UNREAD      # P1-4 of 91494745: a report of the name was read and is no report
     days = (d - today).days if d is not None and today is not None else None
     beyond = ""                                                       # a date beyond the window that could not clear, in words
     if days is not None and days >= 0:
-        wrong = "no source is named for it" if not source else plan_publication.answer_age(seen, cut_at) if seen else "its note does not say when it was seen"
+        wrong = ("the calendar's last reading of its report holds something that is no report (%s): what it stood for is not known" % (text(ans.get("why")) or "malformed") if unread else
+                 "no source is named for it" if not source else plan_publication.answer_age(seen, cut_at) if seen else "its note does not say when it was seen")
         if days <= days_max:
             out.update(state="BLOCK", why="its next report is on %s%s" % (d.isoformat(), "" if not wrong else " - a date that could not clear (%s): it blocks" % wrong))
             return out
@@ -2248,19 +2289,22 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
         return out
     old = plan_publication.answer_age(ans.get("at"), cut_at)
     words = "%s%s" % (ans["outcome"], (": " + ans["why"]) if ans.get("why") else "")
-    if (row or {}).get("failed") or ans["outcome"] in ("failed", "not asked", "not said"):
+    if (row or {}).get("failed") or ans["outcome"] in ("failed", "malformed", "not asked", "not said"):
         out.update(failed=True, why="the calendar's request for it gave no answer (%s)" % ("the run fetched nothing" if (row or {}).get("failed") else words))
     elif old:
-        out.update(failed=True, why="%sthe calendar's word on it (%s) does not stand: %s" % ("" if beyond else "no date is known for it, and ", words, old))
+        out.update(failed=True, why="%sthe calendar's word on it (%s) does not stand: %s" % ("" if (beyond or after is not None) else "no date is known for it, and ", words, old))
     elif ans["outcome"] in plan_publication.EARNINGS_NEVER:
         out["why"] = "the calendar's provider cannot answer for it (%s)" % words
     elif not source:
         out.update(failed=True, why="the calendar's word on it names no provider: it is the answer of nobody")
     else:                                                             # its own request was answered, and that answer stands: nothing is scheduled in the provider's window
         out.update(eligible=True, why="the calendar's provider was asked and names no report%s" % (
+            " inside the window - its next one is on %s" % after.isoformat() if after is not None else
             " ahead" if d is None else " after %s" % d.isoformat() if not beyond else " ahead - the date %s on its row is an earlier answer's and clears nothing by itself" % d.isoformat()))
     if beyond and not out["eligible"]:
         out["why"] = "%s; %s" % (out["why"], beyond)
+    if after is not None and not out["eligible"]:
+        out["why"] = "%s; its next report (%s) is beyond the window and clears nothing by itself" % (out["why"], after.isoformat())
     return out
 
 

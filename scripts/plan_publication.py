@@ -56,6 +56,14 @@ After the review of da2b4d5e (six more cases, three smaller ones, rulings 1 to 7
   board_head(),           the qualified table has ONE header - the row that daily_plan.read_qualified() takes - and it is whole only
   board_state()           with every column once and no second header under it. P2.
   producer_kept()         the calendar's run record as a cut keeps it: without the run's own copy of its page's dates.
+After the review of 91494745 (five more cases of the calendar; rulings on eight points):
+  earnings_answer()       the note may name the report AFTER the row's own date ("; then YYYY-MM-DD": "then") - the row's date may have
+                          passed when the calendar is read. P1-1.
+  EARNINGS_OUTCOMES,      "malformed": a report of the name was read and is no report. Not an outage: nothing that was known before
+  EARNINGS_UNREAD,        clears the name on it, and a record that says CLEAR beside it is refused. P1-4.
+  names_fault()
+  producer_record(),      the WHOLE record must fit its one cell (RECORD_MAX): when it does not, the calendar's copy of its dates is
+  RECORD_MAX, main()      what goes, and the step says that recovery of a changed tab is unavailable for the next run. Ruling 4.
 
 v1.0.0 (2026-12-23) - WHY: ChatGPT's review of the decision receipt (8e886418, P1-5 and P1-7). The page's headline and the rows
 of the ledger are two writes: a page that was looked at a minute ago said nothing about the cut of the rows beside it, a cut
@@ -137,7 +145,8 @@ RECORD_MAX_H = 36.0                                                        # Cha
 CALENDAR_MAX_H = 36.0                                                      # the calendar's last run, by the same measure
 CALENDAR_FAILED = ("provider error", "provider disabled")                  # scripts/run_calendar_sync.py: how a row's Source begins when nothing was fetched
 CALENDAR_FAILED_NOTE = "[sync failed:"                                     # and what a row that keeps an earlier date says of such a run (1.3.3)
-EARNINGS_OUTCOMES = ("answered", "failed", "rejected", "not covered", "not asked", "not listed", "not said")      # run_calendar_sync 1.3.4: how a row's own request went
+EARNINGS_OUTCOMES = ("answered", "failed", "malformed", "rejected", "not covered", "not asked", "not listed", "not said")      # run_calendar_sync 1.3.4: how a row's own request went
+EARNINGS_UNREAD = "malformed"                                             # P1-4 of 91494745: a report of the name was read and is no report - no outage; nothing known before clears on it
 EARNINGS_NEVER = ("rejected", "not covered")                              # the provider cannot answer for the name: a rule, not a failure
 EARNINGS_ABSENT = "not listed"                                             # the name was not on the calendar's pages when it ran: as a name without a row
 DIAGNOSTIC = "DIAGNOSTIC"                                                  # the kind of a name that a list would have picked on a day when its evidence was not whole
@@ -291,8 +300,8 @@ _NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _BUILT = re.compile(r"Built (\d{4}-\d\d-\d\d \d\d:\d\d) Riyadh \| [^|]*\| [^|]*\| (\d+) market\(s\), calls scored through (\d{4}-\d\d-\d\d|-) \|(?: (\d+) row\(s\), keys ([0-9a-f]{64}) \|)?")
 _STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d")
 _NOTE = re.compile(r"\s*\[[^\]]*\]")
-_EARNINGS_NOTE = re.compile(r"\[earnings: (answered|failed|rejected|not covered|not asked|not listed|not said)(?: at (\d{4}-\d\d-\d\d \d\d:\d\d))?(?: - ([^\];]*))?"
-                            r"(; date kept(?: from (\d{4}-\d\d-\d\d \d\d:\d\d))?)?\]")
+_EARNINGS_NOTE = re.compile(r"\[earnings: (answered|failed|malformed|rejected|not covered|not asked|not listed|not said)(?: at (\d{4}-\d\d-\d\d \d\d:\d\d))?(?: - ([^\];]*))?"
+                            r"(; date kept(?: from (\d{4}-\d\d-\d\d \d\d:\d\d))?)?(?:; then (\d{4}-\d\d-\d\d))?\]")
 _SOURCE_NAMED = re.compile(r"\bvia calendar_provider\b")                     # how every run that fetched names whose answer a date is
 _MIXED = re.compile(r"fresh ([a-z/\-]+): (.*?); carried ([a-z/\-]+): (.*)")
 _RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -526,11 +535,13 @@ def calendar_failed(source: Any) -> bool:
 def earnings_answer(source: Any) -> Dict[str, Any]:
     """How the calendar's own request for a row's earnings date went, as the row's Source says it (run_calendar_sync 1.3.4): {"outcome": one of
     EARNINGS_OUTCOMES, "at": the time of that run (Riyadh) or None, "why", "kept": the date on the row is an earlier answer's, "kept_from":
-    when that earlier answer was seen, or None}. A source without the note, or with more than one, does not say: "not said"."""
+    when that earlier answer was seen, or None} - and, when the note names one, "then": the report after the row's own date. A source
+    without the note, or with more than one, does not say: "not said"."""
     said = _EARNINGS_NOTE.findall(str("" if source is None else source))
     if len(said) != 1:
         return {"outcome": "not said", "at": None, "why": "", "kept": False, "kept_from": None}
-    return {"outcome": said[0][0], "at": said[0][1] or None, "why": said[0][2].strip(), "kept": bool(said[0][3]), "kept_from": said[0][4] or None}
+    return {"outcome": said[0][0], "at": said[0][1] or None, "why": said[0][2].strip(), "kept": bool(said[0][3]), "kept_from": said[0][4] or None,
+            **({"then": said[0][5]} if said[0][5] else {})}                   # P1-1 of 91494745: the report after the row's own, of the same answer - when the note names one
 
 
 def earnings_seen(answer: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -694,6 +705,8 @@ def names_fault(cut: Dict[str, Any], source: str) -> str:
             continue                                                          # a cut without its time is a fault of its own (the receipt's)
         if x.get("earn") == "CLEAR" and answer_age(x.get("earn_seen"), at):
             return "a name was cleared by an earnings date whose time does not stand at the cut's own time"
+        if x.get("earn_answer") == EARNINGS_UNREAD and (x.get("earn") == "CLEAR" or x.get("earn_eligible")):      # P1-4 of 91494745
+            return "a name was cleared although the calendar's last reading of its report was no report"
         if x.get("earn_absent") and harvest_fault(cal.get("producer"), cal.get("page_sha256"), at, str(cal.get("page") or "")):
             return "a name waited as one the calendar was not asked about, and the calendar is not shown to be the whole work of a run that read the plan's page"
         if (x.get("earn") == "CLEAR" or (x.get("earn") == "UNKNOWN" and not x.get("earn_failed"))) and harvest_fault(      # P1-5 of a66133c9: every word but a block
@@ -1056,12 +1069,25 @@ def proof_extra(path: Optional[str]) -> Dict[str, Any]:
     return said if isinstance(said, dict) else {}
 
 
+RECORD_MAX = 49000                                                        # a producer's record is ONE cell: a cell holds 50,000 characters
+
+
 def producer_record(name: str, env: Dict[str, str], root: Path, now: _dt.datetime, page: Sequence[Sequence[Any]] = (), extra: Optional[Dict[str, Any]] = None) -> List[List[str]]:
-    """What a producer ran with and the page it left, as cells: its record and the digest of it. extra: what the run said of itself."""
-    said = json.dumps({**(extra or {}),
-                       "format": FORMAT, "producer": name, "at": stamp(now), "run_id": env.get("GITHUB_RUN_ID") or None, "commit": env.get("GITHUB_SHA") or None, "page_sha256": page_sha(page, name),
-                       "settings": settings(env), "files": {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in PRODUCERS[name]}},
-                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    """What a producer ran with and the page it left, as cells: its record and the digest of it. extra: what the run said of itself.
+    Ruling 4 on 91494745: the WHOLE record must fit its cell. When it does not, the calendar's copy of its page's dates is what goes
+    (harvest "dates": None, "sources": [] - the next run then has nothing to restore a changed tab from, and says so); a record that
+    is too long even without it raises."""
+    def text(extra_: Optional[Dict[str, Any]]) -> str:
+        return json.dumps({**(extra_ or {}),
+                           "format": FORMAT, "producer": name, "at": stamp(now), "run_id": env.get("GITHUB_RUN_ID") or None, "commit": env.get("GITHUB_SHA") or None, "page_sha256": page_sha(page, name),
+                           "settings": settings(env), "files": {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in PRODUCERS[name]}},
+                          ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    said = text(extra)
+    took = (extra or {}).get("harvest")
+    if len(said) > RECORD_MAX and isinstance(took, dict) and took.get("dates") is not None:
+        said = text(dict(extra or {}, harvest=dict(took, dates=None, sources=[])))
+    if len(said) > RECORD_MAX:
+        raise ValueError("the record of %s is longer than its cell" % name)
     return [["Producer run", name, hashlib.sha256(said.encode("utf-8")).hexdigest()], [said, "", ""]]
 
 
@@ -1107,6 +1133,10 @@ def main(argv: Optional[Sequence[str]] = None, *, book: Any = None, now: Optiona
         cells_ = producer_record(a.producer, env, Path(__file__).resolve().parents[1], now or _dt.datetime.now(_dt.timezone.utc), page, proof_extra(env.get(PROOF)))
         sheets_quota.call(lambda: write_grid(book, producer_tab(a.producer), cells_, 3, 5), time.sleep, out, "writing the record of %s" % a.producer)
         out("the run of %s is on record" % a.producer)
+        took = (read_producer(cells_, a.producer) or {}).get("harvest")
+        if isinstance(took, dict) and "dates" in took and took["dates"] is None:      # ruling 4 on 91494745: said, not silent
+            out("WARNING: this record keeps NO copy of the page's earnings days (it would not fit its cell): the next run cannot restore a changed tab from it")
+            print("::warning::Calendar record: no copy of the page's earnings days was kept; recovery of a changed tab is unavailable for the next run", flush=True)
     except Exception as e:  # noqa: BLE001
         print("[plan-publication] the run of %s was not recorded: %s" % (a.producer, type(e).__name__), flush=True)
     return 0

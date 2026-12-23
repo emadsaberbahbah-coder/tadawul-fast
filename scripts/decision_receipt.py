@@ -19,7 +19,8 @@ what it read; this step reads that ledger for itself (read_ledger, in main() - o
 and retention_fault() takes the cut's word only when it is the ledger's: a cut that dropped a pick on a ground its row does not show,
 kept one on a row that keeps nothing, or read another ledger than the one that stands, has decided nothing - and neither has a day
 whose ledger could not be read here. receipt_id() is plan_publication.receipt_name(): one rule names a receipt, for the store and
-for the cut's own check of the tab.
+for the cut's own check of the tab. After the review of 91494745: a row under the technical day's label is of no list
+(ledger_facts: "technical") - a PICK that is OPEN on a day that recommended nothing keeps no place and makes the ledger a contradiction.
 After ChatGPT's reviews of that correction (5b57d31b, then a66133c9: P1-1 to P1-3, rulings A to C), still 1.0.2:
 THE PROVED DECISION IS WHAT THE NEXT CUT KEEPS PICKS BY. The plan's own judgement of its record ("accepted", in the head before this
 one) proved nothing: a day whose receipt was sealed technical still gave its pick a place, and a later look could take a place from a
@@ -210,13 +211,16 @@ def source_of(labels: Any) -> str:
 def ledger_facts(rows: Sequence[Dict[str, Any]], names: Any) -> Dict[str, Dict[str, Any]]:
     """1.0.2 (P1-2 of ChatGPT's review of da2b4d5e): {name: {"count", "kind", "source", "status"}} - what the ledger of ONE session holds
     for each of `names`: how many rows carry the name, and of a single row its kind, whose list it is and its status. rows: that
-    session's rows by column name. The plan's cut and the day's receipt each read it for themselves (plan_publication.kept_of judges it)."""
+    session's rows by column name. The plan's cut and the day's receipt each read it for themselves (plan_publication.kept_of judges it).
+    A row under the technical label is of no list ("technical"), whatever its kind and status say: a pick that is open on a day that
+    recommended nothing contradicts itself (ChatGPT's review of 91494745)."""
     out: Dict[str, Dict[str, Any]] = {}
     for name in sorted({str(n).strip().upper() for n in names or ()}):
         mine = [r for r in rows if str(r.get("Symbol") or "").strip().upper() == name]
         one = mine[0] if len(mine) == 1 else None
         out[name] = {"count": len(mine), "kind": str(one.get("Kind") or "").strip() if one else None,
-                     "source": source_of(one.get("Labels")) if one else None, "status": str(one.get("Status") or "").strip().upper() if one else None}
+                     "source": ("technical" if plan_publication.is_technical(one.get("Labels")) else source_of(one.get("Labels"))) if one else None,
+                     "status": str(one.get("Status") or "").strip().upper() if one else None}
     return out
 
 

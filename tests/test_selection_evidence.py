@@ -591,6 +591,55 @@ def test_s4_the_evidence_of_one_name(row, cal, state, eligible, failed, why):
     assert got["absent"] == (why.startswith("the calendar was not asked about it")) and not (got["eligible"] and got["failed"])
 
 
+NO_REPORT = "the calendar's last reading of its report holds something that is no report (%s): what it stood for is not known"
+AFTER_ = "; its next report (2026-12-24) is beyond the window and clears nothing by itself"
+
+
+@pytest.mark.parametrize("row,state,eligible,failed,why", [
+    # P1-1 of ChatGPT's review of 91494745: THE EARLIEST REPORT THAT REMAINS AT THE CUT - the row's own date has passed, its note names the one after
+    (dict(erow(D(2026, 11, 9), 0.0), then=D(2026, 11, 12)), "BLOCK", False, False, "its next report is on 2026-11-12"),
+    (dict(erow(D(2026, 11, 9), 0.0), then=D(2026, 11, 10)), "BLOCK", False, False, "its next report is on 2026-11-10"),
+    # the one after is beyond the window: it clears nothing by itself - the name is judged on its own request, which stands or does not
+    (dict(erow(D(2026, 11, 9), 0.0), then=DATE), "UNKNOWN", True, False, "the calendar's provider was asked and names no report inside the window - its next one is on 2026-12-24"),
+    (dict(erow(D(2026, 11, 9), 0.0, at=OLD), then=DATE), "UNKNOWN", False, True, "the calendar's word on it (answered) does not stand: " + OLD_WORD + AFTER_),
+    (dict(erow(D(2026, 11, 9), 0.0, outcome="failed", why="HTTP 503", kept=True, kept_from=EVE), then=DATE), "UNKNOWN", False, True, "the calendar's request for it gave no answer (failed: HTTP 503)" + AFTER_),
+    (dict(erow(D(2026, 11, 10)), then=D(2026, 11, 12)), "BLOCK", False, False, "its next report is on 2026-11-10"),      # the row's own date is today: it is the next report
+    (dict(erow(DATE), then=D(2027, 2, 10)), "CLEAR", True, False, "its next report is on 2026-12-24"),               # the row's own date is ahead: the one after is not read
+    (dict(erow(D(2026, 11, 8), 0.0), then=D(2026, 11, 9)), "UNKNOWN", True, False, "the calendar's provider was asked and names no report after 2026-11-08"),      # both have passed: as a row without one
+    (dict(erow(None, 3.0), then=D(2026, 11, 12)), "BLOCK", False, False, "its next report is on 2026-11-12"),       # no date of its own: the one after speaks, not the count
+    (dict(erow(D(2026, 11, 9), 0.0, outcome="failed", why="HTTP 503", kept=True, kept_from=EVE), then=D(2026, 11, 12)), "BLOCK", False, False, "its next report is on 2026-11-12"),
+    # P1-4 of 91494745: A REPORT THAT WAS READ AND IS NO REPORT ("malformed") - no date clears the name, carried or fresh; a near one still blocks
+    (erow(DATE, outcome="malformed", why="x", kept=True, kept_from=EVE), "UNKNOWN", False, True, "the calendar's request for it gave no answer (malformed: x); " + NOTHING + NO_REPORT % "x"),
+    (erow(DATE, outcome="malformed", why="its report date is not a date"), "UNKNOWN", False, True,
+     "the calendar's request for it gave no answer (malformed: its report date is not a date); " + NOTHING + NO_REPORT % "its report date is not a date"),
+    (erow(D(2026, 11, 12), outcome="malformed", why="x", kept=True, kept_from=EVE), "BLOCK", False, False, "its next report is on 2026-11-12 - a date that could not clear (" + NO_REPORT % "x" + "): it blocks"),
+    (erow(None, outcome="malformed", why="it has no report date"), "UNKNOWN", False, True, "the calendar's request for it gave no answer (malformed: it has no report date)"),
+    (dict(erow(D(2026, 11, 9), 0.0, outcome="malformed", why="x"), then=DATE), "UNKNOWN", False, True, "the calendar's request for it gave no answer (malformed: x)" + AFTER_),
+    # the control: an outage is not that - what was known before stands for its time
+    (erow(DATE, outcome="failed", why="HTTP 503", kept=True, kept_from=EVE), "CLEAR", True, False, "its next report is on 2026-12-24")])
+def test_s4_the_report_after_and_a_report_that_was_no_report(row, state, eligible, failed, why):
+    got = dp.earnings_evidence(row, TODAY, 7, FRESH, NOW)
+    assert (got["state"], got["eligible"], got["failed"], got["why"]) == (state, eligible, failed, why)
+    assert "malformed" in pp.EARNINGS_OUTCOMES and pp.EARNINGS_UNREAD == "malformed"
+
+
+def test_s4_the_note_names_the_report_after_and_every_reader_takes_it():
+    src = "eodhd via calendar_provider v1.5.0"
+    note = src + " [earnings: answered at %s; then 2026-11-12]" % EVE
+    kept = src + " [earnings: malformed at %s - x; date kept from %s; then 2026-12-24] +carried" % (EVE, OLD)
+    assert pp.earnings_answer(note) == {"outcome": "answered", "at": EVE, "why": "", "kept": False, "kept_from": None, "then": "2026-11-12"}
+    assert pp.earnings_answer(kept) == {"outcome": "malformed", "at": EVE, "why": "x", "kept": True, "kept_from": OLD, "then": "2026-12-24"}
+    assert "then" not in pp.earnings_answer(src + " [earnings: answered at %s]" % EVE) and pp.earnings_answer(src + " [earnings: answered at %s; then soon]" % EVE)["outcome"] == "not said"
+    assert pp.earnings_source(note) == pp.earnings_source(kept) == src       # whose answer the date is: without the notes
+    grid = [CAL_HEAD, ["QQA.US", "2026-11-09", 0, "", "", EVE, note], ["QQB.US", "2026-12-21", 41, "", "", OLD, kept], ["QQC.US", "", "", "", "", "", src + " [earnings: answered at %s; then 2026-11-12]" % EVE]]
+    rows = dp.read_earnings(grid)
+    assert (rows["QQA.US"]["date"], rows["QQA.US"]["then"]) == (D(2026, 11, 9), D(2026, 11, 12)) and rows["QQB.US"]["then"] == DATE and rows["QQC.US"]["then"] == D(2026, 11, 12)
+    days = dp.read_calendar(grid, [], TODAY)                                  # the count that the block and a pick's status read
+    assert (days["QQA.US"]["earn_days"], days["QQB.US"]["earn_days"], days["QQC.US"]["earn_days"]) == (2.0, 41.0, 2.0)
+    assert dp.read_calendar(grid, [], D(2026, 11, 9))["QQA.US"]["earn_days"] == 0.0 and dp.read_calendar(grid, [])["QQA.US"]["earn_days"] == 0.0      # its own date while it stands; without a day: the stored count
+    assert pp.calendar_state(grid)["answers"] == {"answered": 2, "malformed": 1}
+
+
 def test_s4_the_rows_one_time_for_two_dates_clears_nothing():
     """P1-7 of 5b57d31b: an ex-dividend date kept from 1 Nov and an earnings answer of 10:01, a minute after the cut of 10:00 - the row's time
     is 1 Nov, the earlier of the two, and the name was cleared on it. The earnings date has its own time, in its own note."""
@@ -1208,6 +1257,7 @@ LEDGER_AFTER = {
     "its status is blank": (lambda b: _cell(b, "Status", ""), None, "", None),                                              # its second pair
     "two rows, OPEN and EXECUTED": (_twice, None, None, None),
     "its kind is no pick": (lambda b: _cell(b, "Kind", "PIPELINE"), None, "OPEN", None),
+    "it stands under the technical day's label": (lambda b: _cell(b, "Labels", pp.technical_label("primary", "the forecast record was not whole")), None, "OPEN", None),      # ChatGPT, on 91494745
     "a status that the plan does not write": (lambda b: _cell(b, "Status", "DONE"), None, "DONE", None),
     "it was bought": (lambda b: _cell(b, "Status", "EXECUTED"), NEW_B, "EXECUTED", "it was bought since"),
     "its last look could not say where it stood": (lambda b: _cell(b, "Status", "CHECK"), NEW_B, "CHECK", "its state at the last look of that session was not known"),
@@ -1371,7 +1421,7 @@ def test_t1_nothing_of_a_technical_day_reaches_the_next_cut(monkeypatch, capsys)
         assert (said["session"], said["class"], said["names"]) == ("2026-11-09", "rehearsal", want["sizes"]) and (not said["why"] or not said["rights"]), name
         assert (said["fault"] == NO_ROW) is against and (said["dropped"], set(said["rows"])) == ({}, set(said["rights"])), name
         assert (NO_ROW in held(b)["primary"]) is against, name                # the receipt finds what the cut kept in the tab's own word, and the ledger's
-    assert said["rows"] == {"QQA.US": {"count": 1, "kind": DIAG, "source": "primary", "status": ""}}      # the last case: a right, and a row that is no pick
+    assert said["rows"] == {"QQA.US": {"count": 1, "kind": DIAG, "source": "technical", "status": ""}}      # the last case: a right, and a row that is no pick and of no list
     assert dp.confirm_read("QQB.US", "USD", {"2026-11-09": []}, TODAY, 1) == (0, 1) and dp.confirm_read("QQB.US", "USD", {"2026-11-09": ["QQB.US"]}, TODAY, 1) == (1, 1)
     assert dp.entry_reads(ledger_dicts(older(label))) == {}                   # and what a profit test reads of an earlier entry is a bought PICK's alone
     seen.clear()                                                              # a day before that was cut and listed NOTHING stands in the history as a day without a name
@@ -1566,6 +1616,8 @@ def test_t1_the_receipt_holds_the_cut_to_the_proved_decision():
         "QQA.US": ROW_OPEN, "QQB.US": {"count": 1, "kind": "PIPELINE", "source": "primary", "status": ""}, "QQC.US": {"count": 2, "kind": None, "source": None, "status": None},
         "QQD.US": {"count": 0, "kind": None, "source": None, "status": None}}
     assert R.ledger_facts([], None) == R.ledger_facts([{"Symbol": "QQA.US"}], []) == {}
+    under = R.ledger_facts([{"Symbol": "QQA.US", "Kind": "PICK", "Labels": pp.technical_label("primary", "x"), "Status": "OPEN"}], ["QQA.US"])      # a pick that is open on a day that recommended nothing
+    assert under == {"QQA.US": dict(ROW_OPEN, source="technical")} and pp.kept_of({"QQA.US": 22.0}, under) == ({}, {}, NO_ROW)
 
 
 def ledger_dicts(grid):

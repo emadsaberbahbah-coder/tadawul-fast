@@ -576,3 +576,96 @@ and the calendar producer's registered identity are due before O1 freezes - not 
   producer's registered identity (ruling 7), before O1 freezes.
 - P2-1 of the review before (the confirm rule's history over days without a row) and the ex-dividend evidence, as ruled.
 
+## After the review of 91494745
+
+ChatGPT ran 1,322 tests on the head (and the two new suites again under Riyadh time): *"The retention corrections pass. The six
+original P1 cases are resolved as submitted, and the clock test now passes."* It found five remaining cases, all of the earnings
+calendar - one of them a regression against da2b4d5e - agreed with seven of the eight design points and changed one (report_date).
+*"The next correction should concentrate on preserving earnings evidence across time and conflicting readings."* Still the same
+versions; no scoring weight, entry level or order of the candidates changes.
+
+### P1-1 An earlier report hid the one after it (a regression)
+
+| The calendar runs on 9 Nov, 15:16 Riyadh; the cut is on the 10th | da2b4d5e | 91494745 | This head |
+|---|---|---|---|
+| the primary gives QQA 12 Nov; Yahoo, asked for the missing dividend, gives 9 Nov | BLOCK | UNKNOWN, bought | **BLOCK** - "its next report is on 2026-11-12" |
+| the primary alone names both days | - | UNKNOWN, bought | **BLOCK** |
+| the fallback alone names both days (calendar, history, or one each) | - | UNKNOWN, bought | **BLOCK** |
+
+The calendar held one date: the earliest on the day it ran. When that day was the run's own day it had passed by the next morning's
+cut, and the report after it was nowhere.
+
+- **The provider hands every upcoming day on** (`calendar_provider._earnings_read` with `more`; `_Reading.days`, `_Day.days` of the
+  two Yahoo readers; `_yahoo_calendar_fill` unites the suppliers' days): `asked[SYMBOL]["then"]` names the (two) reports after a
+  name's first.
+- **The sync chooses by its own day** (`run_calendar_sync._days_ahead`, `apply_sticky`): the provider counts in UTC, the sync and the
+  plan in Riyadh - a day the provider still held to be ahead and that has passed here is left out, and the one after it is the row's
+  date. The next one stands in the row's earnings note: `; then YYYY-MM-DD`. It is carried with the date it belongs to
+  (`parse_prior`: when the row's date has passed, the report after it is the row's date), kept in the run's record
+  (`kept_dates`: `[day, seen, source, then]`) and restored from there.
+- **The plan takes the earliest report that remains at the cut** (`daily_plan.earnings_evidence`, `read_earnings`, `read_calendar`):
+  when the row's own date has passed and its note names the one after, that one is the name's next report - for the evidence rule
+  and for every reader of the day count (the block, the status of a pick). It blocks inside the window, whoever named it; beyond
+  the window it clears nothing by itself, and the name is judged on its own request (an answer that stands, or none).
+- **Beside a nearer date that is kept**, a later day that the run read from an answer that failed or from the fallback stands as
+  the report after as well: a known 9th, a 503 and a fallback that says the 12th give the 9th with "; then 2026-11-12".
+
+### P1-2 A fiscal period end stood in for an announcement (ruling 8)
+
+The provider's `report_date` is the announcement; its `date` is the end of the fiscal period. An entry without a `report_date` was
+read by its `date`: a period that ended on 30 September read "nothing ahead", one that ends on 31 December cleared the name - also
+where a report on 12 November had been known. `_earnings_read` reads `report_date` and nothing else; an entry without it has no
+report date ("it has no report date") and fails its code as malformed; a nearer report that was known stays (it blocks). The two
+dates are not required to agree. The test that accepted the substitution is changed.
+
+### P1-3 A damaged redundant name threw the date away
+
+An entry with a valid code, a report on 12 November and a null or blank ticker failed the answer and gave its date to nobody; the
+fallback's 24 December then cleared the name. Now the report is the readable code's own: it is malformed, **its day is still read**
+(it blocks), and the answer has failed for the other codes. An entry with no readable name, or with readable names of two codes,
+stays unresolved - its day is given to nobody and every code of the request is malformed.
+
+### P1-4 An unreadable report cleared through a carried date
+
+| A report on 21 Dec was known (seen 25 hours before the cut) | 91494745 | This head |
+|---|---|---|
+| the primary says 24 Dec, Yahoo gives `2026-11-12x` | CLEAR on the carried 21 Dec, bought | **no clearance** (UNKNOWN, the list is technical) |
+| the same, and the known report is near (12 Nov) | - | **BLOCK** |
+| an outage instead: HTTP 503, a timeout | CLEAR | **CLEAR** - as before: what was known stands for its time |
+| an outage on the run AFTER the unreadable report | - | **no clearance**: the kept date lost its time with that reading |
+
+A request outcome of its own, **`malformed`**, for a report that was read and is none (a day that is no date or is missing, a name
+field that is no name, an entry that is nobody's, a Yahoo value that is no date). It is not `failed`: an outage leaves what was
+known yesterday standing for its time; an unreadable report may be a nearer one. The sync writes the outcome and takes the time from
+a date that is kept beside it (`; date kept` alone); the plan clears no name on any date while its last reading was malformed
+(`plan_publication.EARNINGS_UNREAD`), and `names_fault` refuses a record that says CLEAR beside such a reading.
+
+### P1-5 The order of duplicate rows decided
+
+A damaged tab that holds a name twice (12 November and 24 December) was read last row wins: November first cleared, November last
+blocked. `parse_prior` now takes the earliest date of a name's rows, the next one as the report after it, and gives the date no time
+("twice": a run writes each name once) - whatever the order. With the record's copy at 24 December the tab's nearer day stands,
+without a time, and the copy's day stands after it.
+
+### Rulings, and what may follow separately
+
+1 CHECK drops tomorrow's privilege - agreed, as built. 2 a ledger fault makes both lists technical - agreed. 3 the receipt's own
+ledger read - agreed. 4 the refusal and the bound - agreed; **done here**: a copy that is not kept is said in the run's log and by the
+step that writes the record, and the whole serialized record is measured against its cell (`plan_publication.RECORD_MAX`; the copy
+is what goes; a record too long even without it is no record). 5 the append-only calendar evidence in O1 before the freeze, with an
+explicit first baseline after which a missing record never silently restarts the calendar - **not here**. 6 a malformed Yahoo value
+fails the name also where the primary answered - agreed, with P1-4. 7 the older provider interface - agreed; its rows carry no note
+and authorize nothing. 8 `report_date` - changed, P1-2.
+
+Of the three that may follow separately one is done here: **a PICK that is OPEN under the technical day's label keeps no place**
+(`decision_receipt.ledger_facts`: such a row is of no list, and the ledger is against the proved decision). Not here, before the O1
+freeze: the original supplier and the primary's failure of a carried Yahoo date, and a guard that keeps the ledger's history when the
+plan meets a `_Daily_Plan` header it does not know.
+
+### What changes in behaviour
+
+- A calendar row may carry `; then YYYY-MM-DD` in its Source; the first run after the merge writes it where a second report is known.
+- A name whose report could be read but is no report is not cleared on anything until a request answers for it; a date kept beside
+  such a reading has no time from then on.
+- An earnings entry without `report_date` no longer counts as "nothing scheduled" nor as a date.
+
