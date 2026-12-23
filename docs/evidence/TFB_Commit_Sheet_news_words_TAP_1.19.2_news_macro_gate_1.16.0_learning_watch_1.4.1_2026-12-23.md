@@ -25,3 +25,13 @@
 7. (P2) A record with a name or a source twice, an unknown source, or a source both answered and failed is refused.
 
 Live effect: words on the Today page and the gate's own record. No verdict, order, size or decision changes.
+
+## After the review of 0f8568d9 (five P1)
+
+1. Every purchase working at IBKR is asked about. One without an open pick (its pick waits, was withdrawn, or there is none) gets a step of its own when there is a BLOCK on it; the order and its cash stay. The tile counts it among the companies and names each known BLOCK apart from the coverage.
+2. A ticker beside an exchange's name links on the listing's own exchange alone and as the whole symbol. For coverage a ticker without an exchange is not enough; the issuer's name still is.
+3. A JSON answer counts only with its list of articles and each field in its own type; what can be read in a damaged one is kept and covers nobody. An error under HTTP 200, a source without its key and a name over the number of requests are failures of that company's search.
+4. A CIK is a whole number or one to ten ASCII digits. Filings speak for a company only when the answer carries its CIK.
+5. A form that begins like a current report and is none of the SEC's other forms is taken for one, and the answer is not whole. Items are ASCII codes that Form 8-K has. A filing accepted after the run is no evidence and has no other date to stand on.
+
+Agreed with the reviewer: a quiet company, searched without a match, is not covered, and reads apart from a failed search.

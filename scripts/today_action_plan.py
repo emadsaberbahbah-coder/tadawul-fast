@@ -13,7 +13,8 @@ v1.19.2 (2026-12-23)
     whole from _News_Gate_Names (news_macro_gate 1.16.0), by the run's id, its time and the digest in the gate's row, never from
     the shortened cell. A GO speaks of a company only when its SEC filings were read and two news sources had an article about it;
     a search without a match is said apart from one that failed. The tile reads GO when every company looked at and every open
-    pick is so covered, GO, PART READ when some are, GO, MACRO ONLY when none is or the record is missing. Both tabs are read
+    pick is so covered, GO, PART READ when some are, GO, MACRO ONLY when none is or the record is missing; the BLOCKs that are known stand
+    beside it. A purchase working at IBKR without an open pick gets a step of its own when there is a BLOCK on it, and counts among the companies the tile speaks of. Both tabs are read
     to their last row. A paper pick names each of these among the checks that fail; an order that is working and a ticket that waits
     for verification keep their own instruction, with a BLOCK after it and the rest among the reasons, in the paper mode and outside it. Words only: the gate stays observe-only and no decision, order or size changes.
     Rollback: git revert.
@@ -1492,6 +1493,23 @@ def news_said(step: Dict[str, Any], said: Sequence[str]) -> None:
         step["why"] = "; ".join(x for x in (step.get("why"), "news gate (observe-only): " + "; ".join(rest)) if x)
 
 
+def news_of_orders(news: Dict[str, Any], buys: Dict[str, Any], told: Sequence[Dict[str, Any]], max_h: float) -> List[Dict[str, Any]]:
+    """1.19.2 [NEWS-WORD] (pure): one step for each purchase working at IBKR on a company that no open pick's step speaks of - its pick waits,
+    was withdrawn, or there is none - when the news gate has a BLOCK on it. The order and its cash stay as they are."""
+    out: List[Dict[str, Any]] = []
+    for sym in sorted(set(buys) - {p["symbol"] for p in told}):
+        said = news_checks(news, sym, max_h)
+        if not buys[sym] or not any(x.startswith(NEWS_BLOCK) for x in said):
+            continue                                                # what the gate does not know of it is counted on the tile
+        step = {"urgency": 4.7, "symbol": sym, "kind": "placed", "source": "IBKR",
+                "do": "A purchase order for %s is working at IBKR: %s." % (sym, ", ".join("%s shares at %s" % (
+                    fmt(q, 0), fmt(px) if px is not None else "no limit") for px, q in buys[sym])),
+                "levels": "today's plan has no open pick for it", "why": ""}
+        news_said(step, said)
+        out.append(step)
+    return out
+
+
 def pick_cost(p: Dict[str, Any]) -> Optional[float]:
     """What a pick can cost in SAR: its shares at the highest price the step allows (the top of the entry zone, or
     the last price when that is higher), at the peg (USD) or at par (SAR) - and never less than the plan's own
@@ -2555,6 +2573,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                 "cash": max(0.0, usd - held_back) * PEG if complete else None,
                 "reserved": held_back * PEG, "complete": complete,
                 "open_orders": dict((sym, rows) for sym, rows in (cap.get("buys") or {}).items() if sym in picks),
+                "all_buys": dict(cap.get("buys") or {}),           # 1.19.2 [NEWS-WORD]: every working purchase, a pick's or not
                 # 1.3.3: the stop orders already working on a pick (an attached bracket stop):
                 # (lowest read price, shares at a read price, shares at an unread price, shares already held).
                 # The capture does not say which order a stop belongs to, so stops are counted against the
@@ -3247,6 +3266,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         if s:
             news_said(s, p.get("news_checks") or [])
             steps.append(s)
+    steps += news_of_orders(x["news"], broker.get("all_buys") or {}, [p for p in picks if p["status"] == "OPEN" and p.get("qty")],
+                            k.get("news_max_h", 24.0)) if "news" in x else []
     rows = align(plan, x.get("t10") or {}, x.get("v2") or {}, precut=bool(k.get("precut"))) if x else []
     for a in rows:
         if a["level"] == "hard":
@@ -3290,7 +3311,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "exit_set": bool(k.get("exit_set")),                    # 1.16.0 [EXIT-SET]
             "paper": bool(k.get("paper")),                          # 1.19.0 [PAPER-MODE]
             "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale, "shut_ok": shut_ok,
-            "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
+            "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news, "all_buys": sorted(broker.get("all_buys") or {}),
             "news_live": news_live, "news_known": news_current(news, k.get("news_max_h", 24.0)), "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
@@ -3445,7 +3466,10 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale") and not p.get("paper_placed"))   # 1.7.0
     working = sum(1 for p in d["picks"] if p.get("paper_placed"))   # 1.19.0: an order that is there, never a new buy
     news = d.get("news") or {}
-    reach = news_reach(news, [p["symbol"] for p in d["picks"] if p["status"] == "OPEN" and p.get("qty")])      # 1.19.2 [NEWS-WORD]
+    # 1.19.2 [NEWS-WORD]: the companies a GO should speak of, and the BLOCKs that are known, each said by itself
+    reach = news_reach(news, [p["symbol"] for p in d["picks"] if p["status"] == "OPEN" and p.get("qty")] + list(d.get("all_buys") or []))
+    blocks = sorted((news.get("companies") or {}).get("blocks") or {})
+    blocked = " · BLOCK on %d compan%s: %s" % (len(blocks), "y" if len(blocks) == 1 else "ies", ", ".join(blocks)) if blocks else ""
     where = {"ibkr": "CASH AT IBKR", "ledger": "CASH (LEDGER)"}.get(src, "CASH")
     t: List[Tuple[str, str, str, str]] = []
     t.append((where, "%s SAR" % fmt(cash, 0) if cash is not None else "not read",
@@ -3464,11 +3488,13 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     elif news.get("fault") or (news["verdict"] == "GO" and not d.get("news_known", True)):     # 1.19.2 [NEWS-WORD]
         t.append(("NEWS GATE", "NOT CURRENT", news.get("fault") or "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
     elif news["verdict"] == "GO" and (news.get("companies") is None or not news["companies"]["names_read"]):
-        t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news, "")[0], "warn"))
+        t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news, "")[0] + blocked, "warn"))
     elif news["verdict"] == "GO" and reach[0] < reach[1]:
-        t.append(("NEWS GATE", "GO, PART READ" if reach[0] else "GO, MACRO ONLY", "%d of %d companies read whole: SEC filings and news of %d sources" % (*reach, NEWS_SOURCES_LEAST), "warn"))
+        t.append(("NEWS GATE", "GO, PART READ" if reach[0] else "GO, MACRO ONLY", "%d of %d companies read whole: SEC filings and news of %d sources" % (*reach, NEWS_SOURCES_LEAST) + blocked, "warn"))
+    elif news["verdict"] == "GO" and blocks:
+        t.append(("NEWS GATE", "GO, WITH A BLOCK", blocked[3:], "warn"))
     else:
-        t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
+        t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only%s" % (news.get("at") or "-", blocked),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
     soft = [a["symbol"] for a in d.get("align") or [] if a["level"] == "soft" and not a.get("precut")]
     soft_text = soft_note(d.get("align") or [])                                              # 1.11.0 [MIRROR]

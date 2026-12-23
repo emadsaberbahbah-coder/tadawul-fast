@@ -552,6 +552,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -1142,9 +1143,11 @@ def _parse_gdelt_time(s: str) -> Optional[_dt.datetime]:
 def parse_gdelt(payload: Any, scope: str, label: str) -> List[Dict[str, Any]]:
     arts = (payload or {}).get("articles") if isinstance(payload, dict) else None
     out = []
-    for a in arts or []:
+    for a in arts if isinstance(arts, list) else []:
+        if not isinstance(a, dict):
+            continue
         url = str(a.get("url") or "")
-        title = " ".join(str(a.get("title") or "").split())
+        title = " ".join((a["title"] if isinstance(a, dict) and isinstance(a.get("title"), str) else "").split())
         if not title:
             continue
         dom = (str(a.get("domain") or "") or domain_of(url)).lower()
@@ -1334,7 +1337,7 @@ def parse_finnhub(payload: Any, scope: str, label: str) -> List[Dict[str, Any]]:
     for row in payload:
         if not isinstance(row, dict):
             continue
-        title = " ".join(str(row.get("headline") or "").split())
+        title = " ".join((row["headline"] if isinstance(row.get("headline"), str) else "").split())
         url = str(row.get("url") or "").strip()
         if not title:
             continue
@@ -1389,7 +1392,7 @@ def parse_eodhd_news(payload: Any, scope: str, label: str) -> List[Dict[str, Any
     for row in payload:
         if not isinstance(row, dict):
             continue
-        title = " ".join(str(row.get("title") or "").split())
+        title = " ".join((row["title"] if isinstance(row.get("title"), str) else "").split())
         url = str(row.get("link") or "").strip()
         if not title:
             continue
@@ -1414,7 +1417,7 @@ def parse_marketaux(payload: Any, scope: str, label: str) -> List[Dict[str, Any]
     for row in rows:
         if not isinstance(row, dict):
             continue
-        title = " ".join(str(row.get("title") or "").split())
+        title = " ".join((row["title"] if isinstance(row.get("title"), str) else "").split())
         url = str(row.get("url") or "").strip()
         if not title:
             continue
@@ -1510,6 +1513,13 @@ def source_ages(items: Sequence[Dict[str, Any]], now: _dt.datetime) -> Dict[str,
     return out
 
 
+def cik_of(v: Any) -> int:
+    """v1.16.0 PURE: the SEC's number of an issuer: a whole number, or one to ten ASCII digits. Anything else is 0, nobody."""
+    if isinstance(v, str) and re.fullmatch(r"[0-9]{1,10}", v):
+        return int(v)
+    return v if type(v) is int and 0 < v < 10 ** 10 else 0
+
+
 def parse_ticker_map(payload: Any) -> Dict[str, Tuple[int, str]]:
     """{ticker: (CIK, title)}. v1.16.0: a ticker given to two issuers, or once without a readable CIK, is (0, ""): nobody's."""
     out: Dict[str, Tuple[int, str]] = {}
@@ -1519,10 +1529,8 @@ def parse_ticker_map(payload: Any) -> Dict[str, Tuple[int, str]]:
             tick = str(row["ticker"]).strip().upper()
         except (KeyError, TypeError):
             continue
-        try:
-            got = (int(row["cik_str"]), str(row.get("title") or ""))
-        except (KeyError, TypeError, ValueError):
-            got = (0, "")
+        got = (cik_of(row.get("cik_str")), str(row.get("title") or "")) if isinstance(row, dict) else (0, "")
+        got = got if got[0] else (0, "")
         out[tick] = got if out.get(tick, got)[0] == got[0] else (0, "")
     return out
 
@@ -1537,26 +1545,41 @@ def _edgar_time(row_date: str, accept: str) -> Optional[_dt.datetime]:
     return None
 
 
-_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
-_ITEM_CODE = re.compile(r"(?<![\d.])[1-9]\.\d\d(?![\d.])")
+_ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
+_ITEM_CODE = re.compile(r"(?<![0-9.])[1-9]\.[0-9]{2}(?![0-9.])")
 CURRENT_FORMS = ("8-K", "8-K/A", "6-K", "6-K/A")
+OTHER_8K_FORMS = ("8-K12B", "8-K12B/A", "8-K12G3", "8-K12G3/A", "8-K15D5", "8-K15D5/A")
+# the items an 8-K can have (Form 8-K, General Instructions and Items 1.01 - 9.01)
+FORM_8K_ITEMS = frozenset(("1.01 1.02 1.03 1.04 1.05 2.01 2.02 2.03 2.04 2.05 2.06 3.01 3.02 3.03 4.01 4.02 5.01 5.02 5.03 5.04 5.05 5.06 5.07 5.08 "
+                           "6.01 6.02 6.03 6.04 6.05 6.06 6.10 7.01 8.01 9.01").split())
+
+
+def _plain_text(cell: Any) -> str:
+    """A cell in the characters it stands for: full-width digits and letters as ASCII."""
+    return unicodedata.normalize("NFKC", str(cell if cell is not None else ""))
 
 
 def _current_form(cell: Any) -> str:
-    """v1.16.0 PURE: which of CURRENT_FORMS a cell means, however it is spelt ("8-k", "8-K "); "" for another form."""
-    bare = re.sub(r"[\s_\-]", "", str(cell or "")).upper()
-    return {f.replace("-", ""): f for f in CURRENT_FORMS}.get(bare, "")
+    """v1.16.0 PURE: which of CURRENT_FORMS a cell means, however it is spelt ("8-k", "8-K ", "8 K" with another dash, "8-KA"); "" for
+    another form. A cell that begins like a current report and is none of the SEC's other forms is taken for one."""
+    bare = re.sub(r"[^0-9A-Z]", "", _plain_text(cell).upper())
+    if bare[:2] not in ("8K", "6K") or bare in {re.sub(r"[^0-9A-Z]", "", f) for f in OTHER_8K_FORMS}:
+        return ""
+    return "%s-K%s" % (bare[0], "/A" if bare[2:] == "A" else "")
 
 
 def _edgar_day(cell: Any) -> Optional[_dt.date]:
     try:
-        return _dt.datetime.strptime(cell, "%Y-%m-%d").date()
+        return _dt.datetime.strptime(cell, "%Y-%m-%d").date() if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", cell) else None
     except (TypeError, ValueError):
         return None
 
 
 def _edgar_accepted(cell: Any) -> Optional[_dt.datetime]:
-    return _edgar_time("", cell) if isinstance(cell, str) else None
+    return _edgar_time("", cell) if isinstance(cell, str) and re.fullmatch(r"[0-9T:.\-]+Z", cell) else None
+
+
+NOT_THE_ISSUER = "not proved to be this issuer's filings"
 
 
 def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.datetime] = None) -> str:
@@ -1565,12 +1588,12 @@ def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.d
     it, its two dates agree (a filing accepted in the evening carries the next business day) and are not in the future, and an 8-K
     names its items by their codes."""
     try:
-        if isinstance(payload["cik"], bool) or int(str(payload["cik"])) != int(cik):
-            return "another issuer's filings"
+        if not cik_of(cik) or cik_of(payload["cik"]) != cik_of(cik):
+            return NOT_THE_ISSUER
         rec = payload["filings"]["recent"]
         lists = [rec[k] for k in ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "items", "primaryDocument")]
-    except (KeyError, TypeError, ValueError):
-        return "no list of filings"
+    except (KeyError, TypeError):
+        return "no list of filings" if isinstance(payload, dict) and "cik" in payload else NOT_THE_ISSUER
     if not all(isinstance(x, list) for x in lists) or not lists[0] or len({len(x) for x in lists}) != 1:
         return "a list of filings that is empty or not whole"
     if not all(isinstance(c, str) for x in lists for c in x):
@@ -1587,9 +1610,9 @@ def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.d
             continue
         if f != kind:
             return "a form that is not spelt as the SEC spells it"
-        if not -1 <= (day - at.date()).days <= 5 or (now is not None and at > now + _dt.timedelta(hours=1)):
+        if not -1 <= (day - at.date()).days <= 5 or (now is not None and at > now):
             return "a filing whose dates do not agree"
-        if kind.startswith("8-K") and not (i and all(re.fullmatch(r"[1-9]\.\d\d", x.strip()) for x in i.split(","))):
+        if kind.startswith("8-K") and not all(x.strip(" ") in FORM_8K_ITEMS for x in i.split(",")):
             return "an 8-K without its items"
     return ""
 
@@ -1597,7 +1620,10 @@ def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.d
 def parse_edgar_submissions(payload: Any, symbol: str, cik: int,
                             since: _dt.datetime, now: Optional[_dt.datetime] = None) -> List[Dict[str, Any]]:
     """The current reports of the window. v1.16.0: an answer that edgar_fault() refuses is read as far as it goes, so an item that can
-    be read in it is never lost: the form however spelt, the codes however parted, the one of its two dates that is in the window."""
+    be read in it is never lost: the form however spelt, the codes however parted, the one of its two dates that is in the window. A
+    filing accepted after `now` has not happened yet and says nothing. An answer that is not this issuer's is read by nobody."""
+    if not cik_of(cik) or not isinstance(payload, dict) or cik_of(payload.get("cik")) != cik_of(cik):
+        return []
     try:
         rec = payload["filings"]["recent"]
         forms = rec["form"]
@@ -1605,7 +1631,6 @@ def parse_edgar_submissions(payload: Any, symbol: str, cik: int,
         return []
     if not isinstance(rec, dict) or not isinstance(forms, list):
         return []
-    until = now + _dt.timedelta(hours=1) if now is not None else None
     out = []
     for i, cell in enumerate(forms):
         form = _current_form(cell)
@@ -1615,11 +1640,14 @@ def parse_edgar_submissions(payload: Any, symbol: str, cik: int,
         def col(name: str) -> Any:
             vals = rec.get(name)
             return vals[i] if isinstance(vals, list) and i < len(vals) and vals[i] is not None else ""
-        times = [t for t in (_edgar_accepted(col("acceptanceDateTime")), _edgar_time(str(col("filingDate")), "")) if t is not None]
-        when = next((t for t in times if t >= since and (until is None or t <= until)), None)
+        accepted, filed = _edgar_accepted(col("acceptanceDateTime")), _edgar_day(col("filingDate"))
+        if accepted is not None and now is not None and accepted > now:
+            continue
+        times = [t for t in (accepted, _dt.datetime(filed.year, filed.month, filed.day, tzinfo=UTC) if filed else None) if t is not None]
+        when = next((t for t in times if t >= since and (now is None or t <= now)), None)
         if when is None:
             continue
-        items = list(dict.fromkeys(_ITEM_CODE.findall(str(col("items")))))
+        items = list(dict.fromkeys(_ITEM_CODE.findall(_plain_text(col("items")))))
         acc, doc = str(col("accessionNumber")), str(col("primaryDocument"))
         url = (f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc}"
                if acc and doc else "")
@@ -2261,6 +2289,10 @@ class Collector:
         if scope != "MACRO":
             self.asked[(scope, src)] = answered and self.asked.get((scope, src), True)
 
+    def _asked_none(self, src: str, names: Sequence[str]) -> None:
+        for sym in names:
+            self._asked(src, sym, False)
+
     def _fail_part(self, src: str, part: str, why: str) -> None:
         """v1.5.0 [SOURCES]: every feed or search of a new source that failed is named, not only the first."""
         prev = self.failed.get(src, "")
@@ -2312,7 +2344,10 @@ class Collector:
                 got = parse_gdelt(payload, scope, label)
                 out.extend(got)
                 self._note("gdelt", len(got))
-                self._asked("gdelt", scope, True)
+                wrong = answer_fault("gdelt", payload)       # v1.16.0: what can be read of it is kept; it covers nobody
+                if wrong:
+                    self._fail("gdelt", f"{label}: {wrong}")
+                self._asked("gdelt", scope, not wrong)
                 guard.success()
             except Exception as exc:
                 self._fail("gdelt", f"{label}: {exc}")
@@ -2435,6 +2470,7 @@ class Collector:
         """v1.6.0 [FINNHUB]: market news, then company news per US scope name. The key is sent as a header."""
         if not key:
             self._fail("finnhub", "FINNHUB_API_KEY not set")
+            self._asked_none("finnhub", [s for s in symbols if finnhub_symbol(s)])
             return []
         hdr = {"X-Finnhub-Token": key}
         frm = (self.now - _dt.timedelta(days=3)).strftime("%Y-%m-%d")
@@ -2466,7 +2502,10 @@ class Collector:
                 self._tally("finnhub", asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
                 out.extend(kept)
                 self._note("finnhub", len(kept))
-                self._asked("finnhub", scope, True)
+                wrong = answer_fault("finnhub", payload)       # v1.16.0: what can be read of it is kept; it covers nobody
+                if wrong:
+                    self._fail_part("finnhub", label, wrong)
+                self._asked("finnhub", scope, not wrong)
                 guard.success()
             except Exception as exc:
                 self._fail_part("finnhub", label, _scrub(str(exc), key))
@@ -2480,10 +2519,14 @@ class Collector:
         in the scope). The free plan gives 100 requests a day, so the count per run is bounded."""
         if not key:
             self._fail("marketaux", "MARKETAUX_API_KEY not set")
+            self._asked_none("marketaux", [s for s in symbols if yahoo_symbol(s)])
             return []
         after = (self.now - _dt.timedelta(hours=NAME_WINDOW_H)).strftime("%Y-%m-%dT%H:%M:%S")
         asks = [(sym, yahoo_symbol(sym)) for sym in symbols]
-        asks = [(sym, code) for sym, code in asks if code][:max(0, int(max_names))]
+        asks = [(sym, code) for sym, code in asks if code]
+        most = max(0, int(max_names))
+        self._asked_none("marketaux", [sym for sym, _code in asks[most:]])      # v1.16.0: over the plan's number of requests: skipped
+        asks = asks[:most]
         out: List[Dict[str, Any]] = []
         guard = _Guard(self, "marketaux")
         for i, (sym, code) in enumerate(asks):
@@ -2505,7 +2548,10 @@ class Collector:
                 self._tally("marketaux", asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
                 out.extend(kept)
                 self._note("marketaux", len(kept))
-                self._asked("marketaux", sym, True)
+                wrong = answer_fault("marketaux", payload)       # v1.16.0: what can be read of it is kept; it covers nobody
+                if wrong:
+                    self._fail_part("marketaux", sym, wrong)
+                self._asked("marketaux", sym, not wrong)
                 guard.success()
             except Exception as exc:
                 self._fail_part("marketaux", sym, _scrub(str(exc), key))
@@ -2519,6 +2565,7 @@ class Collector:
         news_now makes every hour). The key is a query parameter, so every message is scrubbed of it."""
         if not key:
             self._fail("eodhd_news", "EODHD_API_KEY not set")
+            self._asked_none("eodhd_news", [s for s in symbols if eodhd_news_symbol(s)])
             return []
         frm = (self.now - _dt.timedelta(hours=NAME_WINDOW_H)).strftime("%Y-%m-%d")
         asks = [(sym, eodhd_news_symbol(sym)) for sym in symbols]
@@ -2544,7 +2591,10 @@ class Collector:
                 self._tally("eodhd_news", asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
                 out.extend(kept)
                 self._note("eodhd_news", len(kept))
-                self._asked("eodhd_news", sym, True)
+                wrong = answer_fault("eodhd_news", payload)       # v1.16.0: what can be read of it is kept; it covers nobody
+                if wrong:
+                    self._fail_part("eodhd_news", sym, wrong)
+                self._asked("eodhd_news", sym, not wrong)
                 guard.success()
             except Exception as exc:
                 self._fail_part("eodhd_news", sym, _scrub(str(exc), key))
@@ -2605,7 +2655,7 @@ class Collector:
                 continue
             cik, title = hits[0]
             if not cik or len({c for c, _t in hits}) != 1:         # v1.16.0: nobody's filings can speak for this name
-                self._fail("edgar", f"{sym}: its ticker is given to more than one issuer")
+                self._fail("edgar", f"{sym}: its ticker has no one issuer")
                 continue
             names[sym] = title
             if not guard.allow():
@@ -2614,7 +2664,7 @@ class Collector:
             try:
                 payload = self._get("edgar", EDGAR_SUBMISSIONS.format(cik=cik), headers=hdr).json()
                 fault = edgar_fault(payload, cik, since, self.now)      # v1.16.0: what it does hold is still read; it is not "read" for coverage
-                got = parse_edgar_submissions(payload, sym, cik, since, self.now) if not fault.startswith("another") else []
+                got = parse_edgar_submissions(payload, sym, cik, since, self.now)
                 out.extend(got)
                 self._note("edgar", len(got))
                 guard.success()
@@ -2726,17 +2776,26 @@ def _name_core(name: str) -> str:
     return " ".join(cleaned.replace(",", " ").replace(".", " ").split())
 
 
-def issuer_linked(title: str, symbol: str, name: str) -> Optional[bool]:
-    """v1.1.0 [ISSUER-LINK] PURE: is this headline about the issuer of `symbol`? None = cannot judge (no name)."""
+_US_PREFIXES = ("NASDAQ", "NASDAQGS", "NASDAQGM", "NASDAQCM", "NDQ", "NYSE", "NYSEAMERICAN", "NYSEARCA", "AMEX", "OTC", "OTCMKTS")
+VENUE_PREFIXES: Dict[str, Tuple[str, ...]] = {
+    "US": _US_PREFIXES, "LSE": ("LSE", "LON"), "L": ("LSE", "LON"), "PA": ("ENXTPA", "EPA"), "AS": ("ENXTAM", "AMS"), "BR": ("ENXTBR",), "MC": ("BME",),
+    "HK": ("HKG", "HKEX"), "TO": ("TSX",), "V": ("TSX",), "AU": ("ASX",), "MX": ("BMV",), "SR": ("TADAWUL",), "DE": ("XETRA", "ETR", "FRA"),
+    "XETRA": ("XETRA", "ETR", "FRA"), "F": ("FRA",)}
+
+
+def issuer_linked(title: str, symbol: str, name: str, strict: bool = False) -> Optional[bool]:
+    """v1.1.0 [ISSUER-LINK] PURE: is this headline about the issuer of `symbol`? None = cannot judge (no name).
+    v1.16.0: a ticker beside the name of an exchange links only on this listing's own exchange, and as the whole symbol ("X-P" is
+    another security). strict: a ticker without an exchange does not link; the issuer's name still does."""
     t = " ".join(str(title or "").split())
     parts = str(symbol or "").upper().split(".")
     base, venue = parts[0], (parts[1] if len(parts) > 1 else "")
     if base:
         tick = re.escape(base)
-        prefixes = "|".join(_TICKER_PREFIXES)
+        prefixes = "|".join(VENUE_PREFIXES.get(venue, () if strict else _TICKER_PREFIXES)) or "(?!)"
         own = (r"(?:\." + re.escape(venue) + r")?") if venue else ""
         # 'DHT.UN' is another listing: a ticker followed by a different '.XX' does not link
-        if re.search(r"(?:\(|\$|\b(?:" + prefixes + r")\s*:\s*)" + tick + own + r"(?![A-Za-z0-9]|\.[A-Za-z])", t):
+        if re.search(r"(?:" + ("" if strict else r"\(|\$|") + r"\b(?:" + prefixes + r")\s*:\s*)" + tick + own + r"(?![A-Za-z0-9]|[.\-/][A-Za-z])", t):
             return True
     core = _name_core(name)
     if not core:
@@ -2792,6 +2851,26 @@ def apply_issuer_link(items: List[Dict[str, Any]], names: Dict[str, str], mode: 
     return kept, info
 
 
+# the list of articles of an answer, and the type of each field that is read of one
+_ANSWERS: Dict[str, Tuple[str, Dict[str, type]]] = {
+    "gdelt": ("articles", {"title": str, "url": str, "seendate": str}), "finnhub": ("", {"headline": str, "url": str, "datetime": int}),
+    "marketaux": ("data", {"title": str, "url": str, "published_at": str}), "eodhd_news": ("", {"title": str, "link": str, "date": str})}
+
+
+def answer_fault(src: str, payload: Any) -> str:
+    """v1.16.0 PURE: '' when a JSON answer of `src` is its list of articles with every field that is read in its own type, else what is
+    wrong. GDELT answers a search without a match with an empty object."""
+    where, fields = _ANSWERS[src]
+    if src == "gdelt" and payload == {} and isinstance(payload, dict):
+        return ""
+    rows = payload.get(where) if where and isinstance(payload, dict) else payload if not where else None
+    if not isinstance(rows, list):
+        return "an answer without its list of articles"
+    if not all(isinstance(r, dict) and all(type(r.get(k)) is t for k, t in fields.items()) for r in rows):
+        return "an article whose fields are not whole"
+    return ""
+
+
 def name_news(asked: Dict[Tuple[str, str], bool], items: Sequence[Dict[str, Any]], names: Dict[str, str], now: _dt.datetime
               ) -> Tuple[Dict[str, Dict[str, int]], Dict[str, List[str]]]:
     """v1.16.0 [NAMES-RECORD] PURE: ({name: {source: articles}}, {name: [source that failed]}). A source stands under a name when every
@@ -2808,7 +2887,7 @@ def name_news(asked: Dict[Tuple[str, str], bool], items: Sequence[Dict[str, Any]
     for it in items:
         sym, src, at = str(it.get("scope") or ""), str(it.get("source") or ""), it.get("published")
         if (not it.get("memory") and src in found.get(sym, {}) and isinstance(at, _dt.datetime) and since <= at <= now
-                and issuer_linked(it.get("title", ""), sym, names.get(sym, "")) is True):
+                and issuer_linked(it.get("title", ""), sym, names.get(sym, ""), strict=True) is True):
             found[sym][src] += 1
     return found, failed
 
