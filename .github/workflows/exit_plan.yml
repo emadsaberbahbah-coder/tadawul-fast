@@ -266,6 +266,11 @@ jobs:
           TFB_EXIT_STOP_CHECK_TOL_PCT: ${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}
           # 1.16.0 [EVIDENCE]: a calculation that lacked the last close or the enforced market state gives no action
           TFB_EXIT_EVIDENCE: ${{ vars.TFB_EXIT_EVIDENCE || 'on' }}
+          # 1.17.0 [RECOVERY]: a missing last close is read a second time, as evidence beside a row that stays CHECK.
+          # observe (here and in the code): the readings are taken and counted in the log; the page, ledger and mail are unchanged.
+          # on: one PROVISIONAL sentence on the row and the records in the _Exit_Recovery tab. off: nothing is read.
+          TFB_EXIT_RECOVERY: ${{ vars.TFB_EXIT_RECOVERY || 'observe' }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}      # the second reading's vendor; read by name, never printed
           TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}
           EVENT_NAME: ${{ github.event_name }}
