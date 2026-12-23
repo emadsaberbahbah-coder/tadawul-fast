@@ -345,6 +345,19 @@ def test_l9_the_entry_of_a_name_that_waits_is_less_the_dividend_of_the_day():
     assert {n["symbol"]: L.ticket(n, m, 20000.0, X)["limit"] for n in L.names_of(r)} == {"KD1.US": 98.98, "KD2.US": 98.98, "KD3.US": 98.98}
 
 
+def test_l9_a_name_stays_on_the_source_it_was_first_followed_on():
+    """A deep history that is filled in later moved the name to other prices, and every figure of it was told again."""
+    need = DAYS[5:26]
+    first, later = {"deep": RAW(DAYS[20:40]), "research": RAW(DAYS[:30])}, {"deep": RAW(DAYS[:60]), "research": RAW(DAYS[:30])}
+    assert L.choose(first, [], need) == "research" and L.choose(later, [], need) == "deep" and L.choose({}, [], need) is None
+    assert max(r[0] for r in L.one_source(later, [], NONE, need, "research").rows) == DAYS[29]
+    assert L.one_source({"deep": RAW(DAYS[:60])}, [], NONE, need, "research") is None                        # it holds nothing of the name any more: no prices
+    begins = {"KD1.US": E.isoformat(), "KD2.US": E.isoformat()}
+    ties = L.bind_sources([], {"KD1.US": "research", "KD2.US": None}, begins, "rehearsal")
+    assert [(r["symbol"], body(r)) for r in ties] == [("KD1.US", {"source": "research"})] and L.bind_sources(ties, {"KD1.US": "deep"}, begins, "of record") == []
+    assert set(ties[0]) == {c["name"] for c in L.SCHEMA} - {"written_at", "run_id", "script_version"} and L.to_append(ties, []) == []
+
+
 # ---------------------------------------------------------------- L8
 class Tables:
     project, dataset, location, session = "p", "d", "US", None
@@ -408,7 +421,12 @@ def test_l8_main(monkeypatch, capsys):
     for word in ("KD1", "KD2", "k-e-y", "21333", "80000"):
         assert word not in said
     n = len(t.ledger)
-    assert sorted(r["event"] for r in t.ledger if r["row_kind"] == "bound") == ["decision", "settings"]
+    assert sorted(r["event"] for r in t.ledger if r["row_kind"] == "bound") == ["decision", "settings", "source", "source", "source"]
+    kept = next(r for r in t.ledger if r["event"] == "source" and r["symbol"] == "KD1.US")
+    kept["body"] = json.dumps({"source": "research"})                                                         # it was first followed there, and those prices are gone
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and len(t.ledger) == n and "0 stream(s) told again" in said and "evidence that an earlier run had is missing" in said
+    kept["body"] = json.dumps({"source": "deep"})
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_START_SAR="800000")
     assert rc == 1 and "the settings are not those" in said and len(t.ledger) == n
     seal, t.sealed = t.sealed, _sealed(DAYS[26], receipt(DAYS[26], primary=[("KD1.US", "BUY")]))
