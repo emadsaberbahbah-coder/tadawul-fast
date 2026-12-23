@@ -251,6 +251,10 @@ thresholds or ordering rules need changing to resolve these findings."* None cha
 
 ### P1-1 and P1-2 A kept pick needs the day before's accepted decision
 
+> **Superseded by the review of a66133c9** (next section): the plan's own judgement of its record proved nothing. The right is now
+> the PROVED decision of the session before, read from the tab that the receipt's step writes from its store. What follows in this
+> subsection is the head a66133c9 as it was reviewed, kept for the record.
+
 | Case | Before | Now |
 |---|---|---|
 | 9 Nov QQA picked. 10 Nov a day that listed no name. 11 Nov QQA 68, QQB 80. | QQA kept its place at the lower level: the plan reached back to the last day on which the ledger held a row | QQB has the seat; QQA is a new name under the entry level |
@@ -364,3 +368,101 @@ and the time of a cleared date in the evidence of a cut); `tests/test_plan_publi
 `v_forecast_record` (read-only, 23 December) holds every new relation: 18 suffixes over 11 markets and none shared, no "no index read"
 row with a share against an index. The live calendar endpoint echoes the request's symbols and returns the codes that were asked.
 
+## After the review of a66133c9
+
+ChatGPT ran 1,182 tests on the head (all 235 selection-evidence and 46 request-outcome cases among them): the ten cases of the review
+before pass. It reproduced eight more through the plan, the publication record and the receipt with a simulated store - *"The most
+important finding is that the plan's accepted decision and the sealed decision can still select different stocks tomorrow"* - two
+smaller ones, and ruled on the eight questions put to it (A to H). Still the same versions; no scoring weight, entry level or order of
+the candidates changes.
+
+### P1-1 to P1-3, rulings A to C: a pick keeps its place by the proved decision
+
+| 10 Nov (QQA 80, QQB 60, one seat, strict) | a66133c9 on 11 Nov (68 / 80) | This head |
+|---|---|---|
+| last look 10:20 UTC, economic BUY sealed at 10:35 | QQB | **QQA** - the window is the receipt's; it may rest on an earlier fresh look |
+| a good look at 11:00, the receipt cannot read the ledger and seals technical | QQA | **QQB** |
+| last look 11:00, the receipt of 14:15 seals technical (the look is older than three hours) | QQA | **QQB** |
+| economic BUY sealed at 11:05, a damaged calendar header at the look of 13:00 | QQB | **QQA** - a later technical look erases nothing |
+| the rebound list buys QQA, the main list's sealed decision is NO BUY | QQA kept by the main list, at the rebound size | **QQB**, at its own size |
+| QQA sealed BUY, withdrawn at 12:00 (50 fell to 40) and proved withdrawn | QQA kept | **QQB** |
+| QQA sealed for N shares, the ledger's quantity changed to 15 after the last look | 15 kept | **N** kept; the difference is in the record of the cut |
+
+- **The receipt's step leaves the proved decision in the workbook** (`decision_receipt.proved_of`, `leave_proved`; tab
+  `_Decision_Proved`, `plan_publication.PROVED_TAB`): of each list the first receipt that was sealed for it on whole evidence (its id
+  and digest), its picks with their decisions and sealed quantities, and the purchases that were proved withdrawn before the open -
+  read from the store's own rows after every run inside the window, and once more after the open. A technical seal proves no decision
+  and yields to the first whole one. Rehearsal and of record are entries of their own; the tab keeps the last eight sessions.
+- **The cut keeps by that entry alone** (`plan_publication.rights`, `daily_plan`): the session is the scheduled US session before the
+  plan day (`decision_receipt.preceding_session`: a weekend's own look gives nothing, a missed session is not bridged); the class is
+  the run's own; the list is the primary one; the pick's sealed decision was BUY or WAIT and it was not withdrawn; the size is the
+  sealed one. A row of the ledger is needed too (a pick of that session that was not bought since), and gives nothing by itself.
+- **The receipt holds the cut to its store, not to the tab** (`retention_fault`): `main()` reads the store for the session before; the
+  cut's `retention` - session, class, receipt, every right, what was kept and what was left out and why - must be exactly what
+  `rights()` gives of the store's entry. A tab that was changed or lost gives a cut that the day's receipt does not accept, whichever
+  name it picked. A run that writes nothing reads the tab instead; a store that cannot be read proves nothing.
+- The plan no longer writes a judgement of its own into the publication record (`accepted`, `previous`, `taken` are gone).
+
+### P1-4 to P1-7: the calendar
+
+- **P1-4** The plan's own page is harvested only with its table of qualified names whole, as the plan reads it
+  (`run_calendar_sync.page_fault(values, page)` on `plan_publication.board_state`): a page cut off before that table, a table that
+  lists fewer names than it declares, a name twice, a header without a column, a title without its count - exit 2, the tab untouched.
+  A table that declares no name is whole. Every qualified name is asked about. A page found not whole is read again (three reads in
+  all, 20 seconds apart) before the run stops: its own workflow rewrites it, and a read that met it half written should not leave
+  the calendar a day old.
+- **P1-5** Nothing but a block is taken from a calendar page that is not shown to be the one its run wrote (`earnings_evidence`;
+  `plan_publication.names_fault` for the receipt): a date changed on the page, or erased with its count, clears nothing - the name
+  has no answer and its list is technical. The sync holds the prior tab to its last run's record before it carries a date's time
+  (`prior_publication_fault`): from a page that is not that run's own a date is carried as "; date kept" alone.
+- **P1-6** A date that a run read from an answer which failed, or that the fallback gave while the primary request did not answer,
+  does not displace a nearer report that was known (`apply_sticky`). Two readings of the fallback that disagree give the earlier day
+  (`calendar_provider._yahoo_calendar_one`). A date of the fallback says whose it is and what the primary request did, in the row's
+  note and in the record of the cut (`earn_note`).
+- **P1-7** An answer is its request's own by every name it gives: the echoed symbols are a text of the request's codes (a list, a
+  null or an empty text fails it); code, symbol and ticker of an entry are one code of the request; a report date is one whole date.
+  The spellings of one share class have one report (`class_key`, `reconcile_classes`), from this run or carried; QQAB is another
+  security.
+
+### P1-8 and P2-2
+
+- **P1-8** The ledger's "Cut At", the page's line and - through the ledger - the paper book's session take the cut's one instant
+  (`cut_moment`), not the run's start: a run that began at 14:29:00 UTC and cut at 14:30:30 is an order of the next session.
+- **P2-2** A number of the forecast record with more decimal places than its digest keeps (six) is a fault of the record.
+
+### Rulings
+
+| | Ruling | Here |
+|---|---|---|
+| A | Change: the four-hour window belongs to receipt acceptance; no weekend right; the session before, no bridging | `preceding_session`, `rights` |
+| B | Change: the local record derives from the proved verdict; written by the receipt's step; namespaces kept; verifiable | `proved_of`, `leave_proved`, `retention_fault` on the store |
+| C | Change: the first proved economic decision per list, then proved withdrawals; a later technical look erases nothing | `proved_of` |
+| D | Agree, subject to P1-7 | `_earnings_read`, `reconcile_classes` |
+| E | Agree: the calendar's producer is registered with O1 before the freeze; the page's identity is enforced here | P1-5 |
+| F | Agree: the lean lane is unchanged; the provider's tests run in the blocking data-engine job | - |
+| G | Agree | - |
+| H | Agree: transition days stay as they are, with their reasons | below |
+
+### What changes in behaviour
+
+- The receipt's step reads and writes one more tab (`_Decision_Proved`) and reads its store once more a run (the session before). Its
+  workflow gives it the workbook's id (`today_action_plan.yml` 1.15.1). `today_action_plan.py` is unchanged.
+- Without a sealed receipt of the session before there is no kept pick: with `TFB_RECEIPT_WRITE` off no pick is ever kept, and the
+  first cut after the merge keeps none.
+- Until the calendar's sync has run once on the merged code and left its record, every name's row is on a page that is nobody's: the
+  main list's day is technical. A calendar page that anyone edits by hand makes the day technical until the next run.
+- The calendar is read to its last row by its record too (`A1:J`, as the plan's cut reads it).
+- With `TFB_PLAN_PUBLICATION` off the sync verifies no prior page and prints nothing new; its kept dates then carry no time.
+
+### Not covered here
+
+- **P2-1**, the confirm rule's history over a window with empty sessions: its own change, before the rule binds (it observes today).
+- The ex-dividend request (ruling m) and the registry's entry for the calendar's producer (ruling E): before the O1 freeze.
+
+### Checked
+
+The four suites of this change and the calendar, forecast-record, plan and paper-book suites pass locally; existing tests that changed
+in this step: `tests/test_decision_receipt.py` (the cut's `retention` and `calendar` evidence in its fixture; a helper for a day of
+record; the store's steps in one test), `tests/test_plan_publication.py` (its workbook carries the calendar's run record), and the
+page name in four calendar suites that read a plain page (`test_calendar_atomic_publication`, `_completeness`, `_dividends`,
+`_last_report_a4`).

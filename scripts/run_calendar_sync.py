@@ -255,6 +255,31 @@ from zoneinfo import ZoneInfo
 # calendar ran" only when that record shows that the tab it reads is the one
 # this run wrote, within 36 hours, from a harvest of its own decision page.
 # Added: page_fault, _prior_earnings_seen, harvest_record. Removed: 0.
+# After the review of a66133c9 (P1-4 to P1-7), still 1.3.4:
+# (7) THE PLAN'S OWN PAGE IS HARVESTED WHOLE OR NOT AT ALL (page_fault with
+# the page's name; PLAN_PAGE): its table of qualified names as the plan
+# reads it - one title with its count, the header with every column, that
+# many ranked rows with a name each, none twice. A page cut off before that
+# table, or a table that lists fewer names than it declares, ends the run
+# with exit 2 and the tab untouched. A table that declares no name is whole.
+# Every qualified name is asked about (qualified_symbols).
+# (8) A PRIOR PAGE THAT IS NOT ITS RUN'S OWN GIVES ITS DATES NO TIME
+# (prior_publication_fault; under TFB_PLAN_PUBLICATION, where a run leaves
+# its record): the tab as it stands is held to the digest in the last run's
+# record. A date from a page that was changed since is carried - a report
+# that may be near must still block - but as "; date kept" alone.
+# (9) A NEARER REPORT THAT WAS KNOWN IS NOT DISPLACED by a later date that
+# this run read from an answer which failed, or that the fallback gave while
+# the primary request did not answer (apply_sticky with the outcomes). The
+# provider's own good answer moves a date; a nearer date is always taken.
+# (10) A DATE OF THE FALLBACK SAYS WHOSE IT IS: "[earnings: answered at T -
+# by the Yahoo fallback, the primary request failed: HTTP 503]".
+# (11) THE SPELLINGS OF ONE SHARE CLASS HAVE ONE REPORT (class_key,
+# reconcile_classes): QQA-B and QQA.B take the earliest date that either
+# has, from this run or carried; the one that takes it holds it as a date
+# that is not its own answer's. QQAB is another security.
+# Added: PLAN_PAGE, qualified_symbols, prior_publication_fault, class_key,
+# reconcile_classes, _primary_answered. Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -312,8 +337,9 @@ def _earnings_note(said: Optional[Dict[str, Any]], kept: bool, stamp: str = "", 
     why = " ".join(str((said or {}).get("why") or "").replace("]", " ").replace("[", " ").replace(";", ",").split())
     if outcome not in ("answered", "failed", "rejected", "not covered", "not asked", "not listed"):
         outcome, why = "not said", ""
+    by_other = outcome == "answered" and bool((said or {}).get("supplier"))      # P1-6 of a66133c9: a date of the fallback names its supplier and what the primary request did
     return " [earnings: %s%s%s%s]" % (outcome, (" at " + stamp) if stamp else "",
-                                      (" - " + why) if why and outcome not in ("answered", "rejected", "not listed") else "",
+                                      (" - " + why) if why and (by_other or outcome not in ("answered", "rejected", "not listed")) else "",
                                       ("; date kept from " + kept_from) if kept and re.fullmatch(_NOTE_STAMP, kept_from or "")
                                       else "; date kept" if kept else "")
 
@@ -331,16 +357,103 @@ def _prior_earnings_seen(source: Any) -> str:
     return (m.group(2) or "") if m.group(1) == "answered" else ""
 
 
-def page_fault(values: Any) -> str:
+PLAN_PAGE = "Top_10_Investments"       # the Daily Plan's own page (daily_plan.PAGE): its qualified table is what the plan judges
+
+
+def page_fault(values: Any, page: str = "") -> str:
     """v1.3.4 (P1-6 of 5b57d31b): '' when a decision page that was read holds
     its table - a row with a Symbol cell; else what is wrong with it. A table
-    that lists no symbol is whole. PURE."""
+    that lists no symbol is whole.
+    After the review of a66133c9 (P1-4): the plan's own page (PLAN_PAGE) is
+    whole only as the plan itself reads it - its one title of the qualified
+    names with their count, the header under it with every column, and that
+    many ranked rows, each with a name that is read, none twice
+    (plan_publication.board_state, on daily_plan.read_qualified). A page cut
+    off before that table, or one whose table lists fewer names than it
+    declares, would give a calendar that does not know a name the plan will
+    judge - and its record would call it whole. A table that declares no name
+    and lists none is whole. PURE."""
     rows = [[str(c or "").strip() for c in (r or [])] for r in (values or [])]
     if not any(c for r in rows for c in r):
         return "it came back empty"
     if not any(c.lower() == "symbol" for r in rows for c in r):
         return "it holds no table with a Symbol column"
+    if page == PLAN_PAGE:
+        from scripts import plan_publication  # noqa: PLC0415
+        from scripts.daily_plan import QUAL_TITLE, read_qualified  # noqa: PLC0415
+        st = plan_publication.board_state(values, QUAL_TITLE, [q["symbol"] for q in read_qualified(values)])
+        if not st["whole"]:
+            return "its table of qualified names is not whole (%d title(s), %s declared, %d ranked, %d read%s)" % (
+                st["titles"], "no count" if st["declared"] is None else st["declared"], st["ranked"], st["read"],
+                "" if st["header"] else ", no header with every column")
     return ""
+
+
+def qualified_symbols(values: Any) -> List[str]:
+    """The names of the plan's page's qualified table, as the plan reads them:
+    every one of them is asked about, wherever harvest_symbols() found its own
+    Symbol column. PURE."""
+    from scripts.daily_plan import read_qualified  # noqa: PLC0415
+    return [str(q["symbol"]).strip().upper() for q in read_qualified(values) if str(q.get("symbol") or "").strip()]
+
+
+def prior_publication_fault(book: Any) -> str:
+    """After the review of a66133c9 (P1-5): '' when the calendar tab as it
+    stands is the page that its last run's own record speaks of
+    (_Run_calendar_sync: the digest of the page as that run wrote it); else
+    why not. A date on a page that was changed since - or that no run answers
+    for - is carried, so that a report which may be near still blocks, but
+    never with the time that the page gives it: it clears nothing."""
+    try:
+        from scripts import plan_publication  # noqa: PLC0415
+        from scripts.daily_plan import _read  # noqa: PLC0415
+        page = _read(book, *plan_publication.PAGES["calendar_sync"])
+        said = plan_publication.read_producer(_read(book, plan_publication.producer_tab("calendar_sync"), "A1:C2") or [], "calendar_sync")
+    except Exception as e:  # noqa: BLE001 - what cannot be read is not verified
+        return "its record could not be read (%s)" % type(e).__name__
+    if said is None:
+        return "its last run left no record"
+    if said.get("page_sha256") != plan_publication.page_sha(page, "calendar_sync"):
+        return "it is not the page that its last run's record speaks of"
+    return ""
+
+
+def class_key(symbol: str) -> str:
+    """One word for every spelling of a share class: QQA-B.US and QQA.B.US are
+    one security, QQAB.US is another. The venue is the part after the last
+    dot; in what stands before it a dash and a dot are the same sign. PURE."""
+    head, dot, venue = str(symbol or "").strip().upper().rpartition(".")
+    return (head.replace("-", ".") + dot + venue) if dot else venue.replace("-", ".")
+
+
+def reconcile_classes(symbols: List[str], ctx: Dict[str, Dict[str, Optional[str]]], carried: set) -> int:
+    """After the review of a66133c9 (P1-7): the spellings of one share class
+    on the pages have ONE next report - the earliest that any of them has,
+    from this run or carried. A spelling that takes the date of another holds
+    it as a date that is not its own answer's (kept, without a time): it
+    blocks when it is near and clears nothing. Returns how many rows took a
+    date. Mutates ctx and carried."""
+    groups: Dict[str, List[str]] = {}
+    for s in symbols:
+        groups.setdefault(class_key(s), []).append(s)
+    took = 0
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        dates = sorted(d for d in (_future_date((ctx.get(m) or {}).get("next_earnings_date")) for m in members) if d)
+        if not dates:
+            continue
+        for m in members:
+            c = ctx.setdefault(m, {})
+            if _future_date(c.get("next_earnings_date")) == dates[0]:
+                continue
+            giver = next(x for x in members if _future_date((ctx.get(x) or {}).get("next_earnings_date")) == dates[0])
+            fields = {f for f in str(c.get("_carried_fields") or "").split(",") if f} | {"e"}
+            c.update({"next_earnings_date": dates[0], "_carried_fields": ",".join(sorted(fields)), "_carried_e_seen": "",
+                      "_carried_source": str(c.get("_carried_source") or "") or "the other spelling of its share class (%s)" % giver})
+            carried.add(m)
+            took += 1
+    return took
 
 
 def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str, reports: bool) -> Dict[str, Any]:
@@ -605,15 +718,35 @@ def parse_prior(values: List[List[Any]]) -> Dict[str, Dict[str, str]]:
     return out
 
 
+def _primary_answered(said: Optional[Dict[str, Dict[str, Any]]], symbol: str) -> bool:
+    """Did the calendar's own (primary) request for the symbol answer in this
+    run? True too for a provider that does not say (said None: the rows are
+    1.3.3's and no evidence either way). PURE."""
+    if said is None:
+        return True
+    one = said.get(symbol) or {}
+    return str(one.get("outcome") or "").strip().lower() == "answered" and not one.get("supplier")
+
+
 def apply_sticky(symbols: List[str],
                  ctx: Dict[str, Dict[str, Optional[str]]],
-                 prior: Dict[str, Dict[str, str]]
+                 prior: Dict[str, Dict[str, str]],
+                 said: Optional[Dict[str, Dict[str, Any]]] = None,
+                 prior_ok: bool = True
                  ) -> Tuple[List[str], Dict[str, Dict[str, Optional[str]]],
                             set, int, int]:
     """v1.1.0 merge: (symbols_out, ctx_out, carried_syms, n_fill, n_resur).
     Fresh provider data ALWAYS wins; prior fills blanks (rule 1) and
     resurrects vanished symbols (rule 2); only future dates exist in
-    `prior` by construction (rule 3)."""
+    `prior` by construction (rule 3).
+    After the review of a66133c9. said: how each symbol's earnings request
+    went (P1-6) - an EARLIER report that the prior page holds is not displaced
+    by a later date that this run read from an answer which failed, or that
+    the fallback gave while the primary request did not answer: the earlier
+    one stays, as a kept date. prior_ok: the prior page is the one its last
+    run's record speaks of (P1-5, prior_publication_fault) - a date carried
+    from a page that is not keeps no time of its own: it blocks when near
+    and clears nothing."""
     ctx_out = {s: dict(ctx.get(s) or {}) for s in symbols}
     for c in ctx_out.values():
         for key in ("next_earnings_date", "next_ex_div_date"):
@@ -631,11 +764,14 @@ def apply_sticky(symbols: List[str],
             if not c.get(key) and d:
                 c[key] = d
                 fields.append(prior_key)
+            elif prior_key == "e" and d and c.get(key) and d < c[key] and not _primary_answered(said, s):
+                c[key] = d                    # P1-6: the nearer report that was known stays; a failed answer's later date is not taken for it
+                fields.append(prior_key)
         if fields:
             c["_carried_fields"] = ",".join(fields)
             c["_carried_asof"] = _prior_asof(p.get("asof"))
             c["_carried_source"] = str(p.get("source") or "").strip()
-            c["_carried_e_seen"] = str(p.get("e_seen") or "")      # v1.3.4
+            c["_carried_e_seen"] = str(p.get("e_seen") or "") if prior_ok else ""      # v1.3.4; P1-5: no time from a page that is nobody's
             carried.add(s)
             n_fill += 1
     symbols_out = list(symbols)
@@ -649,7 +785,7 @@ def apply_sticky(symbols: List[str],
                       "_carried_fields": ",".join(k for k, d in (("e", e), ("x", x)) if d),
                       "_carried_asof": _prior_asof(p.get("asof")),
                       "_carried_source": str(p.get("source") or "").strip(),
-                      "_carried_e_seen": str(p.get("e_seen") or "")}      # v1.3.4
+                      "_carried_e_seen": str(p.get("e_seen") or "") if prior_ok else ""}      # v1.3.4; P1-5
         carried.add(s)
         n_res += 1
     return symbols_out, ctx_out, carried, n_fill, n_res
@@ -1022,12 +1158,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             _out(f"ERROR: cannot read page {p} ({type(e).__name__}) — nothing fetched, the tab is left "
                  "as the last whole run wrote it")
             return 2
-        wrong = page_fault(vals)                # v1.3.4 (P1-6): read, and no table in it
+        wrong = page_fault(vals, p)             # v1.3.4 (P1-6): read, and no table in it; P1-4 of a66133c9: the plan's page whole, as the plan reads it
+        for attempt in range(2, _PAGE_TRIES + 1):   # a page that is being written while it is read is whole a moment later: read again before the run stops
+            if not wrong:
+                break
+            _out(f"page {p} is not whole ({wrong}) - try {attempt} of {_PAGE_TRIES}")
+            time.sleep(_PAGE_WAIT_S)
+            try:
+                vals = _read_page(book, p)
+            except Exception as e:  # noqa: BLE001 - a read that now fails leaves the page as it was found: not whole
+                _out(f"page {p}: read failed ({type(e).__name__})")
+                break
+            wrong = page_fault(vals, p)
         if wrong:
             _out(f"ERROR: page {p} is not whole ({wrong}) — nothing fetched, the tab is left "
                  "as the last whole run wrote it")
             return 2
         got = harvest_symbols(vals)
+        if p == PLAN_PAGE:                      # every qualified name is asked about, whichever table harvest_symbols() took its column from
+            got += [q for q in qualified_symbols(vals) if q not in got]
         page_counts.append((p, len(got)))
         _dropped = list(getattr(harvest_symbols, "last_dropped", []) or [])
         _out(f"page {p}: {len(got)} symbols"
@@ -1106,7 +1255,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             _out("ERROR: cannot establish prior event provenance — preserving tab")
             return 2
     harvested = list(symbols)   # v1.3.0 review fix: the dividend lane's universe
-    symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior)
+    # P1-5 of a66133c9: is the prior page the one its last run wrote? Only a run under the record of the cut (TFB_PLAN_PUBLICATION, on
+    # in the workflow) leaves the record that says so; without it no run answers for the page, and nothing is read or said here.
+    evidence_on = _env("TFB_PLAN_PUBLICATION", "off").strip().lower() == "on"
+    not_its_own = (prior_publication_fault(book) if evidence_on else "no run answers for it") if prior else ""
+    if not_its_own and evidence_on:
+        _out(f"prior calendar: {not_its_own} - its dates are carried without their time (they block when near and clear nothing)")
+    symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior, asked, not not_its_own)
+    n_class = reconcile_classes(symbols, ctx, carried)      # P1-7 of a66133c9: the spellings of one share class have one next report
+    if n_class:
+        _out(f"share classes: {n_class} row(s) took the earlier report of another spelling of their class")
     if len(symbols) > _MAX_CALENDAR_BODY_ROWS:
         _out("ERROR: merged calendar exceeds bounded full-table capacity — preserving tab")
         return 2

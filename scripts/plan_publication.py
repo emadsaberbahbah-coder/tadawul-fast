@@ -22,9 +22,8 @@ and digest of keys (record_keys; forecast_record 1.0.2), and to an age of RECORD
 and answer_age() read what a calendar row says of its own request (run_calendar_sync 1.3.4): how it went, when, and whose answer a kept
 date is; calendar_state() takes the page's newest time from them too.
 After ChatGPT's review of that correction (5b57d31b; ten more cases, rulings g to o):
-  prior(), kept()         what the tab holds of the plan day before, and which names may keep their place on it: only names that the
-                          day before's ACCEPTED decision holds (the record's "accepted": decision_receipt.accepted writes it at each
-                          look; follow() carries it into the next day's record as "previous"). P1-1 and P1-2.
+  rights()                which picks keep their place at a cut: those of the PROVED decision of the session before - see "After
+                          the review of a66133c9" below (the plan's own judgement of its record, which stood here, proved nothing).
   record_keys()           the producer's digest binds every cell that the plan reads of a row (record_cell: the producer's number and
                           the text a reader is given are one word); record_state() also rejects a listing suffix that two markets
                           name, and a "no index read" row that holds a share against an index. P1-8 and P1-9.
@@ -36,6 +35,17 @@ After ChatGPT's review of that correction (5b57d31b; ten more cases, rulings g t
   harvest_fault(),        the calendar's run is a producer with a record (PRODUCERS, PAGES; leave_proof's extra keeps what it
   calendar_state()        harvested): "complete" says that the calendar which a cut read is demonstrably the whole work of one run
                           that harvested the plan's page - what a name WITHOUT a row is read by. Ruling i.
+After the review of a66133c9 (eight more cases, rulings A to H):
+  PROVED_TAB, rights()    the tab of proved decisions that decision_receipt's own step writes from its store (proved_cells,
+  proved_read/_entry/     proved_read, proved_entry, proved_merge), and what one entry gives a list at the next cut: {name: sealed
+  _merge()                quantity} of the picks whose sealed decision was BUY or WAIT and that were not withdrawn - one list gives
+                          the other nothing, a technical day gives nothing. P1-1 to P1-3, rulings A to C. follow() carries no
+                          judgement of the plan's own any longer.
+  names_fault()           every word of the calendar but a block - a date that clears, an answer that excuses, a rule that turns
+                          away - is held to the page being the one its run's record speaks of. P1-5.
+  record_state()          a number with more decimal places than the digest keeps is a fault of the record. P2-2.
+  PAGES, page_sha(),      the calendar is read to its last row, as the Daily Plan's own cut reads it ("A1:J").
+  proved()
 
 v1.0.0 (2026-12-23) - WHY: ChatGPT's review of the decision receipt (8e886418, P1-5 and P1-7). The page's headline and the rows
 of the ledger are two writes: a page that was looked at a minute ago said nothing about the cut of the rows beside it, a cut
@@ -94,7 +104,7 @@ PRODUCERS = {"exit_plan": ("scripts/exit_plan.py", "scripts/daily_plan.py", "scr
              "rebound_watch": ("scripts/rebound_watch.py", "scripts/daily_plan.py", ".github/workflows/rebound_watch.yml"),
              "calendar_sync": ("scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", ".github/workflows/calendar_sync.yml")}      # 1.1.0
 PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60"),      # what a reader of the plan takes of each
-         "calendar_sync": ("Calendar_Events", "A1:J5001")}                      # 1.1.0: the calendar to its last row (run_calendar_sync holds 5,000)
+         "calendar_sync": ("Calendar_Events", "A1:J")}                          # 1.1.0: the calendar to its last row, as the Daily Plan's own cut reads it
 BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12M)", "Rel", "Risk", "Score", "Selected", "Why Not Selected")      # daily_plan.read_qualified
 _PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High")
 TABLES = {"Global_Markets": _PRICED, "Market_Leaders": _PRICED,               # every table that a cut reads beside its lists, and the columns it takes
@@ -125,6 +135,9 @@ TECHNICAL = "TECHNICAL DAY"                                                # how
 LISTS = {"primary": "main list", "rebound_list": "rebound list"}
 WINDOW_H = 4.0                                                            # a decision is taken from here before the open (decision_receipt.py)
 CELL_MAX = 45000                                                          # a cell holds 50,000 characters: a longer record is cut in parts
+PROVED_TAB, PROVED_RANGE = "_Decision_Proved", "A1:D40"                      # 1.1.0: the proved decisions of the last sessions (decision_receipt writes it)
+PROVED_KEEP = 8                                                           # sessions kept in that tab
+RETAINED = ("BUY", "WAIT")                                                # the proved decisions of a pick that keep its place at the next cut
 _SECRET = re.compile(r"KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD|_ID$|MAIL")
 
 
@@ -368,7 +381,7 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
     if any(any(r[1:]) for r in rows[end + 1:]):                               # the page ends with one line of words in its first cell
         say("the table goes on after a row that ends it")
     seen, markets, last = set(), set(), ""
-    bad = {"band": 0, "horizon": 0, "twice": 0, "number": 0, "share": 0, "reading": 0, "result": 0, "suffix": 0, "day": 0, "limits": 0, "alone": 0, "sum": 0, "owner": 0}
+    bad = {"band": 0, "horizon": 0, "twice": 0, "number": 0, "share": 0, "reading": 0, "result": 0, "suffix": 0, "day": 0, "limits": 0, "alone": 0, "sum": 0, "owner": 0, "digits": 0}
     owners: Dict[str, set] = {}                                                # P1-8 of 5b57d31b: a listing suffix -> the markets whose rows name it
     groups: Dict[Any, Dict[str, Any]] = {}                                    # (market, horizon) -> its limits as each row writes them, and the calls of each band by period
     table: Dict[str, Any] = {"rows": {}, "cuts": {}, "suffix": {}, "through": ""}
@@ -387,6 +400,9 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
         counted = calls is not None and calls == int(calls) and days is not None and days == int(days)
         bad["number"] += not counted
         keys.append([get(r, c) for c in RECORD_COLUMNS])                      # every cell that the plan reads, as it stands (record_keys)
+        # P2-2 of a66133c9: the digest takes a number to six places, and a rule reads the cell as it stands. 65 and 64.9999999 were one
+        # word to the digest and two verdicts to the profit test: a number with more places than the digest keeps is not the producer's
+        bad["digits"] += sum(1 for c in RECORD_NUMBERS for x in [whole_number(get(r, c))] if x is not None and float(record_cell(c, get(r, c))) != x)
         for sfx in get(r, "Suffixes").upper().split():
             owners.setdefault(sfx, set()).add(key[0])
         low, mid = get(r, "Low To %"), get(r, "Mid To %")
@@ -433,6 +449,7 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
     for what, words in (("band", "row(s) of a band or a period that the plan does not know"), ("horizon", "row(s) of a horizon that the record does not have"),
                         ("owner", "listing suffix(es) that the rows of two markets name: no name can be read against two markets"),
                         ("twice", "row(s) that stand twice"), ("number", "cell(s) that should hold a number and do not"), ("share", "share(s) outside 0 to 100"),
+                        ("digits", "number(s) with more decimal places than the record's digest keeps (six): what a rule would read is not what its producer signed"),
                         ("reading", "row(s) whose reading is not one of the five, or not the one their counts give"),
                         ("result", "row(s) without their result or their share, or with a reading that their result does not give"),
                         ("suffix", "market(s) without their listing suffixes"), ("day", "row(s) without the day they are scored through"),
@@ -642,6 +659,9 @@ def names_fault(cut: Dict[str, Any], source: str) -> str:
             return "a name was cleared by an earnings date whose time does not stand at the cut's own time"
         if x.get("earn_absent") and harvest_fault(cal.get("producer"), cal.get("page_sha256"), at, str(cal.get("page") or "")):
             return "a name waited as one the calendar was not asked about, and the calendar is not shown to be the whole work of a run that read the plan's page"
+        if (x.get("earn") == "CLEAR" or (x.get("earn") == "UNKNOWN" and not x.get("earn_failed"))) and harvest_fault(      # P1-5 of a66133c9: every word but a block
+                cal.get("producer"), cal.get("page_sha256"), at, str(cal.get("page") or "")):
+            return "a name was cleared, excused or turned away on a calendar page that is not shown to be the whole work of the run its record speaks of"
         if x.get("earn") == "UNKNOWN" and not x.get("earn_absent") and answer_age(x.get("earn_asked"), at):      # cleared on paper, or turned away by rule: on an answer
             return "a name was cleared by an earnings answer whose time does not stand at the cut's own time" if x.get("earn_eligible") else \
                 "a name was turned away by an earnings answer whose time does not stand at the cut's own time"
@@ -679,48 +699,69 @@ def window_open(day: str, at: str) -> bool:
     return h is not None and t >= _dt.datetime(d.year, d.month, d.day, *h[0], tzinfo=us_sessions.NEW_YORK) - _dt.timedelta(hours=WINDOW_H)
 
 
-def prior(grid: Sequence[Sequence[Any]], day: str) -> Optional[Dict[str, Any]]:
-    """1.1.0 (P1-1 and P1-2 of ChatGPT's review of 5b57d31b): what the tab holds of the last plan day before `day` - {"plan_date", "accepted"}.
-    While that day's own record still stands in the tab it is read from it; once a look of `day` has replaced it, from what that look carried
-    over ("previous"). None when the tab holds neither: not there, torn, or of `day` with nothing carried."""
-    record = read(grid)
-    if record is None:
-        return None
-    if record.get("plan_date") == day:
-        return record["previous"] if isinstance(record.get("previous"), dict) else None
-    return {"plan_date": record.get("plan_date"), "accepted": record.get("accepted"), "broken": str(record.get("broken") or "")}
+def proved_cells(entries: Sequence[Dict[str, Any]]) -> List[List[str]]:
+    """The tab of the proved decisions (PROVED_TAB), as cells(): one text in parts under a line with its count and its digest."""
+    text = json.dumps({"format": FORMAT, "entries": list(entries)}, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    parts = [text[i: i + CELL_MAX] for i in range(0, len(text), CELL_MAX)]
+    return [["Decisions proved", str(len(entries)), str(len(parts)), hashlib.sha256(text.encode("utf-8")).hexdigest()]] + [["part %d" % n, p, "", ""] for n, p in enumerate(parts, 1)]
 
 
-def kept(before: Optional[Dict[str, Any]], day: str) -> Tuple[List[str], str]:
-    """1.1.0: (the names that may be kept picks at the cut of `day`, why none). A name carries its place and its size over from the plan day
-    before only when that day is the calendar day before `day`, its record's chain was not broken, it says what each list decided
-    (decision_receipt.accepted: the rules of the day's receipt, on the plan's own record, at its last look before the open) and that this
-    was judged where a decision of the day is taken ("taken": inside the receipt's window, or on a day without a session), the name's
-    list decided on whole evidence - a BUY day or a NO BUY day - and the name was a pick of that decision. A day that was not cut, a day
-    whose list was technical, a day that listed no name and a pick that the list's accepted decision does not hold give nothing: a row
-    of the ledger alone is no right."""
+def proved_read(grid: Sequence[Sequence[Any]]) -> Optional[List[Dict[str, Any]]]:
+    """The entries of the tab of the proved decisions, or None when it is not there, not whole or not this format."""
     try:
-        yesterday = (_dt.date.fromisoformat(day) - _dt.timedelta(days=1)).isoformat()
-    except ValueError:
-        return [], "the plan day is not a date"
-    if not isinstance(before, dict):
-        return [], "the record of the plan day before is not there"
-    if before.get("plan_date") != yesterday:
-        return [], "the last recorded plan day is not the day before"
-    if before.get("broken"):                                                  # its rows were changed, or its cut was lost or made again: also after the open
-        return [], "the day before's record says that its chain was broken"
-    said = before.get("accepted")
-    lists = said.get("sources") if isinstance(said, dict) else None
-    if not isinstance(lists, dict) or not lists:
-        return [], "the day before left no accepted decision"
-    if said.get("taken") is not True:                                         # judged before the window of its session, or after the open: a look, and no decision
-        return [], "the day before's decision was not taken inside the window before its session's open"
-    names = sorted({str(n).upper() for x in lists.values() if isinstance(x, dict) and x.get("day") in ("BUY", "NO BUY") and isinstance(x.get("picks"), list)
-                    for n in x["picks"] if str(n).strip()})
-    if names:
-        return names, ""
-    whole = [s for s, x in lists.items() if isinstance(x, dict) and x.get("day") in ("BUY", "NO BUY")]
-    return [], "no list accepted a pick the day before" if whole else "the day before was technical for every list"
+        head = [str(c) for c in grid[0]]
+        text = "".join(str(r[1]) for r in list(grid)[1: 1 + int(head[2])])
+        if head[0] != "Decisions proved" or hashlib.sha256(text.encode("utf-8")).hexdigest() != head[3]:
+            return None
+        said = json.loads(text)
+        entries = said.get("entries") if said.get("format") == FORMAT else None
+        return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) and str(len(entries)) == head[1] else None
+    except (IndexError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def proved_entry(entries: Any, session: Any, klass: str) -> Optional[Dict[str, Any]]:
+    """The one entry of `session` and `klass` ("of record" / "rehearsal": one is never given for the other). Two of them: none."""
+    mine = [e for e in entries or [] if isinstance(e, dict) and e.get("session") == session and e.get("class") == klass]
+    return mine[0] if len(mine) == 1 else None
+
+
+def proved_merge(entries: Any, entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The tab's entries with `entry` in the place of the one of its session and class, the newest PROVED_KEEP sessions kept."""
+    rest = [e for e in entries or [] if isinstance(e, dict) and (e.get("session"), e.get("class")) != (entry.get("session"), entry.get("class"))]
+    out = sorted([*rest, entry], key=lambda e: (str(e.get("session")), str(e.get("class"))))
+    keep = sorted({str(e.get("session")) for e in out})[-PROVED_KEEP:]
+    return [e for e in out if str(e.get("session")) in keep]
+
+
+def rights(entry: Optional[Dict[str, Any]], source: str) -> Tuple[Dict[str, float], str]:
+    """1.1.0 (P1-1 to P1-3 of ChatGPT's review of a66133c9; its rulings A to C): ({name: quantity}, why none) - the picks of `source` that
+    the PROVED decision of a session gives a right to at the next cut. `entry` is that session's entry of the tab that the receipt's own
+    step writes from its store (decision_receipt.proved_of): of each list the first receipt that was sealed for it on whole evidence, and
+    the purchases that were withdrawn, and proved withdrawn, before the open. A name has the right when it was a pick of that list's
+    sealed decision, the decision of it was BUY or WAIT (a pick whose plan was INVALIDATED had none to keep), it was not withdrawn, and
+    its sealed quantity is a whole number of shares above zero - that quantity is the one it keeps, whatever the ledger shows since.
+    A list without a seal of its own (a technical day, a day without a receipt) gives nothing, and one list gives nothing to the other."""
+    if not isinstance(entry, dict):
+        return {}, "the session before left no proved decision"
+    said = (entry.get("sources") or {}).get(source) if isinstance(entry.get("sources"), dict) else None
+    if not isinstance(said, dict) or said.get("day") not in ("BUY", "NO BUY") or not said.get("receipt_id") or not said.get("sha256"):
+        return {}, "no decision of this list was proved in the session before"
+    gone = {str(n).upper() for n in (said.get("withdrawn") or {})} if isinstance(said.get("withdrawn"), dict) else None
+    picks = said.get("picks")
+    if gone is None or not isinstance(picks, list):
+        return {}, "the proved decision of the session before does not say its picks or its withdrawals"
+    out: Dict[str, float] = {}
+    seen: List[str] = []
+    for x in picks:
+        sym = str((x or {}).get("symbol") or "").upper() if isinstance(x, dict) else ""
+        seen.append(sym)
+        qty = whole_number(x.get("qty")) if sym else None
+        if sym and x.get("decision") in RETAINED and sym not in gone and qty is not None and qty > 0 and qty == int(qty):
+            out[sym] = float(qty)
+    if len(seen) != len(set(seen)) or "" in seen:
+        return {}, "the proved decision of the session before names a pick twice, or one without a name"
+    return out, "" if out else "the proved decision of the session before holds no pick that keeps its place"
 
 
 def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[str, Any]], before: Sequence[Sequence[str]], ledger: Sequence[Sequence[Any]],
@@ -731,7 +772,6 @@ def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[st
     meant: the status columns (MUTABLE) that this run gave each row."""
     head, after = head_of(ledger), day_rows(ledger, day)
     old = read(grid_before)
-    previous = prior(grid_before, day)                                        # 1.1.0: what the plan day before left, while the tab still says it
     torn = old is None and bool(grid_before) and len(grid_before[0]) > 1 and str(grid_before[0][1]) == day
     old = old if old and old["plan_date"] == day else None
     earlier, stood = list((old or {}).get("earlier") or []), (old or {}).get("stood")
@@ -767,8 +807,7 @@ def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[st
     look = dict(look, made=bool(cut) and cut is not first)                    # did this look make the cut that stands?
     mine = {"at": look["at"], "tables_fault": tables_fault(look.pop("tables", None)), "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root))}
     return {"format": FORMAT, "plan_date": day, "cut": cut, "earlier": earlier, "stood": stood, "broken": broken, "status": dict(look, rows=len(after), rows_sha256=digest(after)),
-            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves,
-            "previous": previous, "accepted": (old or {}).get("accepted")}      # 1.1.0: the caller lays this look's own judgement over "accepted" (decision_receipt.accepted)
+            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves}
 
 
 def settings(env: Dict[str, str]) -> Dict[str, str]:
@@ -886,8 +925,8 @@ def producer_tab(name: str) -> str:
 
 def page_sha(grid: Sequence[Sequence[Any]], name: str) -> str:
     """The digest of a producer's page as its readers take it (PAGES): the text of the cells, without what is blank at the ends."""
-    m = re.fullmatch(r"A1:([A-Z])([0-9]+)", PAGES[name][1])
-    rows = [[str("" if c is None else c).strip() for c in list(r)[: ord(m.group(1)) - 64]] for r in list(grid)[: int(m.group(2))]]
+    m = re.fullmatch(r"A1:([A-Z])([0-9]*)", PAGES[name][1])                   # a range without a last row is read to the page's own last row
+    rows = [[str("" if c is None else c).strip() for c in list(r)[: ord(m.group(1)) - 64]] for r in list(grid)[: int(m.group(2)) if m.group(2) else None]]
     for r in rows:
         while r and not r[-1]:
             r.pop()
@@ -918,10 +957,11 @@ def proved(name: str, page: Sequence[Sequence[Any]], path: Optional[str]) -> str
         said = json.loads(Path(path or "").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "this run wrote no page"
-    m = re.fullmatch(r"A1:([A-Z])([0-9]+)", PAGES[name][1])
-    cut = lambda grid: [(list(r) + [""] * 26)[: ord(m.group(1)) - 64] for r in (list(grid) + [[]] * int(m.group(2)))[: int(m.group(2))]]  # noqa: E731
-    if said.get("tab") != PAGES[name][0]:
+    m = re.fullmatch(r"A1:([A-Z])([0-9]*)", PAGES[name][1])
+    if said.get("tab") != PAGES[name][0] or not isinstance(said.get("rows"), list):
         return "this run wrote no page"
+    n = int(m.group(2)) if m.group(2) else max(len(said["rows"]), len(list(page)))      # a range without a last row: every row that either of them has
+    cut = lambda grid: [(list(r) + [""] * 26)[: ord(m.group(1)) - 64] for r in (list(grid) + [[]] * n)[:n]]  # noqa: E731
     other = sum(1 for a, b in zip(cut(said["rows"]), cut(page)) for x, y in zip(a, b) if not same_cell(x, str("" if y is None else y).strip()))
     return "%d cell(s) of the page are not as this run wrote them" % other if other else ""
 

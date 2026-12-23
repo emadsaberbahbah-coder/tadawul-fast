@@ -26,6 +26,18 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of a66133c9 (P1-6, P1-7), still 1.5.0: AN ANSWER IS ITS
+REQUEST'S OWN BY EVERY NAME IT GIVES. The symbols it echoes, when it echoes
+any, are a text of this request's codes - a list, a null or an empty text in
+that place fails the request. Every name of an entry (code, symbol, ticker)
+is a text and all of them are ONE code of the request; an entry that says
+one code in one field and another in the next is the report of neither. A
+report date is one whole date ("2026-12-24x" is none). TWO READINGS OF THE
+FALLBACK THAT DISAGREE GIVE THE EARLIER DAY (_yahoo_calendar_one): a report
+that may be near must still block. And a date that the fallback gave says
+whose it is and what the primary request did: asked[SYMBOL] = {"outcome":
+"answered", "supplier": "yahoo", "primary": {...}, "why": "by the Yahoo
+fallback, the primary request failed: HTTP 503"}.
 After ChatGPT's review of that correction (5b57d31b; P1-4, P1-5): EACH REQUEST
 ANSWERS FOR ITS OWN CODES ALONE, AND AN ANSWER IS WHOLE OR IT HAS FAILED.
 With the 404 split on, a three-code request that answered 404 was split; the
@@ -499,24 +511,38 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     if isinstance(payload, dict):
         if any(payload.get(k) for k in payload if str(k).lower() in ("error", "errors", "message")):   # an error object's own words
             whole = "the answer carries an error"
-        echo = payload.get("symbols")
-        if isinstance(echo, str) and echo.strip() and (
-                {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
-            whole = whole or "the answer is of another request"
+        # P1-7 of a66133c9: the symbols that an answer echoes, when it echoes any, are a text that names this request's codes and no
+        # other - a list, a null or another word in that place is not this request's answer
+        if "symbols" in payload:
+            echo = payload["symbols"]
+            if not isinstance(echo, str) or not echo.strip() or (
+                    {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
+                whole = whole or "the answer is of another request"
     for it in items:
-        code = str(it.get("code") or it.get("symbol") or "").strip().upper() if isinstance(it, dict) else ""
-        if not code:
+        # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
+        # that says QQB in one field and QQA in another is the report of neither
+        names = [it[k] for k in ("code", "symbol", "ticker") if k in it and it[k] not in (None, "")] if isinstance(it, dict) else []
+        if not names or any(not isinstance(n, str) or not n.strip() for n in names):
             whole = whole or "the answer holds an entry that names no code"
             continue
-        mine = asked.get(code)
-        if mine is None and len(spelled.get(loose(code), [])) == 1:
-            mine = spelled[loose(code)][0]
-        if mine is None:
+        found = set()
+        for n in names:
+            code = n.strip().upper()
+            one = asked.get(code)
+            if one is None and len(spelled.get(loose(code), [])) == 1:
+                one = spelled[loose(code)][0]
+            found.add(one)
+        if None in found:
             whole = whole or "the answer holds a code that was not asked"
             continue
+        if len(found) != 1:
+            whole = whole or "the answer holds an entry whose names are of two codes"
+            continue
+        mine = found.pop()
         raw_date = it.get("report_date") or it.get("date")
-        d = _parse_date(raw_date)
-        if d is None or len(str(raw_date or "").strip()) < 10:
+        t = raw_date.strip() if isinstance(raw_date, str) else ""           # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
+        d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
+        if d is None:
             own.setdefault(mine, "its report date is not a date")
             continue
         if d < today:
@@ -1208,7 +1234,11 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
         try:
             c_earn, exdiv = await asyncio.wait_for(
                 asyncio.to_thread(_yf_calendar_dates, ysym), timeout=tmo)
-            if earn is None:
+            # v1.5.0 (P1-6 of a66133c9): when the two readings name different days ahead, the EARLIER one stands - a report that may
+            # be near must still block; the later one is never taken in its place
+            if c_earn is not None and c_earn >= today and (earn is None or earn < today or c_earn < earn):
+                earn = c_earn
+            elif earn is None:
                 earn = c_earn
         except Exception as e:
             if "ratelimit" in type(e).__name__.lower():
@@ -1350,7 +1380,10 @@ async def fetch_event_context_report(symbols: List[str]
         await _yahoo_calendar_fill(base, _today())
         for s in blank:
             if base[s]["next_earnings_date"] is not None:
-                asked[s] = {"outcome": "answered", "why": "by the Yahoo fallback"}
+                first = dict(asked.get(s) or {})                    # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
+                asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first,
+                            "why": "by the Yahoo fallback, the primary request %s%s" % (
+                                first.get("outcome") or "not said", (": " + str(first["why"])) if first.get("why") else "")}
         return base, {"earnings": asked}
     except Exception as e:
         logger.error("[calendar_provider v%s] fetch_event_context failed: %s",

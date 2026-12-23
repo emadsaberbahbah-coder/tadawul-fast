@@ -12,19 +12,21 @@ the plan asked at the cut, and the two answers must be one. A DIAGNOSTIC row - a
 evidence was not whole - is no pick and no NO BUY: its decision reads NO DECISION and its list's day is technical, whatever else the
 cut says. A failed earnings answer counts where the name had to be judged on it (earn_needed; a cut that does not say is held as one
 in which it was), and a profit test that decides and whose numbers were not there counts for the list of its name, the rebound list too.
-After ChatGPT's review of that correction (5b57d31b; P1-1, P1-2, P1-10, rulings g and l), still 1.0.2:
-judged() and accepted() are THE PLAN'S OWN WORD ON ITS DECISION, made by the receipt's rules. judged(record, ledger, day, registry) holds
-the plan's record, as it stands after a look, to record_faults() and settled() at that look's time, and says of each list BUY, NO BUY
-or technical with the names of its picks - none for a list that is technical, or that had decided NO BUY on an earlier whole cut.
-accepted() is judged() at every look before the open of the day's session (at every look of a plan day that is no session) and, from the
-open on, what the look before left: a look after the open decides nothing and takes nothing back. It says ("taken") whether the look
-that judged lay inside the window in which a decision of the day is taken - the four hours before the open; a look before the window is
-a look and no decision, as it is for the receipt, which needs a look of the plan no older than three hours. daily_plan 1.38.0 writes it into the
-publication record at each look, and the next day's cut keeps a pick only on it (plan_publication.kept). It reads no seal and no receipt:
-a fault of the receipt's own run - the action plan's hour, a page that run did not read - is not in it, and a day without a session has
-no receipt at all. record_faults() takes the open it holds the record to (next_open: a Saturday's plan is cut for Monday's session), and
-holds the cut to the right it kept picks on (retention_fault: every kept name is one that the record's "previous" day accepted). The
-ages of the forecast record and of every earnings clearance are measured again at the cut's own time (plan_publication.technical).
+After ChatGPT's reviews of that correction (5b57d31b, then a66133c9: P1-1 to P1-3, rulings A to C), still 1.0.2:
+THE PROVED DECISION IS WHAT THE NEXT CUT KEEPS PICKS BY. The plan's own judgement of its record ("accepted", in the head before this
+one) proved nothing: a day whose receipt was sealed technical still gave its pick a place, and a later look could take a place from a
+whole seal. proved_of(rows, session, rehearsal) says, from the STORE's own rows, of each list the first receipt that was sealed for it
+on whole evidence (sealed, seal_of), its picks with their decisions and sealed quantities, and the purchases that were proved withdrawn
+before the open (withdrawals_of). After every run inside the window - and once more after the open, when nothing is sealed any longer -
+the step leaves that entry in the workbook's tab of proved decisions (leave_proved; plan_publication.PROVED_TAB), where the plan's next
+cut reads it without a store. preceding_session() is the scheduled session before a plan day: a weekend gives nothing and no session
+is bridged. klass_of() says whether this run decides of record or rehearses: the two give each other nothing.
+THE RECEIPT HOLDS THE CUT TO ITS STORE, NOT TO THE TAB. main() reads the store for the session before (a run that writes; a run that
+only looks reads the tab) and retention_fault() holds what the cut says it kept - the session, the class, the right of every name,
+what it kept and what it left out - to plan_publication.rights() of that entry: a cut that kept a pick or a quantity without the
+proof, or kept nothing where a decision was proved, makes both lists technical. A store that cannot be read proves nothing.
+The ages of the forecast record and of every earnings clearance are measured again at the cut's own time, and (P1-5 of a66133c9)
+every word of the calendar but a block is held to the page being its run's own (plan_publication.technical, names_fault).
 No seal, kind, readiness word or log line of the receipt changes.
 
 v1.0.1 (2026-12-23) - A HOLDING THE EXIT PLAN DID NOT READ HAS NO LEVEL TO HOLD THE BROKER'S STOP AGAINST. exit_plan 1.16.0 gives
@@ -93,6 +95,7 @@ import math
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -174,6 +177,9 @@ def session_open(day: _dt.date) -> Optional[_dt.datetime]:
     return _dt.datetime(day.year, day.month, day.day, h[0][0], h[0][1], tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
 
 
+BEGUN = "the session has begun"
+
+
 def due(now: _dt.datetime) -> Tuple[Optional[_dt.date], str]:
     """(the session a receipt can be taken for now, why not)."""
     from zoneinfo import ZoneInfo  # noqa: PLC0415
@@ -182,7 +188,7 @@ def due(now: _dt.datetime) -> Tuple[Optional[_dt.date], str]:
     if opens is None:
         return None, "no US session today" if day.isoformat() <= us_sessions.TABLE_TO else "the session calendar ends before today"
     if now >= opens:
-        return None, "the session has begun"
+        return None, BEGUN
     if now < opens - _dt.timedelta(hours=WINDOW_H):
         return None, "more than %g hours before the open" % WINDOW_H
     return day, ""
@@ -318,7 +324,8 @@ def _riyadh(minute: Any, second: Any = None) -> Optional[_dt.datetime]:
         return None
 
 
-def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
+def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg: Optional[Dict[str, Any]] = None, klass: Optional[str] = None,
+           proved: Any = None) -> Dict[str, List[str]]:
     """What keeps the evidence of each source from being whole: {"primary": [...], "rebound_list": [...]}; a source that is switched off
     is not in it. A fault of the plan's record or of the cut is a fault of both."""
     both: List[str] = []
@@ -333,10 +340,10 @@ def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg:
         both.append("the run of the action plan began after the open, or before the plan's last look")
     if "_Daily_Plan" in ((run.get("d") or {}).get("missing") or []):          # the other pages are no evidence of a purchase
         both.append("not read: _Daily_Plan")
-    return record_faults(record, run.get("ledger_grid") or [], day, now, reg or {}, both)
+    return record_faults(record, run.get("ledger_grid") or [], day, now, reg or {}, both, klass, proved)
 
 
-def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any]) -> Dict[str, str]:
+def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any], klass: Optional[str] = None, proved: Any = None) -> Dict[str, str]:
     """{source: when} of the sources that have decided NO BUY for the day: an empty cut that stood in the window and passed, for that source,
     every rule that a receipt holds a cut to, at its own last look and still at the opening of the window. One that failed any of them decides nothing (P1-2 of 7353ffd9)."""
     out: Dict[str, str] = {}
@@ -350,17 +357,18 @@ def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any]) -> Dict[
             continue                                                          # its looks are the first of this day's looks, or it is of another day's line
         then = max(then, window_of(day.isoformat())[0])                        # it had to be good evidence when the window opened, not only when it was made
         old = dict(record, cut=made, status=status, looks=e.get("looks"), transitions=[], earlier=[], stood=None, broken="")
-        for source, why in record_faults(old, [header], day, then, reg, []).items():
+        for source, why in record_faults(old, [header], day, then, reg, [], klass, proved).items():
             if not why:
                 out.setdefault(source, str(made.get("at")))
     return out
 
 
 def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]], day: _dt.date, now: _dt.datetime, reg: Dict[str, Any], both: List[str],
-                  opens: Optional[_dt.datetime] = None) -> Dict[str, List[str]]:
-    """What the plan's own record says against each source; `both` begins with what the run itself has against both. opens: the open that
-    the record's moments are held to - the session's own, or (judged(): a plan day that is no session) the next session's."""
-    opens = opens or session_open(day)
+                  klass: Optional[str] = None, proved: Any = None) -> Dict[str, List[str]]:
+    """What the plan's own record says against each source; `both` begins with what the run itself has against both. klass, proved: the
+    class of this run's receipt and the proved decision of the session before (retention_fault); a cut that is judged without them - an
+    earlier empty cut, in settled() - kept nothing and is not held to them."""
+    opens = session_open(day)
     wrong = plan_publication.matches(record, grid, day.isoformat())
     made = (record or {}).get("cut") or {}
     own: Dict[str, List[str]] = {"primary": [], "rebound_list": []}
@@ -372,7 +380,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
         disorder = order_fault(record, opens)
         if disorder:
             both.append(disorder)
-        kept_wrong = retention_fault(record, day)                             # 1.0.2 (P1-1, P1-2 of 5b57d31b): a place carried over without a right to it
+        kept_wrong = retention_fault(record, day, klass, proved) if klass else ""      # 1.0.2 (P1-1 to P1-3 of a66133c9): a place, or a size, carried over without the proof of it
         if kept_wrong:
             both.append(kept_wrong)
         for what, at_ in (("cut", made.get("at")), ("status", (record.get("status") or {}).get("at"))):
@@ -399,7 +407,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
             own["rebound_list"].append("it was bought from with the seats that the primary list left, and that list's evidence was not whole")
         for source in own:
             own[source] += last.get(source, [])
-        done = settled(record, day, reg)
+        done = settled(record, day, reg, klass, proved)
         own = {s: [] if s in done else [*later, *v] for s, v in own.items()}
         moved: Dict[int, List[str]] = {}
         for m in record.get("transitions") or []:
@@ -433,68 +441,75 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
     return {s: sorted({*both, *v}) for s, v in own.items()}
 
 
-def retention_fault(record: Dict[str, Any], day: _dt.date) -> str:
-    """'' when every name that the cut kept from the plan day before had the right to it (plan_publication.kept, on what the record itself
-    carries of that day); else what is wrong. A cut that does not say which names it kept is held as one that kept without a right."""
-    said = ((record.get("cut") or {}).get("evidence") or {}).get("retention")
-    if not isinstance(said, dict) or not isinstance(said.get("names"), list):
-        return "the cut does not say which picks it kept from the day before"
-    rights, _ = plan_publication.kept(record.get("previous"), day.isoformat())
-    if any(str(n).upper() not in rights for n in said["names"]):
-        return "the cut kept a pick that the day before had not accepted"
-    return ""
-
-
-def next_open(day: _dt.date) -> Optional[_dt.datetime]:
-    """The open of `day`'s own session, or of the first session after it: the open that a plan day which is no session is cut for."""
-    for n in range(11):
-        opens = session_open(day + _dt.timedelta(days=n))
-        if opens is not None:
-            return opens
+def preceding_session(day: _dt.date) -> Optional[_dt.date]:
+    """The last scheduled session of the calendar before `day` - the session whose proved decision a cut of `day` may keep picks from
+    (ruling A on a66133c9). A plan day that is no session (the plan is cut on Saturdays and Sundays too) has the same one as the session
+    that follows it: a weekend's own look gives no right, and no missed session is bridged."""
+    for n in range(1, 11):
+        if session_open(day - _dt.timedelta(days=n)) is not None:
+            return day - _dt.timedelta(days=n)
     return None
 
 
-def judged(record: Dict[str, Any], grid: Sequence[Sequence[Any]], day: _dt.date, reg: Dict[str, Any]) -> Dict[str, Any]:
-    """1.0.2 (P1-1 and P1-2 of ChatGPT's review of 5b57d31b; its ruling l): what each list has decided on the plan's own record as it
-    stands after its last look - by record_faults() and settled(), the rules that the day's receipt holds that record to, at that look's own
-    time. {"rule", "at", "sources": {list: {"day": "BUY" | "NO BUY" | "technical", "picks": [the names of its picks], "why": [...]}}}.
-    A list that is technical, or that had decided NO BUY on an earlier whole cut (settled), has no pick, whatever rows the ledger shows.
-    It is the plan's own durable word on its decision: it reads no receipt and no seal. A fault of the receipt's own run (the action plan's
-    hour, a page that run did not read) is not in it."""
-    status = record.get("status") or {}
-    at, opens = _when_iso(status.get("at")), next_open(day)
-    try:
-        if at is None or opens is None:
-            fault = {s: ["the record's last look has no time" if at is None else "no session of the calendar follows the plan day"] for s in SOURCES}
-            done: Dict[str, str] = {}
-        else:
-            fault = record_faults(record, grid, day, at, reg, [], opens)
-            done = settled(record, day, reg)
-    except Exception as exc:  # noqa: BLE001 - a record that cannot be judged has decided nothing
-        fault, done = {s: ["the record could not be judged (%s)" % type(exc).__name__] for s in SOURCES}, {}
-    out: Dict[str, Any] = {"rule": __version__, "at": status.get("at"), "sources": {}}
-    rows = plan_publication.by_name(grid, day.isoformat())
-    for source, why in fault.items():
-        mine = [r for r in rows if r.get("Kind") == "PICK" and source_of(r.get("Labels")) == source] if not why and source not in done else []
-        bought = sum(1 for r in mine if STATUS.get(str(r.get("Status") or "").upper()) == "BUY")
-        out["sources"][source] = {"day": "technical" if why else "BUY" if bought else "NO BUY", "picks": sorted({str(r.get("Symbol") or "").upper() for r in mine}),
-                                  "why": list(why)[:3]}
+def klass_of(reg: Dict[str, Any], root: Path = ROOT) -> str:
+    """"of record" when the registry binds this code and nothing speaks against it, else "rehearsal": the two never give each other anything."""
+    return "rehearsal" if registry_fault(reg, root) else "of record"
+
+
+def proved_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False) -> Dict[str, Any]:
+    """1.0.2 (P1-1 to P1-3 of ChatGPT's review of a66133c9; rulings B and C): the PROVED decision of a session as the store holds it, in
+    the few words that the plan's next cut needs: of each list whose own day was sealed on whole evidence, the first receipt that was
+    sealed for it (its id and digest), its picks with the decision and the quantity of the sealed rows, and the purchases that were
+    withdrawn - and proved withdrawn - before the open. A list without a seal of its own is not in it: a technical seal proves no
+    decision, and it yields to the first whole one. Nothing here is judged anew: sealed(), seal_of() and withdrawals_of() say it.
+    Raises Conflict when two seals of one kind name different receipts."""
+    ns = REHEARSAL if rehearsal else ""
+    have = {k[len(ns):]: v for k, v in sealed(rows, day).items() if k.startswith(REHEARSAL) is rehearsal}
+    gone = withdrawals_of(rows, day, rehearsal)
+    out: Dict[str, Any] = {"session": day, "class": "rehearsal" if rehearsal else "of record", "sources": {}}
+    for source in SOURCES:
+        doc = have.get(source)
+        if doc is None:
+            continue
+        seal, said = seal_of(rows, ns + source), doc["sources"][source]
+        out["sources"][source] = {
+            "day": said["day"], "receipt_id": seal["receipt_id"], "sha256": seal["sha256"], "built_at": doc.get("built_at"),
+            "picks": [{"row": x.get("row"), "symbol": str(x.get("symbol") or "").upper(), "decision": x.get("decision"), "qty": (x.get("recommended") or {}).get("Qty")}
+                      for x in said.get("decisions") or [] if x.get("recommended") is not None],
+            "withdrawn": {sym.upper(): when for (src, sym), when in sorted(gone.items()) if src == source}}
     return out
 
 
-def accepted(record: Dict[str, Any], grid: Sequence[Sequence[Any]], day: _dt.date, reg: Dict[str, Any], before: Any = None) -> Dict[str, Any]:
-    """The record's "accepted": judged() for as long as the day's decision can be taken - at every look before the open of its session,
-    and at every look of a plan day that is no session; from the open on, what the look before left (`before`), unchanged: a look after
-    the open decides nothing and takes nothing back. "taken" says whether that judgement was made where a decision of the day is taken:
-    inside the window of WINDOW_H before the open (a look before the window is a look and no decision, as for the receipt), or on a day
-    without a session. A day whose first look came after the open, or that had no look inside its window, has no accepted decision."""
-    at, opens = _when_iso((record.get("status") or {}).get("at")), session_open(day)
-    if opens is None or at is None or at < opens:
-        return dict(judged(record, grid, day, reg), taken=opens is None or (at is not None and at >= opens - _dt.timedelta(hours=WINDOW_H)))
-    if isinstance(before, dict) and isinstance(before.get("sources"), dict) and before["sources"]:
-        return before
-    return {"rule": __version__, "at": (record.get("status") or {}).get("at"), "taken": False,
-            "sources": {s: {"day": "technical", "picks": [], "why": ["no look of the day was judged before the open"]} for s in SOURCES}}
+def retention_fault(record: Dict[str, Any], day: _dt.date, klass: str, proved: Any) -> str:
+    """'' when what the cut kept from the session before is exactly what that session's PROVED decision gives the primary list; else what
+    is wrong. proved: that session's entry as the store itself holds it ({"store": entry or None}; {"error": ...} when it could not be
+    read), or - a run that writes nothing reads no store - as the tab says it ({"tab": entry or None}); None: nothing was read, and no
+    decision is known to be proved (a cut that kept nothing passes, one that kept anything does not). The cut must say the
+    session, the class, the right of every name and what it did with each; a cut that kept a name without the right, kept another
+    quantity than the sealed one, or left out a name that had the right, selected on something that was never proved."""
+    said = ((record.get("cut") or {}).get("evidence") or {}).get("retention")
+    if not isinstance(said, dict) or not all(isinstance(said.get(k), dict) for k in ("rights", "names", "dropped")):
+        return "the cut does not say which picks it kept from the session before, and by what right"
+    before = preceding_session(day)
+    if said.get("session") != (before.isoformat() if before else None) or said.get("class") != klass:
+        return "the cut kept its picks by another session, or another class of decision, than the one before this day"
+    proved = {"tab": None} if proved is None else proved                      # nothing was read for this judgement: no decision is known to be proved
+    if not isinstance(proved, dict) or proved.get("error") or not ("store" in proved or "tab" in proved):
+        return "the proved decision of the session before could not be read, so what the cut kept cannot be held to it"
+    entry = proved.get("store") if "store" in proved else proved.get("tab")
+    want, _why = plan_publication.rights(entry, "primary")
+
+    def plain(d: Dict[str, Any]) -> Dict[str, Optional[float]]:
+        return {str(n).upper(): plan_publication.whole_number(q) for n, q in d.items()}
+    if plain(said["rights"]) != want:
+        return "what the cut held to be the rights of the session before is not what that session's proved decision gives"
+    by = (((entry or {}).get("sources") or {}).get("primary") or {}) if want else {}
+    if (said.get("receipt_id"), said.get("sha256")) != (by.get("receipt_id"), by.get("sha256")):      # the receipt that the cut names is the one that was sealed for the list
+        return "the receipt that the cut kept its picks by is not the one that was sealed for the main list in the session before"
+    names, dropped = plain(said["names"]), {str(n).upper() for n in said["dropped"]}
+    if any(want.get(n) != q for n, q in names.items()) or set(names) & dropped or set(names) | dropped != set(want):
+        return "the cut kept a pick, or a quantity, that the proved decision of the session before does not give - or left one out without saying why"
+    return ""
 
 
 def order_fault(record: Dict[str, Any], opens: _dt.datetime) -> str:
@@ -715,10 +730,13 @@ HOLDING = ("symbol", "action", "why", "qty", "stop", "target", "last", "broker_s
            "broker_unread", "broker_unsure", "review_reason", "closed_at_broker", "open_sells", "exit_not_read")
 
 
-def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: Dict[str, str], root: Path = ROOT) -> Dict[str, Any]:
-    """The receipt of `day`. Nothing in it is computed anew: rows and words are the plan's and the exit plan's own."""
+def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: Dict[str, str], root: Path = ROOT, proved: Any = None) -> Dict[str, Any]:
+    """The receipt of `day`. Nothing in it is computed anew: rows and words are the plan's and the exit plan's own. proved: the proved
+    decision of the session before, as this step read it (main(): {"store": ...} of a run that writes, {"tab": ...} of one that only
+    looks, {"error": ...}); without it a cut that kept anything cannot be held to it (retention_fault)."""
     reg = registry_stamp(root)
-    fault = faults(run, day, now, reg)
+    klass = klass_of(reg, root)
+    fault = faults(run, day, now, reg, klass, proved)
     d = (run or {}).get("d") or {}
     final = {str(r.get("symbol")): r for r in d.get("final") or []}
     picks = {str(p.get("symbol")): p for p in d.get("picks") or []}
@@ -727,7 +745,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
     made = record.get("cut") or {}
     rows, first = plan_publication.by_name((run or {}).get("ledger_grid") or [], day.isoformat()), plan_publication.originals(made)
     sources: Dict[str, Dict[str, Any]] = {s: {"decisions": []} for s in SOURCES}
-    done = settled(record, day, reg) if record else {}
+    done = settled(record, day, reg, klass, proved) if record else {}
     for n, r in enumerate(rows):
         sym, pick, status = r.get("Symbol") or "", r.get("Kind") == "PICK", (r.get("Status") or "").upper()
         shown = r.get("Kind") == plan_publication.DIAGNOSTIC                  # 1.0.2: a name of a list whose day the plan itself held to be technical
@@ -1131,22 +1149,87 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
     return "%d purchase(s) withdrawn since" % n if n else NOTHING
 
 
+def _book(book: Any) -> Any:
+    if book is not None:
+        return book
+    from scripts import sheets_quota  # noqa: PLC0415                         # pragma: no cover - needs a real key
+    from scripts.run_calendar_sync import _open_book  # noqa: PLC0415         # pragma: no cover
+    return sheets_quota.call(_open_book, time.sleep, _out, "opening the workbook")      # pragma: no cover
+
+
+def read_proved(book: Any = None) -> Optional[List[Dict[str, Any]]]:
+    """The entries of the workbook's tab of proved decisions; None when the tab is not there or not whole. A read that fails raises."""
+    from scripts import sheets_quota  # noqa: PLC0415
+    from scripts.daily_plan import _read  # noqa: PLC0415
+    book = _book(book)
+    return plan_publication.proved_read(sheets_quota.call(lambda: _read(book, plan_publication.PROVED_TAB, plan_publication.PROVED_RANGE), time.sleep, _out,
+                                                          "reading the proved decisions") or [])
+
+
+def leave_proved(entry: Dict[str, Any], book: Any = None) -> str:
+    """1.0.2 (ruling B on a66133c9): the session's proved decision, as the store gave it back (proved_of), into the workbook's own tab
+    of proved decisions (plan_publication.PROVED_TAB) - the durable local record that the plan's next cut keeps picks by, so that it
+    needs no store. The tab's other sessions stay; the entry of this session and class is replaced by what the store says now: a
+    technical seal that a whole one followed, a purchase that was withdrawn since. Returns what it left, in counts: no name."""
+    from scripts import sheets_quota  # noqa: PLC0415
+    from scripts.daily_plan import write_grid  # noqa: PLC0415
+    book = _book(book)
+    tab, rng = plan_publication.PROVED_TAB, plan_publication.PROVED_RANGE
+    there = read_proved(book)
+    words = "; ".join("%s %s, %d pick(s), %d withdrawn" % (name, x["day"], len(x["picks"]), len(x["withdrawn"])) for name, x in sorted(entry["sources"].items())) or "no list has a decision of its own"
+    if plan_publication.proved_entry(there, entry.get("session"), str(entry.get("class"))) == entry:
+        return words + " (as the tab had it)"
+    cells = plan_publication.proved_cells(plan_publication.proved_merge(there, entry))
+    if len(cells) > int(rng.rsplit("D", 1)[1]):
+        raise RuntimeError("the proved decisions do not fit their tab")
+    sheets_quota.call(lambda: write_grid(book, tab, cells, 4, 40), time.sleep, _out, "writing the proved decisions")
+    back = plan_publication.proved_entry(read_proved(book), entry.get("session"), str(entry.get("class")))
+    if back != entry:
+        raise RuntimeError("the proved decision was not read back as it was written")
+    return words
+
+
 def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = None, store: Any = None,
-         env: Optional[Dict[str, str]] = None) -> int:
+         env: Optional[Dict[str, str]] = None, book: Any = None) -> int:
     ap = argparse.ArgumentParser(description="The day's decision, written once before the US open")
     ap.add_argument("--input", required=True, help="the file today_action_plan.py left (TFB_RECEIPT_OUT)")
     a = ap.parse_args(list(argv) if argv is not None else None)
     env, now = dict(os.environ) if env is None else env, now or _dt.datetime.now(UTC)
     day, why = due(now)
+    write = (env.get("TFB_RECEIPT_WRITE") or "off").strip().lower() == "on"
     if day is None:
         _out("no receipt now: %s" % why)
+        if why == BEGUN and write:                                            # 1.0.2: nothing is sealed after the open, but what WAS proved before it is left for the next cut
+            try:                                                              # once more, whole: a run that failed before the open may not have left its last word
+                if store is None:                                             # pragma: no cover - needs a real key
+                    from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
+                    store = Store(make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", ""))
+                from zoneinfo import ZoneInfo  # noqa: PLC0415
+                session = now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+                said = proved_of(store.rows(session)[0], session, klass_of(registry_stamp(ROOT), ROOT) == "rehearsal")
+                _out("proved decision left for the next cut: %s" % leave_proved(said, book))
+            except Exception as exc:  # noqa: BLE001
+                _out("the proved decision was NOT left for the next cut: %s" % type(exc).__name__)
         return 0
     run = None
     try:
         run = json.loads(Path(a.input).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         _out("the action plan's run was not read: %s" % type(exc).__name__)
-    receipt = build(run if isinstance(run, dict) else None, day, now, env)
+    before, klass = preceding_session(day), klass_of(registry_stamp(ROOT), ROOT)
+    try:                                                                      # 1.0.2: the proved decision of the session before - the cut's kept picks are held to it
+        if write:                                                             # as the STORE itself holds it
+            if store is None:                                                 # pragma: no cover - needs a real key
+                from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
+                store = Store(make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", ""))
+                store.ensure()
+            proved: Any = {"store": proved_of(store.rows(before.isoformat())[0], before.isoformat(), klass == "rehearsal") if before else None}
+        else:                                                                 # a run that writes nothing reads no store: the tab's own word
+            proved = {"tab": plan_publication.proved_entry(read_proved(book), before.isoformat() if before else None, klass)}
+    except Exception as exc:  # noqa: BLE001 - a decision that cannot be read proves nothing: the cut's kept picks cannot be held to it
+        proved = {"error": type(exc).__name__}
+        _out("the proved decision of the session before was not read: %s" % type(exc).__name__)
+    receipt = build(run if isinstance(run, dict) else None, day, now, env, proved=proved)
     _out("%s receipt for %s: %s" % (receipt["kind"], day, "; ".join(
         "%s %d name(s), %d to buy" % (n, len(s["decisions"]), s["bought"]) for n, s in sorted(receipt["sources"].items()))))
     _out("%d holding(s); %d setting(s); registry %s %s" % (len(receipt["holdings"]), len(receipt["settings_now"]),
@@ -1158,20 +1241,24 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         _out("fault (holdings): %s" % f)
     _out("class: %s%s" % (receipt["class"], " - " + "; ".join(receipt["rehearsal_because"]) if receipt["rehearsal_because"] else ""))
     _out("ready: %s" % ", ".join("%s %s" % (k, v["word"]) for k, v in receipt["readiness"].items()))
-    if (env.get("TFB_RECEIPT_WRITE") or "off").strip().lower() != "on":
+    if not write:
         _out("TFB_RECEIPT_WRITE is not on: nothing written")
         return 0
     try:
-        if store is None:                                                             # pragma: no cover - needs a real key
-            from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
-            store = Store(make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", ""))
-            store.ensure()
+        if store is None:
+            raise RuntimeError("the store was not opened")
         word = record(store, receipt, env.get("GITHUB_RUN_ID", ""))
     except Exception as exc:  # noqa: BLE001 - the page is written; a receipt that is not sealed does not count
         _out("NOT RECORDED: %s" % type(exc).__name__)
         print("::warning::Decision receipt: not recorded (%s)" % type(exc).__name__, flush=True)
         return 1
     _out(word)
+    try:                                                                      # 1.0.2: what is proved now, for the plan's next cut - whatever this run itself wrote
+        said = proved_of(store.rows(receipt["session"])[0], receipt["session"], receipt.get("class") != "of record")
+        _out("proved decision left for the next cut: %s" % leave_proved(said, book))
+    except Exception as exc:  # noqa: BLE001 - the seal stands; without this record the next cut keeps no pick, and its receipt says so
+        _out("the proved decision was NOT left for the next cut: %s" % type(exc).__name__)
+        print("::warning::Decision receipt: the proved decision was not left for the next cut (%s)" % type(exc).__name__, flush=True)
     return 0
 
 

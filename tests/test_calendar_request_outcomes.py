@@ -34,8 +34,8 @@ from scripts import plan_publication as pp  # noqa: E402
 from scripts import run_calendar_sync as sync  # noqa: E402
 from tests.test_daily_plan import _env  # noqa: E402,F401  (autouse)
 from tests.test_plan_publication import ANSWERED, CAL_HEAD, NO_DATE, record, run  # noqa: E402
-from tests.test_daily_plan import NOW, ROOT, Sheet, book  # noqa: E402
-from tests.test_selection_evidence import DIAG, EVE, OLD, RUN_TAB, TODAY, earn_cut, held, kinds, ledger, picks, tabs  # noqa: E402
+from tests.test_daily_plan import NOW, QH, ROOT, Sheet, book, qrow  # noqa: E402
+from tests.test_selection_evidence import EVE, OLD, RUN_TAB, TODAY, earn_cut, held, kinds, ledger, picks, tabs  # noqa: E402
 from scripts import daily_plan as dp  # noqa: E402
 
 
@@ -74,12 +74,30 @@ class CalBook:
         def resize(self, **kw):
             pass
 
-    def __init__(self, main=("QQA.US", "QQB.US"), held_=("QQH.US",), calendar=None, fail=None):
-        self.tabs = {"Top_10_Investments": self.Tab([["Symbol"]] + [[s] for s in main], fail), "My_Portfolio": self.Tab([["Symbol"]] + [[s] for s in held_]),
+    def __init__(self, main=("QQA.US", "QQB.US"), held_=("QQH.US",), calendar=None, fail=None, main_page=None, run_of=True):
+        """main_page: the plan's page as the workbook gives it (default: its table of the qualified names `main`, whole). run_of: the prior
+        calendar is the page that its last run's record speaks of (the default); False: that run left no record; a grid: that record."""
+        self.tabs = {"Top_10_Investments": self.Tab(plan_page(main) if main_page is None else main_page, fail), "My_Portfolio": self.Tab([["Symbol"]] + [[s] for s in held_]),
                      "Calendar_Events": self.Tab(calendar if calendar is not None else [list(sync.HEADERS)])}
+        if calendar is not None and run_of is not False:
+            self.tabs[RUN_TAB] = self.Tab(pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=42), calendar,
+                                                             {"harvest": {"at": "2026-11-08 15:16", "pages": {"Top_10_Investments": len(main)}, "symbols": len(main), "keys": "ab" * 32,
+                                                                          "reports": True}}) if run_of is True else run_of)
 
     def worksheet(self, name):
+        if name not in self.tabs:
+            raise WorksheetNotFound(name)
         return self.tabs[name]
+
+
+class WorksheetNotFound(Exception):
+    pass
+
+
+def plan_page(names, declared=None):
+    """The plan's page as the plan reads it: its one table of the qualified names, with their count in its title."""
+    return [["TOP 10 INVESTMENTS - DECISION"], [], ["ALL QUALIFIED - INVEST opportunity set (%d)" % (len(names) if declared is None else declared)], list(QH)] + [
+        qrow(n, sym, "Technology", 20.0, "") for n, sym in enumerate(names, 1)] + [[], ["NEAR MISS"]]
 
 
 def synced(monkeypatch, respond, capsys=None, **kw):
@@ -91,6 +109,7 @@ def synced(monkeypatch, respond, capsys=None, **kw):
     monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY - dt.timedelta(days=1))
     monkeypatch.setattr(sync, "_PAGE_WAIT_S", 0)
     monkeypatch.delenv("TFB_CALENDAR_PAGES", raising=False)
+    monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")                         # as its workflow runs it
     code = sync.main(["--write"])
     tab = wb.tabs["Calendar_Events"]
     eve = lambda c: re.sub(r"20\d\d-\d\d-\d\d \d\d:\d\d", lambda m: "2026-11-09 15:16" if m.group(0) > "2026-11-11" else m.group(0), c) if isinstance(c, str) else c  # noqa: E731
@@ -357,6 +376,7 @@ def test_u3_a_decision_page_without_its_table_stops_the_run(name, page, word, mo
     wb = CalBook(calendar=[list(r) for r in yesterday])
     wb.tabs["Top_10_Investments"].values = page
     monkeypatch.setattr(sync, "_open_book", lambda: wb)
+    monkeypatch.setattr(sync, "_PAGE_WAIT_S", 0)                             # the page is read again before the run stops: no waiting here
     monkeypatch.delenv("TFB_CALENDAR_PAGES", raising=False)
     assert sync.main(["--write"]) == 2 and wb.tabs["Calendar_Events"].writes == 0 and wb.tabs["Calendar_Events"].values == yesterday      # the last whole run stands, with its own times
     err = capsys.readouterr().err
@@ -399,7 +419,8 @@ def test_u4_the_run_leaves_its_proof_and_the_plan_reads_a_name_without_a_row_on_
     assert run(b, monkeypatch=monkeypatch) == 0 and kinds(b) == {"QQA.US": "PICK", "QQB.US": "PIPELINE"} and held(b) == {"primary": []}
     assert record(b)["cut"]["considered"]["primary"]["QQB.US"]["earn_absent"] is True and record(b)["cut"]["evidence"]["calendar"]["complete"] is True
     changed = tabs(forecast=False, cal=cal[:2], run_of=record_)               # a row gone from the tab since the run wrote it: not that run's page
-    assert run(changed, monkeypatch=monkeypatch) == 0 and kinds(changed) == {"QQA.US": DIAG, "QQB.US": "PIPELINE"}
+    assert run(changed, monkeypatch=monkeypatch) == 0 and kinds(changed) == {"QQA.US": "PIPELINE", "QQB.US": "PIPELINE"}      # P1-5 of a66133c9: QQA's own row clears nothing on such a page
+    assert record(changed)["cut"]["considered"]["primary"]["QQA.US"]["earn_failed"] is True and record(changed)["cut"]["disposition"]["primary"]
     assert record(changed)["cut"]["evidence"]["calendar"]["complete_why"] == "the calendar is not the page that its run's record speaks of"
     # a run that only read the page back as it stood writes no record, and one whose page is not as it wrote it writes none either
     same = pp.main(["--producer", "calendar_sync"], book=wb, now=NOW, env=env)
@@ -408,4 +429,197 @@ def test_u4_the_run_leaves_its_proof_and_the_plan_reads_a_name_without_a_row_on_
     assert pp.main(["--producer", "calendar_sync"], book=wb, now=NOW, env=env) == 0 and "no record: 1 cell(s) of the page are not as this run wrote them" in capsys.readouterr().out
     off = book(Calendar_Events=Sheet([list(r) for r in left["rows"]]))
     assert pp.main(["--producer", "calendar_sync"], book=off, now=NOW, env={}) == 0 and RUN_TAB not in off.tabs      # TFB_PLAN_PUBLICATION off: nothing written
-    assert dp.PAGE in took["pages"] and pp.PAGES["calendar_sync"] == ("Calendar_Events", "A1:J5001") and pp.CALENDAR_MAX_H == 36.0
+    assert dp.PAGE in took["pages"] and pp.PAGES["calendar_sync"] == ("Calendar_Events", "A1:J") and pp.CALENDAR_MAX_H == 36.0
+
+
+# ----------------------------------------------------------------------------- U5: after ChatGPT's review of a66133c9 (P1-4 to P1-7)
+def prior_page(*rows, at=OLD):
+    """The calendar as a whole run left it at `at`: each row (name, date) with its own note."""
+    return [list(sync.HEADERS)] + [[n, d, "", "", "", at if d else "", (ANSWERED if d else NO_DATE).replace(EVE, at)] for n, d in rows]
+
+
+@pytest.mark.parametrize("name,page,word", [
+    ("the page ends before its table of qualified names", lambda: [["TOP 10 INVESTMENTS - DECISION"], [], ["Rank", "Symbol", "Name"], ["1", "QQA.US", "x"], ["2", "QQB.US", "y"]],
+     "0 title(s), no count declared, 0 ranked, 0 read, no header with every column"),
+    ("the table declares two names and lists one", lambda: plan_page(("QQB.US",), declared=2), "1 title(s), 2 declared, 1 ranked, 1 read"),
+    ("the table lists a name twice", lambda: plan_page(("QQA.US", "QQA.US")), "1 title(s), 2 declared, 2 ranked, 2 read"),
+    ("the table's header lost a column", lambda: [r[:-1] if r and r[0] == "Rank" else r for r in plan_page(("QQA.US", "QQB.US"))], "no header with every column"),
+    ("the title carries no count", lambda: [[c.replace(" (2)", "") if isinstance(c, str) else c for c in r] for r in plan_page(("QQA.US", "QQB.US"))], "no count declared")])
+def test_u5_the_plans_page_is_harvested_whole_or_not_at_all(name, page, word, monkeypatch, capsys):
+    """P1-4 of a66133c9: page_fault() took any cell that read "Symbol" for a table. A page cut off before its qualified names, or one that
+    lists fewer names than it declares, gave a calendar that did not know a name the plan would judge - and a record that called it whole,
+    on which that name then waited as "not asked". The plan's page is whole as the plan itself reads it, or the run writes nothing."""
+    yesterday = prior_page(("QQA.US", "2026-12-24"), ("QQB.US", ""))
+    code, grid, writes = synced(monkeypatch, served({"QQA.US": "2026-12-24"}), calendar=[list(r) for r in yesterday], main_page=page())
+    err = capsys.readouterr().err
+    assert code == 2 and writes == 0 and grid == yesterday, name              # the last whole run stands, with its own times
+    assert "ERROR: page Top_10_Investments is not whole (its table of qualified names is not whole (" in err and word in err, (name, err)
+    assert sync.page_fault(page(), "My_Portfolio") == ""                      # the same cells on a page that has no such table to hold: as before
+
+
+def test_u5_a_page_that_is_whole_a_moment_later_is_read_again(monkeypatch, capsys):
+    """The plan's page is rewritten by its own workflow. A read that meets it half written is no reason to leave the calendar a day old:
+    the page is read again before the run stops."""
+    half, whole_ = plan_page(("QQB.US",), declared=2), plan_page(("QQA.US", "QQB.US"))
+    provider(monkeypatch, served({"QQA.US": "2026-12-24"}))
+    wb = CalBook()
+    reads = []
+
+    def get(_range, tab=wb.tabs["Top_10_Investments"]):
+        reads.append(1)
+        return [list(r) for r in (half if len(reads) == 1 else whole_)]
+    wb.tabs["Top_10_Investments"].get = get
+    monkeypatch.setattr(sync, "_open_book", lambda: wb)
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY - dt.timedelta(days=1))
+    monkeypatch.setattr(sync, "_PAGE_WAIT_S", 0)
+    monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
+    assert sync.main(["--write"]) == 0 and len(reads) == 2 and [r[0] for r in wb.tabs["Calendar_Events"].values[1:] if any(r)] == ["QQA.US", "QQB.US", "QQH.US"]
+    said_ = capsys.readouterr()
+    assert "page Top_10_Investments is not whole (its table of qualified names is not whole (1 title(s), 2 declared, 1 ranked, 1 read)) - try 2 of 3" in said_.out + said_.err
+
+
+def test_u5_a_table_that_declares_no_name_is_whole_and_every_qualified_name_is_asked(monkeypatch):
+    assert sync.page_fault(plan_page(()), sync.PLAN_PAGE) == "" and sync.qualified_symbols(plan_page(())) == []      # a genuinely empty section
+    code, grid, writes = synced(monkeypatch, served({}), main=())
+    assert code == 0 and [r[0] for r in grid[1:]] == ["QQH.US"]              # the portfolio's name alone
+    two_tables = [["Rank", "Name", "Symbol"], ["1", "x", "QQZ.US"], []] + plan_page(("QQA.US", "QQB.US"))      # the first table has its Symbol in another column than the qualified one
+    assert sync.harvest_symbols(two_tables) == ["QQZ.US"] and sync.qualified_symbols(two_tables) == ["QQA.US", "QQB.US"]
+    code, grid, _w = synced(monkeypatch, served({"QQA.US": "2026-12-24"}), main_page=two_tables)
+    assert code == 0 and [r[0] for r in grid[1:]] == ["QQZ.US", "QQA.US", "QQB.US", "QQH.US"] and pp.earnings_answer(grid[3][6])["outcome"] == "answered"
+
+
+def test_u5_a_date_that_was_changed_on_the_page_clears_nothing_and_is_not_carried_as_evidence(monkeypatch, capsys):
+    """P1-5 of a66133c9. The calendar said QQA reports on 12 Nov, and the cut of 10 Nov was blocked. The date on the page was changed to
+    24 Dec, the record of the run untouched: "complete" was False - and QQA cleared, because only a name WITHOUT a row was held to it. Then
+    a sync that got a 503 carried the changed date on and left a record that matched its own page."""
+    near = [CAL_HEAD, ["QQA.US", "2026-11-12", 2, "", "", EVE, ANSWERED], ["QQB.US", "2026-12-28", 48, "", "", EVE, ANSWERED]]
+    b = earn_cut(near, monkeypatch)
+    assert record(b)["cut"]["considered"]["primary"]["QQA.US"]["earn"] == "BLOCK" and kinds(b) == {"QQA.US": "PIPELINE", "QQB.US": "PICK"}
+    for name, row in (("its date changed to 24 Dec", ["QQA.US", "2026-12-24", 44, "", "", EVE, ANSWERED]), ("its date and its count erased", ["QQA.US", "", "", "", "", EVE, ANSWERED])):
+        changed = [CAL_HEAD, row, near[2]]
+        b = tabs(cal=changed, run_of=pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=18, minutes=43), near,
+                                                         {"harvest": {"at": EVE, "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True}}))
+        monkeypatch.setenv("TFB_PLAN_PICKS", "2")
+        monkeypatch.setenv("GITHUB_SHA", "c0ffee")
+        assert run(b, monkeypatch=monkeypatch) == 0, name
+        said, seen = record(b)["cut"]["evidence"]["calendar"], record(b)["cut"]["considered"]["primary"]
+        assert said["complete"] is False and said["complete_why"] == "the calendar is not the page that its run's record speaks of", name
+        assert all((seen[x]["earn"], seen[x]["earn_failed"]) == ("UNKNOWN", True) for x in seen) and set(kinds(b).values()) == {"PIPELINE"} and held(b)["primary"], name
+    # the second path: the sync after the change. Its provider answers 503; the prior page is not the one its last run wrote
+    stale = prior_page(("QQA.US", "2026-12-24"), ("QQB.US", "2026-12-28"))
+    good = pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=42), prior_page(("QQA.US", "2026-11-12"), ("QQB.US", "2026-12-28")),
+                              {"harvest": {"at": OLD, "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True}})
+    code, grid, writes = synced(monkeypatch, earnings({"x": 1}, status=503), calendar=[list(r) for r in stale], run_of=good)
+    said_ = capsys.readouterr()
+    assert code == 0 and "prior calendar: it is not the page that its last run's record speaks of - its dates are carried without their time" in said_.out + said_.err
+    notes = {r[0]: pp.earnings_answer(r[6]) for r in grid[1:]}
+    assert grid[1][:2] == ["QQA.US", "2026-12-24"] and (notes["QQA.US"]["outcome"], notes["QQA.US"]["kept"], notes["QQA.US"]["kept_from"]) == ("failed", True, None)
+    assert pp.earnings_seen(notes["QQA.US"]) is None                          # carried, and with no time of its own: the plan clears nothing on it
+    code, grid2, _w = synced(monkeypatch, earnings({"x": 1}, status=503), calendar=[list(r) for r in prior_page(("QQA.US", "2026-12-24"))])      # a prior page that IS its run's own
+    assert pp.earnings_answer(grid2[1][6])["kept_from"] == OLD                # keeps the time of the answer that first gave the date
+    code, grid3, _w = synced(monkeypatch, earnings({"x": 1}, status=503), calendar=[list(r) for r in prior_page(("QQA.US", "2026-12-24"))], run_of=False)
+    said_ = capsys.readouterr()
+    assert pp.earnings_answer(grid3[1][6])["kept_from"] is None and "its last run left no record" in said_.out + said_.err
+
+
+def test_u5_a_failed_answer_does_not_displace_a_nearer_report(monkeypatch):
+    """P1-6 of a66133c9, the first case: QQA reports on 12 Nov. An answer that carries an error - and a date of 24 Dec - replaced it; the
+    next run's honest empty answer then left QQA free. Without the damaged answer in between QQA stayed blocked."""
+    known = prior_page(("QQA.US", "2026-11-12"), ("QQB.US", ""))
+    damaged = {"type": "Earnings", "symbols": "QQA.US,QQB.US,QQH.US", "error": "synthetic", "earnings": [{"code": "QQA.US", "report_date": "2026-12-24"}]}
+    code, grid, _w = synced(monkeypatch, earnings(damaged), calendar=[list(r) for r in known])
+    note = pp.earnings_answer(grid[1][6])
+    assert code == 0 and grid[1][:2] == ["QQA.US", "2026-11-12"] and (note["outcome"], note["kept"], note["kept_from"]) == ("failed", True, OLD)
+    again = [[c.replace(EVE, OLD) if isinstance(c, str) else c for c in r] for r in grid]      # the next run: an honest empty answer
+    code, grid, _w = synced(monkeypatch, served({}), calendar=again, run_of=pp.producer_record(
+        "calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=42), again, {"harvest": {"at": OLD, "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True}}))
+    assert grid[1][:2] == ["QQA.US", "2026-11-12"] and pp.earnings_answer(grid[1][6])["outcome"] == "answered"
+    b = earn_cut([CAL_HEAD] + [list(r) for r in grid[1:]], monkeypatch)
+    assert record(b)["cut"]["considered"]["primary"]["QQA.US"]["earn"] == "BLOCK" and kinds(b)["QQA.US"] == "PIPELINE"
+    code, later, _w = synced(monkeypatch, served({"QQA.US": "2026-12-24"}), calendar=[list(r) for r in known])      # the provider's own good answer does move a date
+    assert later[1][:2] == ["QQA.US", "2026-12-24"] and pp.earnings_answer(later[1][6]) == {"outcome": "answered", "at": EVE, "why": "", "kept": False, "kept_from": None}
+    code, nearer, _w = synced(monkeypatch, earnings(dict(damaged, earnings=[{"code": "QQA.US", "report_date": "2026-11-11"}])), calendar=[list(r) for r in known])
+    assert nearer[1][:2] == ["QQA.US", "2026-11-11"] and pp.earnings_answer(nearer[1][6])["kept"] is False      # and a NEARER date of a failed answer is taken: it blocks
+
+
+def test_u5_two_readings_of_the_fallback_that_disagree_and_whose_answer_a_date_is(monkeypatch):
+    """P1-6 of a66133c9, the second case: the primary request answers 503. The fallback's reading of the earnings dates says 24 Dec, its
+    calendar says 12 Nov. 24 Dec was taken, as an answer of the primary's: CLEAR, and bought."""
+    provider(monkeypatch, earnings({"x": 1}, status=503))
+    monkeypatch.setattr(cp, "_yahoo_fallback_enabled", lambda: True)
+    monkeypatch.setattr(cp, "_yf", object())
+    readings = {"dates": dt.date(2026, 12, 24), "calendar": dt.date(2026, 11, 12)}
+    monkeypatch.setattr(cp, "_yf_earnings_dates_future", lambda ysym: readings["dates"])
+    monkeypatch.setattr(cp, "_yf_calendar_dates", lambda ysym: (readings["calendar"], None))
+    ctx, said = cp.fetch_event_context_report_sync(["QQA.US"])
+    assert ctx["QQA.US"]["next_earnings_date"] == "2026-11-12"               # the earlier of the two stands
+    assert said["earnings"]["QQA.US"] == {"outcome": "answered", "supplier": "yahoo", "primary": {"outcome": "failed", "why": "HTTP 503"},
+                                           "why": "by the Yahoo fallback, the primary request failed: HTTP 503"}
+    for dates_, calendar_, want in ((dt.date(2026, 11, 12), dt.date(2026, 12, 24), "2026-11-12"), (None, dt.date(2026, 12, 24), "2026-12-24"), (dt.date(2026, 12, 24), None, "2026-12-24"),
+                                    (dt.date(2026, 12, 24), dt.date(2026, 11, 1), "2026-12-24")):      # a day that has passed is no report ahead
+        readings.update(dates=dates_, calendar=calendar_)
+        assert cp.fetch_event_context_report_sync(["QQA.US"])[0]["QQA.US"]["next_earnings_date"] == want
+    readings.update(dates=dt.date(2026, 12, 24), calendar=dt.date(2026, 11, 12))
+    monkeypatch.setattr(sync, "_open_book", lambda: CalBook(main=("QQA.US",), held_=()))
+    note = sync._earnings_note(said["earnings"]["QQA.US"], False, EVE)
+    assert note == " [earnings: answered at %s - by the Yahoo fallback, the primary request failed: HTTP 503]" % EVE
+    assert pp.earnings_answer("eodhd via calendar_provider v1.5.0" + note) == {"outcome": "answered", "at": EVE, "why": "by the Yahoo fallback, the primary request failed: HTTP 503", "kept": False, "kept_from": None}
+    wb = CalBook(main=("QQA.US", "QQB.US"), held_=(), calendar=prior_page(("QQA.US", "2026-11-12")))      # and on a page that knows 12 Nov, the fallback's later date does not take its place
+    readings.update(dates=dt.date(2026, 12, 24), calendar=None)
+    monkeypatch.setattr(sync, "_open_book", lambda: wb)
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY - dt.timedelta(days=1))
+    monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
+    assert sync.main(["--write"]) == 0 and wb.tabs["Calendar_Events"].values[1][:2] == ["QQA.US", "2026-11-12"]
+    assert "; date kept from " + OLD in wb.tabs["Calendar_Events"].values[1][6] and "by the Yahoo fallback" in wb.tabs["Calendar_Events"].values[1][6]
+
+
+IDENTITY = {
+    "an empty list under a list of other codes": ({"type": "Earnings", "symbols": ["QQZ.US"], "earnings": []}, "the answer is of another request"),
+    "an empty list under a list of its own codes": ({"type": "Earnings", "symbols": ["QQA.US", "QQB.US"], "earnings": []}, "the answer is of another request"),
+    "an empty list under a null": ({"type": "Earnings", "symbols": None, "earnings": []}, "the answer is of another request"),
+    "an empty list under an empty text": ({"type": "Earnings", "symbols": " ", "earnings": []}, "the answer is of another request"),
+    "an entry that is QQB by its code and QQA by its symbol": ({"type": "Earnings", "symbols": "QQA.US,QQB.US", "earnings": [{"code": "QQB.US", "symbol": "QQA.US", "report_date": "2026-11-12"}]},
+                                                             "the answer holds an entry whose names are of two codes"),
+    "an entry whose ticker is of a code that was not asked": ({"type": "Earnings", "earnings": [{"code": "QQA.US", "ticker": "QQZ.US", "report_date": "2026-11-12"}]}, "the answer holds a code that was not asked"),
+    "an entry whose code is a number": ({"type": "Earnings", "earnings": [{"code": 7, "report_date": "2026-11-12"}]}, "the answer holds an entry that names no code"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(IDENTITY))
+def test_u5_an_answer_is_its_requests_own_by_every_name_it_gives(name):
+    """P1-7 of a66133c9: each of these was read as an answer - "nothing is scheduled", or a report given to one of two names."""
+    payload, why = IDENTITY[name]
+    got = cp._earnings_read(payload, ["QQA.US", "QQB.US"], TODAY)
+    assert {c: x[:2] for c, x in got.items()} == {"QQA.US": ("failed", why), "QQB.US": ("failed", why)}, name
+    same = {"type": "Earnings", "symbols": " qqb.us , QQA.US ", "earnings": [{"code": "QQA.US", "symbol": "qqa.us", "ticker": "QQA.US", "report_date": "2026-11-12"}]}
+    assert cp._earnings_read(same, ["QQA.US", "QQB.US"], TODAY) == {"QQA.US": ("answered", "", "2026-11-12"), "QQB.US": ("answered", "", "")}      # names that agree, an echo that is the request's
+
+
+@pytest.mark.parametrize("date", ["2026-12-24x", "2026-12-24 00:00:00", "2026-12-24T00:00:00", "24-12-2026", "2026-1-5", "20261224", "2026-11-31", 20261224, ["2026-12-24"]])
+def test_u5_a_report_date_is_one_whole_date(date):
+    got = cp._earnings_read({"earnings": [{"code": "QQA.US", "report_date": date}]}, ["QQA.US", "QQB.US"], TODAY)
+    assert got == {"QQA.US": ("failed", "its report date is not a date", ""), "QQB.US": ("answered", "", "")}
+    assert cp._earnings_read({"earnings": [{"code": "QQA.US", "report_date": " 2026-12-24 "}]}, ["QQA.US"], TODAY) == {"QQA.US": ("answered", "", "2026-12-24")}
+
+
+def test_u5_the_spellings_of_one_share_class_have_one_report(monkeypatch):
+    """P1-7 of a66133c9: QQA-B and QQA.B were both on the pages, and the provider reported 12 Nov under one spelling alone. The other
+    spelling read "nothing is scheduled" and was bought. Both ways round. QQAB is another security."""
+    assert sync.class_key("QQA-B.US") == sync.class_key("qqa.b.us") == "QQA.B.US" != sync.class_key("QQAB.US") and sync.class_key("QQA.US") == "QQA.US" != sync.class_key("QQA.L")
+    for said_under, other in (("QQA-B.US", "QQA.B.US"), ("QQA.B.US", "QQA-B.US")):
+        names = (said_under, other, "QQAB.US")
+        code, grid, _w = synced(monkeypatch, served({said_under: "2026-11-12"}), main=names, held_=())
+        rows = {r[0]: r for r in grid[1:]}
+        assert code == 0 and rows[said_under][1] == rows[other][1] == "2026-11-12" and rows["QQAB.US"][1] == "", said_under
+        own, taken = pp.earnings_answer(rows[said_under][6]), pp.earnings_answer(rows[other][6])
+        assert (own["outcome"], own["kept"]) == ("answered", False) and (taken["outcome"], taken["kept"], taken["kept_from"]) == ("answered", True, None), said_under
+        assert "the other spelling of its share class (%s)" % said_under in rows[other][6]
+    ctx = {"QQA-B.US": {"next_earnings_date": None}, "QQA.B.US": {"next_earnings_date": None}, "QQAB.US": {"next_earnings_date": "2026-11-12"}}
+    carried = set()
+    assert sync.reconcile_classes(list(ctx), ctx, carried) == 0 and not carried      # no date in the class: nothing to share; QQAB's is its own
+    prior = prior_page(("QQA.B.US", "2026-11-12"))                             # and across what is carried: the page knew it under the other spelling
+    code, grid, _w = synced(monkeypatch, served({}), main=("QQA-B.US", "QQA.B.US"), held_=(), calendar=[list(r) for r in prior])
+    assert {r[0]: r[1] for r in grid[1:]} == {"QQA-B.US": "2026-11-12", "QQA.B.US": "2026-11-12"}
+    b = tabs(forecast=False)                                                  # at the cut: a name whose date is another spelling's is blocked by it when it is near
+    seen = dp.earnings_evidence({"date": dt.date(2026, 11, 12), "count": 2, "answer": pp.earnings_answer(grid[1][6]), "source": pp.earnings_source(grid[1][6])}, TODAY, 3, {"complete": True}, NOW)
+    assert seen["state"] == "BLOCK" and b is not None

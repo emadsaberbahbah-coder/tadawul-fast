@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import json
 import re
 
 import pytest
@@ -154,8 +155,11 @@ def picks(b, day=None):
 
 
 def held(b, now=NOW, day=TODAY):
-    """What a receipt would hold against each list of the day: {source: [faults]} - [] is a day on whole evidence."""
-    return R.record_faults(record(b), b.tabs["_Daily_Plan"].values, day, now + dt.timedelta(minutes=1), {}, [])
+    """What a receipt would hold against each list of the day: {source: [faults]} - [] is a day on whole evidence. What the cut kept is held
+    to the workbook's tab of proved decisions (a receipt that writes holds it to its store: receipt_step)."""
+    before = R.preceding_session(day)
+    tab = pp.proved_entry(pp.proved_read(b.tabs[pp.PROVED_TAB].values) if pp.PROVED_TAB in b.tabs else None, before.isoformat(), "rehearsal")
+    return R.record_faults(record(b), b.tabs["_Daily_Plan"].values, day, now + dt.timedelta(minutes=1), {}, [], "rehearsal", {"tab": tab})
 
 
 # ----------------------------------------------------------------------------- S1
@@ -678,7 +682,13 @@ def test_s4_a_recent_time_alone_does_not_show_that_the_calendar_is_whole(name, m
     seen = record(b)["cut"]["considered"]["primary"]["QQB.US"]
     assert (seen["earn"], seen["earn_failed"], seen["earn_needed"], seen["earn_absent"]) == ("UNKNOWN", True, True, False)
     assert "it is not shown to be the whole work of a run that read the plan's page" in seen["earn_why"] and said["complete_why"] in seen["earn_why"]
-    assert kinds(b) == {"QQA.US": DIAG, "QQB.US": "PIPELINE"} and held(b)["primary"] and record(b)["cut"]["disposition"]["primary"]
+    with_row = record(b)["cut"]["considered"]["primary"]["QQA.US"]            # P1-5 of a66133c9: nor does a ROW of such a page clear its name - QQA's date of 24 Dec is the word of nobody
+    assert (with_row["earn"], with_row["earn_failed"], with_row["earn_needed"]) == ("UNKNOWN", True, True) and said["complete_why"] in with_row["earn_why"]
+    assert "on a page that is not shown to be the whole work of the run its record speaks of" in with_row["earn_why"] and "clears nothing" in with_row["earn_why"]
+    assert kinds(b) == {"QQA.US": "PIPELINE", "QQB.US": "PIPELINE"} and held(b)["primary"] and record(b)["cut"]["disposition"]["primary"]
+    near = [CAL_HEAD, ["QQA.US", "2026-11-12", 2, "", "", "2026-11-09 15:16", ANSWERED]]      # a date two days away on such a page still blocks: a BLOCK is the one word it keeps
+    blocked = tabs(forecast=False, cal=near, run_of=NOT_SHOWN[name](near))
+    assert run(blocked, monkeypatch=monkeypatch) == 0 and record(blocked)["cut"]["considered"]["primary"]["QQA.US"]["earn"] == "BLOCK"
     whole = tabs(forecast=False, cal=cal)                                     # the same page with its run's record: QQB waits by rule, QQA is bought
     assert run(whole, monkeypatch=monkeypatch) == 0 and kinds(whole) == {"QQA.US": "PICK", "QQB.US": "PIPELINE"} and held(whole) == {"primary": []}
 
@@ -692,13 +702,22 @@ def test_s4_the_receipt_measures_the_absence_again(monkeypatch):
     b = tabs(forecast=False, cal=cal)
     assert run(b, monkeypatch=monkeypatch) == 0 and held(b) == {"primary": []}
     word = "a name waited as one the calendar was not asked about, and the calendar is not shown to be the whole work of a run that read the plan's page"
+    rowed = "a name was cleared, excused or turned away on a calendar page that is not shown to be the whole work of the run its record speaks of"
     for change in (lambda c: c.update(producer=None), lambda c: c.update(page_sha256="0" * 64), lambda c: c["producer"].update(at="2026-11-08T18:59:00Z"),
                    lambda c: c["producer"]["harvest"].update(pages={"My_Portfolio": 2}), lambda c: c["producer"]["files"].update({"scripts/run_calendar_sync.py": None}), lambda c: c.update(page="")):
         cut = copy.deepcopy(record(b)["cut"])
         change(cut["evidence"]["calendar"])
-        assert pp.technical(cut) == {"primary": word}
+        assert pp.technical(cut) == {"primary": rowed}                        # P1-5 of a66133c9: QQA was cleared by its row's date - on a page that is nobody's
+        cut["considered"]["primary"]["QQA.US"]["earn_needed"] = False
+        assert pp.technical(cut) == {"primary": word}                         # and QQB waited as "not asked"
     cut = copy.deepcopy(record(b)["cut"])
-    cut["considered"]["primary"]["QQB.US"]["earn_needed"] = False              # a name that another rule had turned away rests on nothing of the calendar
+    for sym in ("QQA.US", "QQB.US"):
+        cut["considered"]["primary"][sym]["earn_needed"] = False               # a name that another rule had turned away rests on nothing of the calendar
+    cut["evidence"]["calendar"]["producer"] = None
+    assert pp.technical(cut) == {"primary": ""}
+    cut = copy.deepcopy(record(b)["cut"])                                     # a block needs no page of anybody's: it is the one word that stands without
+    cut["considered"]["primary"]["QQA.US"].update(earn="BLOCK", earn_eligible=False)
+    cut["considered"]["primary"]["QQB.US"]["earn_needed"] = False
     cut["evidence"]["calendar"]["producer"] = None
     assert pp.technical(cut) == {"primary": ""}
 
@@ -930,23 +949,6 @@ def test_s5_the_receipt_and_the_plan_are_one_word_on_a_technical_list():
 
 
 # ----------------------------------------------------------------------------- T1
-def two_days(monkeypatch, first_record, day1=(77, 80), day2=(68, 80)):
-    """ChatGPT's two days on one seat: QQA and QQB at `day1` scores, then at `day2`; the record of day one is `first_record`."""
-    one_seat(monkeypatch)
-    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
-    b = tabs(qual=both(*day1), forecast=first_record)
-    assert run(b, monkeypatch=monkeypatch) == 0 and look(b, NOW, monkeypatch) == 0
-    next_ = shift(b, 1, both(*day2))
-    assert run(b, now=next_, monkeypatch=monkeypatch) == 0
-    return b, next_
-
-
-def look(b, cut_at, monkeypatch):
-    """The plan's look of 14:00 Riyadh - 11:00 UTC, inside the window of the four hours before the open - on the day that was cut at `cut_at`:
-    a decision of a session day is taken there, not at the cut of the morning."""
-    return run(b, now=cut_at + dt.timedelta(hours=4), monkeypatch=monkeypatch)
-
-
 def both(a, b_):
     return [scored(a), scored(b_, "QQB.US", 2, "Energy")]
 
@@ -964,42 +966,230 @@ def shift(b, n, qual, cal_whole=True):
     return NOW + dt.timedelta(days=n)
 
 
-def test_t1_a_technical_pick_is_no_kept_pick_the_next_day(monkeypatch):
+def utc(hhmm, n=0):
+    """`hhmm` UTC on 10 Nov 2026, or `n` days after it. The US session of those days opens at 14:30 UTC; its receipt is taken from 10:30 on."""
+    return dt.datetime(2026, 11, 10 + n, int(hhmm[:2]), int(hhmm[3:]), tzinfo=dt.timezone.utc)
+
+
+def receipt_step(b, store, when, tmp_path, **change):
+    """The receipt's step at `when`, as its workflow runs it: the action plan's run of a minute before - the plan's publication record and
+    its ledger rows of the day, as the workbook holds them - a store that answers at `when`, and the workbook for the tab of the proved
+    decisions. change: what that run read otherwise (a ledger it could not read)."""
+    day = when.astimezone(dp.RIYADH).date().isoformat()
+    grid = b.tabs["_Daily_Plan"].values
+    left = dict(T.run(), at=(when - dt.timedelta(minutes=1)).isoformat(), publication=b.tabs[pp.TAB].values if pp.TAB in b.tabs else [],
+                ledger_grid=[list(r) for n, r in enumerate(grid) if n == 0 or str(r[0])[:10] == day], capture=dict(T.CAPTURE, as_of=(when - dt.timedelta(minutes=30)).isoformat()))
+    left.update(change)
+    f = tmp_path / "run.json"
+    f.write_text(json.dumps(left))
+    store.now = when
+    return R.main(["--input", str(f)], now=when, store=store, env={"TFB_RECEIPT_WRITE": "on", "GITHUB_SHA": "c0ffee"}, book=b)
+
+
+def stored(store, session="2026-11-10"):
+    """The store's rows of one session, as its reader gives them."""
+    return [r for r in store.data if r["session"] == session]
+
+
+def proved_of_tab(b, session="2026-11-10"):
+    return pp.proved_entry(pp.proved_read(b.tabs[pp.PROVED_TAB].values) if pp.PROVED_TAB in b.tabs else None, session, "rehearsal")
+
+
+def first_day(monkeypatch, scores=(80, 60), **kw):
+    """10 Nov, one seat, strict entry: the cut of 10:00 Riyadh. QQA at 80 is the pick, QQB waits."""
+    one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
+    b = tabs(qual=both(*scores), **kw)
+    assert run(b, monkeypatch=monkeypatch) == 0
+    return b
+
+
+def second_day(b, monkeypatch, scores=(68, 80), n=1):
+    """The cut of the next morning: QQA at 68 is under the entry level of a new name and above the level of a pick that stays."""
+    at = shift(b, n, both(*scores))
+    assert run(b, now=at, monkeypatch=monkeypatch) == 0
+    return at
+
+
+KEPT_A, NEW_B = {"QQA.US": "PICK", "QQB.US": "PIPELINE"}, {"QQB.US": "PICK", "QQA.US": "PIPELINE"}
+
+
+def two_days(monkeypatch, tmp_path, first_record, day1=(77, 80), day2=(68, 80)):
+    """ChatGPT's two days on one seat: QQA and QQB at `day1` scores, then at `day2`; the record of day one is `first_record`. Between them
+    the day's look of 11:00 UTC and its receipt of 11:05, as the store took it."""
+    b = first_day(monkeypatch, day1, forecast=first_record)
+    store = T.Store()
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+    return b, second_day(b, monkeypatch, day2), store
+
+
+def test_t1_a_technical_pick_is_no_kept_pick_the_next_day(monkeypatch, tmp_path):
     """P1-1 of fa11e129. 10 Nov: 77 and 80, the record missing - QQA, technical. 11 Nov: 68 and 80, the record whole - QQA took the seat as
     an economic BUY, kept at the lower level by a day that had recommended nothing. With the day before whole, QQB had it."""
-    b, next_ = two_days(monkeypatch, False)
-    assert kinds(b, "2026-11-10") == {"QQA.US": DIAG, "QQB.US": "PIPELINE"}
-    assert kinds(b, "2026-11-11") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"}
+    b, next_, store = two_days(monkeypatch, tmp_path, False)
+    assert kinds(b, "2026-11-10") == {"QQA.US": DIAG, "QQB.US": "PIPELINE"} and [r["kind"] for r in store.seals()] == ["rehearsal-technical"]
+    assert kinds(b, "2026-11-11") == NEW_B and proved_of_tab(b) == {"session": "2026-11-10", "class": "rehearsal", "sources": {}}
     waits = {r["Symbol"]: r["Waiting For"] for r in ledger(b, "2026-11-11")}
     assert "under the entry level 72" in waits["QQA.US"]                      # a new name at 68: not the 67 of a pick that stays
     assert record(b)["cut"]["disposition"] == {"primary": ""} and held(b, next_, TODAY + dt.timedelta(days=1)) == {"primary": []}
-    control, _n = two_days(monkeypatch, None)                                 # the day before whole: QQB on both days, and day two is the same decision
-    assert kinds(control, "2026-11-10") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"} and kinds(control, "2026-11-11") == kinds(b, "2026-11-11")
-    kept, _n = two_days(monkeypatch, None, day1=(60, 80), day2=(60, 68))      # and a pick of a whole day does stay down to 67, as it did
+    control, _n, _s = two_days(monkeypatch, tmp_path, None)                   # the day before whole: QQB on both days, and day two is the same decision
+    assert kinds(control, "2026-11-10") == NEW_B and kinds(control, "2026-11-11") == kinds(b, "2026-11-11")
+    kept, _n, _s = two_days(monkeypatch, tmp_path, None, day1=(60, 80), day2=(60, 68))      # and a pick of a whole, sealed day does stay down to 67, as it did
     assert kinds(kept, "2026-11-11")["QQB.US"] == "PICK"
-    lost, _n = two_days(monkeypatch, False, day1=(60, 80), day2=(60, 68))     # the same two days with day one technical: 68 is a new name under 72
+    lost, _n, _s = two_days(monkeypatch, tmp_path, False, day1=(60, 80), day2=(60, 68))     # the same two days with day one technical: 68 is a new name under 72
     assert kinds(lost, "2026-11-10")["QQB.US"] == DIAG and kinds(lost, "2026-11-11") == {"QQA.US": "PIPELINE", "QQB.US": "PIPELINE"}
 
 
-def older(label=""):
-    """Yesterday's ledger rows: QQA as it would have been picked, QQB waiting - with or without the technical label."""
+def damaged_calendar(b):
+    b.tabs["Calendar_Events"] = Sheet([r[:5] for r in b.tabs["Calendar_Events"].values])      # its Source column is gone: a table that is not whole
+
+
+def no_ledger(b):
+    return {"ledger_grid": []}
+
+
+# what happened on 10 Nov after the cut, in order: ("look", UTC) a look of the plan; ("seal", UTC[, what the action plan's run read otherwise]) the
+# receipt's step; ("damage", what) the workbook changes. Then which name has the seat on 11 Nov, and what the store sealed for the main list.
+PROVED = {
+    "a look of 10:20 and an economic seal of 10:35": ([("look", "10:20"), ("seal", "10:35")], KEPT_A, "primary"),                       # ChatGPT's row 1: the window is the receipt's
+    "a good look of 11:00, and the receipt cannot read the ledger": ([("look", "11:00"), ("seal", "11:05", no_ledger)], NEW_B, "technical"),      # row 2
+    "a last look of 11:00 and a receipt of 14:15": ([("look", "11:00"), ("seal", "14:15")], NEW_B, "technical"),                           # row 3: the look is older than three hours
+    "an economic seal of 11:05, then a damaged calendar header at the look of 13:00": (
+        [("look", "11:00"), ("seal", "11:05"), ("damage", damaged_calendar), ("look", "13:00"), ("seal", "13:05")], KEPT_A, "primary"),   # row 4: a later technical look erases nothing
+    "a technical seal of 10:35 that a whole one of 11:05 follows": ([("look", "10:20"), ("seal", "10:35", no_ledger), ("look", "11:00"), ("seal", "11:05")], KEPT_A, "primary"),
+    "looks, and no receipt at all": ([("look", "11:00"), ("look", "12:00")], NEW_B, None),
+    "a look of the morning alone and a seal on it": ([("seal", "10:31")], NEW_B, "technical"),                                           # the cut of 07:00 UTC is older than three hours
+}
+
+
+@pytest.mark.parametrize("name", sorted(PROVED))
+def test_t1_a_pick_keeps_its_place_by_the_proved_decision_and_by_nothing_else(name, monkeypatch, tmp_path):
+    """P1-1 of ChatGPT's review of a66133c9, its rulings A to C: "the plan's accepted decision and the sealed decision can still select
+    different stocks tomorrow". 10 Nov: 80 and 60, one seat, strict - QQA. 11 Nov: 68 and 80. QQA keeps the seat exactly when the STORE holds
+    an economic decision of the main list for 10 Nov - the first receipt sealed for it - whatever the plan's own looks saw before or after."""
+    events, want, sealed = PROVED[name]
+    b, store = first_day(monkeypatch), T.Store()
+    assert kinds(b, "2026-11-10") == KEPT_A
+    for what, x, *more in events:
+        if what == "look":
+            assert run(b, now=utc(x), monkeypatch=monkeypatch) == 0
+        elif what == "seal":
+            assert receipt_step(b, store, utc(x), tmp_path, **(more[0](b) if more else {})) == 0
+        else:
+            x(b)
+    said = R.decision_of(stored(store), "2026-11-10", True)
+    assert (said and ("primary" if said["sources"]["primary"]["day"] in R.WHOLE_DAYS else "technical")) == sealed, name
+    qty = ledger(b, "2026-11-10")[0]["Qty"]
+    next_ = second_day(b, monkeypatch)
+    assert kinds(b, "2026-11-11") == want, name
+    kept_ = record(b)["cut"]["evidence"]["retention"]
+    assert (kept_["session"], kept_["class"], kept_["source"]) == ("2026-11-10", "rehearsal", "primary")
+    if want is KEPT_A:
+        seal = R.seal_of(stored(store), "rehearsal-primary")
+        assert proved_of_tab(b)["sources"]["primary"] == {"day": "BUY", "receipt_id": seal["receipt_id"], "sha256": seal["sha256"], "built_at": proved_of_tab(b)["sources"]["primary"]["built_at"],
+                                                         "picks": [{"row": 0, "symbol": "QQA.US", "decision": "BUY", "qty": str(qty)}], "withdrawn": {}}      # the sealed row's own cell
+        assert kept_ == {"session": "2026-11-10", "class": "rehearsal", "source": "primary", "receipt_id": seal["receipt_id"], "sha256": seal["sha256"], "why": "",
+                         "rights": {"QQA.US": float(qty)}, "names": {"QQA.US": float(qty)}, "dropped": {}, "ledger_differs": []}
+    else:
+        assert (kept_["rights"], kept_["names"], kept_["dropped"]) == ({}, {}, {}) and kept_["why"] in (
+            "the session before left no proved decision", "no decision of this list was proved in the session before"), name
+    assert run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05", 1), tmp_path) == 0      # and the day's own receipt holds the cut to the store
+    assert R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)["sources"]["primary"]["day"] == "BUY", name
+    assert held(b, utc("11:00", 1), next_.date()) == {"primary": []}
+
+
+def test_t1_the_receipt_holds_what_the_cut_kept_to_the_store_and_not_to_the_tab(monkeypatch, tmp_path):
+    """Ruling B: the tab is a copy for the cut; the proof is the store's. A tab that gives a name a right the store does not hold, or one
+    that lost the right the store holds, makes a cut that the day's receipt does not accept - whichever name it picked."""
+    for name, change, picked in (("the tab gives QQB the right", lambda e: e["sources"]["primary"]["picks"][0].update(symbol="QQB.US"), NEW_B),
+                                 ("the tab was lost", None, NEW_B),
+                                 ("the tab holds another quantity", lambda e: e["sources"]["primary"]["picks"][0].update(qty=3), KEPT_A)):
+        b, store = first_day(monkeypatch), T.Store()
+        assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+        entry = copy.deepcopy(proved_of_tab(b))
+        if change is None:
+            del b.tabs[pp.PROVED_TAB]
+        else:
+            change(entry)
+            b.tabs[pp.PROVED_TAB] = Sheet(pp.proved_cells([entry]))
+        second_day(b, monkeypatch)
+        assert kinds(b, "2026-11-11") == picked, name
+        assert run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05", 1), tmp_path) == 0
+        got = R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)
+        assert got["sources"]["primary"]["day"] == "technical" and any("proved decision" in w for w in got["faults"]), name
+
+
+def test_t1_a_withdrawn_purchase_and_the_sealed_quantity(monkeypatch, tmp_path, capsys):
+    """P1-3 of a66133c9. A purchase that the plan withdrew before the open - proved in the store - keeps no place. And the size that is kept
+    is the sealed one: a ledger whose quantity was changed since decides nothing."""
+    b, store = first_day(monkeypatch), T.Store()
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+    b.tabs["Global_Markets"] = Sheet([HEAD] + [[("40" if c == "50" and r[0] == "QQA.US" else c.replace("2026-11-10 06:30:00", "2026-11-10 11:55:00") if r[0] == "QQA.US" else c) for c in r] for r in SOURCES[1:]])
+    assert run(b, now=utc("12:00"), monkeypatch=monkeypatch) == 0 and ledger(b, "2026-11-10")[0]["Status"] == "INVALIDATED"      # 50 fell to 40, under its stop
+    assert receipt_step(b, store, utc("12:05"), tmp_path) == 0 and list(R.withdrawals_of(stored(store), "2026-11-10", True)) == [("primary", "QQA.US")]
+    assert list(proved_of_tab(b)["sources"]["primary"]["withdrawn"]) == ["QQA.US"]
+    second_day(b, monkeypatch)
+    assert kinds(b, "2026-11-11") == NEW_B and record(b)["cut"]["evidence"]["retention"]["why"] == "the proved decision of the session before holds no pick that keeps its place"
+    capsys.readouterr()
+    monkeypatch.setenv("TFB_PLAN_KEEP_SIZE", "on")                             # the quantity: sealed for what the cut sized, the ledger changed to 15 after the last look
+    b, store = first_day(monkeypatch), T.Store()
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+    head, sealed = b.tabs["_Daily_Plan"].values[0], float(ledger(b, "2026-11-10")[0]["Qty"])
+    assert sealed > 15
+    b.tabs["_Daily_Plan"].values[1][head.index("Qty")] = 15
+    seen = {}
+    real = dp.decide
+
+    def spy(qualified, sources, cal, lots_, cash, mps, k, prior_picks=()):
+        if not seen:
+            seen.update(prior=list(prior_picks), sizes=dict(k.get("prior_sizes") or {}))
+        return real(qualified, sources, cal, lots_, cash, mps, k, prior_picks=prior_picks)
+    monkeypatch.setattr(dp, "decide", spy)
+    second_day(b, monkeypatch)
+    kept_ = record(b)["cut"]["evidence"]["retention"]
+    assert seen == {"prior": ["QQA.US"], "sizes": {"QQA.US": sealed}} and kept_["names"] == {"QQA.US": sealed} and kept_["ledger_differs"] == ["QQA.US"]
+    assert "the ledger's quantity of 1 of them is not the sealed one" in capsys.readouterr().out
+    assert float(ledger(b, "2026-11-11")[0]["Qty"]) == sealed and kinds(b, "2026-11-11") == KEPT_A
+
+
+def test_t1_a_session_that_was_missed_is_not_bridged_and_a_weekend_gives_nothing(monkeypatch, tmp_path):
+    """Ruling A: the right is the proved decision of the scheduled session before the plan day, and of no other day."""
+    D_ = dt.date
+    for day_, before in ((D_(2026, 11, 11), D_(2026, 11, 10)), (D_(2026, 11, 16), D_(2026, 11, 13)), (D_(2026, 11, 14), D_(2026, 11, 13)), (D_(2026, 11, 15), D_(2026, 11, 13)),
+                         (D_(2026, 11, 27), D_(2026, 11, 25)), (D_(2026, 12, 28), D_(2026, 12, 24)), (D_(2027, 1, 4), D_(2026, 12, 31))):
+        assert R.preceding_session(day_) == before, day_                      # a Monday, a Saturday and a Sunday: the Friday; after a holiday: the session before it
+    b, store = first_day(monkeypatch), T.Store()
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+    second_day(b, monkeypatch, n=2)                                            # the plan did not run on 11 Nov: the cut of 12 Nov asks for the session of 11 Nov
+    kept_ = record(b)["cut"]["evidence"]["retention"]
+    assert kinds(b, "2026-11-12") == NEW_B and (kept_["session"], kept_["rights"], kept_["why"]) == ("2026-11-11", {}, "the session before left no proved decision")
+    assert proved_of_tab(b)["sources"]["primary"]["picks"][0]["symbol"] == "QQA.US"      # the decision of 10 Nov is still in the tab, and gives 12 Nov nothing
+
+
+def older(label="", second=False):
+    """Yesterday's ledger rows: QQA as it would have been picked, QQB waiting - with or without the technical label; second: QQA as the
+    rebound list's pick (its label says whose it is)."""
     base = dict(dict.fromkeys(dp.LEDGER_HEADERS, ""), **{"Plan Date": "2026-11-09", "Cut At (Riyadh)": "2026-11-09 10:00", "Source Render": "2026-11-09 09:38", "Cut Quality": "VERIFIED"})
-    pick = dict(base, Kind=DIAG if label else "PICK", Rank=1, Symbol="QQA.US", Ccy="USD", Entry=50.0, Stop=46.0, Qty="" if label else 33, Labels=label, Status="" if label else "OPEN")
-    wait = dict(base, Kind="PIPELINE", Rank=2, Symbol="QQB.US", Ccy="USD", Entry=50.0, Labels=label, **{"Waiting For": "the day's seats are taken"})
+    label = "SECOND SOURCE - the rebound list of 2026-11-08, place 1" if second else label
+    pick = dict(base, Kind=DIAG if label and not second else "PICK", Rank=901 if second else 1, Symbol="QQA.US", Ccy="USD", Entry=50.0, Stop=46.0, Qty="" if label and not second else 33, Labels=label,
+                Status="" if label and not second else "OPEN")
+    wait = dict(base, Kind="PIPELINE", Rank=2, Symbol="QQB.US", Ccy="USD", Entry=50.0, Labels="" if second else label, **{"Waiting For": "the day's seats are taken"})
     return [list(dp.LEDGER_HEADERS)] + [[d[h] for h in dp.LEDGER_HEADERS] for d in (pick, wait)]
 
 
-def the_day_before(sources, day="2026-11-09", **more):
-    """The publication record that the plan day before left in the tab: what each list had decided (decision_receipt.accepted)."""
-    return Sheet(pp.cells(dict({"format": "1", "plan_date": day, "cut": None, "status": {}, "accepted": {"rule": "1.0.2", "at": day + "T12:20:00Z", "taken": True, "sources": sources}}, **more)))
+def sealed_as(decision="BUY", qty=33, source="primary", day="BUY", session="2026-11-09", klass="rehearsal", symbol="QQA.US", withdrawn=(), **other):
+    """The tab of proved decisions as the receipt's step would have left it for one session: QQA a pick of `source` with `decision`."""
+    lists = {source: {"day": day, "receipt_id": "%s-%s" % (session, "a" * 32), "sha256": "a" * 64, "built_at": session + "T11:05:00+00:00",
+                      "picks": [{"row": 0, "symbol": symbol, "decision": decision, "qty": qty}], "withdrawn": {n: session + "T12:05:00+00:00" for n in withdrawn}}}
+    return Sheet(pp.proved_cells([{"session": session, "class": klass, "sources": dict(lists, **other)}]))
 
 
-BUY_QQA = {"primary": {"day": "BUY", "picks": ["QQA.US"], "why": []}}
+NO_BUY = {"day": "NO BUY", "receipt_id": "2026-11-09-" + "b" * 32, "sha256": "b" * 64, "built_at": "2026-11-09T11:05:00+00:00", "picks": [], "withdrawn": {}}
 
 
 def test_t1_nothing_of_a_technical_day_reaches_the_next_cut(monkeypatch, capsys):
-    """The kept pick, the kept size and the days of the confirm history: none of them takes a row of a technical list - and (P1-2 of 5b57d31b)
-    none takes a PICK row whose list's accepted decision does not hold it."""
+    """The kept pick, the kept size and the days of the confirm history. None takes a row of a technical list; and (P1-1 to P1-3 of a66133c9)
+    none takes a PICK row without the proved decision of its own list, in its own session and class, that holds it as a purchase or a wait."""
     label = pp.technical_label("primary", "the forecast record was not whole at the cut and a rule of the plan reads it: x")
     seen = {}
 
@@ -1012,129 +1202,112 @@ def test_t1_nothing_of_a_technical_day_reaches_the_next_cut(monkeypatch, capsys)
     monkeypatch.setenv("TFB_PLAN_PICKS", "2")
     monkeypatch.setenv("GITHUB_SHA", "c0ffee")
     kept_, none = {"prior": ["QQA.US"], "sizes": {"QQA.US": 33.0}, "history": {"2026-11-09": ["QQA.US", "QQB.US"]}}, {"prior": [], "sizes": {}, "history": {"2026-11-09": ["QQA.US", "QQB.US"]}}
-    for name, rows, before, want in (
-            ("a pick of a list that decided on whole evidence", older(), the_day_before(BUY_QQA), kept_),
-            ("a day of the list on whole evidence that bought nothing (its pick waited)", older(), the_day_before({"primary": {"day": "NO BUY", "picks": ["QQA.US"], "why": []}}), kept_),
-            ("a PICK row, and no record of the day before", older(), None, none),
-            ("a PICK row, and a record of two days before", older(), the_day_before(BUY_QQA, day="2026-11-08"), none),
-            ("a PICK row, and a record that says nothing of what was accepted", older(), Sheet(pp.cells({"format": "1", "plan_date": "2026-11-09", "cut": None, "status": {}})), none),
-            ("a PICK row of a list whose day was technical", older(), the_day_before({"primary": {"day": "technical", "picks": [], "why": ["x"]}}), none),
-            ("a PICK row that the accepted decision does not hold (it had decided NO BUY on an earlier cut)", older(), the_day_before({"primary": {"day": "NO BUY", "picks": [], "why": []}}), none),
-            ("a PICK row of another name than the accepted one", older(), the_day_before({"primary": {"day": "BUY", "picks": ["QQB.US"], "why": []}}), none),
-            ("a PICK row of a day that was judged before its window alone", older(),
-             Sheet(pp.cells({"format": "1", "plan_date": "2026-11-09", "cut": None, "status": {}, "accepted": {"rule": "1.0.2", "at": "2026-11-09T07:00:00Z", "taken": False, "sources": BUY_QQA}})), none),
-            ("a PICK row of a day whose chain broke", older(), the_day_before(BUY_QQA, broken="the day's rows were changed between two looks"), none),
-            ("a technical day's rows, whatever the record says", older(label), the_day_before(BUY_QQA), dict(none, history={"2026-11-09": []}))):
+    for name, rows, proved, want in (
+            ("a purchase of the main list's sealed decision", older(), sealed_as(), kept_),
+            ("a pick that the sealed decision held to wait (a day on whole evidence that bought nothing)", older(), sealed_as("WAIT", day="NO BUY"), kept_),
+            ("the sealed quantity, whatever the ledger shows since", older(), sealed_as(qty=20), dict(kept_, sizes={"QQA.US": 20.0})),
+            ("a PICK row, and no tab", older(), None, none),
+            ("a PICK row, and a decision of the session before that one", older(), sealed_as(session="2026-11-06"), none),
+            ("a PICK row, and a decision of record (this run is a rehearsal)", older(), sealed_as(klass="of record"), none),
+            ("a PICK row of a list that has no seal of its own (its day was technical)", older(), Sheet(pp.proved_cells([{"session": "2026-11-09", "class": "rehearsal", "sources": {}}])), none),
+            ("a PICK row whose plan was INVALIDATED when it was sealed", older(), sealed_as("NO BUY"), none),
+            ("a PICK row that was bought before the seal", older(), sealed_as("EXECUTED"), none),
+            ("a PICK row whose verdict was not known", older(), sealed_as("NOT KNOWN"), none),
+            ("a purchase that was withdrawn, and proved withdrawn, before the open", older(), sealed_as(withdrawn=("QQA.US",)), none),
+            ("a PICK row of another name than the sealed one", older(), sealed_as(symbol="QQB.US"), none),
+            ("a sealed quantity that is no whole number of shares", older(), sealed_as(qty=1.5), none),
+            ("the rebound list's purchase (P1-2): the main list had decided NO BUY", older(second=True), sealed_as(source="rebound_list", qty=11, primary=NO_BUY), none),
+            ("the rebound list's purchase, sealed as the main list's by a damaged tab", older(second=True), sealed_as(qty=11), none),
+            ("a technical day's rows, whatever the tab says", older(label), sealed_as(), dict(none, history={"2026-11-09": []}))):
         seen.clear()
-        b = tabs(forecast=False, _Daily_Plan=Sheet(rows), **({pp.TAB: before} if before is not None else {}))
+        b = tabs(forecast=False, _Daily_Plan=Sheet(rows), **({pp.PROVED_TAB: proved} if proved is not None else {}))
         assert run(b, monkeypatch=monkeypatch) == 0 and seen == want, name
         said = record(b)["cut"]["evidence"]["retention"]
-        assert (said["from"], said["names"]) == ("2026-11-09", sorted(want["prior"])) and (not said["why"] or not want["prior"]), name      # a reason only where nothing was kept
-        assert held(b) == {"primary": []}, name                              # and the receipt finds the right that the cut kept on in the record's own "previous"
+        assert (said["session"], said["class"], said["names"]) == ("2026-11-09", "rehearsal", want["sizes"]) and (not said["why"] or not said["rights"]), name
+        assert set(said["names"]) | set(said["dropped"]) == set(said["rights"]) and held(b) == {"primary": []}, name      # the receipt finds what the cut kept in the tab's own word
+    assert said["dropped"] == {"QQA.US": "the ledger holds no pick of it in that session"}      # the last case: a right, and a row that is no pick
     assert dp.confirm_read("QQB.US", "USD", {"2026-11-09": []}, TODAY, 1) == (0, 1) and dp.confirm_read("QQB.US", "USD", {"2026-11-09": ["QQB.US"]}, TODAY, 1) == (1, 1)
     assert dp.entry_reads(ledger_dicts(older(label))) == {}                   # and what a profit test reads of an earlier entry is a bought PICK's alone
     seen.clear()                                                              # a day before that was cut and listed NOTHING stands in the history as a day without a name
-    b = tabs(forecast=False, **{pp.TAB: the_day_before({"primary": {"day": "NO BUY", "picks": [], "why": []}})})
+    b = tabs(forecast=False, **{pp.TAB: Sheet(pp.cells({"format": "1", "plan_date": "2026-11-09", "cut": None, "status": {}}))})
     assert run(b, monkeypatch=monkeypatch) == 0 and seen == {"prior": [], "sizes": {}, "history": {"2026-11-09": []}}
+    bought = [[("EXECUTED" if h == "Status" else c) for h, c in zip(dp.LEDGER_HEADERS, r)] if n == 1 else r for n, r in enumerate(older())]      # a right, and the row was bought since
+    seen.clear()
+    b = tabs(forecast=False, _Daily_Plan=Sheet(bought), **{pp.PROVED_TAB: sealed_as()})
+    assert run(b, monkeypatch=monkeypatch) == 0 and seen["prior"] == [] and record(b)["cut"]["evidence"]["retention"]["dropped"] == {"QQA.US": "it was bought since"}
     seen.clear()                                                              # without the record of the cut (TFB_PLAN_PUBLICATION off) the rule is the ledger's last day, as it was
     off = tabs(forecast=False, _Daily_Plan=Sheet([[c.replace("2026-11-09", "2026-11-05") if isinstance(c, str) else c for c in r] for r in older()]))
     monkeypatch.delenv("TFB_PLAN_PUBLICATION")
     assert run(off, on="", monkeypatch=monkeypatch) == 0 and seen["prior"] == ["QQA.US"] and seen["sizes"] == {"QQA.US": 33.0} and pp.TAB not in off.tabs
 
 
-TAKEN = {"taken": True, "sources": BUY_QQA}
+PICK_A = {"row": 0, "symbol": "QQA.US", "decision": "BUY", "qty": 22}
+LIST_A = {"day": "BUY", "receipt_id": "2026-11-10-" + "a" * 32, "sha256": "a" * 64, "picks": [PICK_A], "withdrawn": {}}
 
 
-@pytest.mark.parametrize("before,day,names,why", [
-    (None, "2026-11-10", [], "the record of the plan day before is not there"),
-    ("x", "2026-11-10", [], "the record of the plan day before is not there"),
-    ({"plan_date": "2026-11-08", "accepted": TAKEN}, "2026-11-10", [], "the last recorded plan day is not the day before"),
-    ({"plan_date": "2026-11-10", "accepted": TAKEN}, "2026-11-10", [], "the last recorded plan day is not the day before"),
-    ({"plan_date": "2026-11-09"}, "2026-11-10", [], "the day before left no accepted decision"),
-    ({"plan_date": "2026-11-09", "accepted": {"taken": True, "sources": {}}}, "2026-11-10", [], "the day before left no accepted decision"),
-    ({"plan_date": "2026-11-09", "accepted": "BUY"}, "2026-11-10", [], "the day before left no accepted decision"),
-    ({"plan_date": "2026-11-09", "accepted": {"sources": BUY_QQA}}, "2026-11-10", [], "the day before's decision was not taken inside the window before its session's open"),
-    ({"plan_date": "2026-11-09", "accepted": {"taken": False, "sources": BUY_QQA}}, "2026-11-10", [], "the day before's decision was not taken inside the window before its session's open"),
-    ({"plan_date": "2026-11-09", "accepted": {"taken": "yes", "sources": BUY_QQA}}, "2026-11-10", [], "the day before's decision was not taken inside the window before its session's open"),
-    ({"plan_date": "2026-11-09", "accepted": {"taken": True, "sources": {"primary": {"day": "technical", "picks": ["QQA.US"]}}}}, "2026-11-10", [], "the day before was technical for every list"),
-    ({"plan_date": "2026-11-09", "accepted": {"taken": True, "sources": {"primary": {"day": "NO BUY", "picks": []}}}}, "2026-11-10", [], "no list accepted a pick the day before"),
-    ({"plan_date": "2026-11-09", "accepted": TAKEN}, "2026-11-10", ["QQA.US"], ""),
-    ({"plan_date": "2026-11-09", "accepted": TAKEN, "broken": ""}, "2026-11-10", ["QQA.US"], ""),
-    ({"plan_date": "2026-11-09", "accepted": TAKEN, "broken": "the day's rows were changed between two looks"}, "2026-11-10", [], "the day before's record says that its chain was broken"),
-    ({"plan_date": "2026-11-09", "accepted": {"taken": True, "sources": {"primary": {"day": "technical", "picks": ["QQA.US"]}, "rebound_list": {"day": "BUY", "picks": ["qqf.us", ""]}}}}, "2026-11-10", ["QQF.US"], ""),
-    ({"plan_date": "2026-10-31", "accepted": TAKEN}, "2026-11-01", ["QQA.US"], ""),      # the calendar day before, across a month
-    ({"plan_date": "2026-11-09", "accepted": TAKEN}, "x", [], "the plan day is not a date")])
-def test_t1_the_right_to_a_kept_pick(before, day, names, why):
-    assert pp.kept(before, day) == (names, why)
+@pytest.mark.parametrize("entry,source,names,why", [
+    (None, "primary", {}, "the session before left no proved decision"),
+    ("x", "primary", {}, "the session before left no proved decision"),
+    ({"sources": {}}, "primary", {}, "no decision of this list was proved in the session before"),
+    ({"sources": "x"}, "primary", {}, "no decision of this list was proved in the session before"),
+    ({"sources": {"primary": LIST_A}}, "primary", {"QQA.US": 22.0}, ""),
+    ({"sources": {"primary": LIST_A}}, "rebound_list", {}, "no decision of this list was proved in the session before"),      # one list gives the other nothing
+    ({"sources": {"rebound_list": LIST_A}}, "primary", {}, "no decision of this list was proved in the session before"),
+    ({"sources": {"primary": dict(LIST_A, day="technical")}}, "primary", {}, "no decision of this list was proved in the session before"),
+    ({"sources": {"primary": dict(LIST_A, receipt_id="")}}, "primary", {}, "no decision of this list was proved in the session before"),
+    ({"sources": {"primary": dict(LIST_A, sha256=None)}}, "primary", {}, "no decision of this list was proved in the session before"),
+    ({"sources": {"primary": dict(LIST_A, day="NO BUY", picks=[dict(PICK_A, decision="WAIT")])}}, "primary", {"QQA.US": 22.0}, ""),      # a genuine wait keeps its place
+    ({"sources": {"primary": dict(LIST_A, picks=[dict(PICK_A, decision="NO BUY")])}}, "primary", {}, "the proved decision of the session before holds no pick that keeps its place"),
+    ({"sources": {"primary": dict(LIST_A, picks=[])}}, "primary", {}, "the proved decision of the session before holds no pick that keeps its place"),
+    ({"sources": {"primary": dict(LIST_A, withdrawn={"qqa.us": "2026-11-10T12:05:00+00:00"})}}, "primary", {}, "the proved decision of the session before holds no pick that keeps its place"),
+    ({"sources": {"primary": dict(LIST_A, picks=[PICK_A, dict(PICK_A, row=1, symbol="QQB.US", qty="15")], withdrawn={"QQA.US": "x"})}}, "primary", {"QQB.US": 15.0}, ""),
+    ({"sources": {"primary": dict(LIST_A, picks=[PICK_A, PICK_A])}}, "primary", {}, "the proved decision of the session before names a pick twice, or one without a name"),
+    ({"sources": {"primary": dict(LIST_A, picks=[dict(PICK_A, symbol="")])}}, "primary", {}, "the proved decision of the session before names a pick twice, or one without a name"),
+    ({"sources": {"primary": dict(LIST_A, picks="QQA.US")}}, "primary", {}, "the proved decision of the session before does not say its picks or its withdrawals"),
+    ({"sources": {"primary": dict(LIST_A, withdrawn=None)}}, "primary", {}, "the proved decision of the session before does not say its picks or its withdrawals")])
+def test_t1_the_right_of_a_pick(entry, source, names, why):
+    assert pp.rights(entry, source) == (names, why)
 
 
-def test_t1_what_the_tab_holds_of_the_day_before():
-    yesterday = {"format": "1", "plan_date": "2026-11-09", "accepted": TAKEN}
-    assert pp.prior(pp.cells(yesterday), "2026-11-10") == {"plan_date": "2026-11-09", "accepted": TAKEN, "broken": ""}      # while that day's own record stands in the tab
-    assert pp.prior(pp.cells(dict(yesterday, broken="the day was cut more than once")), "2026-11-10")["broken"] == "the day was cut more than once"      # also when it broke after the open
-    today = {"format": "1", "plan_date": "2026-11-10", "previous": {"plan_date": "2026-11-09", "accepted": TAKEN}}
-    assert pp.prior(pp.cells(today), "2026-11-10") == today["previous"]      # and after a look of today has replaced it
-    assert pp.prior(pp.cells({"format": "1", "plan_date": "2026-11-10"}), "2026-11-10") is None and pp.prior([], "2026-11-10") is None and pp.prior([["torn"]], "2026-11-10") is None
+@pytest.mark.parametrize("qty", [0, -1, 1.5, "", None, "22abc", True, "1e2"])
+def test_t1_a_sealed_quantity_that_is_no_whole_number_of_shares_keeps_nothing(qty):
+    assert pp.rights({"sources": {"primary": dict(LIST_A, picks=[dict(PICK_A, qty=qty)])}}, "primary")[0] == {}
 
 
-def test_t1_an_empty_day_in_between_ends_the_right(monkeypatch):
-    """P1-1 of 5b57d31b: 10 Nov QQA picked. 11 Nov a day that listed no name. 12 Nov QQA 68, QQB 80 - QQA kept its place at the lower level,
-    because the plan reached back to the last day on which the ledger held a row. The day in between ends it: technical, or whole and empty."""
-    for name, whole in (("an empty day whose evidence was not whole", False), ("an empty day on whole evidence", True)):
-        one_seat(monkeypatch)
-        monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
-        b = tabs(qual=both(80, 60))
-        assert run(b, monkeypatch=monkeypatch) == 0 and kinds(b, "2026-11-10") == {"QQA.US": "PICK", "QQB.US": "PIPELINE"}
-        assert record(b)["accepted"]["taken"] is False and look(b, NOW, monkeypatch) == 0      # the cut of the morning is a look; the decision is taken inside the window
-        assert record(b)["accepted"] == {"rule": R.__version__, "at": "2026-11-10T11:00:00Z", "taken": True, "sources": {"primary": {"day": "BUY", "picks": ["QQA.US"], "why": []}}}
-        second = shift(b, 1, [], cal_whole=whole)
-        assert run(b, now=second, monkeypatch=monkeypatch) == 0 and look(b, second, monkeypatch) == 0 and ledger(b, "2026-11-11") == [], name
-        said = record(b)
-        assert (said["cut"]["state"], said["previous"]["plan_date"], said["previous"]["accepted"]["sources"]["primary"]["picks"]) == ("empty", "2026-11-10", ["QQA.US"])
-        assert said["accepted"]["sources"]["primary"]["day"] == ("NO BUY" if whole else "technical") and said["accepted"]["sources"]["primary"]["picks"] == [] and said["accepted"]["taken"], name
-        third = shift(b, 2, both(68, 80))
-        assert run(b, now=third, monkeypatch=monkeypatch) == 0
-        assert kinds(b, "2026-11-12") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"}, name      # 68 is a new name under 72: QQB has the seat
-        assert "under the entry level 72" in {r["Symbol"]: r["Waiting For"] for r in ledger(b, "2026-11-12")}["QQA.US"]
-        assert record(b)["cut"]["evidence"]["retention"] == {"from": "2026-11-11", "why": "no list accepted a pick the day before" if whole else "the day before was technical for every list",
-                                                             "names": []}
-    one_seat(monkeypatch)                                                     # a day on which the plan did not run at all: the same
-    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
-    b = tabs(qual=both(80, 60))
-    assert run(b, monkeypatch=monkeypatch) == 0 and look(b, NOW, monkeypatch) == 0
-    third = shift(b, 2, both(68, 80))
-    assert run(b, now=third, monkeypatch=monkeypatch) == 0 and kinds(b, "2026-11-12") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"}
-    assert record(b)["cut"]["evidence"]["retention"]["why"] == "the last recorded plan day is not the day before"
-    control = tabs(qual=both(80, 60))                                         # and from one day to the next the pick does stay down to 67, as it did
-    assert run(control, monkeypatch=monkeypatch) == 0 and look(control, NOW, monkeypatch) == 0
-    assert run(control, now=shift(control, 1, both(68, 80)), monkeypatch=monkeypatch) == 0 and kinds(control, "2026-11-11") == {"QQA.US": "PICK", "QQB.US": "PIPELINE"}
-    assert record(control)["cut"]["evidence"]["retention"] == {"from": "2026-11-10", "why": "", "names": ["QQA.US"]} and held(control, NOW + dt.timedelta(days=1), TODAY + dt.timedelta(days=1)) == {"primary": []}
-    early = tabs(qual=both(80, 60))                                           # a day whose only look was the cut of the morning: a look, and no decision (the receipt needs a look of the last three hours)
-    assert run(early, monkeypatch=monkeypatch) == 0
-    assert run(early, now=shift(early, 1, both(68, 80)), monkeypatch=monkeypatch) == 0 and kinds(early, "2026-11-11") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"}
-    assert record(early)["cut"]["evidence"]["retention"]["why"] == "the day before's decision was not taken inside the window before its session's open"
-    after = tabs(qual=both(80, 60))                                           # and a look after the open (14:30 UTC) takes nothing back from the decision of the window
-    assert run(after, monkeypatch=monkeypatch) == 0 and look(after, NOW, monkeypatch) == 0
-    inside = record(after)["accepted"]
-    assert run(after, now=NOW + dt.timedelta(hours=8), monkeypatch=monkeypatch) == 0 and record(after)["accepted"] == inside and len(record(after)["looks"]) == 3
-    assert run(after, now=shift(after, 1, both(68, 80)), monkeypatch=monkeypatch) == 0 and kinds(after, "2026-11-11")["QQA.US"] == "PICK"
+def test_t1_the_tab_of_proved_decisions():
+    e = lambda session, klass="rehearsal": {"session": session, "class": klass, "sources": {"primary": LIST_A}}  # noqa: E731
+    grid = pp.proved_cells([e("2026-11-10")])
+    assert pp.proved_read(grid) == [e("2026-11-10")] and grid[0][:3] == ["Decisions proved", "1", "1"]
+    assert pp.proved_read([]) is None and pp.proved_read([["x"]]) is None and pp.proved_read(pp.cells({"format": "1", "plan_date": "2026-11-10"})) is None
+    torn = [list(r) for r in grid]
+    torn[1][1] = torn[1][1].replace("QQA.US", "QQB.US")
+    assert pp.proved_read(torn) is None                                        # a cell that was changed: the digest of the whole is not the line's
+    assert pp.proved_read([[grid[0][0], "2", *grid[0][2:]], *grid[1:]]) is None      # nor a count that is not the entries'
+    assert pp.proved_entry([e("2026-11-10"), e("2026-11-10", "of record")], "2026-11-10", "rehearsal") == e("2026-11-10")      # one is never given for the other
+    assert pp.proved_entry([e("2026-11-10")], "2026-11-10", "of record") is None and pp.proved_entry([e("2026-11-10")], "2026-11-09", "rehearsal") is None
+    assert pp.proved_entry([e("2026-11-10"), e("2026-11-10")], "2026-11-10", "rehearsal") is None and pp.proved_entry(None, "2026-11-10", "rehearsal") is None
+    many = None
+    for n in range(1, 13):
+        many = pp.proved_merge(many, e("2026-11-%02d" % n))
+    assert [x["session"] for x in many] == ["2026-11-%02d" % n for n in range(5, 13)] and len(many) == pp.PROVED_KEEP
+    again = pp.proved_merge(many, dict(e("2026-11-12"), sources={}))          # the entry of a session and class is replaced, never doubled
+    assert len(again) == pp.PROVED_KEEP and again[-1]["sources"] == {} and pp.proved_merge(again, e("2026-11-12", "of record"))[-2:] == [e("2026-11-12", "of record"), again[-1]]
 
 
-def test_t1_a_quota_answer_on_the_day_befores_record_is_waited_out_and_another_error_gives_no_right(monkeypatch):
-    """The cut reads the record of the day before once. The per-minute quota answer of the workbook is waited out, as for every read of
-    that tab, so a busy minute does not decide which name has the seat; a read that fails otherwise gives no right, and the cut says so."""
+def test_t1_a_quota_answer_on_the_proved_decisions_is_waited_out_and_another_error_gives_no_right(monkeypatch, tmp_path):
+    """The cut reads the tab of proved decisions once. The per-minute quota answer of the workbook is waited out, so a busy minute does not
+    decide which name has the seat; a read that fails otherwise gives no right - and the day's receipt, which reads the store, does not
+    accept a cut that kept nothing where a decision was proved."""
     class Quota(Exception):
         pass
 
     for name, error, naps_, keeps in (("the quota answer, once", Quota("APIError: [429]: Quota exceeded for quota metric 'Read requests'"), [65], True),
                                       ("another error", RuntimeError("the tab could not be read"), [], False)):
-        one_seat(monkeypatch)
-        monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
+        b, store = first_day(monkeypatch), T.Store()
+        assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
         naps = []
         monkeypatch.setattr(dp, "_SLEEP", naps.append)
-        b = tabs(qual=both(80, 60))
-        assert run(b, monkeypatch=monkeypatch) == 0 and look(b, NOW, monkeypatch) == 0
-        second, tab, calls = shift(b, 1, both(68, 80)), b.tabs[pp.TAB], []
+        tab, calls = b.tabs[pp.PROVED_TAB], []
         real = tab.get
 
         def get(range_name, real=real, calls=calls, error=error):
@@ -1143,105 +1316,49 @@ def test_t1_a_quota_answer_on_the_day_befores_record_is_waited_out_and_another_e
                 raise error
             return real(range_name)
         monkeypatch.setattr(tab, "get", get)
-        assert run(b, now=second, monkeypatch=monkeypatch) == 0 and naps == naps_, name
+        second_day(b, monkeypatch)
         kept_ = record(b)["cut"]["evidence"]["retention"]
-        assert kinds(b, "2026-11-11") == ({"QQA.US": "PICK", "QQB.US": "PIPELINE"} if keeps else {"QQB.US": "PICK", "QQA.US": "PIPELINE"}), name
-        assert kept_ == ({"from": "2026-11-10", "why": "", "names": ["QQA.US"]} if keeps else
-                         {"from": "2026-11-10", "why": "the publication record was not read (RuntimeError)", "names": []}), name
+        assert naps == naps_ and kinds(b, "2026-11-11") == (KEPT_A if keeps else NEW_B), name
+        assert (kept_["why"], bool(kept_["names"])) == (("", True) if keeps else ("the proved decisions were not read (RuntimeError)", False)), name
+        assert run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05", 1), tmp_path) == 0
+        assert (R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)["sources"]["primary"]["day"] == "BUY") is keeps, name
 
 
-def test_t1_a_pick_that_the_days_decision_does_not_hold_keeps_nothing(monkeypatch):
-    """P1-2 of 5b57d31b, its first case: at 11:00 UTC, inside the window, a whole cut lists no name - the list's decision of the day is NO BUY.
-    At 11:05 QQA is on the page and becomes a PICK row. The receipt stays NO BUY; the next cut kept QQA at the lower level on the row."""
-    one_seat(monkeypatch)
-    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
-    b = tabs(qual=[])
-    assert run(b, now=NOW + dt.timedelta(hours=4), monkeypatch=monkeypatch) == 0 and record(b)["cut"]["state"] == "empty"
-    assert record(b)["accepted"]["sources"]["primary"] == {"day": "NO BUY", "picks": [], "why": []}
-    b.tabs["Top_10_Investments"] = Sheet(board(qual=both(80, 60)))
-    assert run(b, now=NOW + dt.timedelta(hours=4, minutes=5), monkeypatch=monkeypatch) == 0 and kinds(b, "2026-11-10") == {"QQA.US": "PICK", "QQB.US": "PIPELINE"}
-    said = record(b)
-    assert R.settled(said, TODAY, {}) == {"primary": pp.stamp(NOW + dt.timedelta(hours=4))} and len(said["earlier"]) == 1
-    assert said["accepted"]["sources"]["primary"] == {"day": "NO BUY", "picks": [], "why": []}      # the row is published; the decision of the day does not hold it
-    third = shift(b, 1, both(68, 80))
-    assert run(b, now=third, monkeypatch=monkeypatch) == 0 and kinds(b, "2026-11-11") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"}
-    assert record(b)["cut"]["evidence"]["retention"] == {"from": "2026-11-10", "why": "no list accepted a pick the day before", "names": []}
-    assert [r["Kind"] for r in ledger(b, "2026-11-10")] == ["PICK", "PIPELINE"]      # the recommendation as it was published stays, for audit
-
-
-def test_t1_a_pick_of_a_day_that_the_receipt_holds_technical_keeps_nothing(monkeypatch):
-    """P1-2 of 5b57d31b, its second case: a pick sized on a price stamped a minute after the cut. The receipt holds the day technical (a fault
-    that only it could see, ruling l); the row stays a PICK, and gives no right the next day."""
-    one_seat(monkeypatch)
-    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
-    b = tabs(qual=both(80, 60))
-    b.tabs["Global_Markets"] = Sheet([HEAD] + [[c.replace("2026-11-10 06:30:00", "2026-11-10 07:01:00") for c in r] for r in SOURCES[1:]])
-    assert run(b, monkeypatch=monkeypatch) == 0 and kinds(b, "2026-11-10")["QQA.US"] == "PICK" and look(b, NOW, monkeypatch) == 0
-    assert record(b)["accepted"]["taken"] is True
-    said = record(b)["accepted"]["sources"]["primary"]
-    assert (said["day"], said["picks"]) == ("technical", []) and any("later time than the cut" in w for w in said["why"]) and held(b)["primary"]
-    assert run(b, now=shift(b, 1, both(68, 80)), monkeypatch=monkeypatch) == 0 and kinds(b, "2026-11-11") == {"QQB.US": "PICK", "QQA.US": "PIPELINE"}
-    assert record(b)["cut"]["evidence"]["retention"]["why"] == "the day before was technical for every list"
-
-
-def test_t1_the_accepted_decision_is_the_receipts_rule_and_stands_from_the_open_on(monkeypatch):
-    rows = [T.row(), T.row("QQP.US", "PIPELINE", "")]
-    grid, day_ = T.grid_of(rows), dt.date(2027, 1, 4)
-    whole = T.record(rows)
-    got = R.judged(whole, grid, day_, {})
-    assert got == {"rule": R.__version__, "at": "2027-01-04T12:40:00Z", "sources": {"primary": {"day": "BUY", "picks": ["QQA.US"], "why": []}, "rebound_list": {"day": "NO BUY", "picks": [], "why": []}}}
-    taken = dict(got, taken=True)                                             # 12:40 UTC on 4 Jan 2027: inside the window that opens at 10:30
-    assert {s: x["day"] for s, x in got["sources"].items()} == {s: x["day"] for s, x in T.receipt(T.run(rows, pub=pp.cells(whole)))["sources"].items()}      # the receipt of that record says the same
-    waits = [T.row(status="WAIT"), rows[1]]
-    assert R.judged(T.record(waits), T.grid_of(waits), day_, {})["sources"]["primary"] == {"day": "NO BUY", "picks": ["QQA.US"], "why": []}      # whole, nothing to buy yet: the pick is the day's
-    broken = R.judged(dict(whole, broken="the day's rows were changed between two looks"), grid, day_, {})
-    assert {x["day"] for x in broken["sources"].values()} == {"technical"} and all(x["picks"] == [] and x["why"] for x in broken["sources"].values())
-    assert R.judged(dict(whole, status=dict(whole["status"], at=None)), grid, day_, {})["sources"]["primary"]["why"] == ["the record's last look has no time"]
-    assert R.judged({"status": {"at": "2027-01-04T12:40:00Z"}, "cut": {"evidence": 7}}, grid, day_, {})["sources"]["primary"]["day"] == "technical"      # whatever the record holds, no error
-    # before the open every look judges; from the open on the day's decision stands as the last look before it left it
-    assert R.accepted(whole, grid, day_, {}, None) == taken and R.accepted(whole, grid, day_, {}, {"sources": {"primary": {"day": "technical"}}}) == taken
-    for at, inside in (("2027-01-04T10:29:59Z", False), ("2027-01-04T10:30:00Z", True), ("2027-01-04T14:29:59Z", True)):      # the window: four hours before the open of 14:30 UTC
-        early = dict(whole, status=dict(whole["status"], at=at), looks=[dict(whole["looks"][0], at=at)], transitions=[dict(m, at=at, quote_at="2027-01-04T08:19:00Z") for m in whole["transitions"]])
-        assert R.accepted(early, grid, day_, {}, None) == dict(got, at=at, taken=inside), at
-    opened = dict(whole, status=dict(whole["status"], at="2027-01-04T14:30:00Z"))      # the open of 4 Jan 2027: 14:30 UTC
-    assert R.accepted(opened, grid, day_, {}, taken) is taken
-    late = R.accepted(opened, grid, day_, {}, None)
-    assert {x["day"] for x in late["sources"].values()} == {"technical"} and late["sources"]["primary"]["why"] == ["no look of the day was judged before the open"] and late["taken"] is False
-    assert R.accepted(opened, grid, day_, {}, {"sources": {}}) == late
-    # a plan day that is no session (Saturday 2 Jan 2027) has no open of its own: every look of it judges, against the next session's open
-    json_ = __import__("json")
-    sat = [[c.replace("2027-01-04", "2027-01-02") if isinstance(c, str) else c for c in r] for r in grid]      # the same day's rows and record, two days earlier
-    weekend = json_.loads(json_.dumps(whole).replace("2027-01-04", "2027-01-02"))
-    weekend["status"]["rows_sha256"] = pp.digest(pp.day_rows(sat, "2027-01-02"))
-    assert R.session_open(dt.date(2027, 1, 2)) is None and R.next_open(dt.date(2027, 1, 2)) == R.session_open(day_) and R.next_open(day_) == R.session_open(day_)
-    late_look = dict(weekend, status=dict(weekend["status"], at="2027-01-02T20:20:00Z"), looks=[dict(weekend["looks"][0], at="2027-01-02T20:20:00Z")],
-                     transitions=[dict(m, at="2027-01-02T20:20:00Z") for m in weekend["transitions"]])
-    for rec in (weekend, late_look):                                          # 12:40 and 20:20 UTC: on a Monday the second would be after the open
-        assert R.accepted(rec, sat, dt.date(2027, 1, 2), {}, None)["sources"]["primary"] == {"day": "BUY", "picks": ["QQA.US"], "why": []}, rec["status"]["at"]
-        assert R.accepted(rec, sat, dt.date(2027, 1, 2), {}, None)["taken"] is True      # a day without a session has no window: its last look speaks for it
-    assert R.settled(weekend, dt.date(2027, 1, 2), {}) == {}                  # no window, so nothing stood in one
-    assert R.next_open(dt.date(2099, 1, 1)) is None and R.judged(weekend, sat, dt.date(2099, 1, 1), {})["sources"]["primary"]["why"] == ["no session of the calendar follows the plan day"]
-
-
-def test_t1_the_receipt_holds_the_cut_to_the_right_it_kept_on():
+def test_t1_the_receipt_holds_the_cut_to_the_proved_decision():
+    """retention_fault(): the cut says the session, the class, the right of every name and what it did with each - and that is held to the
+    store's word, or (a run that writes nothing) to the tab's."""
     assert day()[0] == {"primary": "BUY", "rebound_list": "NO BUY"}
-    ev = lambda **r: {"evidence": dict(copy.deepcopy(T.EVIDENCE), retention=dict({"from": "2027-01-03", "names": [], "why": ""}, **r))}  # noqa: E731
-    word = "the cut kept a pick that the day before had not accepted"
-    days, got = day(ev(names=["QQA.US"]))                                     # kept, and the record carries nothing of the day before
-    assert days == {"primary": "technical", "rebound_list": "technical"} and word in got["faults"]
+    base = T.EVIDENCE["retention"]
+    ev = lambda **r: {"cut": {"evidence": {"retention": dict(base, **r)}}}  # noqa: E731
+    mon, entry = dt.date(2027, 1, 4), {"session": "2026-12-31", "class": "rehearsal", "sources": {"primary": LIST_A}}
+    right = dict(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}, receipt_id=LIST_A["receipt_id"], sha256=LIST_A["sha256"])
+    f = lambda record, proved, klass="rehearsal", on=mon: R.retention_fault(record, on, klass, proved)  # noqa: E731
+    assert f(ev(), None) == f(ev(), {"tab": None}) == f(ev(), {"store": None}) == f(ev(), {"store": {"session": "2026-12-31", "class": "rehearsal", "sources": {}}}) == ""
+    assert f(ev(**right), {"store": entry}) == f(ev(**right), {"tab": entry}) == f(ev(**dict(right, rights={"qqa.us": "22"}, names={"QQA.US": 22})), {"store": entry}) == ""
+    assert f(ev(**dict(right, names={}, dropped={"QQA.US": "it was bought since"})), {"store": entry}) == ""      # a right that the cut says it left out, and why
+    other_receipt = "the receipt that the cut kept its picks by is not the one that was sealed for the main list in the session before"
+    assert f(ev(**dict(right, receipt_id="2026-12-31-" + "c" * 32)), {"store": entry}) == f(ev(**dict(right, sha256="c" * 64)), {"store": entry}) == other_receipt
+    assert f(ev(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}), {"store": entry}) == f(ev(receipt_id=LIST_A["receipt_id"], sha256=LIST_A["sha256"]), None) == other_receipt
+    said = "the cut does not say which picks it kept from the session before, and by what right"
     silent = copy.deepcopy(T.EVIDENCE)
     del silent["retention"]
-    assert "the cut does not say which picks it kept from the day before" in day({"evidence": silent})[1]["faults"]
-    assert "the cut does not say which picks it kept from the day before" in day(ev(names="QQA.US"))[1]["faults"]
-    rows = [T.row(), T.row("QQP.US", "PIPELINE", "")]
-    right = {"plan_date": "2027-01-03", "accepted": TAKEN}
-    held_ = lambda previous, **r: R.record_faults(dict(T.record(rows, cut=ev(**r)), previous=previous), T.grid_of(rows), dt.date(2027, 1, 4), T.NOW, {}, [])  # noqa: E731
-    assert held_(right, names=["QQA.US"]) == {"primary": [], "rebound_list": []}
-    for previous in (None, dict(right, plan_date="2027-01-02"), {"plan_date": "2027-01-03", "accepted": {"taken": True, "sources": {"primary": {"day": "technical", "picks": ["QQA.US"]}}}},
-                     {"plan_date": "2027-01-03", "accepted": {"taken": True, "sources": {"primary": {"day": "BUY", "picks": ["QQB.US"]}}}}, {"plan_date": "2027-01-03", "accepted": {"sources": BUY_QQA}},
-                     dict(right, broken="the day was cut more than once")):
-        assert word in held_(previous, names=["QQA.US"])["primary"], previous
-    assert R.retention_fault({"cut": {"evidence": {"retention": {"names": []}}}}, dt.date(2027, 1, 4)) == ""
+    assert f({"cut": {"evidence": silent}}, None) == f(ev(names=["QQA.US"]), None) == f(ev(rights=None), None) == f({}, None) == said
+    assert said in day({"evidence": silent})[1]["faults"] and day({"evidence": silent})[0] == {"primary": "technical", "rebound_list": "technical"}
+    other = "the cut kept its picks by another session, or another class of decision, than the one before this day"
+    assert f(ev(session="2027-01-03"), None) == f(ev(session=None), None) == f(ev(), None, "of record") == f(ev(**{"class": "of record"}), None) == other
+    lost = "the proved decision of the session before could not be read, so what the cut kept cannot be held to it"
+    assert f(ev(), {"error": "ConnectionError"}) == f(ev(**right), {"error": "Conflict"}) == f(ev(), {}) == f(ev(), "x") == lost
+    not_it = "what the cut held to be the rights of the session before is not what that session's proved decision gives"
+    ids = dict(receipt_id=LIST_A["receipt_id"], sha256=LIST_A["sha256"])
+    bare = dict(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0})               # the names, and no receipt: what a cut keeps where nothing was proved
+    assert f(ev(**bare), None) == f(ev(**bare), {"store": None}) == f(ev(**ids), {"store": entry}) == f(ev(**dict(ids, rights={"QQA.US": 15.0}, names={"QQA.US": 15.0})), {"store": entry}) == not_it
+    assert f(ev(**bare), {"store": {"session": "2026-12-31", "class": "rehearsal", "sources": {"rebound_list": LIST_A}}}) == not_it      # the other list's purchase
+    assert f(ev(**bare), {"store": None, "tab": entry}) == not_it             # the store's word, not the tab's, where the store was read
+    wrong = "the cut kept a pick, or a quantity, that the proved decision of the session before does not give - or left one out without saying why"
+    assert f(ev(**dict(ids, rights={"QQA.US": 22.0}, names={"QQA.US": 15.0})), {"store": entry}) == f(ev(**dict(ids, rights={"QQA.US": 22.0})), {"store": entry}) == wrong
+    assert f(ev(**dict(right, names={"QQA.US": 22.0, "QQB.US": 5.0})), {"store": entry}) == f(ev(**dict(right, dropped={"QQA.US": "x"})), {"store": entry}) == wrong
+    days, got = day({"evidence": dict(copy.deepcopy(T.EVIDENCE), retention=dict(base, **right))})      # through the receipt: kept, and nothing proved
+    assert days == {"primary": "technical", "rebound_list": "technical"} and not_it in got["faults"]
 
 
 def ledger_dicts(grid):
@@ -1349,6 +1466,49 @@ def test_t3_one_instant_for_the_cut(monkeypatch, capsys):
     assert pp.record_age_fault(dict(free, at="2026-11-12T07:02:01Z"), "primary") == ""      # a list that did not need the record is not held to its age
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "plan_publication.record_state(rec_grid or [], cut_moment)" in src and "plan_publication.calendar_state(events[0], cut_moment" in src and '"at": plan_publication.stamp(cut_moment)' in src
+    assert "ledger_rows(plan, day, riyadh_str(cut_moment)" in src and "ledger_rows(plan, day, stamp" not in src
+
+
+def test_t3_a_number_with_more_places_than_the_digest_keeps_is_not_the_producers():
+    """P2-2 of a66133c9: the digest takes each number to six places and the profit test read the cell as it stood. Rose 65 and 64.9999999
+    were one digest and two verdicts (the limit is 65). A number that the digest cannot tell from another is a fault of the record."""
+    whole = page(view())
+    at = next(i for i, r in enumerate(whole) if "Rose %" in r)
+    col = whole[at].index("Rose %")
+    n = next(i for i in range(at + 1, len(whole)) if len(whole[i]) > col and whole[i][col] not in ("", None))
+    was = float(whole[n][col])
+    assert pp.record_state(whole, NOW)["whole"] is True
+    for cell, ok in (("%.7f" % (was - 0.0000001), False), (was - 0.0000001, False), ("%.7f" % (was + 0.0000004), False), ("%.6f" % was, True), ("%.1f" % was, True), (was, True)):
+        changed = [list(r) for r in whole]
+        changed[n][col] = cell
+        assert pp.record_cell("Rose %", cell) == pp.record_cell("Rose %", was), cell      # one word to the digest in every case here
+        got = pp.record_state(changed, NOW)
+        assert got["whole"] is ok and (ok or got["faults"] == ["1 number(s) with more decimal places than the record's digest keeps (six): what a rule would read is not what its producer signed"]), cell
+    assert pp.record_cell("Rose %", "64.9999999") == pp.record_cell("Rose %", "65") == "65" and pp.record_cell("Rose %", "64.999999") == "64.999999"
+
+
+def test_t3_the_ledger_and_the_simulation_take_the_cuts_instant_too(monkeypatch):
+    """P1-8 of a66133c9: the run began at 14:29:00 UTC, a minute before the open, and cut at 14:30:30, after it. The record kept 14:30:30 and
+    the receipt turned the late cut away - but the ledger kept the run's start, so the paper book gave its order to that day's open. One
+    instant: the record's, the ledger's, the page's and the simulation's."""
+    one_seat(monkeypatch)
+    began, cut_at = utc("14:29"), utc("14:30") + dt.timedelta(seconds=30)
+    calls = []
+    monkeypatch.setattr(dp, "_NOW", lambda: (calls.append(1), began if len(calls) == 1 else cut_at)[1])
+    monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
+    b = tabs()
+    assert dp.run_once(False, book=b)[0] == 0
+    made_, rows = record(b)["cut"], ledger(b, "2026-11-10")
+    assert made_["at"] == "2026-11-10T14:30:30Z" and {r["Cut At (Riyadh)"] for r in rows} == {"2026-11-10 17:30"} == {made_["cut_at"]}      # 14:30 UTC, to the minute as the ledger keeps it
+    assert any("cut 2026-11-10 17:30 Riyadh" in str(c) for r in b.tabs["Daily_Plan"].values for c in r)                                  # the page's own line
+    sessions = [dt.date(2026, 11, 10), dt.date(2026, 11, 11)]
+    cut_ = paper_book.riyadh_time(rows[0]["Cut At (Riyadh)"])
+    assert paper_book.first_session_after(cut_, dt.date(2026, 11, 10), sessions) == dt.date(2026, 11, 11)                              # after the open of the 10th: the next session's order
+    assert paper_book.first_session_after(paper_book.riyadh_time("2026-11-10 17:29"), dt.date(2026, 11, 10), sessions) == dt.date(2026, 11, 10)      # what the run's start had said
+    assert "the time of the cut is missing or in the future" in held(b, cut_at)["primary"] or held(b, cut_at)["primary"]                 # and the receipt holds no decision on it
+    calls.clear()                                                             # an empty cut keeps the same instant where the ledger has no row to say it
+    empty = tabs(qual=[])
+    assert dp.run_once(False, book=empty)[0] == 0 and record(empty)["cut"]["state"] == "empty" and record(empty)["cut"]["cut_at"] == "2026-11-10 17:30"
 
 
 def pick_(sym, rank, rebound=False):
@@ -1575,7 +1735,8 @@ def test_t5_a_kept_date_clears_only_with_its_own_time_and_its_source(name, sourc
         assert seen["earn_seen"] in ("2026-11-09 15:16", "2026-11-08 22:00")
     else:
         assert (seen["earn"], seen["earn_failed"], seen["earn_needed"]) == ("UNKNOWN", True, True) and "the calendar's date for it (2026-12-10) clears nothing" in seen["earn_why"], name
-        assert kinds(b) == {"QQA.US": "PIPELINE", "QQB.US": DIAG} and held(b)["primary"] and record(b)["cut"]["disposition"]["primary"]
+        whole_page = record(b)["cut"]["evidence"]["calendar"]["complete"]      # a page that carries a time after the cut, or one that is no time, is not its run's own page: no row of it clears
+        assert kinds(b) == {"QQA.US": "PIPELINE", "QQB.US": DIAG if whole_page else "PIPELINE"} and held(b)["primary"] and record(b)["cut"]["disposition"]["primary"]
 
 
 def test_t5_a_near_date_blocks_whatever_stands_behind_it(monkeypatch):

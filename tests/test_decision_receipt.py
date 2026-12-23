@@ -49,10 +49,15 @@ def grid_of(rows):
 
 TABLES = {t: {"missing": [], "rows": 3, "unnamed": 0, "whole": True} for t in pp.TABLES}
 WHOLE = {"titles": 1, "declared": 2, "header": True, "read": 2, "whole": True}
+CAL_PAGE = [["Symbol", "Next Earnings Date"], ["QQA.US", "2027-02-10"]]       # the calendar as the cut read it, and the record of the run that wrote it
+CAL_RUN = pp.read_producer(pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, dt.datetime(2027, 1, 3, 12, 17, tzinfo=UTC), CAL_PAGE,
+                                              {"harvest": {"at": "2027-01-03 15:16", "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True}}), "calendar_sync")
 EVIDENCE = {"forecast_record": {"mode": "enforce", "profit_test": True, "required": {"primary": True, "rebound_list": True}, "read": True, "whole": True, "why": "", "faults": [],
                                 "built": "2027-01-04T00:28:00Z", "through": "2026-12-31", "sha256": "cd" * 32, "rows": 8, "markets": 1, "applied": {}},
-            "calendar": {"said": True, "rows": 3, "failed": 0, "newest": "2027-01-03 15:16"},      # 1.0.2: what the rules of the cut rested on
-            "retention": {"from": "2027-01-03", "names": [], "why": "the record of the plan day before is not there"}}      # and which picks it kept
+            "calendar": {"said": True, "rows": 3, "failed": 0, "newest": "2027-01-03 15:16", "page": "Top_10_Investments", "page_sha256": pp.page_sha(CAL_PAGE, "calendar_sync"),
+                         "producer": CAL_RUN, "complete": True, "complete_why": ""},      # 1.0.2: what the rules of the cut rested on - and whose work the calendar page was
+            "retention": {"session": "2026-12-31", "class": "rehearsal", "source": "primary", "receipt_id": None, "sha256": None,      # and which picks it kept, by what:
+                          "why": "the session before left no proved decision", "rights": {}, "names": {}, "dropped": {}, "ledger_differs": []}}      # 4 Jan 2027 follows the session of 31 Dec
 
 
 def record(rows, cut=None, status=None, no_cut=False, **top):
@@ -339,6 +344,11 @@ def listed(env=None, at=AT_CUT - dt.timedelta(hours=1), page=REB_PAGE, **change)
     return dict({"mode": "on", "whole": True, "why": "", "read": 1, "page_sha256": pp.page_sha(REB_PAGE, "rebound_watch"), "producer": dict(said_, **change)})
 
 
+def ofr(cut=None):
+    """A cut of a day of record: what it kept, it kept by a decision of record (a rehearsal's proved decision gives such a day nothing)."""
+    return dict({"evidence": dict(EVIDENCE, retention=dict(EVIDENCE["retention"], **{"class": "of record"}))}, **(cut or {}))
+
+
 def bound(rows=None, cut=None, reb=None, **kw):
     """A run whose producers have left their records."""
     rows = [row(), row("QQP.US", "PIPELINE", "")] if rows is None else rows
@@ -350,8 +360,9 @@ ENV = {"RECEIPT_SETTINGS": "TFB_TAP_A", "TFB_TAP_A": "1"}
 
 def test_d3_a_receipt_is_a_rehearsal_until_the_registry_binds_everything(tmp_path):
     assert receipt()["class"] == "rehearsal" and "the operating registry is not frozen" in receipt()["rehearsal_because"]
-    got = R.build(bound(), DAY1, NOW, ENV, frozen_root(tmp_path))
+    got = R.build(bound(cut=ofr()), DAY1, NOW, ENV, frozen_root(tmp_path))
     assert got["holdings_faults"] == [] and got["faults"] == []
+    assert "another class of decision" in R.build(bound(), DAY1, NOW, ENV, frozen_root(tmp_path))["faults"][0]      # a day of record that kept by a rehearsal's word
     assert (got["class"], got["rehearsal_because"], got["kind"], got["registry"]["version"]) == ("of record", [], "economic", "1.0.0") and "parents" not in got["registry"]
     good = json.loads((tmp_path / R.REGISTRY).read_text())["parents"]
     for change, why in ((dict(status="draft"), "not frozen"), (dict(parents={k: v for k, v in good.items() if k != "scripts/exit_plan.py"}), "every file"),
@@ -368,13 +379,13 @@ def test_d3_under_the_registry_each_producer_is_held_to_its_code_and_settings(tm
     root, rows = frozen_root(tmp_path), [row(), row("QQP.US", "PIPELINE", "")]
     for cut, why in (({"settings": {"TFB_PLAN_PICKS": "4"}}, "other settings"), ({"settings": {"TFB_PLAN_PICKS": "3", "TFB_PLAN_NEW": "1"}}, "other settings"),
                      ({"files": dict(pp.files(ROOT), **{"scripts/daily_plan.py": "1" * 64})}, "other code")):
-        got = R.build(bound(pub=publication(rows, cut=cut)), DAY1, NOW, ENV, root)
+        got = R.build(bound(pub=publication(rows, cut=ofr(cut))), DAY1, NOW, ENV, root)
         assert got["kind"] == "technical" and got["class"] == "of record" and len(got["faults"]) == 1 and why in got["faults"][0]
     later = [dict(x) for x in record(rows)["looks"]] + [{"at": "2027-01-04T12:40:00Z", "tables_fault": "", "settings_sha256": SAME, "files_sha256": "0" * 64}]
-    assert "other code" in R.build(bound(pub=publication(rows, looks=later)), DAY1, NOW, ENV, root)["faults"][0]
-    good = bound()
+    assert "other code" in R.build(bound(pub=publication(rows, looks=later, cut=ofr())), DAY1, NOW, ENV, root)["faults"][0]
+    good = bound(cut=ofr())
     assert R.build(good, DAY1, NOW, ENV, root)["kind"] == "economic"
-    got = R.build(bound(reb=listed({"TFB_REBOUND_A": "2"})), DAY1, NOW, ENV, root)
+    got = R.build(bound(reb=listed({"TFB_REBOUND_A": "2"}), cut=ofr()), DAY1, NOW, ENV, root)
     assert (got["sources"]["primary"]["day"], got["sources"]["rebound_list"]["day"]) == ("BUY", "technical") and "other settings" in got["faults"][0]
     got = R.build(dict(good, producers=dict(good["producers"], exit_plan=[])), DAY1, NOW, dict(ENV, TFB_TAP_A="2"), root)
     assert got["kind"] == "economic" and len(got["holdings_faults"]) == 2                          # the holdings' producers are no evidence of a pick
@@ -934,7 +945,9 @@ def test_d7_the_log_and_the_switch(tmp_path, capsys):
     s = Store()
     assert R.main(["--input", str(f)], now=NOW, store=s, env={"TFB_RECEIPT_WRITE": "on"}) == 0 and len(s.seals()) == 2
     assert R.main(["--input", str(tmp_path / "none.json")], now=NOW, store=Store(), env={"TFB_RECEIPT_WRITE": "on"}) == 0
-    assert R.main(["--input", str(f)], now=NOW, store=Store(cut=(1, "before")), env={"TFB_RECEIPT_WRITE": "on"}) == 1
+    assert R.main(["--input", str(f)], now=NOW, store=Store(cut=(2, "before")), env={"TFB_RECEIPT_WRITE": "on"}) == 1      # the store fails as the receipt is written
+    lost = Store(cut=(1, "before"))                                           # 1.0.2: it fails as the session before is read - that day's proof is not known,
+    assert R.main(["--input", str(f)], now=NOW, store=lost, env={"TFB_RECEIPT_WRITE": "on"}) == 0 and [r["kind"] for r in lost.seals()] == ["rehearsal-technical"]      # and the receipt is technical
     s = Store()
     assert R.main(["--input", str(f)], now=OPENS, store=s, env={"TFB_RECEIPT_WRITE": "on"}) == 0 and s.data == []
     said = capsys.readouterr().out

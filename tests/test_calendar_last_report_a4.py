@@ -226,7 +226,7 @@ def _run(mod, monkeypatch, sheet, symbols, ctx, last=None, last_raises=None, gat
     monkeypatch.setitem(sys.modules, "core.providers.calendar_provider", prov)
     monkeypatch.setattr(mod, "_open_book", lambda: book)
     monkeypatch.setattr(mod, "_today_riyadh", lambda: TODAY)
-    monkeypatch.setenv("TFB_CALENDAR_PAGES", "Top_10_Investments")
+    monkeypatch.setenv("TFB_CALENDAR_PAGES", "My_Portfolio")      # run_calendar_sync 1.3.4: the plan's own page is harvested only with its whole table of qualified names; these legs read a plain page
     monkeypatch.delenv("TFB_CALENDAR_TICKER_GUARD", raising=False)
     monkeypatch.delenv("TFB_CALENDAR_DAYS_BACK", raising=False)
     if gate is None:

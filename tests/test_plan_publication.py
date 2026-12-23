@@ -28,8 +28,12 @@ NO_DATE = "eodhd via calendar_provider v1.5.0 [events unknown:earnings/ex-div] [
 def tabs(qual=QUAL, **over):
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
     asked = [[q[1], "", "", "", "", "", NO_DATE] for q in qual if q[1] != "QQA.US"]      # 1.38.0: a name the calendar was never asked about is not bought
-    return book(Top_10_Investments=Sheet(board(qual=qual)), Calendar_Events=Sheet([CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED], *asked]),
-                _Portfolio_CostBasis=Sheet([list(pp.TABLES["_Portfolio_CostBasis"])]), **over)
+    cal = [CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED], *asked]
+    if "Calendar_Events" not in over:                                      # 1.38.0: and a calendar page counts as the one its run wrote (the run's own record of it)
+        over.setdefault(pp.producer_tab("calendar_sync"), Sheet(pp.producer_record(
+            "calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=18, minutes=43), cal,
+            {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True}})))
+    return book(**dict({"Top_10_Investments": Sheet(board(qual=qual)), "Calendar_Events": Sheet(cal), "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}, **over))
 
 
 def run(b, now=NOW, on="on", monkeypatch=None):

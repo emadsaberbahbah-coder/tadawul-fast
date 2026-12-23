@@ -286,17 +286,9 @@ selection, and its rulings g to o). Still 1.38.0; no scoring weight, entry level
   P1-2  A PICK ROW ALONE IS NO RIGHT. Inside the receipt's window a whole cut lists no name - the list's decision of the day is NO BUY -
         and five minutes later a name is cut as a PICK; or a pick is sized on a price stamped after the cut and the receipt holds the
         day technical. Both rows gave the name its place the next day.
-        BOTH: each look of the plan now writes into its publication record what each list has DECIDED on that record, by the rules
-        that the day's receipt holds it to (decision_receipt.accepted: record_faults and settled, at the look's own time; from the
-        open of the session on, the decision stands as the last look before it left it; it counts when it was judged inside the
-        window of the four hours before the open, or on a day without a session) - the plan's own durable word, read from no
-        seal (ruling l). The next day's first look carries it over ("previous"). At the cut a name keeps its place and its size only
-        when the tab holds that word of the CALENDAR DAY BEFORE, that day's chain was not broken, the name's list decided on whole
-        evidence, and the name was a pick of that decision (plan_publication.kept). A day that was not cut, was technical, listed
-        no name, had no look inside its window, or whose decision does not hold the pick gives nothing; the published row stays as
-        it was, for audit. The record of the cut says which names were kept
-        and on what ("retention"), and the receipt holds the cut to it. A day before that was cut and listed nothing stands in the
-        confirm rule's history as a day without a name.
+        BOTH were first answered by the plan's own judgement of its record ("accepted"); the review of a66133c9 showed that this
+        proves nothing - see P1-1 to P1-3 below. A day before that was cut and listed nothing stands in the confirm rule's history
+        as a day without a name.
   P1-3  A ROW OF A TECHNICAL DAY CARRIES NO ORDER OF A PAPER ARM. A pipeline row of a technical list still said "[observe] trial 15: 22
         share(s), limit 50.5, stop 46" and arm L bought it. Such a row is written without its trial and upside-arm labels
         (ARM_LABELS), and paper_book 1.9.1 refuses every row under the technical label.
@@ -316,6 +308,36 @@ selection, and its rulings g to o). Still 1.38.0; no scoring weight, entry level
         at the run's start. The age of the record, of the calendar and of each answer is measured at the one time that the record
         keeps as the cut's (cut_moment), and the receipt measures them again at that time (plan_publication.technical).
   P2    A time of the calendar that is no time (31 November, 18:60) is a fault of the page, not an error of the run.
+AFTER THE REVIEW OF a66133c9 (23 Dec: the ten cases above pass; eight more, two smaller ones, and its rulings A to H: "the plan's
+accepted decision and the sealed decision can still select different stocks tomorrow"). Still 1.38.0; no weight, level or order changes.
+  P1-1 to P1-3, rulings A to C  A PICK KEEPS ITS PLACE BY THE PROVED DECISION, AND BY NOTHING ELSE. The plan's own judgement of its record
+        gave a pick its place where the day's receipt was sealed technical, and took it away where a whole receipt was sealed before a
+        later look found a fault. The right is now read from the tab that the RECEIPT'S OWN STEP writes from its store
+        (_Decision_Proved; decision_receipt.proved_of, leave_proved): of each list the first receipt that was sealed for it on whole
+        evidence - a technical seal proves nothing and yields to the first whole one - with its picks, their decisions and their
+        sealed quantities, and the purchases that were proved withdrawn before the open. At the cut (plan_publication.rights):
+        the session is the scheduled US session BEFORE the plan day (a weekend's own look gives nothing; a session that was missed is
+        not bridged); the class is this run's own (a rehearsal's decision gives a day of record nothing, and the other way round);
+        the list is the PRIMARY one (the rebound list's purchase gives the main list no place and no size); the decision of the pick
+        was BUY or WAIT (one whose plan was INVALIDATED, or that was withdrawn, has none); and the size that is kept is the sealed
+        one, whatever the ledger shows since. The cut records the session, the class, the receipt, every right, what it kept and what
+        it left out and why ("retention"); the day's receipt holds that to what ITS STORE says of the session before
+        (decision_receipt.retention_fault) - a cut that kept without the proof, or did not keep where there was one, is no decision.
+  P1-4 to P1-7  THE CALENDAR (run_calendar_sync 1.3.4, calendar_provider 1.5.0; earnings_evidence()). The plan's own page is harvested
+        only with its table of qualified names whole, as the plan reads it. NOTHING BUT A BLOCK is taken from a calendar page that is
+        not shown to be the one its run wrote - a date that was changed on the page cleared its name, because only a name without a
+        row was held to the run's record; and the sync carries a date from such a page without its time. A date that a run read from
+        an answer which failed, or that the fallback gave while the primary request did not answer, does not displace a NEARER
+        report that was known; two readings of the fallback that disagree give the earlier one; and whose answer a date is, is said
+        in the row's own note and kept in the record of the cut (earn_note). An answer is its request's own by every name it gives
+        (symbols, code, symbol, ticker) and a report date is one whole date; the spellings of one share class have one report.
+  P1-8  THE LEDGER AND THE SIMULATION TAKE THE CUT'S INSTANT TOO. The ledger's "Cut At" was the run's start: a run that began a minute
+        before the open and cut after it gave the paper book an order of that day's open. One instant (cut_moment) for the record,
+        the ledger, the page's line and - through the ledger - the paper book; an empty cut keeps the same one.
+  P2-2  A number of the forecast record with more decimal places than its digest keeps (six) is a fault of the record: 65 and
+        64.9999999 were one word to the digest and two verdicts to the profit test.
+  NOT HERE (P2-1): the confirm rule's history still knows a day without a row only when it is the day before; it follows in its own
+        change, before that rule binds (it observes today).
 
 1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
 page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
@@ -2170,6 +2192,9 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
     asked about it}.
     A DATE INSIDE THE WINDOW BLOCKS, whatever stands behind it: an answer that failed, a time that is old or missing, a date that a later
     run kept. A report that may be days away is not bought into.
+    NOTHING BUT A BLOCK is taken from a page that is not shown to be the whole work of the run its record speaks of (calendar["complete"]:
+    the record of the run, the digest of the page as it was read, its time, its code, its harvest - P1-5 of a66133c9): no date clears on
+    it, no answer excuses and no rule turns away - the name has no answer.
     A DATE BEYOND THE WINDOW CLEARS only as an answer that still stands at the cut: seen - by the row's own earnings note, never by the
     row's one time for two dates - not after the cut and not more than 36 hours before it, the last of them included, from the calendar's
     named provider. A date that a later run kept has the time of the answer that first gave it: carrying renews nothing.
@@ -2183,7 +2208,8 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
     d, n = (row or {}).get("date"), (row or {}).get("count")
     ans = (row or {}).get("answer") or {"outcome": "not said", "at": None, "why": "", "kept": False, "kept_from": None}
     seen, source = plan_publication.earnings_seen(ans), bool((row or {}).get("source"))
-    out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": False, "answer": ans["outcome"], "asked": ans.get("at"), "kept": bool(ans.get("kept")), "seen": seen, "absent": False}
+    out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": False, "answer": ans["outcome"], "asked": ans.get("at"), "kept": bool(ans.get("kept")), "seen": seen, "absent": False,
+           "note": text(ans.get("why"))}
     days = (d - today).days if d is not None and today is not None else None
     beyond = ""                                                       # a date beyond the window that could not clear, in words
     if days is not None and days >= 0:
@@ -2191,12 +2217,18 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
         if days <= days_max:
             out.update(state="BLOCK", why="its next report is on %s%s" % (d.isoformat(), "" if not wrong else " - a date that could not clear (%s): it blocks" % wrong))
             return out
-        if not wrong:
+        if not wrong and cal.get("complete"):
             out.update(state="CLEAR", eligible=True, why="its next report is on %s" % d.isoformat())
             return out
-        beyond = "the calendar's date for it (%s) clears nothing: %s" % (d.isoformat(), wrong)
+        beyond = "the calendar's date for it (%s) clears nothing: %s" % (d.isoformat(), wrong or "the page is not shown to be its run's own")
     if d is None and n is not None and 0 <= n <= days_max:
         out.update(state="BLOCK", why="the calendar counts %d day(s) to its report" % n)
+        return out
+    if row is not None and ans["outcome"] != plan_publication.EARNINGS_ABSENT and not cal.get("complete"):
+        # P1-5 of a66133c9: a row clears, excuses or turns away a name only on a page that is shown to be the one its run wrote. A date
+        # or a note that was changed on the page after the run - and the record of the run not with it - is the word of nobody.
+        out.update(failed=True, why="the calendar's row for it is on a page that is not shown to be the whole work of the run its record speaks of (%s)%s" % (
+            text(cal.get("complete_why")) or text(cal.get("why")) or "its run left no record", "; " + beyond if beyond else ""))
         return out
     if row is None or ans["outcome"] == plan_publication.EARNINGS_ABSENT:
         if cal.get("complete"):
@@ -4208,29 +4240,56 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
              and (today - parse_date(d["Plan Date"])).days <= LEDGER_KEEP_DAYS]
     prev_dates = sorted({text(d["Plan Date"]) for d in older})
     prev_day = prev_dates[-1] if prev_dates else ""
-    # 1.38.0 (P1-1 and P1-2 of 5b57d31b): with the publication record on, a name keeps its place and its size only from the calendar day
-    # before, and only when that day's record says that its list decided on whole evidence and that the name was a pick of that decision
-    # (plan_publication.kept). A day in between that was not cut, was technical or listed no name gives nothing, and a PICK row alone is
-    # no right. With the record of the cut off there is no such word to read, and the rule is the ledger's last day, as it was.
-    rights: Optional[List[str]] = None
+    # 1.38.0 (P1-1 to P1-3 of ChatGPT's review of a66133c9; its rulings A to C): with the publication record on, a name keeps its place
+    # and its size only by the PROVED decision of the scheduled session before this plan day (decision_receipt.preceding_session - a
+    # weekend's own look gives nothing, and no missed session is bridged): the first receipt that was sealed for the PRIMARY list on whole
+    # evidence, less the purchases that were proved withdrawn before the open, as the receipt's own step left it in the workbook from its
+    # store (plan_publication.PROVED_TAB, rights()). A pick of the rebound list gives the primary list nothing; the size that is kept is
+    # the sealed one, whatever the ledger shows since; and a row of the ledger alone is no right. What the cut kept, by which receipt,
+    # and what it left out, is in the record of the cut, and the day's receipt holds it to the store. With the record of the cut off
+    # there is no such word to read, and the rule is the ledger's last day, as it was.
+    rights: Optional[Dict[str, float]] = None
     retention: Dict[str, Any] = {}
+    eve_cut = False                                                   # did the plan cut the calendar day before (its record still in the tab)?
     if k.get("evidence"):
-        prev_day = (today - _dt.timedelta(days=1)).isoformat()
+        from scripts import decision_receipt  # noqa: PLC0415
+        from scripts import sheets_quota as _quota  # noqa: PLC0415
+        session_before = decision_receipt.preceding_session(today)
+        prev_day = session_before.isoformat() if session_before else ""
+        root_ = Path(__file__).resolve().parents[1]
+        klass = decision_receipt.klass_of(decision_receipt.registry_stamp(root_), root_)
         try:
-            from scripts import sheets_quota as _quota  # noqa: PLC0415
-            carried = plan_publication.prior(_quota.call(lambda: _read(book, plan_publication.TAB, "A1:D60"), _SLEEP, _out, "reading the record of the plan day before") or [], day)
-            rights, why_not = plan_publication.kept(carried, day)
-        except Exception as e:  # noqa: BLE001 - a record that was not read gives no right (a quota answer is waited out first, as for every read of that tab)
-            carried, rights, why_not = None, [], "the publication record was not read (%s)" % type(e).__name__
-        retention = {"from": prev_day, "why": why_not}
+            proved = plan_publication.proved_entry(plan_publication.proved_read(_quota.call(
+                lambda: _read(book, plan_publication.PROVED_TAB, plan_publication.PROVED_RANGE), _SLEEP, _out, "reading the proved decision of the session before") or []), prev_day, klass)
+            rights, why_not = plan_publication.rights(proved, "primary")
+        except Exception as e:  # noqa: BLE001 - a decision that was not read gives no right (a quota answer is waited out first)
+            proved, rights, why_not = None, {}, "the proved decisions were not read (%s)" % type(e).__name__
+        by = (((proved or {}).get("sources") or {}).get("primary") or {}) if rights else {}
+        retention = {"session": prev_day or None, "class": klass, "source": "primary", "receipt_id": by.get("receipt_id"), "sha256": by.get("sha256"),
+                     "why": why_not, "rights": dict(rights)}
+        try:
+            eve = plan_publication.read(_quota.call(lambda: _read(book, plan_publication.TAB, "A1:D60"), _SLEEP, _out, "reading the record of the plan day before") or [])
+            eve_cut = bool(eve) and eve.get("plan_date") == (today - _dt.timedelta(days=1)).isoformat()
+        except Exception:  # noqa: BLE001 - the confirm rule then reads the ledger alone, as it did
+            eve_cut = False
+    of_primary = (lambda d: True) if rights is None else (lambda d: text(d["Symbol"]).upper() in rights and decision_receipt.source_of(d.get("Labels")) == "primary")
     prev_picks = [text(d["Symbol"]) for d in older if prev_day and text(d["Plan Date"]) == prev_day
-                  and text(d["Kind"]) == "PICK" and text(d["Status"]) != "EXECUTED" and (rights is None or text(d["Symbol"]).upper() in rights)]
+                  and text(d["Kind"]) == "PICK" and text(d["Status"]) != "EXECUTED" and of_primary(d)]
     prior_sizes = {text(d["Symbol"]).upper(): num(d.get("Qty")) for d in older                # 1.16.0 [KEEP-SIZE]
-                   if prev_day and text(d["Plan Date"]) == prev_day and text(d["Kind"]) == "PICK" and (rights is None or text(d["Symbol"]).upper() in rights)
+                   if prev_day and text(d["Plan Date"]) == prev_day and text(d["Kind"]) == "PICK" and of_primary(d)
                    and text(d["Status"]) != "EXECUTED" and (num(d.get("Qty")) or 0) > 0}
     if rights is not None:
-        retention["names"] = sorted(text(s).upper() for s in prev_picks)
-        _out("kept picks: %d name(s) of the plan day before carry their place over%s" % (len(prev_picks), " - %s" % retention["why"] if retention["why"] else ""))
+        prev_picks = sorted({text(s).upper() for s in prev_picks})
+        differs = sorted(s for s in prev_picks if prior_sizes.get(s) != rights[s])      # the ledger's quantity is not the sealed one: the sealed one is kept (P1-3)
+        prior_sizes = {s: rights[s] for s in prev_picks}
+        there = {text(d["Symbol"]).upper(): d for d in older if text(d["Plan Date"]) == prev_day and text(d["Kind"]) == "PICK"}
+        retention["names"] = dict(prior_sizes)
+        retention["dropped"] = {s: ("the ledger holds no pick of it in that session" if s not in there else "it was bought since" if text(there[s]["Status"]) == "EXECUTED"
+                                    else "its row of that session is not the primary list's") for s in sorted(rights) if s not in prior_sizes}
+        retention["ledger_differs"] = differs
+        _out("kept picks: %d name(s) of the session before carry their place and their sealed size over%s%s" % (
+            len(prev_picks), " (the ledger's quantity of %d of them is not the sealed one)" % len(differs) if differs else "",
+            " - %s" % retention["why"] if retention["why"] else ""))
     # 1.38.0 (P1-1 of fa11e129): a day of a list that was technical gave no recommendation. Its names are DIAGNOSTIC rows, so they are no
     # previous picks and keep no size (both read Kind PICK); and no row under the technical label counts as a day on which a name was
     # listed - the day stands in the history as one on which nothing was, as the confirm rule reads a day without the name
@@ -4241,8 +4300,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             names = history.setdefault(pday.isoformat(), [])
             if text(d["Kind"]) != plan_publication.DIAGNOSTIC and not plan_publication.is_technical(d.get("Labels")):
                 names.append(text(d["Symbol"]).upper())
-    if rights is not None and isinstance(carried, dict) and carried.get("plan_date") == prev_day:
-        history.setdefault(prev_day, [])                              # the day before was cut and its ledger holds no row: a day on which nothing was listed
+    if eve_cut:
+        history.setdefault((today - _dt.timedelta(days=1)).isoformat(), [])      # the day before was cut and its ledger holds no row: a day on which nothing was listed
     info: Dict[str, Any] = {}
     reb_seen: Dict[str, Any] = {}                                     # 1.37.0 [PUBLICATION]: what became of the second source's page
     cut_kind, at_cut = "", {}                                         # 1.37.0 [PUBLICATION]: what this run decided (cut | empty), on what
@@ -4544,7 +4603,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 info["no_picks"] = "No plan yet today: the main page lists no qualified name."
                 cut_kind = "empty" if quality == "VERIFIED" else ""  # 1.37.0: at_cut says whether its table was whole and empty
             else:
-                rows = ledger_rows(plan, day, stamp, state["run_at"], quality, technical)
+                rows = ledger_rows(plan, day, riyadh_str(cut_moment), state["run_at"], quality, technical)      # P1-8 of a66133c9: the cut's one instant, not the run's start
                 cut_kind = "cut" if rows else "empty"
                 today_rows = [{LEDGER_HEADERS[i]: r[i] for i in range(len(LEDGER_HEADERS))} for r in rows]
                 at_cut["rows"] = [list(r)[:plan_publication.COLUMNS] for r in rows]      # 1.37.0: as decided, before any status
@@ -4650,6 +4709,7 @@ def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal:
             earn, read, test = c.get("earn") or {}, (c.get("honest") or [None])[0], c.get("retest_read")
             out[sym].update(earn=earn.get("state"), earn_why=earn.get("why"), earn_failed=earn.get("failed"), earn_needed=earn.get("needed"), earn_eligible=earn.get("eligible"),
                             earn_answer=earn.get("answer"), earn_asked=earn.get("asked"), earn_kept=earn.get("kept"), earn_seen=earn.get("seen"), earn_absent=earn.get("absent"),
+                            earn_note=earn.get("note"),                # P1-6 of a66133c9: whose answer it is, in the row's own words (the fallback's, and what the primary request did)
                             score_ok=c.get("score_ok"),
                             record={"band": read.get("band"), "reading": text((read.get("row") or {}).get("reading"))} if read and read.get("honest") is not None else None,
                             retest=dict({x: test.get(x) for x in ("verdict", "rose", "beat", "calls", "reading", "floor", "beat_min", "margin", "then_rose", "then_date", "low", "fault")},
@@ -4721,7 +4781,7 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
     try:
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:
-            cut = dict(who, at=at_cut["at"], state=cut_kind, cut_at=text(today_rows[0]["Cut At (Riyadh)"]) if today_rows else riyadh_str(at), render=text(state["run_at"]), render_at=text(state.get("render_at")), tables=at_cut["tables"],
+            cut = dict(who, at=at_cut["at"], state=cut_kind, cut_at=text(today_rows[0]["Cut At (Riyadh)"]) if today_rows else riyadh_str(_dt.datetime.strptime(at_cut["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)), render=text(state["run_at"]), render_at=text(state.get("render_at")), tables=at_cut["tables"],
                        evidence=at_cut.get("evidence"), disposition=at_cut.get("disposition"),      # 1.38.0 [SELECTION-EVIDENCE]
                        quality="VERIFIED" if state["verified"] else "UNVERIFIED", commit=_env("GITHUB_SHA") or None, sources=at_cut["sources"], sizing=at_cut["sizing"], considered=at_cut["considered"],
                        settings=plan_publication.settings(env), files=plan_publication.files(root))
@@ -4730,14 +4790,6 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
                                  "reading the ledger back")
         record = plan_publication.follow(there, day, cut, before, grid, at_cut.get("rows") or [], look, env, root,
                                          [{h: d[h] for h in plan_publication.MUTABLE} for d in today_rows])
-        # 1.38.0 (P1-1 and P1-2 of 5b57d31b): what each list has decided on this record, by the receipt's own rules - the plan's durable
-        # word on its decision, which tomorrow's cut reads before it keeps a pick. A look after the open leaves it as it was.
-        try:
-            from scripts import decision_receipt  # noqa: PLC0415
-            record["accepted"] = decision_receipt.accepted(record, grid, _dt.date.fromisoformat(day), decision_receipt.registry_stamp(root), record.get("accepted"))
-        except Exception as e:  # noqa: BLE001 - a judgement that could not be made is no decision; the record of the look is written all the same
-            record["accepted"] = {"rule": None, "at": record["status"].get("at"), "sources": {
-                s_: {"day": "technical", "picks": [], "why": ["the plan's own judgement of its record could not be made (%s)" % type(e).__name__]} for s_ in ("primary", "rebound_list")}}
         cells = plan_publication.cells(record)
         sheets_quota.call(lambda: write_grid(book, plan_publication.TAB, cells, 4, 60), _SLEEP, _out, "writing the publication record")
     except Exception as e:  # noqa: BLE001
@@ -4745,9 +4797,6 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
         return False
     _out("publication record: %s, %d row(s), look %d of the day%s" % ((record["cut"] or {}).get("state") or ("not cut" if not today_rows else "cut without a record"), record["status"]["rows"],
                                                                     len(record["looks"]), " - THE DAY'S CHAIN IS BROKEN" if record["broken"] else ""))
-    _out("accepted decision (judged at %s): %s" % (record["accepted"].get("at"), "; ".join(                # words and counts: no symbol
-        "%s %s, %d pick(s)%s" % (plan_publication.LISTS.get(s_, s_), x.get("day"), len(x.get("picks") or []), " - %s" % x["why"][0] if x.get("why") else "")
-        for s_, x in sorted(record["accepted"].get("sources", {}).items()))))
     return True
 
 
