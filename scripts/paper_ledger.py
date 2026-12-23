@@ -17,7 +17,11 @@ TWO ACCOUNTS, never added together:
               same sessions; after 90, 180 and 365 as a longer diagnostic; and its return sold by the exit rule. Selected and
               rejected names by one convention. What an input lacks is "not measurable", with the cause
 A decision of record and a rehearsal are never in one portfolio, and a rehearsal's rows are no forward evidence: its class is
-"rehearsal" in every row.
+"rehearsal" in every row. EACH CLASS IS A LEDGER OF ITS OWN (ChatGPT, the review of 81057265, P1-7: a later decision of record changed
+the sizes of the rehearsal's names, and the counts were of both): its own receipts, portfolios and equity, its own price source for
+each name, its own settings, sessions without a decision, ties and counts. A run follows the two one after the other; what stops one
+(Unbound) writes nothing of it and leaves the other as it is. The rehearsals begin at TFB_PAPER_REHEARSAL_FROM (else where the
+decisions of record begin).
 
 THE ENTRY of a name without a ticket: the price that the plan's cut had for it, less the ordinary dividend whose ex-date is that
 session (a declared date, known before; the plan moves a pick's own entry the same way).
@@ -33,6 +37,15 @@ telling stays as it was. Whoever reads takes the highest revision of each stream
 other. What has not happened yet is not written.
 THE PRICES: the stored daily tables by the replay's own rules (exit_replay): one source a name, a day without trading only where
 a source shows it, dividends and splits only where the prices confirm them.
+
+BOUND BEFORE ANYTHING IS SAID (ChatGPT, the review of 81057265, P1-8): the ledger holds what it was begun with and what it follows -
+its settings, the decision of each session, the session that had none or whose seals conflict, the price source of each name - and one
+row a run that seals those ties (their number, the digest of their ids, the seal before it). check() holds the table to them BEFORE the
+first return, the first figure and the first row of a class: the ties are complete by themselves (verify(): every seal in its chain, the
+last one of exactly the ties that are there; settings for every class that has a row; a decision for every order and name; a source
+for every name), the settings are the ones it was begun with, each decision can still be proven and is the same, and a session that
+was bound as without a decision still has none. Else the run stops (Unbound) and nothing is written: a decision that appears for a
+session afterwards is never bought, and a tie that was taken away is not made again.
 
 WHERE: tfb_archive.paper_ledger, private. The public log says counts, causes and percentages of the paper portfolios; no symbol,
 no amount. SWITCH: TFB_PAPER_LEDGER_WRITE is off | on (repository Variable, the owner's; off here and in the workflow).
@@ -80,13 +93,16 @@ def _json(v: Any) -> str:
     return dr.canonical(v)
 
 
-def receipts_of(rows_by_day: Dict[str, Sequence[Dict[str, Any]]]) -> Tuple[List[Dict[str, Any]], List[str]]:
+CLASSES = ("of record", "rehearsal")
+
+
+def receipts_of(rows_by_day: Dict[str, Sequence[Dict[str, Any]]], cls: Optional[str] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
     """(the decision of each session, of record where there is one and else the rehearsal, oldest first, each with its withdrawals; the
-    sessions whose seals conflict)."""
+    sessions whose seals conflict). With `cls`, the decisions of that class alone: a session may have none of it."""
     out, conflict = [], []
     for day in sorted(rows_by_day):
         try:
-            for trial in (False, True):
+            for trial in ((False, True) if cls is None else (cls == "rehearsal",)):
                 doc = dr.decision_of(rows_by_day[day], day, trial)
                 if doc:
                     out.append(dict(doc, withdrawn=dr.withdrawals_of(rows_by_day[day], day, trial)))
@@ -324,12 +340,98 @@ def _bound(cls: str, session: str, event: str, body: Dict[str, Any]) -> Dict[str
             "event": event, "class": cls, "body": _json(body)}
 
 
-def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], follow: Sequence[Dict[str, Any]], settings: Dict[str, Any], cls: str) -> List[Dict[str, Any]]:
+WITHOUT = {"missing": "no decision of this class was sealed for the session", "conflict": "the seals of the session conflict"}
+
+
+def said_of(r: Dict[str, Any]) -> Dict[str, Any]:
+    """What a bound decision holds of its receipt."""
+    return {"class": r.get("class"), "kind": r["kind"], "receipts": {s: p["receipt_id"] for s, p in (r.get("parts") or {}).items()}, "days": {s: day_of(r, s) for s in pf.SOURCES},
+            "withdrawn": sorted([*k, v] for k, v in (r.get("withdrawn") or {}).items())}
+
+
+def _ties(written: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(the rows that bind, the seals of them), each seal with its body read."""
+    bound = [r for r in written if r["row_kind"] == "bound"]
+    return [r for r in bound if r["event"] != "ties"], sorted((dict(r, said=json.loads(r["body"])) for r in bound if r["event"] == "ties"), key=lambda r: r["said"].get("n", -1))
+
+
+def _sealed(ids: Sequence[str]) -> Dict[str, Any]:
+    return {"n": len(ids), "sha256": dr.digest("|".join(sorted(ids)))}
+
+
+def seal(written: Sequence[Dict[str, Any]], new: Sequence[Dict[str, Any]], cls: str) -> List[Dict[str, Any]]:
+    """The one row that seals the ties of a class as they stand after `new` is added: how many they are, the digest of their ids, and the
+    seal before it. [] when this run binds nothing new. `written`: the rows of that class. A reader who holds the table can tell from the
+    last seal whether a tie was taken away."""
+    if not new:
+        return []
+    ties, seals = _ties(written)
+    said = dict(_sealed([r["id"] for r in [*ties, *new]]), previous=seals[-1]["id"] if seals else None)
+    ref = pf.row_id("O1", "bound", "ties", cls, said["n"], said["sha256"])
+    return [{"id": pf.row_id(ref, 0), "ref": ref, "revision": 0, "row_kind": "bound", "decision_session": new[-1]["decision_session"], "session": new[-1]["session"], "source": None, "way": None,
+             "symbol": None, "event": "ties", "class": cls, "body": _json(said)}]
+
+
+def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
+    """What is wrong with the ties of one class by themselves (`written`: the rows of that class): [] when they are complete. It needs
+    nothing but the table's own rows, so anyone who reads the table can run it. The seals are one chain, the last one seals exactly the
+    ties that are there; the class has its settings, once; every order and every name has the decision of its session; every name has
+    its price source."""
+    ties, seals = _ties(written)
+    out: List[str] = []
+    if any(r["row_kind"] != "bound" for r in written) and not ties:
+        out.append("the ledger holds rows and nothing that binds them")
+    if ties and not seals:
+        out.append("the ledger's ties were never sealed")
+    for n, x in enumerate(seals):
+        if x["said"].get("previous") != (seals[n - 1]["id"] if n else None) or (n and x["said"].get("n", 0) <= seals[n - 1]["said"].get("n", 0)):
+            out.append("the seals of the ledger's ties are not one chain")
+            break
+    if seals and {k: seals[-1]["said"].get(k) for k in ("n", "sha256")} != _sealed([r["id"] for r in ties]):
+        out.append("the ledger's ties are not those that it sealed last")
+    if len({r["class"] for r in written}) > 1:
+        out.append("rows of more than one class were given: each class is verified by itself")
+    decided = {str(r["decision_session"]) for r in ties if r["event"] == "decision"}
+    followed = {r["symbol"] for r in ties if r["event"] == "source"}
+    if written and sum(1 for r in ties if r["event"] == "settings") != 1:
+        out.append("the ledger has no settings that it was begun with, or more than one")
+    told = [r for r in written if r["row_kind"] == "name" or (r["row_kind"] == "portfolio" and r.get("symbol"))]
+    if any(str(r["decision_session"]) not in decided for r in told):
+        out.append("a row of the ledger follows a decision that is not bound")
+    if any(r["symbol"] not in followed for r in written if r["row_kind"] == "name"):
+        out.append("a name of the ledger has no bound price source")
+    return out
+
+
+def check(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], without: Dict[str, str], settings: Dict[str, Any]) -> None:
+    """Raises Unbound unless the ties of a class are complete and what they bind is still there as it was: its settings, each decision,
+    and each session that was bound as having none. `written`: the rows of that class; `every`: its decisions that can be proven today;
+    `without`: the sessions that have none today, with their kind. Called before the first return, figure and row of the class: with
+    nothing wrong it says nothing. The settings are held first: a ledger that was begun on other ones says that, whatever else differs."""
+    for wrong in verify(written):
+        raise Unbound(wrong)
+    today, ties = {r["session"]: r for r in every}, _ties(written)[0]
+    if any(r["event"] == "settings" and r["body"] != _json(settings) for r in ties):
+        raise Unbound("the settings are not those that the ledger was begun with")
+    for r in ties:
+        day = str(r["session"])
+        if r["event"] == "decision":
+            if today.get(day) is None:
+                raise Unbound("a decision that the ledger follows cannot be proven any more")
+            if _json(said_of(today[day])) != r["body"]:
+                raise Unbound("a decision that the ledger follows is another one now")
+        if r["event"] in WITHOUT and (day in today or without.get(day) != r["event"]):
+            raise Unbound("a session that the ledger holds as without a decision has one now, or is without one for another cause")
+
+
+def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], follow: Sequence[Dict[str, Any]], settings: Dict[str, Any], cls: str,
+         without: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
     """The rows that bind the ledger to its settings and to the receipt of each session in `follow`, where they are not there yet. `every`
     is all that can be proven today. A decision that was bound and cannot be proven any more, or is another one, raises Unbound: it is
-    never taken for a purchase again and nothing after it is written. Prices may be told again; a decision may not."""
-    said = lambda r: {"class": r.get("class"), "kind": r["kind"], "receipts": {s: p["receipt_id"] for s, p in (r.get("parts") or {}).items()}, "days": {s: day_of(r, s) for s in pf.SOURCES},  # noqa: E731
-                      "withdrawn": sorted([*k, v] for k, v in (r.get("withdrawn") or {}).items())}
+    never taken for a purchase again and nothing after it is written. Prices may be told again; a decision may not.
+    `without` ({session: "missing" | "conflict"}): each finished session that has no decision is bound as that, once: a receipt that
+    turns up for it later is never a purchase (check())."""
+    said = said_of
     have = {r["ref"]: r for r in written if r["row_kind"] == "bound"}
     today = {r["session"]: r for r in every}
     start = _bound(cls, settings["first"], "settings", settings)
@@ -342,7 +444,8 @@ def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], fol
                 raise Unbound("a decision that the ledger follows cannot be proven any more")
             if _json(said(now)) != r["body"]:
                 raise Unbound("a decision that the ledger follows is another one now")
-    rows = [start, *(_bound(r.get("class") or "rehearsal", r["session"], "decision", said(r)) for r in follow)]
+    rows = [start, *(_bound(r.get("class") or "rehearsal", r["session"], "decision", said(r)) for r in follow),
+            *(_bound(cls, day, kind, {"why": WITHOUT[kind]}) for day, kind in sorted((without or {}).items()))]
     return [r for r in rows if r["ref"] not in have]
 
 
@@ -428,12 +531,13 @@ def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], 
 
 
 def bind_sources(written: Sequence[Dict[str, Any]], chosen: Dict[str, Optional[str]], begins: Dict[str, str], cls: str) -> List[Dict[str, Any]]:
-    """The rows that bind each name to the source it was first followed on, where there is none yet. One for a name, whatever the class."""
-    have = {r["symbol"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
+    """The rows that bind each name to the source it was first followed on, where there is none yet: one for a name in each class
+    (`written`: the rows of that class). What a rehearsal chose is nothing to the decisions of record."""
+    have = {r["symbol"] for r in written if r["row_kind"] == "bound" and r["event"] == "source" and r["class"] == cls}
     out = []
     for s in sorted(chosen):
         if chosen[s] and s not in have:
-            ref = pf.row_id("O1", "bound", "source", s)
+            ref = pf.row_id("O1", "bound", "source", cls, s)
             out.append(dict(_bound(cls, begins[s], "source", {"source": chosen[s]}), symbol=s, ref=ref, id=pf.row_id(ref, 0)))
     return out
 
@@ -461,90 +565,123 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
     ap.parse_args(list(argv) if argv is not None else None)
     env, now = dict(os.environ) if env is None else env, now or _dt.datetime.now(UTC)
     token = (env.get("EODHD_API_KEY") or "").strip()
+
+    def public(exc: BaseException) -> str:                                    # the public log never carries a symbol or the key
+        said = "%s: %s" % (type(exc).__name__, exc)
+        return re.sub(r"[A-Z0-9][A-Z0-9.\-]*\.US\b", "<symbol>", said.replace(token, "***") if token else said)[:300]
+
     try:
         import archive_market_series as ams  # noqa: PLC0415
-        import archive_symbol_deep as asd  # noqa: PLC0415
         import paper_recommendations as pr  # noqa: PLC0415
         from scripts import exit_plan as ep  # noqa: PLC0415
-        first = _dt.date.fromisoformat(env.get("TFB_PAPER_LEDGER_FROM") or "2027-01-04").isoformat()
+        begun = _dt.date.fromisoformat(env.get("TFB_PAPER_LEDGER_FROM") or "2027-01-04").isoformat()
+        firsts = {"of record": begun, "rehearsal": _dt.date.fromisoformat(env.get("TFB_PAPER_REHEARSAL_FROM") or begun).isoformat()}
         capital = float(env.get("TFB_PAPER_START_SAR") or 80000) / SAR            # the paper book's own start, in dollars
         if not (math.isfinite(capital) and capital > 0):
             raise RuntimeError("TFB_PAPER_START_SAR is not a number above zero")
         tables = pr.Tables(session if session is not None else ams.make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", "US"))
-        if not tables.present(dr.TABLE):
-            _out("no receipt has been recorded yet: nothing to follow")
-            return 0
-        by_day: Dict[str, List[Dict[str, Any]]] = {}
-        for r in tables.query(sql_sealed(tables.project, tables.dataset, first)):
-            row = json.loads(r["row_json"])
-            if row.get("receipt_id"):
-                by_day.setdefault(row["session"], []).append(dict(row, written_at=dr._micros(row["written_at"])))
-        receipts, conflicts = receipts_of(by_day)
-        cal, last_day, _s, _f = pr._calendar(now)
-        through = _dt.date.fromisoformat(last_day)
-        receipts = every = [r for r in receipts if r["session"] <= last_day]
-        missing = dr.missing_sessions([r["session"] for r in receipts] + conflicts, _dt.date.fromisoformat(first), through) if first <= last_day else []
-        if not receipts:
-            _out("no decision of a finished session since %s; %d session(s) without a receipt" % (first, len(missing)))
-            return 0
         select = ("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
                   "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))
-        written = tables.query(select) if tables.present(TABLE) else []
+        written = tables.query(select) if tables.present(TABLE) else []         # the ledger first: what it is bound to is held before anything is said
         if len({r["id"] for r in written}) != len(written):
             raise RuntimeError("the ledger holds a row twice")
+        if any(r["class"] not in CLASSES for r in written):
+            raise RuntimeError("the ledger holds a row of no class")
         reg = xr.registry()
         if xr.rule_digest(reg["rule"]["functions"]) != reg["rule"]["functions_sha256"]:
             raise RuntimeError("the live exit rule is not the registered one: register it again before the next run")
-        states = ep.read_states(now, opener or ams._default_opener)
-        if not states.get("ok"):
-            raise RuntimeError("the market's states were not read")
-        since = (_dt.date.fromisoformat(receipts[0]["session"]) - _dt.timedelta(days=75)).isoformat()
-        names = sorted({n["symbol"] for r in receipts for n in names_of(r) if xr._SYM.match(n["symbol"])} | {SPY})
-        raw: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
-        for x in tables.query(xr.sql_bars(tables.project, tables.dataset, names, since)):
-            if str(x["date"])[:10] <= last_day:
-                raw.setdefault(str(x["symbol"]), {}).setdefault(str(x["source"]), []).append(x)
-        events = xr.lists_of(names, since, lambda path, q: asd.eodhd_get(path, q, token, opener or ams._default_opener), reg) if token else {}
-        dead = pr.Daily(tables, [d for d in cal.sessions(since, last_day)], names, now).halts()
-        days = [_dt.date.fromisoformat(d) for d in cal.sessions(since, last_day)]
-        begins = {SPY: receipts[0]["session"]}
-        for n in (n for r in receipts for n in names_of(r)):
-            begins.setdefault(n["symbol"], n["session"])
-        need = {s: [d for d in days if d.isoformat() <= b][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):] for s, b in begins.items()}
-        halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
-        was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
-        source = {s: was.get(s) or choose(raw.get(s) or {}, halts[s], need[s]) for s in names}                # once chosen, a name stays on its source
-        market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), need[s], source[s])] if n},
-                           states["by_day"], dict(reg["rule"]["settings"], state_from=_dt.date.min))
-        through = settled(market, through)
-        _out("prices are whole to %s; the last finished session is %s" % (through, last_day))
-        receipts = [r for r in receipts if r["session"] <= through.isoformat()]
-        if not receipts:
-            _out("no decision's session has its prices yet")
+        by_day: Dict[str, List[Dict[str, Any]]] = {}
+        for r in tables.query(sql_sealed(tables.project, tables.dataset, min(firsts.values()))) if tables.present(dr.TABLE) else []:
+            row = json.loads(r["row_json"])
+            if row.get("receipt_id"):
+                by_day.setdefault(row["session"], []).append(dict(row, written_at=dr._micros(row["written_at"])))
+        cal, last_day, _s, _f = pr._calendar(now)
+        if not by_day and not written:
+            _out("no receipt has been recorded yet: nothing to follow")
             return 0
-        got = compute(receipts, market, capital, through)
-        for line in summary(got, receipts, conflicts, missing):
-            _out(line)
-        ties = bind_sources(written, source, begins, got["class"]) + bind(written, every, receipts, settings_of(capital, first, reg["rule"]["functions_sha256"]), got["class"])
-        held: List[Tuple[Any, str]] = []
-        new = ties + to_append(written, got["rows"], through.isoformat(), held)
-        _out("%d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
-            len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision"), len(held), ": " + "; ".join(sorted({w for _k, w in held})) if held else ""))
-        if (env.get("TFB_PAPER_LEDGER_WRITE") or "off").strip().lower() != "on":
-            _out("TFB_PAPER_LEDGER_WRITE is not on: nothing written")
-            return 0
-        rows = [dict(r, written_at=now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), run_id=env.get("GITHUB_RUN_ID") or None, script_version=__version__) for r in new]
-        if rows:
-            append(tables, rows)
-            if not read_back(tables.query(select), rows):
-                raise RuntimeError("the rows were not read back")
-        _out("appended %d row(s) and read them back" % len(rows))
-        return 0
-    except Exception as exc:  # noqa: BLE001 - the public log never carries a symbol or the key
-        said = "%s: %s" % (type(exc).__name__, exc)
-        said = re.sub(r"[A-Z0-9][A-Z0-9.\-]*\.US\b", "<symbol>", said.replace(token, "***") if token else said)
-        _out("stopped: " + said[:300])
+        states: Dict[str, Any] = {}
+
+        def read_states() -> Dict[str, Any]:                                   # once a run, and only when a class has something to follow
+            if not states:
+                states.update(ep.read_states(now, opener or ams._default_opener))
+                if not states.get("ok"):
+                    raise RuntimeError("the market's states were not read")
+            return states
+
+        failed = 0
+        for cls in CLASSES:
+            try:
+                follow(cls, firsts[cls], capital, [r for r in written if r["class"] == cls], {d: v for d, v in by_day.items() if d >= firsts[cls]}, tables, select, cal, last_day, reg,
+                       read_states, now, env, token, opener)
+            except Unbound as exc:                                            # of this class alone: nothing of it is written, the other one goes on
+                failed += 1
+                _out("%s: stopped: %s" % (cls, public(exc)))
+        return 1 if failed else 0
+    except Exception as exc:  # noqa: BLE001
+        _out("stopped: " + public(exc))
         return 1
+
+
+def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], by_day: Dict[str, List[Dict[str, Any]]], tables: Any, select: str, cal: Any, last_day: str,
+           reg: Dict[str, Any], read_states: Callable[[], Dict[str, Any]], now: _dt.datetime, env: Dict[str, str], token: str, opener: Optional[Callable[..., Any]]) -> None:
+    """One class of evidence, by itself: its decisions since `first`, its rows of the ledger (`written`), its own ties, portfolios, sources
+    and counts. Raises Unbound before anything of it is said or written when its ties do not hold."""
+    import archive_market_series as ams  # noqa: PLC0415
+    import archive_symbol_deep as asd  # noqa: PLC0415
+    import paper_recommendations as pr  # noqa: PLC0415
+    settings = settings_of(capital, first, reg["rule"]["functions_sha256"])
+    receipts, conflicts = receipts_of(by_day, cls)
+    through = _dt.date.fromisoformat(last_day)
+    receipts = every = [r for r in receipts if r["session"] <= last_day]
+    conflicts = [d for d in conflicts if d <= last_day]
+    missing = dr.missing_sessions([r["session"] for r in receipts] + conflicts, _dt.date.fromisoformat(first), through) if first <= last_day else []
+    without = dict({d: "missing" for d in missing}, **{d: "conflict" for d in conflicts})
+    check(written, every, without, settings)                                  # before the first return, the first figure and the first row
+    if not receipts:
+        _out("%s: no decision of a finished session since %s; %d session(s) without one" % (cls, first, len(missing)))
+        return
+    since = (_dt.date.fromisoformat(receipts[0]["session"]) - _dt.timedelta(days=75)).isoformat()
+    names = sorted({n["symbol"] for r in receipts for n in names_of(r) if xr._SYM.match(n["symbol"])} | {SPY})
+    raw: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    for x in tables.query(xr.sql_bars(tables.project, tables.dataset, names, since)):
+        if str(x["date"])[:10] <= last_day:
+            raw.setdefault(str(x["symbol"]), {}).setdefault(str(x["source"]), []).append(x)
+    events = xr.lists_of(names, since, lambda path, q: asd.eodhd_get(path, q, token, opener or ams._default_opener), reg) if token else {}
+    dead = pr.Daily(tables, [d for d in cal.sessions(since, last_day)], names, now).halts()
+    days = [_dt.date.fromisoformat(d) for d in cal.sessions(since, last_day)]
+    begins = {SPY: receipts[0]["session"]}
+    for n in (n for r in receipts for n in names_of(r)):
+        begins.setdefault(n["symbol"], n["session"])
+    need = {s: [d for d in days if d.isoformat() <= b][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):] for s, b in begins.items()}
+    halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
+    was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
+    source = {s: was.get(s) or choose(raw.get(s) or {}, halts[s], need[s]) for s in names}                # once chosen, a name stays on its source
+    market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), need[s], source[s])] if n},
+                       read_states()["by_day"], dict(reg["rule"]["settings"], state_from=_dt.date.min))
+    through = settled(market, through)
+    _out("%s: prices are whole to %s; the last finished session is %s" % (cls, through, last_day))
+    receipts = [r for r in receipts if r["session"] <= through.isoformat()]
+    if not receipts:
+        _out("%s: no decision's session has its prices yet" % cls)
+        return
+    got = compute(receipts, market, capital, through)
+    ties = bind_sources(written, source, begins, cls) + bind(written, every, receipts, settings, cls, without)
+    ties += seal(written, ties, cls)
+    for line in summary(got, receipts, conflicts, missing):                    # no figure before the ties were held
+        _out(line)
+    held: List[Tuple[Any, str]] = []
+    new = ties + to_append(written, got["rows"], through.isoformat(), held)
+    _out("%s: %d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
+        cls, len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision"), len(held), ": " + "; ".join(sorted({w for _k, w in held})) if held else ""))
+    if (env.get("TFB_PAPER_LEDGER_WRITE") or "off").strip().lower() != "on":
+        _out("%s: TFB_PAPER_LEDGER_WRITE is not on: nothing written" % cls)
+        return
+    rows = [dict(r, written_at=now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), run_id=env.get("GITHUB_RUN_ID") or None, script_version=__version__) for r in new]
+    if rows:
+        append(tables, rows)
+        if not read_back(tables.query(select), rows):
+            raise RuntimeError("the rows were not read back")
+    _out("%s: appended %d row(s) and read them back" % (cls, len(rows)))
 
 
 def append(tables: Any, rows: List[Dict[str, Any]]) -> None:
