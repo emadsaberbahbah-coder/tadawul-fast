@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""The ledger of outcomes: what each sealed decision did afterwards, appended once and never rewritten. OBSERVE ONLY.
+
+v1.0.0 (2026-12-23) - WHY: config/operating_registry_v1.json (O1). The day's decision is sealed before the open
+(scripts/decision_receipt.py); this says what became of it, bought or not, by rules that were fixed before.
+
+TWO ACCOUNTS, never added together:
+  portfolio   (O3) scripts/paper_portfolio.py on the BUY orders of the receipts, one portfolio for each source with cash, places and
+              risk of its own, less the purchases that the plan withdrew before the open. Beside it the registered other ways: half the
+              share of the volume, fills at the open alone, a stop's slippage of 0 and of 0.5 %, and for the primary source the
+              feasibility arm F1 (one position, 7 %, a planned loss of 0.65 %, commissions of at most 0.35 %, a pause at a fall of 1 %,
+              an end for good at 1.5 %). Each close is a row: the cash, every position with its price, the equity
+  names       (O5) every name of every receipt with its first reason - bought, waiting, passed over - as if a ticket of the same
+              kind had been ordered for that session: the plan's own calculation of the entry, the zone from 97 to 101 % of it,
+              the exit plan's first stop, the most whole shares whose cost at the limit with the commission fits TICKET_PCT % of
+              the simulated equity at the last close. Its fill, its net return after 1, 5, 20 and 60 sessions and SPY's over the
+              same sessions; after 90, 180 and 365 as a longer diagnostic; and its return sold by the exit rule. Selected and
+              rejected names by one convention. What an input lacks is "not measurable", with the cause
+A decision of record and a rehearsal are never in one portfolio, and a rehearsal's rows are no forward evidence: its class is
+"rehearsal" in every row.
+
+THE ENTRY of a name without a ticket: the price that the plan's cut had for it, less the ordinary dividend whose ex-date is that
+session (a declared date, known before; the plan moves a pick's own entry the same way).
+
+TOLD ONLY WHEN IT CAN BE: the stored prices of a session come a day or more later, and not all together. A run tells what happened
+up to the last session that every followed name is stored for (settled()); a name whose prices stopped is waited for WAIT sessions
+and is then what it is, unresolved. So a price that is only late is never written as one that is missing.
+
+APPENDED ONCE, IN STREAMS: one portfolio by one way is a stream, and so is one name of one decision. A later run adds to a stream
+what it does not hold. When a row that stands has other figures now, or no longer comes, nothing is added to that telling: the
+whole stream is told again as its next REVISION, with one row that says from which session and how many rows changed. The earlier
+telling stays as it was. Whoever reads takes the highest revision of each stream, and so never two events that contradict each
+other. What has not happened yet is not written.
+THE PRICES: the stored daily tables by the replay's own rules (exit_replay): one source a name, a day without trading only where
+a source shows it, dividends and splits only where the prices confirm them.
+
+WHERE: tfb_archive.paper_ledger, private. The public log says counts, causes and percentages of the paper portfolios; no symbol,
+no amount. SWITCH: TFB_PAPER_LEDGER_WRITE is off | on (repository Variable, the owner's; off here and in the workflow).
+It places, changes and cancels no order and changes no page. ROLLBACK: the Variable.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+for _p in (str(ROOT / "scripts"), str(ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from scripts import decision_receipt as dr  # noqa: E402
+from scripts import exit_replay as xr  # noqa: E402
+from scripts import paper_portfolio as pf  # noqa: E402
+
+__version__ = "1.0.0"
+UTC = _dt.timezone.utc
+TABLE = "paper_ledger"
+SCHEMA = [{"name": "id", "type": "STRING", "mode": "REQUIRED"}, {"name": "ref", "type": "STRING", "mode": "REQUIRED"},
+          {"name": "revision", "type": "INTEGER", "mode": "REQUIRED"}, {"name": "row_kind", "type": "STRING", "mode": "REQUIRED"},
+          {"name": "decision_session", "type": "DATE", "mode": "REQUIRED"}, {"name": "session", "type": "DATE"},
+          {"name": "source", "type": "STRING"}, {"name": "way", "type": "STRING"}, {"name": "symbol", "type": "STRING"},
+          {"name": "event", "type": "STRING"}, {"name": "class", "type": "STRING"}, {"name": "body", "type": "STRING", "mode": "REQUIRED"},
+          {"name": "written_at", "type": "TIMESTAMP", "mode": "REQUIRED"}, {"name": "run_id", "type": "STRING"}, {"name": "script_version", "type": "STRING"}]
+WAYS: Dict[str, Dict[str, Any]] = {"primary": {}, "half the volume": {"share_of_volume": 0.0005}, "fills at the open": {"open_only": True},
+                                   "stop slippage 0": {"slip": 0.0}, "stop slippage 0.5": {"slip": 0.005}}
+F1 = {"positions": 1, "name_pct": 7.0, "exposure_pct": 7.0, "loss_pct": 0.65, "loss_all_pct": 0.65, "cost_pct": 0.35, "suspend_dd_pct": 1.0, "terminate_dd_pct": 1.5}
+NO_LINES = {k: None for k in pf.LIMITS}                                      # one name by itself is no portfolio
+HORIZONS, LONGER, TICKET_PCT, WAIT = (1, 5, 20, 60), (90, 180, 365), 10.0, 10
+SPY, SAR = "SPY.US", 3.75
+
+
+def _json(v: Any) -> str:
+    return dr.canonical(v)
+
+
+def receipts_of(rows_by_day: Dict[str, Sequence[Dict[str, Any]]]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(the decision of each session, of record where there is one and else the rehearsal, oldest first, each with its withdrawals; the
+    sessions whose seals conflict)."""
+    out, conflict = [], []
+    for day in sorted(rows_by_day):
+        try:
+            for trial in (False, True):
+                doc = dr.decision_of(rows_by_day[day], day, trial)
+                if doc:
+                    out.append(dict(doc, withdrawn=dr.withdrawals_of(rows_by_day[day], day, trial)))
+                    break
+        except dr.Conflict:
+            conflict.append(day)
+    return out, conflict
+
+
+# --------------------------------------------------------------------------- O5: every name, by one convention
+def names_of(receipt: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every name of an economic receipt with its first reason. One row for each source and name."""
+    out: List[Dict[str, Any]] = []
+    if receipt.get("kind") != "economic":
+        return out
+    cut = (((((receipt.get("evidence") or {}).get("publication") or {}).get("cut") or {}).get("sizing") or {}).get("names")) or {}
+    for source in pf.SOURCES:
+        for d in (receipt["sources"].get(source) or {}).get("decisions") or []:
+            r = d.get("original") or {}
+            out.append({"session": receipt["session"], "source": source, "symbol": d["symbol"], "decision": d["decision"], "class": receipt.get("class"),
+                        "reason": str(d.get("waits_for") or ""), "withdrawn": (receipt.get("withdrawn") or {}).get((source, d["symbol"])), "entry": pf._number(r.get("Entry")), "price": pf._number((cut.get(d["symbol"]) or {}).get("price")), "usd": str(r.get("Ccy") or "USD").strip().upper() == "USD"})
+    return out
+
+
+def ticket(name: Dict[str, Any], market: pf.Market, equity: float, rules: Dict[str, Any]) -> Dict[str, Any]:
+    """The hypothetical order of one name, the same for a name that was bought and one that was not."""
+    from scripts import exit_plan as ep  # noqa: PLC0415 - the live rule itself
+    day = _dt.date.fromisoformat(name["session"])
+    here = market.names.get(name["symbol"])
+    if not name["usd"]:
+        raise xr.Unresolved("not in US dollars")
+    if here is None or here.events is None:
+        raise xr.Unresolved("no prices for the name")
+    entry = name["entry"]
+    if not entry and name.get("price"):
+        paid = [a for a, kind in here.events["dividends"].get(day, []) if kind == "ordinary" and a is not None]
+        entry = name["price"] - float(sum(paid))
+    if not entry or entry <= 0:
+        raise xr.Unresolved("the plan had no price for the name")
+    before = [r for r in here.rows if r[0] < day][-(xr.LOOKBACK + 1):]
+    was = [d for d in market.sessions if d < day][-1:]
+    if len(before) <= xr.LOOKBACK or any(r[3] is None for r in before):
+        raise xr.Unresolved("too few days before the entry")
+    if not was or was[0] not in market.states:
+        raise xr.Unresolved("no market state for the session before the entry")
+    known, f = [], 1.0
+    for a, b in zip(before[::-1], [None, *before[::-1]]):                      # as exit_replay.walk reads the days before an entry
+        if b is not None:
+            f *= xr.happened(a, b, here.events, rules["cancel"]).gross
+        known.append((a[0], *(v * f for v in a[1:5]), f))
+    level = ep.pick_levels(name["symbol"], entry, known[::-1], market.knobs, wide=ep._state_wide(market.states[was[0]]))
+    if not level.get("ok"):
+        raise xr.Unresolved("no first stop")
+    limit = round(entry * 1.01, 4)
+    room = equity * TICKET_PCT / 100.0
+    n = int(room // limit)
+    while n >= 1 and n * pf.D(limit) + pf.fee_of(n, rules) > pf.D(room):
+        n -= 1
+    if n < 1:
+        raise xr.Unresolved("one share is larger than the ticket")
+    return {"session": name["session"], "source": name["source"], "symbol": name["symbol"], "rank": 1.0, "qty": n, "limit": limit, "stop": float(level["stop"]), "fault": ""}
+
+
+def held_return(symbol: str, market: pf.Market, day: _dt.date, fill: Optional[float], shares: int, sessions_n: int, rules: Dict[str, Any]) -> float:
+    """The net return of `shares` bought in the session `day` (at its open when `fill` is None) and valued at the close of the
+    n-th session after it: dividends in cash less the tax, a split in shares, both commissions."""
+    here = market.names.get(symbol)
+    if here is None or here.events is None:
+        raise xr.Unresolved("no prices for the name")
+    after = [d for d in market.sessions if d >= day]
+    if len(after) <= sessions_n:
+        raise LookupError("not yet")
+    end, at = after[sessions_n], {r[0]: n for n, r in enumerate(here.rows)}
+    if day not in at or end not in at:
+        raise xr.Unresolved("no bar at the entry" if day not in at else "no bar at the end")
+    i, z, held, cash = at[day], at[end], float(shares), 0.0
+    for n in range(i + 1, z + 1):
+        if any(here.rows[n - 1][0] < d < here.rows[n][0] and d not in here.halts for d in market.sessions):
+            raise xr.Unresolved("a session without a bar")
+        e = xr.happened(here.rows[n - 1], here.rows[n], here.events, rules["cancel"])
+        cash, held = cash + held * e.cash * rules["keep"], held * e.ratio
+    paid = shares * (xr.traded(here.rows[i][1]) if fill is None else fill) + float(pf.fee_of(shares, rules))
+    return (cash + held * here.rows[z][4] - float(pf.fee_of(held, rules))) / paid - 1.0
+
+
+def outcomes(name: Dict[str, Any], market: pf.Market, equity: float, through: _dt.date, rules: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """[(event, session, body)] of one name that can be told by `through`: its ticket, its fill, each horizon that has passed,
+    its sale by the exit rule."""
+    base = {k: name[k] for k in ("decision", "reason", "class", "withdrawn")}
+    out: List[Tuple[str, str, Dict[str, Any]]] = []
+    day = _dt.date.fromisoformat(name["session"])
+    try:
+        order = ticket(name, market, equity, rules)
+    except xr.Unresolved as why:
+        return [("not_measurable", name["session"], dict(base, why=str(why)))]
+    alone = pf.run(order["source"], [order], market, 10.0 * order["qty"] * order["limit"], through, dict(rules, **NO_LINES, floor_pct=0.0))
+    rows = alone["rows"]
+    shown = {k: order[k] for k in ("qty", "limit", "stop")}
+    bought = next((r for r in rows if r["event"] == "bought"), None)
+    first = next((r for r in rows if r["event"] in ("turned_away", "unresolved", "not_filled", "bought")), None)
+    if bought is None:
+        why = (first or {}).get("why", "")
+        return [("not_measurable" if (first or {}).get("event") == "unresolved" else "not_filled", name["session"], dict(base, ticket=shown, why=why))]
+    out.append(("filled", name["session"], dict(base, ticket=shown, price=bought["price"], shares=bought["shares"], how=bought["why"])))
+    for n in (*HORIZONS, *LONGER):
+        body: Dict[str, Any] = dict(base, sessions=n)
+        try:
+            body["net"] = held_return(name["symbol"], market, day, bought["price"], bought["shares"], n, rules)
+        except LookupError:
+            break
+        except xr.Unresolved as why:
+            body.update(net=None, why=str(why))
+        try:
+            body["spy"] = held_return(SPY, market, day, None, max(1, bought["shares"]), n, dict(rules, fee_min=0.0, fee_per_share=0.0))
+        except xr.Unresolved as why:
+            body.update(spy=None, spy_why=str(why))
+        out.append(("after_%d" % n if n in HORIZONS else "longer_%d" % n, [d for d in market.sessions if d >= day][n].isoformat(), body))
+    lost = next((r for r in rows if r["event"] == "unresolved"), None)
+    if lost:
+        out.append(("by_the_rule", lost["session"], dict(base, net=None, why=lost["why"])))
+    elif not alone["open"]:
+        last = [r for r in rows if r["event"] in ("sold", "stopped")][-1]
+        paid = bought["shares"] * bought["price"] + bought["commission"]
+        out.append(("by_the_rule", last["session"], dict(base, net=(alone["cash"] - 10.0 * order["qty"] * order["limit"]) / paid, how=last["event"],
+                                                          sessions=sum(1 for d in market.sessions if day < d <= _dt.date.fromisoformat(last["session"])))))
+    return out
+
+
+# --------------------------------------------------------------------------- both accounts as rows
+def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date) -> Dict[str, Any]:
+    """{"rows": what can be told by `through`, "books": {(source, way): the portfolio}, "class"}. When there is a decision of record, only
+    those trade; else the rehearsals do."""
+    market = market._replace(sessions=[d for d in market.sessions if d <= through])
+    record = [r for r in receipts if r.get("class") == "of record"]
+    trial, said = not record, "of record" if record else "rehearsal"
+    trade = [o for r in (record or receipts) for o in pf.orders_of(r, r.get("withdrawn"), trial)]
+    rows, books = [], {}
+
+    def row(kind: str, decided: str, session: str, source: str, way: str, symbol: Optional[str], event: str, cls: str, body: Dict[str, Any]) -> None:
+        rows.append({"ref": pf.row_id("O1", kind, cls, source, way, decided, symbol or "", event, session if kind != "name" else ""), "row_kind": kind,
+                     "decision_session": decided, "session": session, "source": source, "way": way, "symbol": symbol, "event": event, "class": cls, "body": _json(body)})
+
+    for source in pf.SOURCES:
+        for way, change in dict(WAYS, **({"F1": F1} if source == "primary" else {})).items():
+            book = books[(source, way)] = pf.run(source, trade, market, capital, through, change)
+            for r in book["rows"]:
+                row("portfolio", r["decision_session"], r["session"], source, way, r["symbol"] or None, r["event"], said,
+                    {k: v for k, v in r.items() if k not in ("id", "source", "decision_session", "symbol", "session", "event")})
+    worth = books[("primary", "primary")]["values"]
+    for receipt in receipts:
+        before = [worth[d] for d in sorted(worth) if d < receipt["session"]]
+        for name in names_of(receipt):
+            for event, session, body in outcomes(name, market, before[-1] if before else capital, through, pf.RULES):
+                row("name", name["session"], session, name["source"], "one convention", name["symbol"], event, name["class"] or "rehearsal", body)
+    return {"rows": rows, "books": books, "class": said}
+
+
+def stream_of(r: Dict[str, Any]) -> Tuple[str, ...]:
+    """The stream of a row: one portfolio by one way, or one name of one decision. A revision's own row is of the stream it names."""
+    body = json.loads(r["body"]) if r["row_kind"] == "revision" else {}
+    kind = body.get("kind") or r["row_kind"]
+    return (kind, r["class"], r["source"], r["way"]) + ((r["decision_session"], r["symbol"] or "") if kind == "name" else ())
+
+
+def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], through: str = "9999") -> List[Dict[str, Any]]:
+    """The rows to append. What was written of a session after `through` is left alone: this run has not looked at it."""
+    old: Dict[Tuple[str, ...], Dict[int, List[Dict[str, Any]]]] = {}
+    for r in written:
+        old.setdefault(stream_of(r), {}).setdefault(int(r["revision"]), []).append(r)
+    new: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
+    for r in now:
+        new.setdefault(stream_of(r), []).append(r)
+    same = lambda r: dict({k: r.get(k) for k in ("row_kind", "decision_session", "session", "source", "way", "symbol", "event", "class", "body")}, id=r["ref"])  # noqa: E731
+    out: List[Dict[str, Any]] = []
+    for key in [*new, *(k for k in old if k not in new)]:
+        told, at = old.get(key) or {}, max(old.get(key) or [0])
+        stands = [r for r in told.get(at) or [] if r["row_kind"] != "revision" and r["session"] <= through]
+        d = pf.differences([same(r) for r in stands], [same(r) for r in new.get(key) or []])
+        put = {r["id"] for r in d["add"]}
+        if d["restated"] or d["gone"]:
+            at += 1
+            put = {r["ref"] for r in new.get(key) or []}
+            one = (d["restated"] + d["gone"])[0]
+            changed = min(r["session"] for r in d["restated"] + d["gone"])
+            out.append(dict({k: one[k] for k in ("source", "way", "class", "decision_session")}, symbol=one["symbol"] if key[0] == "name" else None, session=changed, row_kind="revision",
+                            event="told again", ref=pf.row_id("revision", *key), revision=at, body=_json({"kind": key[0], "from": at - 1, "first_changed": changed,
+                                                                                                         "other_figures": len(d["restated"]), "no_longer": len(d["gone"])})))
+        out += [dict(r, revision=at) for r in new.get(key) or [] if r["ref"] in put]
+    return [dict(r, id=pf.row_id(r["ref"], r["revision"])) for r in out]
+
+
+def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: Sequence[str], missing: Sequence[str]) -> List[str]:
+    """Counts, causes and percentages. No symbol and no amount."""
+    out = ["%d decision(s) (%s): %d economic, %d technical; %d session(s) without a receipt; %d with a conflict" % (
+        len(receipts), got["class"], sum(1 for r in receipts if r["kind"] == "economic"), sum(1 for r in receipts if r["kind"] != "economic"), len(missing), len(conflicts))]
+    for (source, way), b in got["books"].items():
+        if not b["values"]:
+            continue
+        done: Dict[str, int] = {}
+        for r in b["rows"]:
+            if r["event"] != "close":
+                done[r["event"]] = done.get(r["event"], 0) + 1
+        last = max(b["values"])
+        closes = [r for r in b["rows"] if r["event"] == "close"]
+        out.append("%s, %s, %s to %s: %+.2f %%%s%s; %s" % (source, way, min(b["values"]), last, 100 * (closes[-1]["equity"] / closes[-1]["capital"] - 1),
+                                                           "" if b["whole"] else " (ends at %s: what follows cannot be told)" % b["not_whole_from"],
+                                                           " (the pilot has ended)" if b["ended"] else "", ", ".join("%s %d" % kv for kv in sorted(done.items()))))
+    seen: Dict[Tuple[str, str], List[float]] = {}
+    for r in got["rows"]:
+        if r["row_kind"] == "name" and r["event"].startswith(("after_", "by_the_rule")):
+            body = json.loads(r["body"])
+            if body.get("net") is not None:
+                seen.setdefault((r["event"], "bought" if body["decision"] == "BUY" else "not bought"), []).append(body["net"])
+    for (event, who), v in sorted(seen.items()):
+        out.append("names %s, %s: %d, mean %+.2f %%, %d above zero" % (who, event, len(v), 100 * sum(v) / len(v), sum(1 for x in v if x > 0)))
+    causes: Dict[str, int] = {}
+    for r in got["rows"]:
+        why = json.loads(r["body"]).get("why") if r["row_kind"] == "name" and r["event"] == "not_measurable" else None
+        if why:
+            causes[why] = causes.get(why, 0) + 1
+    out += ["not measurable: %s (%d)" % kv for kv in sorted(causes.items())]
+    return out
+
+
+# --------------------------------------------------------------------------- reading and writing
+def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]]) -> Optional[pf.Name]:
+    """The evidence of one name from the source that holds the most days, the deep history first. A day that any source shows without
+    volume is a day without trading in all of them."""
+    dead = set(halts)
+    for rows in raw.values():
+        dead |= {_dt.date.fromisoformat(str(r["date"])[:10]) for r in rows if pf._number(r.get("volume")) == 0}
+    best = max((s for s in xr.SOURCES if raw.get(s)), key=lambda s: (len(raw[s]), s == xr.SOURCES[0]), default=None)
+    if best is None:
+        return None
+    volume = {_dt.date.fromisoformat(str(r["date"])[:10]): pf._number(r.get("volume")) for r in raw[best]}
+    return pf.Name(xr.rows_of(raw[best], dead), {d: v for d, v in volume.items() if v is not None}, dead, events)
+
+
+def settled(market: pf.Market, last_day: _dt.date) -> _dt.date:
+    """The last session that every name is stored for: a day with a bar or a verified day without trading. A name that has had
+    neither for WAIT sessions is not waited for any longer, and neither is one with no prices at all."""
+    sessions = [d for d in market.sessions if d <= last_day]
+    oldest = sessions[-min(WAIT, len(sessions))]
+    ends = [max([n.rows[-1][0] if n.rows else _dt.date.min, *(d for d in n.halts if d <= last_day)]) for n in market.names.values()]
+    return min([last_day, *(d for d in ends if d >= oldest)])
+
+
+def sql_sealed(p: str, d: str, first: str) -> str:
+    return dr.Store(None, p, d, "US").sql(first).replace("WHERE session = DATE", "WHERE session >= DATE")
+
+
+def _out(text: str) -> None:
+    print("[paper-ledger] " + text, flush=True)
+
+
+def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = None, session: Any = None, opener: Optional[Callable[..., Any]] = None,
+         env: Optional[Dict[str, str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="What became of every sealed decision, on paper")
+    ap.parse_args(list(argv) if argv is not None else None)
+    env, now = dict(os.environ) if env is None else env, now or _dt.datetime.now(UTC)
+    token = (env.get("EODHD_API_KEY") or "").strip()
+    try:
+        import archive_market_series as ams  # noqa: PLC0415
+        import archive_symbol_deep as asd  # noqa: PLC0415
+        import paper_recommendations as pr  # noqa: PLC0415
+        from scripts import exit_plan as ep  # noqa: PLC0415
+        first = _dt.date.fromisoformat(env.get("TFB_PAPER_LEDGER_FROM") or "2027-01-04").isoformat()
+        capital = float(env.get("TFB_PAPER_START_SAR") or 80000) / SAR            # the paper book's own start, in dollars
+        if not (math.isfinite(capital) and capital > 0):
+            raise RuntimeError("TFB_PAPER_START_SAR is not a number above zero")
+        tables = pr.Tables(session if session is not None else ams.make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", "US"))
+        if not tables.present(dr.TABLE):
+            _out("no receipt has been recorded yet: nothing to follow")
+            return 0
+        by_day: Dict[str, List[Dict[str, Any]]] = {}
+        for r in tables.query(sql_sealed(tables.project, tables.dataset, first)):
+            row = json.loads(r["row_json"])
+            if row.get("receipt_id"):
+                by_day.setdefault(row["session"], []).append(dict(row, written_at=dr._micros(row["written_at"])))
+        receipts, conflicts = receipts_of(by_day)
+        cal, last_day, _s, _f = pr._calendar(now)
+        through = _dt.date.fromisoformat(last_day)
+        receipts = [r for r in receipts if r["session"] <= last_day]
+        missing = dr.missing_sessions([r["session"] for r in receipts] + conflicts, _dt.date.fromisoformat(first), through) if first <= last_day else []
+        if not receipts:
+            _out("no decision of a finished session since %s; %d session(s) without a receipt" % (first, len(missing)))
+            return 0
+        reg = xr.registry()
+        if xr.rule_digest(reg["rule"]["functions"]) != reg["rule"]["functions_sha256"]:
+            raise RuntimeError("the live exit rule is not the registered one: register it again before the next run")
+        states = ep.read_states(now, opener or ams._default_opener)
+        if not states.get("ok"):
+            raise RuntimeError("the market's states were not read")
+        since = (_dt.date.fromisoformat(receipts[0]["session"]) - _dt.timedelta(days=75)).isoformat()
+        names = sorted({n["symbol"] for r in receipts for n in names_of(r) if xr._SYM.match(n["symbol"])} | {SPY})
+        raw: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+        for x in tables.query(xr.sql_bars(tables.project, tables.dataset, names, since)):
+            if str(x["date"])[:10] <= last_day:
+                raw.setdefault(str(x["symbol"]), {}).setdefault(str(x["source"]), []).append(x)
+        events = xr.lists_of(names, since, lambda path, q: asd.eodhd_get(path, q, token, opener or ams._default_opener), reg) if token else {}
+        dead = pr.Daily(tables, [d for d in cal.sessions(since, last_day)], names, now).halts()
+        market = pf.Market([_dt.date.fromisoformat(d) for d in cal.sessions(since, last_day)],
+                           {s: n for s in names for n in [one_source(raw.get(s) or {}, [_dt.date.fromisoformat(d) for d in dead.get(s) or []], events.get(s))] if n},
+                           states["by_day"], dict(reg["rule"]["settings"], state_from=_dt.date.min))
+        through = settled(market, through)
+        _out("prices are whole to %s; the last finished session is %s" % (through, last_day))
+        receipts = [r for r in receipts if r["session"] <= through.isoformat()]
+        if not receipts:
+            _out("no decision's session has its prices yet")
+            return 0
+        got = compute(receipts, market, capital, through)
+        for line in summary(got, receipts, conflicts, missing):
+            _out(line)
+        here = tables.present(TABLE)
+        written = tables.query("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
+                               "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE)) if here else []
+        new = to_append(written, got["rows"], through.isoformat())
+        _out("%d row(s) written before; %d new; %d stream(s) told again" % (len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision")))
+        if (env.get("TFB_PAPER_LEDGER_WRITE") or "off").strip().lower() != "on":
+            _out("TFB_PAPER_LEDGER_WRITE is not on: nothing written")
+            return 0
+        rows = [dict(r, written_at=now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), run_id=env.get("GITHUB_RUN_ID") or None, script_version=__version__) for r in new]
+        if rows:
+            append(tables, rows)
+            back = {r["id"] for r in tables.query("SELECT id FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))}
+            if not {r["id"] for r in rows} <= back:
+                raise RuntimeError("the rows were not read back")
+        _out("appended %d row(s) and read them back" % len(rows))
+        return 0
+    except Exception as exc:  # noqa: BLE001 - the public log never carries a symbol or the key
+        said = "%s: %s" % (type(exc).__name__, exc)
+        said = re.sub(r"[A-Z0-9][A-Z0-9.\-]*\.US\b", "<symbol>", said.replace(token, "***") if token else said)
+        _out("stopped: " + said[:300])
+        return 1
+
+
+def append(tables: Any, rows: List[Dict[str, Any]]) -> None:
+    """One load job for all of them: all go in or none. Its name is made of the rows, so the same rows cannot go in twice."""
+    from scripts import archive_to_bigquery as bq  # noqa: PLC0415
+    if not tables.present(TABLE):
+        resp = tables.session.post("%s/projects/%s/datasets/%s/tables" % (bq.BQ_API, tables.project, tables.dataset), timeout=60, json={
+            "tableReference": {"projectId": tables.project, "datasetId": tables.dataset, "tableId": TABLE}, "schema": {"fields": SCHEMA},
+            "description": "What each sealed decision did afterwards, on paper. Append-only: scripts/paper_ledger.py."})
+        if resp.status_code not in (200, 201, 409):
+            raise RuntimeError("create %s: %s" % (TABLE, bq._err(resp)))
+    name = "tfb_paper_ledger_" + pf.row_id(*sorted(r["id"] for r in rows))
+    bq._load(tables.session, tables.project, tables.dataset, TABLE, TABLE, tables.location, bq.ndjson(rows), name, SCHEMA, "WRITE_APPEND")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

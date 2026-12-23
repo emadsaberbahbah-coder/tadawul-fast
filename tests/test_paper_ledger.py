@@ -1,0 +1,307 @@
+"""scripts/paper_ledger.py 1.0.0: what became of every sealed decision. Invented symbols (KD...).
+
+  L1 the names of a receipt, bought or passed over, one convention for all; the entry of a name without a ticket
+  L2 the hypothetical ticket: the live first stop, whole shares, a tenth of the equity with the commission
+  L3 the outcome after 1, 5, 20 and 60 sessions beside SPY, by the rule, and nothing that has not happened yet
+  L4 what cannot be measured says why
+  L5 a second run appends nothing; a later one adds; a figure that changed is one restatement and the first row stays
+  L6 rehearsals and decisions of record are never in one portfolio
+  L7 prices that are only late are waited for
+  L8 main(): off writes nothing, on appends once and reads back; the log names no symbol and no amount
+"""
+import datetime as dt
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from scripts import decision_receipt as dr
+from scripts import paper_ledger as L
+from scripts import paper_portfolio as P
+from tests.test_paper_portfolio import DAYS, E, NONE, flat, market, name
+
+ROOT = Path(__file__).resolve().parents[1]
+X = dict(P.RULES, share_of_volume=1.0)
+
+
+@pytest.fixture(autouse=True)
+def _live(monkeypatch):
+    for n in list(__import__("os").environ):
+        if n.startswith("TFB_"):
+            monkeypatch.delenv(n)
+
+
+def receipt(day=E, primary=(), rebound=(), kind="economic", cls="of record", prices=None):
+    def d(sym, dec="BUY", **kw):
+        row = {"Entry": 100.0, "Qty": 20, "Zone High": 101.0, "Stop": 92.0, "Rank": 1, "Ccy": "USD"} if dec == "BUY" else {"Ccy": "USD"}
+        return {"symbol": sym, "decision": dec, "waits_for": "" if dec == "BUY" else "the risk limit", "original": dict(row, **kw)}
+    return {"kind": kind, "class": cls, "session": day.isoformat(), "evidence": {"publication": {"cut": {"sizing": {"names": {k: {"price": v} for k, v in (prices or {}).items()}}}}},
+            "sources": {"primary": {"decisions": [d(*x[:2], **(x[2] if len(x) > 2 else {})) for x in primary]},
+                        "rebound_list": {"decisions": [d(*x[:2], **(x[2] if len(x) > 2 else {})) for x in rebound]}}}
+
+
+def names(*syms, **more):
+    return dict({s: name(flat()) for s in (*syms, L.SPY)}, **more)
+
+
+def rows(got, kind="name", sym=None, event=None):
+    return [r for r in got["rows"] if r["row_kind"] == kind and sym in (None, r["symbol"]) and event in (None, r["event"])]
+
+
+def body(r):
+    return json.loads(r["body"])
+
+
+# ---------------------------------------------------------------- L1, L2
+def test_l1_every_name_of_the_receipt():
+    r = receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], rebound=[("KD1.US", "BUY")], prices={"KD2.US": 50.0})
+    got = L.names_of(r)
+    assert [(n["source"], n["symbol"], n["decision"], n["reason"], n["entry"], n["price"]) for n in got] == [
+        ("primary", "KD1.US", "BUY", "", 100.0, None), ("primary", "KD2.US", "NO BUY", "the risk limit", None, 50.0), ("rebound_list", "KD1.US", "BUY", "", 100.0, None)]
+    assert L.names_of(dict(r, kind="technical")) == []
+
+
+def test_l2_one_convention_for_a_pick_and_for_a_name_passed_over():
+    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "decision": "BUY", "class": "of record", "reason": "", "usd": True}
+    m = market(names("KD1.US"))
+    pick = L.ticket(dict(n, entry=100.0, price=None), m, 20000.0, X)
+    other = L.ticket(dict(n, entry=None, price=100.0, decision="NO BUY"), m, 20000.0, X)
+    assert pick == other and pick["limit"] == 101.0 and pick["qty"] == 19                                     # 19 x 101 + 2.29 <= 2,000 < 20 x 101
+    assert pick["stop"] == pytest.approx(92.0)                                                               # the band's floor of 8 % for a quiet share
+    assert L.ticket(dict(n, entry=100.0, price=None), m, 2 * 1010.0 + 22.9, X)["qty"] == 2 and L.ticket(dict(n, entry=100.0, price=None), m, 2 * 1010.0 + 22.8, X)["qty"] == 1
+    paid = {"dividends": {E: [(Decimal("2.00"), "ordinary")]}, "splits": {}}
+    m = market(names(**{"KD1.US": name(flat(), events=paid)}))
+    assert L.ticket(dict(n, entry=None, price=100.0), m, 20000.0, X)["limit"] == pytest.approx(98 * 1.01)
+    assert L.ticket(dict(n, entry=100.0, price=100.0), m, 20000.0, X)["limit"] == 101.0                       # a pick's own entry has it already
+
+
+def test_l2_nothing_of_the_session_or_later_moves_the_ticket():
+    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "usd": True, "entry": 100.0, "price": None}
+    wild = flat(d25=(60, 200, 50, 180), d26=(10, 11, 9, 10))
+    assert L.ticket(n, market(names(**{"KD1.US": name(wild)})), 20000.0, X) == L.ticket(n, market(names("KD1.US")), 20000.0, X)
+
+
+# ---------------------------------------------------------------- L3
+def test_l3_the_horizons_and_spy():
+    up = {"d%d" % k: (100 + (k - 25), 100.4 + (k - 25), 99.6 + (k - 25), 100 + (k - 25)) for k in range(26, 60)}
+    m = market(dict(names(), **{"KD1.US": name(flat(**up)), "KD2.US": name(flat())}))
+    r = receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], prices={"KD2.US": 100.0})
+    got = L.compute([r], m, 20000.0, DAYS[50])
+    after = {x["event"]: body(x) for x in rows(got, sym="KD1.US")}
+    assert set(after) == {"filled", "after_1", "after_5", "after_20", "by_the_rule"} or set(after) == {"filled", "after_1", "after_5", "after_20"}      # 60: not yet
+    n, fee = after["filled"]["shares"], float(P.fee_of(after["filled"]["shares"], P.RULES))
+    assert after["after_5"]["net"] == pytest.approx((n * 105 - fee) / (n * 100 + fee) - 1) and after["after_5"]["spy"] == pytest.approx(0.0)
+    assert rows(got, sym="KD1.US", event="after_5")[0]["session"] == DAYS[30].isoformat()
+    other = {x["event"]: body(x) for x in rows(got, sym="KD2.US")}
+    assert other["filled"]["decision"] == "NO BUY" and other["filled"]["reason"] == "the risk limit" and other["after_20"]["net"] < 0
+    assert [x["symbol"] for x in rows(got, "portfolio")] and all(x["symbol"] in ("KD1.US", None) for x in rows(got, "portfolio"))       # a name passed over is in no portfolio
+    assert {x["event"] for x in rows(L.compute([r], m, 20000.0, E), sym="KD1.US")} == {"filled"}
+
+
+def test_l3_a_stop_ends_the_rule_and_not_the_horizon():
+    fall = {"d%d" % k: (80, 81, 79, 80) for k in range(27, 60)}
+    got = L.compute([receipt(primary=[("KD1.US", "BUY")])], market(names(**{"KD1.US": name(flat(**fall))})), 20000.0, DAYS[40])
+    rule = body(rows(got, event="by_the_rule")[0])
+    n, fee = body(rows(got, event="filled")[0])["shares"], float(P.fee_of(body(rows(got, event="filled")[0])["shares"], P.RULES))
+    assert rule["how"] == "stopped" and rule["sessions"] == 2 and rule["net"] == pytest.approx((n * 80 * 0.998 - fee) / (n * 100 + fee) - 1)
+    assert rows(got, event="by_the_rule")[0]["session"] == DAYS[27].isoformat() and body(rows(got, event="after_5")[0])["net"] == pytest.approx((n * 80 - fee) / (n * 100 + fee) - 1)
+
+
+def test_l3_a_limit_that_is_not_reached():
+    got = L.compute([receipt(primary=[("KD1.US", "BUY")])], market(names(**{"KD1.US": name(flat(d25=(105, 106, 104, 105)))})), 20000.0, DAYS[40])
+    assert [x["event"] for x in rows(got)] == ["not_filled"]
+
+
+# ---------------------------------------------------------------- L4
+@pytest.mark.parametrize("change,why", [
+    ({"names": {}}, "no prices for the name"), ({"row": {"Entry": None}}, "the plan had no price"), ({"row": {"Ccy": "SAR"}}, "not in US dollars"),
+    ({"row": {"Entry": 50000.0}}, "one share is larger"), ({"names": {"KD1.US": name(flat()[15:])}}, "too few days"),
+    ({"names": {"KD1.US": name([r for r in flat() if r[0] != E])}}, "a session without a bar"), ({"names": {"KD1.US": name(flat(), events=None)}}, "no prices for the name")])
+def test_l4_not_measurable(change, why):
+    m = market(names(**change.get("names", {"KD1.US": name(flat())})))
+    got = L.compute([receipt(primary=[("KD1.US", "BUY", change.get("row", {}))])], m, 20000.0, DAYS[40])
+    mine = rows(got)
+    assert [x["event"] for x in mine] == ["not_measurable"] and why in body(mine[0])["why"] and body(mine[0])["decision"] == "BUY"
+
+
+# ---------------------------------------------------------------- L5
+def latest(table):
+    """What a reader takes: the highest revision of each stream."""
+    top = {}
+    for x in table:
+        top[L.stream_of(x)] = max(top.get(L.stream_of(x), 0), x["revision"])
+    return {x["ref"]: x["body"] for x in table if x["row_kind"] != "revision" and x["revision"] == top[L.stream_of(x)]}
+
+
+def test_l5_appended_once_and_told_again_as_a_whole():
+    r = [receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], prices={"KD2.US": 100.0}), receipt(DAYS[27], primary=[("KD3.US", "BUY")])]
+    m = market(names("KD1.US", "KD2.US", "KD3.US"))
+    early, late = L.compute(r[:1], m, 20000.0, DAYS[26])["rows"], L.compute(r, m, 20000.0, DAYS[40])["rows"]
+    assert len({x["ref"] for x in late}) == len(late)
+    table = L.to_append([], early)
+    assert len(table) == len(early) and {x["revision"] for x in table} == {0} and L.to_append(table, early) == []
+    more = L.to_append(table, late)
+    assert {x["revision"] for x in more} == {0} and {x["ref"] for x in more} == {x["ref"] for x in late} - {x["ref"] for x in early}
+    table += more
+    assert latest(table) == {x["ref"]: x["body"] for x in late}
+    # one close of one name is another now: its streams are told again whole, the others stay
+    m2 = market(names("KD1.US", "KD2.US", **{"KD3.US": name(flat(d32=(100, 104, 99.5, 103)))}))
+    other = L.compute(r, m2, 20000.0, DAYS[40])["rows"]
+    third = L.to_append(table, other)
+    told = {L.stream_of(x) for x in third if x["row_kind"] == "revision"}
+    assert ("name", "of record", "primary", "one convention", DAYS[27].isoformat(), "KD3.US") in told and ("portfolio", "of record", "primary", "primary") in told
+    assert not any(k[0] == "name" and k[-1] != "KD3.US" for k in told) and all(x["revision"] == 1 for x in third)
+    note = body(next(x for x in third if x["row_kind"] == "revision" and x["way"] == "primary"))
+    assert note["first_changed"] == DAYS[32].isoformat() and note["other_figures"] > 0
+    first = [dict(x) for x in table]
+    table += third
+    assert table[: len(first)] == first and latest(table) == {x["ref"]: x["body"] for x in other} and L.to_append(table, other) == []
+    assert len({x["id"] for x in table}) == len(table)
+    # back again: a third telling, never a mixture
+    fourth = L.to_append(table, late)
+    assert {x["revision"] for x in fourth} == {2} and latest(table + fourth) == {x["ref"]: x["body"] for x in late}
+
+
+def test_l5_a_run_that_looks_less_far_changes_nothing():
+    r = [receipt(primary=[("KD1.US", "BUY")])]
+    m = market(names("KD1.US"))
+    table = L.to_append([], L.compute(r, m, 20000.0, DAYS[40])["rows"])
+    assert L.to_append(table, L.compute(r, m, 20000.0, DAYS[35])["rows"], DAYS[35].isoformat()) == []
+
+
+def test_l5_a_close_alone_is_a_change():
+    r = [receipt(primary=[("KD1.US", "BUY")])]
+    table = L.to_append([], L.compute(r, market(names("KD1.US")), 20000.0, DAYS[30])["rows"])
+    again = L.to_append(table, L.compute(r, market(names(**{"KD1.US": name(flat(d29=(100, 100.5, 99.5, 99.99)))})), 20000.0, DAYS[30])["rows"])
+    assert any(x["row_kind"] == "revision" and x["way"] == "primary" for x in again)
+
+
+def test_l5_a_withdrawn_purchase_and_the_feasibility_arm():
+    r = receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2})])
+    r["withdrawn"] = {("primary", "KD1.US"): E.isoformat() + "T14:00:00+00:00"}
+    got = L.compute([r], market(names("KD1.US", "KD2.US")), 20000.0, DAYS[30])
+    assert [x["event"] for x in rows(got, "portfolio", "KD1.US") if x["way"] == "primary"] == ["withdrawn"]
+    assert body(rows(got, "name", "KD1.US", "filled")[0])["withdrawn"]                                       # its outcome is told, with that word
+    two = L.compute([receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2})])], market(names("KD1.US", "KD2.US")), 20000.0, DAYS[30])
+    f1 = [(x["symbol"], x["event"]) for x in rows(two, "portfolio") if x["way"] == "F1" and x["symbol"]]
+    assert ("KD1.US", "bought") in f1 and ("KD2.US", "turned_away") in f1 and not [x for x in rows(two, "portfolio") if x["way"] == "F1" and x["source"] != "primary"]
+
+
+# ---------------------------------------------------------------- L6
+def test_l6_a_rehearsal_is_apart():
+    a, b = receipt(primary=[("KD1.US", "BUY")], cls="rehearsal"), receipt(DAYS[27], primary=[("KD2.US", "BUY")])
+    m = market(names("KD1.US", "KD2.US"))
+    got = L.compute([a, b], m, 20000.0, DAYS[40])
+    assert {(x["symbol"], x["class"]) for x in rows(got, "portfolio") if x["symbol"]} == {("KD2.US", "of record")}
+    assert {(x["symbol"], x["class"]) for x in rows(got)} == {("KD1.US", "rehearsal"), ("KD2.US", "of record")}
+    alone = L.compute([a], m, 20000.0, DAYS[40])
+    assert {x["class"] for x in alone["rows"]} == {"rehearsal"} and rows(alone, "portfolio")
+    assert not {x["ref"] for x in alone["rows"] if x["event"] == "close"} & {x["ref"] for x in got["rows"] if x["event"] == "close"}
+
+
+# ---------------------------------------------------------------- L7
+def test_l7_late_prices_are_waited_for():
+    upto = lambda n: name([r for r in flat() if r[0] <= DAYS[n]])  # noqa: E731
+    m = lambda **k: market(names(**k), sessions=DAYS[:51])  # noqa: E731
+    assert L.settled(m(**{"KD1.US": upto(50)}), DAYS[50]) == DAYS[50] and L.settled(m(**{"KD1.US": upto(48)}), DAYS[50]) == DAYS[48]
+    assert L.settled(m(**{"KD1.US": upto(40), "KD2.US": upto(49)}), DAYS[50]) == DAYS[49]                     # stopped long ago: not waited for
+    assert L.settled(m(**{"KD1.US": upto(48)._replace(halts={DAYS[49], DAYS[50]})}), DAYS[50]) == DAYS[50]
+    assert L.settled(m(**{"KD1.US": P.Name([], {}, set(), NONE)}), DAYS[50]) == DAYS[50]
+
+
+def test_l7_one_source_a_name_and_a_day_without_volume():
+    raw = lambda days, v=5.0: [{"date": d.isoformat(), "open": 10, "high": 11, "low": 9, "close": 10, "adj_close": 10, "volume": v} for d in days]  # noqa: E731
+    got = L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[:12]) + raw(DAYS[12:13], 0)}, [], NONE)
+    assert len(got.rows) == 12 and got.halts == {DAYS[12]}
+    assert len(L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[1:11])}, [], NONE).rows) == 10 and L.one_source({}, [], NONE) is None
+
+
+# ---------------------------------------------------------------- L8
+class Tables:
+    project, dataset, location, session = "p", "d", "US", None
+
+    def __init__(self, sealed, bars, ledger=None):
+        self.sealed, self.bars, self.ledger, self.loads = sealed, bars, ledger, 0
+
+    def present(self, t):
+        return self.sealed is not None if t == dr.TABLE else self.ledger is not None
+
+    def query(self, sql):
+        if L.TABLE in sql:
+            return [{"id": r["id"]} for r in self.ledger] if sql.startswith("SELECT id ") else [dict(r) for r in self.ledger]
+        return self.sealed if dr.TABLE in sql else self.bars
+
+
+def _run(monkeypatch, capsys, tables, now, lost=False, **env):
+    import archive_market_series as ams
+    import archive_symbol_deep as asd
+    import paper_recommendations as pr
+    from scripts import exit_plan as ep
+    monkeypatch.setattr(ams, "make_session", lambda: None)
+    monkeypatch.setattr(asd, "eodhd_get", lambda *a: [])
+    monkeypatch.setattr(pr, "Tables", lambda *a: tables)
+    monkeypatch.setattr(pr, "Daily", lambda *a: type("H", (), {"halts": lambda self: {}})())
+    monkeypatch.setattr(ep, "read_states", lambda *a: {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS}})
+
+    def append(t, new):
+        t.loads += 1
+        t.ledger = (t.ledger or []) + [{k: v for k, v in r.items() if k != "written_at"} for r in new]
+    if not lost:
+        monkeypatch.setattr(L, "append", append)
+    rc = L.main([], now=now, env=dict({"EODHD_API_KEY": "k-e-y", "TFB_PAPER_LEDGER_FROM": "2026-11-02"}, **env))
+    return rc, capsys.readouterr().out
+
+
+def _sealed(day, r):
+    b = dr.canonical(r)
+    sha, start = dr.digest(b), dr.window_of(day.isoformat())[0]
+    rid = dr.receipt_id(day.isoformat(), sha)
+    mk = lambda kind, minutes, **kw: dict({"session": day.isoformat(), "row_kind": kind, "receipt_id": rid, "kind": r["kind"], "sha256": sha, "body": None, "run_id": "1",  # noqa: E731
+                                           "script_version": "1.0.0", "written_at": int((start + dt.timedelta(minutes=minutes)).timestamp() * 1e6)}, **kw)
+    return [{"row_json": json.dumps(x)} for x in (mk("body", 1, body=b), mk("seal", 2), mk("proof", 3, body=json.dumps({"job": "j", "read_at": (start + dt.timedelta(minutes=2)).isoformat()})))]
+
+
+def test_l8_main(monkeypatch, capsys):
+    day = E
+    bars = [{"source": "deep", "symbol": s, "date": r[0].isoformat(), "open": r[1], "high": r[2], "low": r[3], "close": r[4], "adj_close": r[4], "volume": 1e6}
+            for s in ("KD1.US", "KD2.US", L.SPY) for r in flat()]
+    r = receipt(day, primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], prices={"KD2.US": 100.0})
+    now = dt.datetime.combine(DAYS[33], dt.time(23, 50), tzinfo=dt.timezone.utc)
+    assert dr.decision_of([dict(json.loads(x["row_json"]), written_at=dr._micros(json.loads(x["row_json"])["written_at"])) for x in _sealed(day, r)], day.isoformat())
+    t = Tables(None, bars)
+    assert _run(monkeypatch, capsys, t, now)[0] == 0 and t.loads == 0
+    t = Tables(_sealed(day, r), bars)
+    rc, said = _run(monkeypatch, capsys, t, now)
+    assert rc == 0 and "nothing written" in said and t.loads == 0 and t.ledger is None
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and t.loads == 1 and "read them back" in said, said
+    for word in ("KD1", "KD2", "k-e-y", "21333", "80000"):
+        assert word not in said
+    n = len(t.ledger)
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and t.loads == 1 and len(t.ledger) == n and "0 new; 0 stream(s) told again" in said
+    t.ledger = None
+    monkeypatch.setattr(L, "append", lambda *a: setattr(t, "ledger", []))
+    assert _run(monkeypatch, capsys, t, now, lost=True, TFB_PAPER_LEDGER_WRITE="on")[0] == 1                                                         # not read back: a failure
+    monkeypatch.setattr(L, "compute", lambda *a: (_ for _ in ()).throw(RuntimeError("KD1.US and k-e-y")))
+    rc, said = _run(monkeypatch, capsys, t, now)
+    assert rc == 1 and "KD1" not in said and "k-e-y" not in said
+
+
+def test_l8_the_load_job_has_one_name_for_the_same_rows(monkeypatch):
+    from scripts import archive_to_bigquery as bq
+    seen = []
+    monkeypatch.setattr(bq, "_load", lambda *a: seen.append(a))
+    t = Tables([], [], ledger=[])
+    new = [{"id": "b", "x": 1}, {"id": "a", "x": 2}]
+    L.append(t, new)
+    L.append(t, new[::-1])
+    assert seen[0][7] == seen[1][7] and seen[0][9] == "WRITE_APPEND" and seen[0][4] == L.TABLE
+
+
+def test_l8_the_workflow_is_off_by_default_and_ci_runs_this_suite():
+    wf = (ROOT / ".github" / "workflows" / "paper_ledger.yml").read_text(encoding="utf-8")
+    assert "TFB_PAPER_LEDGER_WRITE: ${{ vars.TFB_PAPER_LEDGER_WRITE || 'off' }}" in wf and "contents: read" in wf and "write" not in wf.split("permissions:")[1].split("defaults:")[0]
+    assert "tests/test_paper_ledger.py" in (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert '("paper_ledger", "%s"' % L.__version__ in (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
