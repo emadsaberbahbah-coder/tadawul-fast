@@ -2,8 +2,12 @@
 
 > The sections from "What happened" to "Merge and rollback" describe the first correction (head `fa11e129`). ChatGPT reviewed it on
 > 23 December and held it: the strict score was accepted, and five ways remained in which missing evidence reached a decision. They are
-> closed in the same pull request; **"After the review of fa11e129"** at the end says how, and where it replaces what is written above
+> closed in the same pull request; **"After the review of fa11e129"** says how, and where it replaces what is written above
 > it. In short: a list whose evidence was not whole at the cut now makes **no pick at all** (above: "every pick says so").
+> ChatGPT then reviewed that correction (head `5b57d31b`) and held it again: the five passed, and ten more cases remained.
+> **"After the review of 5b57d31b"** at the end closes them, and replaces three statements of the section before it: a kept pick now
+> needs the day before's accepted decision (not a PICK row), a kept date clears by the time of the answer that first gave it (not by
+> the row's time), and a name without a calendar row waits by rule only on a calendar that is shown to be whole.
 
 23 December 2026. Found by an outside review of the selection criteria that the owner asked for (it read main `2a0746bb` and ran its own
 synthetic checks). Claude verified each point in the code; ChatGPT reproduced each one independently on main and on the effective settings
@@ -108,7 +112,8 @@ ruling: *"Fix P1-1 and P1-2 first. They demonstrate that a technical failure can
 receipt checks appear to work."* Every case below is a test in `tests/test_selection_evidence.py` (T1 to T5), with invented names.
 
 Everything here holds with the record of the cut on (`TFB_PLAN_PUBLICATION`, on in every workflow, off in the code). It is with that record
-that a day is a decision at all; without it the plan reads as 1.37.0 but for the score rule and the record's label.
+that a day is a decision at all. Off is **not** a rollback to 1.37.0 (ruling n on `5b57d31b`): the strict score, the forecast record that
+is not whole and the profit test's faults apply with it off too. A rollback is `git revert`.
 
 ### P1-1 A technical day gave the next day a kept pick
 
@@ -224,7 +229,8 @@ is technical. Both run every day by themselves; nothing has to be set.
   without a date ahead unbought, and a failed fetch is therefore "not bought", not "bought".
 - A fault that only the **receipt** can know - the time of a price, the cash, the settings, the order of the looks, the window - makes
   the day technical on the receipt and leaves the plan's row a PICK: the name was selected on whole evidence, and what failed is the
-  recording. Such a pick keeps its right at the next cut.
+  recording. ~~Such a pick keeps its right at the next cut.~~ Ruled otherwise (ruling l on `5b57d31b`): the row stays as published, and
+  the right follows the accepted decision - see the next section.
 
 ### Checked
 
@@ -232,5 +238,129 @@ is technical. Both run every day by themselves; nothing has to be set.
 stand; the existing tests that changed are version pins, the calendar fixture of `tests/test_plan_publication.py` (a row for every
 candidate, with its note), and two of its cases whose cut must now be whole to make a pick.
 
-Rollback: `git revert` of the pull request - the six scripts go together.
+Rollback: `git revert` of the pull request - the scripts go together.
+
+## After the review of 5b57d31b
+
+ChatGPT ran 989 tests on the head, the 179 selection-evidence cases among them: *"The original five corrections are substantial, and
+their supplied regression cases pass."* It then reproduced ten more cases in which incomplete evidence still made an economic decision
+or reached the next day's selection, and ruled on the nine questions put to it (g to o). *"The most important corrections are P1-1
+through P1-4. They can change orders and subsequent selection under ordinary operating conditions."* And: *"No scoring weights, entry
+thresholds or ordering rules need changing to resolve these findings."* None changes. The versions are the ones above, with
+`paper_book` 1.9.1 beside them.
+
+### P1-1 and P1-2 A kept pick needs the day before's accepted decision
+
+| Case | Before | Now |
+|---|---|---|
+| 9 Nov QQA picked. 10 Nov a day that listed no name. 11 Nov QQA 68, QQB 80. | QQA kept its place at the lower level: the plan reached back to the last day on which the ledger held a row | QQB has the seat; QQA is a new name under the entry level |
+| Inside the receipt's window a whole cut lists no name (NO BUY); five minutes later QQA is cut as a PICK. | The receipt stays NO BUY; the next cut kept QQA on the row | The row stays; nothing is kept on it |
+| A pick sized on a price stamped a minute after the cut. | The receipt is technical; the next cut kept the pick | The row stays; nothing is kept on it |
+
+- At each look the plan writes into its publication record what each list has **decided** on that record: `decision_receipt.accepted`,
+  which holds the record to the receipt's own rules (`record_faults`, `settled`) at the look's time. From the open of the day's session
+  on, the decision stands as the last look before it left it. It counts only when it was judged where a decision of the day is taken
+  (`taken`): inside the window of the four hours before the open - the morning's cut alone is a look and no decision, as for the receipt,
+  which needs a look of the plan no older than three hours. A plan day that is no session (the plan is cut on Saturdays and Sundays
+  too) has no window: it is judged at every look, against the next session's open. It is the plan's own durable word and reads no seal
+  (ruling l).
+- The next day's first look carries it over (`previous`). At the cut a name keeps its place and its size only when the tab holds that
+  word of the **calendar day before**, that day's chain was not broken, the name's list decided on whole evidence, and the name was a
+  pick of that decision (`plan_publication.kept`). A day that was not cut, was technical, listed no name (ruling g: an economic empty
+  day too), had no look inside its window, or whose decision does not hold the pick, gives nothing.
+- The record of the cut says which names were kept and on what (`retention`); the receipt holds the cut to it.
+- Not in the plan's word: a fault of the receipt's own run (the action plan's hour, a page that run did not read), and whether a seal
+  was written at all. A day on which the receipt job did not run can therefore still give a right, when the plan's record was whole.
+
+### P1-3 A technical row ordered a paper trial
+
+The forecast record missing, the evidence rule on at 30 % analyst upside, the trial observing: QQB waited in the pipeline of a technical
+day with "[observe] trial 15: 22 share(s), limit 50.5, stop 46" on its row, and arm L bought it. A row of a technical list is now
+written without its trial and upside-arm labels, and `paper_book` 1.9.1 leaves out every row under the technical label before it reads
+any order from it.
+
+### P1-4 to P1-7 The earnings evidence
+
+| Case | Before | Now |
+|---|---|---|
+| A three-code request answers 404 and is split; the first half says QQA reports in two days, the second half answers 503 | The error threw the first half's answer away; the calendar kept QQA's older date of 24 Dec; CLEAR, BUY | Each request answers for its own codes: QQA blocks; the names of the half that failed have no answer |
+| HTTP 200 with an error beside an empty list; a list that holds null; QQA reporting on 31 November | "answered", UNKNOWN, BUY | The answer has failed for every code it cannot speak for; a date that could be read still blocks |
+| The main page came back empty, or with its Symbol header renamed; the portfolio page read | The tab was replaced by the calendar of the portfolio alone | The run stops with exit 2; the last whole run stands |
+| A row keeps an ex-dividend date of 1 Nov and takes an earnings answer of 10:01; the cut is at 10:00 | The row's one time was 1 Nov: CLEAR, BUY | The earnings date has its own time, in its own note: not cleared |
+
+- `calendar_provider` 1.5.0: `_earnings_answers` makes the requests, `_earnings_read` reads one answer. An answer is the request's own
+  and whole only when it is an earnings list without an error beside it, the symbols it echoes are the request's (EODHD echoes them),
+  and every entry is an object with a code of that request and a report date that is a date. An entry of a code that was not asked is
+  given to nobody. An honestly empty list is an answer, as it was.
+- `run_calendar_sync` 1.3.4: `page_fault` stops the run on a page without its table. The earnings note carries the date's own time:
+  `answered at T` for a fresh date, `; date kept from T0` for a date that an earlier answer gave - the original time, never renewed by
+  carrying (rulings j and k). A name that is not on the pages of the run says `not listed`.
+- `daily_plan.earnings_evidence`: a date inside the window blocks whatever stands behind it. A date beyond the window clears only as an
+  answer that still stands at the cut - seen not after it and not more than **36 hours** before it, the last of them included, from the
+  calendar's named provider (a placeholder such as N/A names nobody).
+- **A name without a row** (ruling i): it waits by rule only when the calendar is shown to be the whole work of one run that harvested
+  the plan's page. The calendar's run is now a producer with a record, like the exit plan and the rebound list: after it has written,
+  `plan_publication.py --producer calendar_sync` (the workflow's next command; it never fails the step) reads the tab back, holds it
+  against what the run handed over, and writes `_Run_calendar_sync` - the time, the digest of the page, the code, the settings and the
+  harvest (pages, counts, the digest of the names). The plan reads that record at the cut (`plan_publication.harvest_fault`); a recent
+  time on the page shows nothing. Without the record such a name cannot be judged, and the list that had to judge it is technical.
+
+### P1-8 to P1-10 and P2
+
+- **P1-8** The forecast record's digest binds every cell that the plan reads of a row, not its name and its calls alone
+  (`plan_publication.record_keys`, `forecast_record.table_keys`): Rose changed from 55 to 70 on the page is now "another digest". A
+  listing suffix that the rows of two markets name is a fault of the record.
+- **P1-9** A row that reads "no index read" can never pass the profit test; with a share against an index beside those words it
+  contradicts itself, and the record is not whole. Calls that lost money may have no index beside them (the view reads the loss
+  first): FAIL, on whole evidence.
+- **P1-10** One instant for the cut. The age of the record, of the calendar and of each answer is measured at the time that the record
+  keeps as the cut's, and the receipt measures them again at that time.
+- **P2** A time of the calendar that is no time (31 November, 18:60) is a fault of the page, not an error of the run.
+
+### Rulings g to o
+
+| | Ruling | Here |
+|---|---|---|
+| g | Agree: a technical day ends a kept pick's right; an economic empty day too | P1-1 |
+| h | Agree: earnings evidence only for a name that reaches that gate | as built; a name turned away earlier says why on its row |
+| i | Agree with conditions: a name absent from a demonstrably complete, fresh harvest may wait by rule | the calendar's producer record |
+| j | Change: 36 hours inclusive for evidence that clears, a distant date too; an approaching date blocks however old; carrying renews nothing | the earnings note's own times |
+| k | Agree: a failed harvest leaves the tab and exits 2; structural failures too; the original times stay | `page_fault` |
+| l | Change: the published row stays; the right follows the accepted decision; a durable local record is enough | `accepted`, `previous` |
+| m | A separate pull request, before the O1 freeze: the same discipline for the ex-dividend request | not in this one |
+| n | Agree on no new setting; off is not a complete 1.37.0 rollback | said above |
+| o | Agree: merge after the receipt window of 24 December closes, on an approved green head | unchanged |
+
+### What this asks of the first days after the merge
+
+- The first cut after the merge keeps no pick: the day before's record was written by code that left no accepted decision.
+- The cut's ages are taken at the cut's own instant, and so is every other time the cut measures against (the broker's capture, the
+  market's state, the stops, the sector watch): the same values as before, a few seconds later in the run.
+- A session day on which the plan's looks stop before the window (10:30 UTC in winter) gives no right to its picks the next day.
+- The cut reads the record of the day before once more than it did (one read of the publication tab). The workbook's per-minute quota
+  answer is waited out as for every read of that tab; a read that fails otherwise gives no right, and the record of the cut says so.
+- Until the calendar's sync has run once on the merged code, its rows carry no note and there is no producer record: every name is
+  without an answer, and the main list's day is technical. Until the forecast record has been built once on the merged code, its
+  digest is the old one: not whole. Both run every day by themselves. The calendar's sync is scheduled after the plan's first cut,
+  so the first cut on whole evidence is the one of the day after both have run.
+- The calendar workflow gains one command and one setting it reads (`TFB_PLAN_PUBLICATION`, 'on' in it as in the plan's workflows).
+
+### Not covered here
+
+- The **ex-dividend** request (ruling m): its own pull request, before the O1 freeze.
+- The frozen registry does not list the calendar's producer: its record is held to the page, the time, the code being known and the
+  harvest - not yet to the registry's own digests and settings.
+- The confirm rule's history knows a day without a ledger row only when it is the day before.
+- The provider's answer for a **share class** was not seen live (no such name reports inside the window on 23 December): an entry
+  under the other spelling of its ticker (BRK.B for BRK-B) is read as that code's own; an entry under any other code that was not
+  asked fails its request, and the run's log says so.
+
+### Checked
+
+`tests/test_selection_evidence.py` and `tests/test_calendar_request_outcomes.py` (the provider's real code under a mocked transport).
+Existing tests that changed: the version pins of `paper_book`; the receipt fixture of `tests/test_decision_receipt.py` (the retention
+and the time of a cleared date in the evidence of a cut); `tests/test_plan_publication.py` (the calendar's producer is
+`scripts/run_calendar_sync.py`); `tests/test_redaction_boundaries.py` (the provider's new function names). The live
+`v_forecast_record` (read-only, 23 December) holds every new relation: 18 suffixes over 11 markets and none shared, no "no index read"
+row with a share against an index. The live calendar endpoint echoes the request's symbols and returns the codes that were asked.
 

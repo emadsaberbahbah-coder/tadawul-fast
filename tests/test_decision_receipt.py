@@ -51,7 +51,8 @@ TABLES = {t: {"missing": [], "rows": 3, "unnamed": 0, "whole": True} for t in pp
 WHOLE = {"titles": 1, "declared": 2, "header": True, "read": 2, "whole": True}
 EVIDENCE = {"forecast_record": {"mode": "enforce", "profit_test": True, "required": {"primary": True, "rebound_list": True}, "read": True, "whole": True, "why": "", "faults": [],
                                 "built": "2027-01-04T00:28:00Z", "through": "2026-12-31", "sha256": "cd" * 32, "rows": 8, "markets": 1, "applied": {}},
-            "calendar": {"said": True, "rows": 3, "failed": 0, "newest": "2027-01-03 15:16"}}      # 1.0.2: what the rules of the cut rested on
+            "calendar": {"said": True, "rows": 3, "failed": 0, "newest": "2027-01-03 15:16"},      # 1.0.2: what the rules of the cut rested on
+            "retention": {"from": "2027-01-03", "names": [], "why": "the record of the plan day before is not there"}}      # and which picks it kept
 
 
 def record(rows, cut=None, status=None, no_cut=False, **top):
@@ -441,9 +442,9 @@ def test_d3_a_source_that_has_decided_no_name_stays_so():
 
 def test_d3_every_candidate_was_judged_at_the_cut():
     """ChatGPT P1-3 of 7353ffd9: a price of tomorrow turned one name away, and the next one was a clean BUY of record."""
-    ok = {"price": 49.0, "quote_at": "2027-01-04T08:00:00Z", "earn": "CLEAR"}
+    ok = {"price": 49.0, "quote_at": "2027-01-04T08:00:00Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     for source, other in (("primary", "rebound_list"), ("rebound_list", "primary")):
-        for x, fine in ((ok, True), (dict(ok, quote_at="2027-01-05T07:00:00Z"), False), (dict(ok, quote_at=None), False), (dict(ok, quote_at="2026-12-20T07:00:00Z"), False), ({"price": None, "quote_at": None, "earn": "UNKNOWN"}, True)):
+        for x, fine in ((ok, True), (dict(ok, quote_at="2027-01-05T07:00:00Z"), False), (dict(ok, quote_at=None), False), (dict(ok, quote_at="2026-12-20T07:00:00Z"), False), ({"price": None, "quote_at": None, "earn": "UNKNOWN", "earn_needed": False}, True)):      # a name without a price was turned away before its report was asked about
             two = [row(), GONE[1]]
             got = receipt(run(two, pub=publication(two, cut={"sources": {"primary": dict(WHOLE), "rebound_list": dict(listed(), read=0)}, "considered": {source: {"QQZ.US": x}, other: {"QQA.US": ok}}})))
             assert (got["sources"][source]["day"] != "technical") is fine and got["sources"][other]["day"] != "technical", (source, x)
@@ -1217,7 +1218,7 @@ SECOND = "SECOND SOURCE - the rebound list of 2027-01-03, place 1"
 
 def test_d3_a_name_of_an_unused_list_spoils_no_purchase():
     """ChatGPT P1-1 of 3f265a87, its first case: a calm market, and a name of the list that nobody asked for with a later time."""
-    ok, odd = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR"}, {"price": 30.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T08:20:01Z", "earn": "CLEAR"}
+    ok, odd = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}, {"price": 30.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T08:20:01Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     rows = [row(), GONE[1]]
     for asked, want in ((False, ("BUY", "NO BUY")), (True, ("BUY", "technical"))):
         list_ = dict(listed(), read=0) if asked else {"mode": "on", "whole": True, "why": "", "said": "the market's state does not buy the list"}
@@ -1269,7 +1270,7 @@ def test_d3_a_name_that_has_left_is_not_judged_again():
 @pytest.mark.parametrize("damage", [{"Stop": "48.5", "Zone Low": "48.5"}, {"Rank": "0"}, {"Rank": ""}, {"Qty": "0"}])
 def test_d3_an_invalid_ticket_of_the_main_list_holds_the_seats_it_took(damage):
     """ChatGPT P1 of ca4998b9: the main list's day was technical for its ticket, and the rebound list, bought from with the seats left, was judged as if nothing were wrong."""
-    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR"}
+    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     calm = {"mode": "on", "whole": True, "why": "", "said": "the market's state does not buy the list"}
     cut = lambda list_: {"sources": {"primary": dict(WHOLE), "rebound_list": list_}, "considered": {"primary": {"QQA.US": ok}, "rebound_list": {"QQF.US": ok}}}  # noqa: E731
     day = lambda rows, list_: {k: v["day"] for k, v in receipt(run(rows, pub=publication(rows, cut=cut(list_))))["sources"].items()}  # noqa: E731

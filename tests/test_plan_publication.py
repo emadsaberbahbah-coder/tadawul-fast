@@ -376,7 +376,8 @@ def test_b16_a_record_is_of_a_page_that_its_run_wrote(monkeypatch, tmp_path):
     write()                                                                  # a proof that cannot be left costs the page nothing
     for name, (page_, rng) in pp.PAGES.items():
         wf = (ROOT / ".github/workflows" / (name + ".yml")).read_text(encoding="utf-8")
-        assert 'export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f' in wf and wf.index("export PRODUCER_PAGE_PROOF") < wf.index("python scripts/%s.py" % name)
+        script = {"calendar_sync": "run_calendar_sync"}.get(name, name)        # 1.1.0: the calendar's producer is scripts/run_calendar_sync.py
+        assert 'export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f' in wf and wf.index("export PRODUCER_PAGE_PROOF") < wf.index("python scripts/%s.py" % script)
 
 
 def test_b16_a_producer_leaves_its_settings_and_its_code(monkeypatch, capsys, tmp_path):

@@ -13,6 +13,13 @@ v1.0.2 (2026-12-23)
     horizon, band, period and calls in the page's order (plan_publication.record_keys). A reader makes both again
     from the rows it finds (plan_publication.record_state) and holds a page that does not say them, or says other
     ones, to be no record. The table, its columns, its order and every cell are 1.0.1's. Rollback: git revert.
+    After ChatGPT's review of that correction (5b57d31b, P1-8), still 1.0.2: THE DIGEST BINDS EVERY CELL THAT THE PLAN
+    READS. With the keys and the calls alone in it, a share that rose changed from 55 to 70 on the page left the
+    digest as it was, and a name back after a loss passed its test. table_keys() now takes, of each row, every column
+    of plan_publication.RECORD_COLUMNS as this page writes it: the limits of the thirds, the calls and the days, the
+    day it is scored through, the promise and the result, the shares that rose and beat, the index, the reading and
+    the suffixes. A number and the text that the workbook gives back for it are one word
+    (plan_publication.record_cell: 55.0 and "55"). The line's words and the table are unchanged.
 v1.0.1 (2026-12-13)
   1.0.1: SHARE OF PROMISE IS LEFT BLANK WHERE THE PROMISE IS UNDER 0.10 POINTS (the review of the workbook and
     the outside review R6, 13 Dec 2026). The view divides Delivered % by Promised % whenever the promise is above
@@ -161,10 +168,13 @@ def shown_share(row: Dict[str, Any]) -> Any:
 
 
 def table_keys(shown: Sequence[Dict[str, Any]]) -> str:
-    """1.0.2 (pure): the digest of the rows that the page holds - each row's market, horizon, band, period and calls, in
-    the page's order - as a reader of the page makes it again (plan_publication.record_keys)."""
-    return plan_publication.record_keys([(text(r.get("market")), text(r.get("horizon")), text(r.get("band")), text(r.get("period")),
-                                          int(num(r.get("calls")) or 0)) for r in shown])
+    """1.0.2 (pure): the digest of the rows that the page holds, in the page's order, as a reader of the page makes it again
+    (plan_publication.record_keys). After ChatGPT's review of PR #1359 at 5b57d31b (P1-8) it binds every cell that the Daily
+    Plan reads of a row - plan_publication.RECORD_COLUMNS, each as this page writes it - not the row's name and calls alone:
+    a share that rose changed from 55 to 70, or a suffix moved to another market, left the first digest as it was."""
+    by_head = {h: (col, kind) for h, col, kind in COLUMNS}
+    return plan_publication.record_keys([[cell_value(shown_share(r) if by_head[h][0] == "share_of_promise" else r.get(by_head[h][0]), by_head[h][1])
+                                          for h in plan_publication.RECORD_COLUMNS] for r in shown])
 
 
 def page_rows(rows: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any]]:

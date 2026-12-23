@@ -25,9 +25,29 @@ batch is logged as failed where it used to read as empty. fetch_earnings_map
 is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
-and every other function are v1.4.0. Functions added: _earnings_items,
-_why_failed, fetch_earnings_report, fetch_event_context_report,
-fetch_event_context_report_sync. Removed: 0. Rollback: git revert.
+and every other function are v1.4.0.
+After ChatGPT's review of that correction (5b57d31b; P1-4, P1-5): EACH REQUEST
+ANSWERS FOR ITS OWN CODES ALONE, AND AN ANSWER IS WHOLE OR IT HAS FAILED.
+With the 404 split on, a three-code request that answered 404 was split; the
+first half reported a name's earnings in two days, the second half answered
+503, and the error of the second half threw the first half's answer away -
+the calendar then kept an older, distant date for that name. And an HTTP 200
+that carried an error beside an empty list, a list that held null, and an
+entry whose date was "31 November" all read as "answered, nothing scheduled".
+_earnings_answers() makes the requests of the NEXT report: a half that
+answers keeps its answers whatever the other half does. _earnings_read()
+reads one answer: it is the request's own and whole only when it is an
+earnings list without an error beside it, the symbols it echoes (EODHD
+echoes the request's) are the request's, and every entry is an object with
+a code of this request and a report date that is a date. Else the codes it
+cannot speak for are "failed" - every code of the request, or the one code
+whose entry was damaged - while any date that could be read is kept, so a
+report that is near still blocks; an entry of a code that was not asked is
+given to nobody. A list that is honestly empty is an answer, as it was.
+Functions added: _earnings_read, _earnings_answers, _why_failed,
+fetch_earnings_report, fetch_event_context_report,
+fetch_event_context_report_sync. Removed: 0 (fetch_last_earnings_map and its
+_earnings_items_split are main's, byte for byte). Rollback: git revert.
 
 v1.4.0 (2026-11-03) — the next declared dividend's AMOUNT, not only its date.
 WHY (3 Nov 2026): Calendar_Events, written 2 Nov 16:28 Riyadh, read
@@ -439,14 +459,72 @@ def _client() -> httpx.AsyncClient:
 # ----------------------------------------------------------------------------- #
 # v1.5.0 - what an earnings answer is, and how a request that gave none went
 # ----------------------------------------------------------------------------- #
-def _earnings_items(payload: Any) -> List[Any]:
-    """The items of a /calendar/earnings answer: the list itself, or the list
-    under "earnings". Anything else (an error object, text, null) is no answer
-    and raises ValueError. PURE."""
+def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
+                   also: Optional[Dict[str, str]] = None) -> Dict[str, Tuple[str, str, str]]:
+    """v1.5.0, after ChatGPT's review of 5b57d31b (P1-4, P1-5): what ONE decoded
+    /calendar/earnings answer says of each code of the request it answers -
+    {code: (outcome, why, earliest upcoming date or '')}. PURE.
+    The answer is the request's own and whole only when it is an earnings list
+    (bare, or under "earnings") without an error beside it, when the symbols
+    it echoes - if it echoes any - are the request's, and when every entry is
+    an object with a code of this request and a report date that is a date.
+    Then a code with an entry is answered with its date, and a code without
+    one is answered: nothing is scheduled in the window.
+    Anything else fails, and no failure is an empty answer: an answer that is
+    no list, carries an error, echoes other symbols, or holds an entry that is
+    no object, names no code or names a code that was not asked, fails every
+    code of the request; an entry whose date is no date fails its own code. A
+    date that could be read for a code of this request is kept whatever
+    failed - a report that is near must still block - and an entry of a code
+    that was not asked is given to nobody.
+    also: {untranslated code: the code that was asked for it} (v1.3.2)."""
+    asked = {c: c for c in batch}
+    for raw, cal in (also or {}).items():
+        if cal in asked:
+            asked.setdefault(raw, cal)
+    # a share class is one code whether its ticker is written BRK-B or BRK.B: an entry under the other spelling is that code's own, when
+    # no second code of the request reads the same way
+    def loose(code: str) -> str:
+        head, dot, venue = code.upper().rpartition(".")
+        return (head.replace("-", ".") + dot + venue) if dot else code.upper().replace("-", ".")
+    spelled: Dict[str, List[str]] = {}
+    for c in batch:
+        spelled.setdefault(loose(c), []).append(c)
+    dates: Dict[str, str] = {}
+    own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
+    whole = ""                                     # what is wrong with the answer as a whole
     items = payload.get("earnings") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
-        raise ValueError("the answer is not an earnings list")
-    return items
+        return {c: ("failed", "not an earnings list", "") for c in batch}
+    if isinstance(payload, dict):
+        if any(payload.get(k) for k in payload if str(k).lower() in ("error", "errors", "message")):   # an error object's own words
+            whole = "the answer carries an error"
+        echo = payload.get("symbols")
+        if isinstance(echo, str) and echo.strip() and (
+                {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
+            whole = whole or "the answer is of another request"
+    for it in items:
+        code = str(it.get("code") or it.get("symbol") or "").strip().upper() if isinstance(it, dict) else ""
+        if not code:
+            whole = whole or "the answer holds an entry that names no code"
+            continue
+        mine = asked.get(code)
+        if mine is None and len(spelled.get(loose(code), [])) == 1:
+            mine = spelled[loose(code)][0]
+        if mine is None:
+            whole = whole or "the answer holds a code that was not asked"
+            continue
+        raw_date = it.get("report_date") or it.get("date")
+        d = _parse_date(raw_date)
+        if d is None or len(str(raw_date or "").strip()) < 10:
+            own.setdefault(mine, "its report date is not a date")
+            continue
+        if d < today:
+            continue
+        if not dates.get(mine) or _iso(d) < dates[mine]:   # keep the EARLIEST upcoming
+            dates[mine] = _iso(d)
+    return {c: (("failed", whole or own[c], dates.get(c, "")) if (whole or c in own)
+                else ("answered", "", dates.get(c, ""))) for c in batch}
 
 
 def _why_failed(exc: BaseException) -> str:
@@ -484,6 +562,51 @@ def _split_state() -> Dict[str, Any]:
             "cap": _env_int("TFB_CALENDAR_SPLIT_MAX_CALLS", 200, lo=1, hi=1000)}
 
 
+async def _earnings_answers(client: httpx.AsyncClient, base: Dict[str, Any],
+                            batch: List[str], state: Optional[Dict[str, Any]], today: _dt.date,
+                            also: Optional[Dict[str, str]] = None
+                            ) -> Dict[str, Tuple[str, str, str]]:
+    """v1.5.0 (P1-4 of 5b57d31b): what the provider says of each code of
+    `batch` - {code: (outcome, why, date or '')} - by one request, or, with
+    the 404 split on (`state`), by the requests of its halves. EACH REQUEST
+    ANSWERS FOR ITS OWN CODES ALONE: a half that answers keeps its answers
+    when the other half fails, and a half that fails fails no code but its
+    own. An HTTP 404 on more than one code splits the batch in halves (EODHD
+    answers 404 for the WHOLE request when it does not know one code); a
+    single code that answers 404 is rejected. The budget is checked BEFORE
+    every request (Codex P2 on PR #853): past state['cap'] no further request
+    is made, and its codes are not asked."""
+    if state is not None:
+        if state["calls"] >= state["cap"]:
+            state["capped"] += len(batch)
+            return {c: ("not asked", "the run's request limit was reached", "") for c in batch}
+        state["calls"] += 1
+    params = dict(base)
+    params["symbols"] = ",".join(batch)
+    try:
+        payload = await _get_json(client, "/calendar/earnings", params)
+    except Exception as e:
+        if state is not None and _is_http_404(e):
+            if len(batch) == 1:
+                state["rejected"].append(batch[0])
+                return {batch[0]: ("rejected", "the provider does not know its code", "")}
+            state["split"] += 1
+            mid = len(batch) // 2
+            out = await _earnings_answers(client, base, batch[:mid], state, today, also)
+            out.update(await _earnings_answers(client, base, batch[mid:], state, today, also))
+            return out
+        logger.error("[calendar_provider v%s] earnings batch failed "
+                     "(%d syms): %s", __version__, len(batch),
+                     safe_error_text(e, secret_values=(_api_key(),)))
+        return {c: ("failed", _why_failed(e), "") for c in batch}
+    got = _earnings_read(payload, batch, today, also)
+    bad = sorted({why for outcome, why, _d in got.values() if outcome == "failed"})
+    if bad:
+        logger.error("[calendar_provider v%s] earnings answer not whole for %d of %d code(s): %s",
+                     __version__, sum(1 for o, _w, _d in got.values() if o == "failed"), len(batch), "; ".join(bad))
+    return got
+
+
 async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
                                 batch: List[str], state: Dict[str, Any]) -> List[Any]:
     """The /calendar/earnings items for `batch` (params `base` + symbols). An
@@ -496,7 +619,6 @@ async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
     their codes are counted in state['capped']."""
     if state["calls"] >= state["cap"]:
         state["capped"] += len(batch)
-        state.setdefault("capped_codes", []).extend(batch)     # v1.5.0: never asked
         return []
     state["calls"] += 1
     params = dict(base)
@@ -514,13 +636,8 @@ async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
         left = await _earnings_items_split(client, base, batch[:mid], state)
         right = await _earnings_items_split(client, base, batch[mid:], state)
         return left + right
-    try:
-        items = _earnings_items(payload)
-    except ValueError:                       # v1.5.0: no earnings list answers nothing
-        state.setdefault("unread", []).extend(batch)
-        return []
-    state.setdefault("answered", []).extend(batch)
-    return list(items)
+    items = payload.get("earnings") if isinstance(payload, dict) else payload
+    return list(items or [])
 
 
 async def _earnings_split_payload(client: httpx.AsyncClient, base: Dict[str, Any],
@@ -638,7 +755,9 @@ async def fetch_earnings_report(symbols: List[str],
     "answered" | "failed" | "rejected" | "not covered" | "not asked", "why": words}} for every
     symbol given, so a failure can never read as an empty answer. "not
     covered": the provider has no code for the symbol, or no coverage of its
-    market - no run can answer for it."""
+    market - no run can answer for it. A symbol may carry a date AND a failed
+    outcome: its answer was damaged and a date could still be read from it -
+    the date must block, the answer clears nothing."""
     syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
     asked: Dict[str, Dict[str, str]] = {}
 
@@ -672,56 +791,21 @@ async def fetch_earnings_report(symbols: List[str],
         state = _split_state() if split_on else {}
         if split_on and translated:                      # v1.3.2: named in the WARNING line
             state["translated"] = translated
+        also = {raw: _calendar_code(raw) for raw in alias}   # v1.3.2: an answer may name the untranslated code
         async with _client() as client:
             for batch in _earnings_batches(codes, chunk):    # v1.3.2 (off: the v1.3.1 slices)
-                seen = len(state["rejected"]) if split_on else 0
-                if split_on:                             # v1.5.0: what this batch's requests said
-                    state["answered"], state["unread"], state["capped_codes"] = [], [], []
-                try:
-                    if split_on:                         # v1.3.1: a 404 batch is split
-                        payload = await _earnings_split_payload(
-                            client, {"from": _iso(today), "to": horizon}, batch, state)
-                    else:
-                        payload = await _get_json(client, "/calendar/earnings", {
-                            "from": _iso(today), "to": horizon,
-                            "symbols": ",".join(batch),
-                        })
-                    items = _earnings_items(payload)     # v1.5.0: an error object is no empty answer
-                except Exception as e:
-                    logger.error("[calendar_provider v%s] earnings batch failed "
-                                 "(%d syms): %s", __version__, len(batch),
-                                 safe_error_text(e, secret_values=(_api_key(),)))
-                    for c in batch:
-                        how[c] = ("failed", _why_failed(e))
-                    for c in (state["rejected"][seen:] if split_on else []):
-                        how[c] = ("rejected", "the provider does not know its code")
-                    continue
-                if split_on:
-                    for c in state["answered"]:
-                        how[c] = ("answered", "")
-                    for c in state["unread"]:
-                        how[c] = ("failed", "not an earnings list")
-                    for c in state["capped_codes"]:
-                        how[c] = ("not asked", "the run's request limit was reached")
-                    for c in state["rejected"][seen:]:
-                        how[c] = ("rejected", "the provider does not know its code")
-                    if state["unread"]:
-                        logger.error("[calendar_provider v%s] earnings answer was no "
-                                     "earnings list for %d code(s)", __version__, len(state["unread"]))
-                else:
-                    for c in batch:
-                        how[c] = ("answered", "")
-                for it in items:
-                    if not isinstance(it, dict):
-                        continue
-                    code = str(it.get("code") or it.get("symbol") or "").strip().upper()
-                    d = _parse_date(it.get("report_date") or it.get("date"))
-                    orig = code_map.get(code) or alias.get(code)   # v1.3.2: alias {} when off
-                    if not orig or d is None or d < today:
-                        continue
-                    prev = _parse_date(out.get(orig))
-                    if prev is None or d < prev:      # keep the EARLIEST upcoming
-                        out[orig] = _iso(d)
+                # v1.5.0 (P1-4, P1-5 of 5b57d31b): each request answers for its own codes alone, and an
+                # answer is read whole or it has failed (_earnings_answers, _earnings_read)
+                got = await _earnings_answers(client, {"from": _iso(today), "to": horizon}, batch,
+                                              state if split_on else None, today, also)
+                for code in batch:
+                    outcome, why, date = got.get(code, ("not asked", "no request held its code", ""))
+                    how[code] = (outcome, why)
+                    orig = code_map.get(code)
+                    if orig and date:                     # the EARLIEST upcoming, also of an answer that failed: it must still block
+                        prev = _parse_date(out.get(orig))
+                        if prev is None or _parse_date(date) < prev:
+                            out[orig] = date
         if split_on:
             _log_split_state("earnings", state)
         for code, orig in code_map.items():

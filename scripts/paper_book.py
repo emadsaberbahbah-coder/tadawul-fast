@@ -4,6 +4,15 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - eight ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.9.1 (2026-12-23) - A ROW OF A TECHNICAL DAY IS NO ORDER OF ANY ARM
+  WHY: ChatGPT's review of PR #1359 at 5b57d31b (P1-3). daily_plan 1.38.0 writes the names of a list whose evidence was
+       not whole at the cut under the label "TECHNICAL DAY of the ...": no pick, no size. A pipeline row of such a day
+       still carried "[observe] trial 15: 22 share(s), limit 50.50, stop 46", and arm L bought it.
+  WHAT: arm_orders() leaves out every row whose labels begin with that label before it reads any order from it - the
+       plan's own (A, F, J, K, P, Q, R), the upside arm's (B) and the trial's (L, M). parse_ledger() already takes no
+       DIAGNOSTIC row. daily_plan 1.38.0 writes no trial and no upside-arm label on such a row either: the two together.
+       Nothing else changes: a day that was not technical gives every arm the orders it gave.
+  ROLLBACK: git revert (with daily_plan 1.38.0).
 v1.9.0 (2026-12-22) - [SIZE] THE PLAN'S PICKS AT 10 % OF THE ARM EACH: ARMS P, Q AND R
   WHY: owner, 22 Dec 2026 02:16 Riyadh: fewer than ten holdings, so a trade of about a tenth of the account; the test
        can be measured without real cash. The plan sizes a pick so that its stop loses 1 % of the account and halves
@@ -218,7 +227,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -273,6 +282,7 @@ SIZE_FROM = _dt.date(2026, 12, 23)                # the first plan day of the fo
 SIZE_WAITS = (("ticket", "ticket under 9 %"), ("loss", "loss at the stop over the ceiling"),
               ("names", "nine names held"), ("cash", "cash"))
 UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,]*(?:\.[0-9]+)?)")
+TECHNICAL = "TECHNICAL DAY"                         # 1.9.1: scripts/plan_publication.py TECHNICAL - how a row of a technical list begins its labels
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 _SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
 _SLEEP = time.sleep
@@ -660,6 +670,8 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float, status_time: bo
     trial: Dict[str, List[Dict[str, Any]]] = {a: [] for a in TRIAL_ARMS}            # 1.8.0 [TRIAL]
     seen_b, seen_t = set(), set()
     for p in plans:
+        if text(p.get("labels")).startswith(TECHNICAL):                    # 1.9.1: its list decided nothing that day - no order of any arm
+            continue
         base = {"plan_date": p["plan_date"], "cut_at": p["cut_at"], "symbol": p["symbol"], "ccy": p["ccy"]}
         if p["kind"] == "PICK":
             o = dict(base, qty=p["qty"] or 0, limit=p["zone_high"], stop=p["stop"], why="")

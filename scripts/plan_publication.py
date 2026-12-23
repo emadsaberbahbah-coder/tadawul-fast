@@ -21,6 +21,21 @@ returns the rows it judged ("table": the plan reads no other parse), holds the t
 and digest of keys (record_keys; forecast_record 1.0.2), and to an age of RECORD_MAX_H at the cut. earnings_answer(), earnings_source()
 and answer_age() read what a calendar row says of its own request (run_calendar_sync 1.3.4): how it went, when, and whose answer a kept
 date is; calendar_state() takes the page's newest time from them too.
+After ChatGPT's review of that correction (5b57d31b; ten more cases, rulings g to o):
+  prior(), kept()         what the tab holds of the plan day before, and which names may keep their place on it: only names that the
+                          day before's ACCEPTED decision holds (the record's "accepted": decision_receipt.accepted writes it at each
+                          look; follow() carries it into the next day's record as "previous"). P1-1 and P1-2.
+  record_keys()           the producer's digest binds every cell that the plan reads of a row (record_cell: the producer's number and
+                          the text a reader is given are one word); record_state() also rejects a listing suffix that two markets
+                          name, and a "no index read" row that holds a share against an index. P1-8 and P1-9.
+  record_age_fault(),     the receipt measures the record's age and every earnings clearance AGAIN at the one time that the cut keeps
+  names_fault()           as its own. P1-10.
+  earnings_seen(),        when an earnings date was seen is said by its own note ("answered at", "date kept from") and by nothing
+  earnings_source()       else; a source is one that names the calendar's provider. P1-7.
+  when_riyadh()           a time that is no time is None, never an error (P2).
+  harvest_fault(),        the calendar's run is a producer with a record (PRODUCERS, PAGES; leave_proof's extra keeps what it
+  calendar_state()        harvested): "complete" says that the calendar which a cut read is demonstrably the whole work of one run
+                          that harvested the plan's page - what a name WITHOUT a row is read by. Ruling i.
 
 v1.0.0 (2026-12-23) - WHY: ChatGPT's review of the decision receipt (8e886418, P1-5 and P1-7). The page's headline and the rows
 of the ledger are two writes: a page that was looked at a minute ago said nothing about the cut of the rows beside it, a cut
@@ -60,7 +75,7 @@ import sys
 import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -73,10 +88,13 @@ FORMAT = "1"
 COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
 MUTABLE = ("Status", "Status Reason", "Last Price", "Status At (Riyadh)")       # what a later run of the day may write
 FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/market_regime.py", "scripts/rebound_watch.py", "scripts/ibkr_capture.py",
-         "scripts/us_sessions.py", "scripts/plan_publication.py", ".github/workflows/daily_plan.yml")
+         "scripts/us_sessions.py", "scripts/plan_publication.py", "scripts/decision_receipt.py",      # 1.1.0: the plan's own word on its decision is made by the receipt's rules
+         ".github/workflows/daily_plan.yml")
 PRODUCERS = {"exit_plan": ("scripts/exit_plan.py", "scripts/daily_plan.py", "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", ".github/workflows/exit_plan.yml"),
-             "rebound_watch": ("scripts/rebound_watch.py", "scripts/daily_plan.py", ".github/workflows/rebound_watch.yml")}
-PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60")}      # what a reader of the plan takes of each
+             "rebound_watch": ("scripts/rebound_watch.py", "scripts/daily_plan.py", ".github/workflows/rebound_watch.yml"),
+             "calendar_sync": ("scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", ".github/workflows/calendar_sync.yml")}      # 1.1.0
+PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60"),      # what a reader of the plan takes of each
+         "calendar_sync": ("Calendar_Events", "A1:J5001")}                      # 1.1.0: the calendar to its last row (run_calendar_sync holds 5,000)
 BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12M)", "Rel", "Risk", "Score", "Selected", "Why Not Selected")      # daily_plan.read_qualified
 _PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High")
 TABLES = {"Global_Markets": _PRICED, "Market_Leaders": _PRICED,               # every table that a cut reads beside its lists, and the columns it takes
@@ -99,8 +117,9 @@ RECORD_MAX_H = 36.0                                                        # Cha
 CALENDAR_MAX_H = 36.0                                                      # the calendar's last run, by the same measure
 CALENDAR_FAILED = ("provider error", "provider disabled")                  # scripts/run_calendar_sync.py: how a row's Source begins when nothing was fetched
 CALENDAR_FAILED_NOTE = "[sync failed:"                                     # and what a row that keeps an earlier date says of such a run (1.3.3)
-EARNINGS_OUTCOMES = ("answered", "failed", "rejected", "not covered", "not asked", "not said")      # run_calendar_sync 1.3.4: how a row's own request went
+EARNINGS_OUTCOMES = ("answered", "failed", "rejected", "not covered", "not asked", "not listed", "not said")      # run_calendar_sync 1.3.4: how a row's own request went
 EARNINGS_NEVER = ("rejected", "not covered")                              # the provider cannot answer for the name: a rule, not a failure
+EARNINGS_ABSENT = "not listed"                                             # the name was not on the calendar's pages when it ran: as a name without a row
 DIAGNOSTIC = "DIAGNOSTIC"                                                  # the kind of a name that a list would have picked on a day when its evidence was not whole
 TECHNICAL = "TECHNICAL DAY"                                                # how the first label of every row of such a list begins
 LISTS = {"primary": "main list", "rebound_list": "rebound list"}
@@ -232,7 +251,9 @@ _NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _BUILT = re.compile(r"Built (\d{4}-\d\d-\d\d \d\d:\d\d) Riyadh \| [^|]*\| [^|]*\| (\d+) market\(s\), calls scored through (\d{4}-\d\d-\d\d|-) \|(?: (\d+) row\(s\), keys ([0-9a-f]{64}) \|)?")
 _STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d")
 _NOTE = re.compile(r"\s*\[[^\]]*\]")
-_EARNINGS_NOTE = re.compile(r"\[earnings: (answered|failed|rejected|not covered|not asked|not said)(?: at (\d{4}-\d\d-\d\d \d\d:\d\d))?(?: - ([^\];]*))?(; date kept)?\]")
+_EARNINGS_NOTE = re.compile(r"\[earnings: (answered|failed|rejected|not covered|not asked|not listed|not said)(?: at (\d{4}-\d\d-\d\d \d\d:\d\d))?(?: - ([^\];]*))?"
+                            r"(; date kept(?: from (\d{4}-\d\d-\d\d \d\d:\d\d))?)?\]")
+_SOURCE_NAMED = re.compile(r"\bvia calendar_provider\b")                     # how every run that fetched names whose answer a date is
 _MIXED = re.compile(r"fresh ([a-z/\-]+): (.*?); carried ([a-z/\-]+): (.*)")
 _RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 
@@ -261,11 +282,31 @@ def _day(v: Any) -> Optional[_dt.date]:
         return None
 
 
+RECORD_NUMBERS = ("Low To %", "Mid To %", "Calls", "Days", "Promised %", "Delivered %", "Rose %", "Beat %")      # of RECORD_COLUMNS: the cells that hold a number
+
+
+def record_cell(column: str, value: Any) -> str:
+    """One cell of the record as its digest takes it - the same word from the number that the producer writes and from the text that a
+    reader is given: a number to six places without the zeros at its end (55.0 and "55" are 55; a blank is a blank; what should be a
+    number and is none stays as written, marked), a horizon in capitals, a band and a period in small letters, any other text as it is."""
+    t = str("" if value is None else value).strip()
+    if column in RECORD_NUMBERS:
+        if not t:
+            return ""
+        x = whole_number(value)
+        if x is None:
+            return "?" + t
+        n = ("%.6f" % x).rstrip("0").rstrip(".")
+        return "0" if n in ("-0", "") else n
+    return t.upper() if column == "Horizon" else t.lower() if column in ("Band", "Period") else t
+
+
 def record_keys(rows: Sequence[Sequence[Any]]) -> str:
-    """The digest that the record's own producer gives of its table (scripts/forecast_record.py 1.0.2) and that a reader makes again: of each
-    row its market, horizon, band, period and calls, in the page's order. `rows`: one (market, horizon, band, period, calls) a row."""
-    return hashlib.sha256("\n".join("%s|%s|%s|%s|%d" % (str(m).strip(), str(h).strip().upper(), str(b).strip().lower(), str(p).strip().lower(), int(c))
-                                    for m, h, b, p, c in rows).encode("utf-8")).hexdigest()
+    """The digest that the record's own producer gives of its table (scripts/forecast_record.py 1.0.2) and that a reader makes again.
+    After P1-8 of 5b57d31b it binds EVERY cell that the plan decides on: of each row, in the page's order, all of RECORD_COLUMNS as
+    record_cell() takes them - the limits, the counts, the results, the shares that rose and beat, the index, the reading, the day and the
+    suffixes, not the row's name and its calls alone. `rows`: one sequence a row, its values in RECORD_COLUMNS' order."""
+    return hashlib.sha256(json.dumps([[record_cell(c, v) for c, v in zip(RECORD_COLUMNS, r)] for r in rows], ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, Any]:
@@ -327,7 +368,8 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
     if any(any(r[1:]) for r in rows[end + 1:]):                               # the page ends with one line of words in its first cell
         say("the table goes on after a row that ends it")
     seen, markets, last = set(), set(), ""
-    bad = {"band": 0, "horizon": 0, "twice": 0, "number": 0, "share": 0, "reading": 0, "result": 0, "suffix": 0, "day": 0, "limits": 0, "alone": 0, "sum": 0}
+    bad = {"band": 0, "horizon": 0, "twice": 0, "number": 0, "share": 0, "reading": 0, "result": 0, "suffix": 0, "day": 0, "limits": 0, "alone": 0, "sum": 0, "owner": 0}
+    owners: Dict[str, set] = {}                                                # P1-8 of 5b57d31b: a listing suffix -> the markets whose rows name it
     groups: Dict[Any, Dict[str, Any]] = {}                                    # (market, horizon) -> its limits as each row writes them, and the calls of each band by period
     table: Dict[str, Any] = {"rows": {}, "cuts": {}, "suffix": {}, "through": ""}
     keys: List[Any] = []
@@ -344,7 +386,9 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
         calls, days = whole_number(get(r, "Calls"), 1), whole_number(get(r, "Days"), 1)
         counted = calls is not None and calls == int(calls) and days is not None and days == int(days)
         bad["number"] += not counted
-        keys.append((key[0], key[1], key[2], key[3], int(calls) if counted else -1))
+        keys.append([get(r, c) for c in RECORD_COLUMNS])                      # every cell that the plan reads, as it stands (record_keys)
+        for sfx in get(r, "Suffixes").upper().split():
+            owners.setdefault(sfx, set()).add(key[0])
         low, mid = get(r, "Low To %"), get(r, "Mid To %")
         bad["number"] += sum(1 for c in (low, mid) if c and whole_number(c) is None)
         g = groups.setdefault(key[:2], {"limits": set(), "calls": {}})
@@ -366,6 +410,8 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
             bad["result"] += 1                                                # as shown, to two places: a result of 0.00 may be either
         elif reading in ("beat its index", "made money, behind its index") and (shown["Beat %"] is None or (reading == "beat its index" and shown["Beat %"] < 50)):
             bad["result"] += 1                                                # a reading that speaks of the index has the share that beat it
+        elif reading == "no index read" and shown["Beat %"] is not None:
+            bad["result"] += 1                                                # P1-9 of 5b57d31b: no index was read, and the row holds a share that beat one
         bad["suffix"] += key[2] == "all" and not get(r, "Suffixes")
         bad["day"] += key[2] == "all" and day is None
         table["rows"][(key[0], key[1], key[2])] = {"market": key[0], "horizon": key[1], "band": key[2], "calls": int(calls), "days": int(days), "delivered": shown["Delivered %"],
@@ -382,8 +428,10 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
             thirds = {b: c for b, c in by.items() if b != "all"}
             bad["alone"] += bool(thirds) and ("all" not in by or low is None)   # a third without the row of all calls, or without the limits that make it one
             bad["sum"] += "all" in by and low is not None and len(g["limits"]) == 1 and sum(thirds.values()) != by["all"]
+    bad["owner"] = sum(1 for m in owners.values() if len(m) > 1)
     out["rows"] = end - n - 1
     for what, words in (("band", "row(s) of a band or a period that the plan does not know"), ("horizon", "row(s) of a horizon that the record does not have"),
+                        ("owner", "listing suffix(es) that the rows of two markets name: no name can be read against two markets"),
                         ("twice", "row(s) that stand twice"), ("number", "cell(s) that should hold a number and do not"), ("share", "share(s) outside 0 to 100"),
                         ("reading", "row(s) whose reading is not one of the five, or not the one their counts give"),
                         ("result", "row(s) without their result or their share, or with a reading that their result does not give"),
@@ -402,7 +450,7 @@ def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, A
         say("the page's own line and its rows do not agree on the last scored day")
     if line is not None and out["rows"] and out["markets"] != len(markets):
         say("the page says %d market(s) and its table holds %d" % (out["markets"], len(markets)))
-    out["keys"] = record_keys(keys) if all(k[4] >= 0 for k in keys) else None
+    out["keys"] = record_keys(keys)
     if line is not None and out["rows"]:
         if line.group(4) is None:
             say("the page does not say how many rows its producer wrote, or their digest")
@@ -433,49 +481,103 @@ def calendar_failed(source: Any) -> bool:
 
 def earnings_answer(source: Any) -> Dict[str, Any]:
     """How the calendar's own request for a row's earnings date went, as the row's Source says it (run_calendar_sync 1.3.4): {"outcome": one of
-    EARNINGS_OUTCOMES, "at": the time of that run (Riyadh) or None, "why", "kept": the date on the row is an earlier answer's}. A source
-    without the note, or with more than one, does not say: "not said"."""
+    EARNINGS_OUTCOMES, "at": the time of that run (Riyadh) or None, "why", "kept": the date on the row is an earlier answer's, "kept_from":
+    when that earlier answer was seen, or None}. A source without the note, or with more than one, does not say: "not said"."""
     said = _EARNINGS_NOTE.findall(str("" if source is None else source))
     if len(said) != 1:
-        return {"outcome": "not said", "at": None, "why": "", "kept": False}
-    return {"outcome": said[0][0], "at": said[0][1] or None, "why": said[0][2].strip(), "kept": bool(said[0][3])}
+        return {"outcome": "not said", "at": None, "why": "", "kept": False, "kept_from": None}
+    return {"outcome": said[0][0], "at": said[0][1] or None, "why": said[0][2].strip(), "kept": bool(said[0][3]), "kept_from": said[0][4] or None}
+
+
+def earnings_seen(answer: Optional[Dict[str, Any]]) -> Optional[str]:
+    """P1-7 of 5b57d31b: WHEN THE EARNINGS DATE ON A ROW WAS SEEN, by the row's own note and by nothing else - the time of the run that
+    answered with it, or, of a date that a later run kept, the time it says the date was kept from. None when the note does not say: a
+    date read from an answer that failed, a kept date without its first time, a row without the note. The row's Updated At is one time
+    for two dates (a kept ex-dividend date gave its day to a fresh earnings date) and is not read here."""
+    a = answer or {}
+    if a.get("kept"):
+        return a.get("kept_from") or None
+    return a.get("at") if a.get("outcome") == "answered" else None
 
 
 def earnings_source(source: Any) -> str:
     """Whose answer the earnings date on a calendar row is: the row's source without the notes of the run that wrote it; of a row that holds
-    one fresh and one kept date, the part that speaks of the earnings date. '' when no source is named - a run that fetched nothing and
-    'prior source unknown' name none."""
+    one fresh and one kept date, the part that speaks of the earnings date. '' when no source is named: a run that fetched nothing, 'prior
+    source unknown', and anything that does not name the calendar's provider as every run that fetched does ("... via calendar_provider") -
+    a placeholder such as N/A or - is the word of nobody (P1-7 of 5b57d31b)."""
     t = _NOTE.sub("", str("" if source is None else source)).strip()
     t = t[:-len("+carried")].strip() if t.endswith("+carried") else t
     m = _MIXED.fullmatch(t)
     if m:
         t = (m.group(2) if "earnings" in m.group(1) else m.group(4) if "earnings" in m.group(3) else "").strip()
     low = t.lower()
-    return "" if not t or low == "prior source unknown" or low.startswith(CALENDAR_FAILED) else t
+    return "" if not t or low == "prior source unknown" or low.startswith(CALENDAR_FAILED) or not _SOURCE_NAMED.search(low) else t
+
+
+def when_riyadh(at: Any) -> Optional[_dt.datetime]:
+    """A time "YYYY-MM-DD HH:MM" of the calendar (Riyadh), or None when it is no time: 31 November and 18:60 look like one and are none."""
+    if not at or not _STAMP.fullmatch(str(at)):
+        return None
+    try:
+        return _dt.datetime.strptime(str(at), "%Y-%m-%d %H:%M").replace(tzinfo=_RIYADH)
+    except ValueError:
+        return None
 
 
 def answer_age(at: Any, cut: Optional[_dt.datetime]) -> str:
-    """'' when the time `at` ("YYYY-MM-DD HH:MM", Riyadh) is an answer's time that still stands at `cut`: known, not after it and not more than
-    CALENDAR_MAX_H before it; else what is wrong with it."""
-    if not at or not _STAMP.fullmatch(str(at)) or cut is None:
+    """'' when the time `at` ("YYYY-MM-DD HH:MM", Riyadh) is an answer's time that still stands at `cut`: a time, not after the cut and not
+    more than CALENDAR_MAX_H before it (36 hours, the last of them included); else what is wrong with it."""
+    t = when_riyadh(at)
+    if not at or cut is None:
         return "it holds no time of its last run"
-    t = _dt.datetime.strptime(str(at), "%Y-%m-%d %H:%M").replace(tzinfo=_RIYADH)
+    if t is None:
+        return "its time is no time"
     if t > cut:
         return "its newest time is after the cut"
     hours = (cut - t).total_seconds() / 3600.0
     return "it last ran %.1f hours before the cut: more than the %g that an answer may be old" % (hours, CALENDAR_MAX_H) if hours > CALENDAR_MAX_H else ""
 
 
-def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None) -> Dict[str, Any]:
+def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], page: str) -> str:
+    """Ruling i on 5b57d31b: '' when the calendar that a cut read is DEMONSTRABLY the whole work of one run of its producer - else why not.
+    A time on the page shows that something ran, not that it read every name. The run's own record (_Run_calendar_sync; read_producer)
+    must be there and speak of the very page that was read (its digest), be of a time that is not after the cut and not more than
+    CALENDAR_MAX_H before it, name the code it ran with, and say that it harvested `page` - the page whose names the cut judges - and
+    could say of each name how its request went. Only then does a name WITHOUT a row read as "it was not on the pages when the calendar
+    ran"; without it nothing can be said of such a name."""
+    if not isinstance(producer, dict):
+        return "the run that made the calendar left no record"
+    if not page_sha256 or producer.get("page_sha256") != page_sha256:
+        return "the calendar is not the page that its run's record speaks of"
+    try:
+        at = _dt.datetime.strptime(str(producer.get("at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return "the record of the calendar's run has no time"
+    if cut is None or at > cut or (cut - at).total_seconds() / 3600.0 > CALENDAR_MAX_H:
+        return "the calendar's run is of a later time than the cut, or of more than %g hours before it" % CALENDAR_MAX_H
+    files_ = producer.get("files") if isinstance(producer.get("files"), dict) else {}
+    if set(files_) != set(PRODUCERS["calendar_sync"]) or None in files_.values():
+        return "the code of the calendar's run is not known"
+    took = producer.get("harvest") if isinstance(producer.get("harvest"), dict) else {}
+    pages = took.get("pages") if isinstance(took.get("pages"), dict) else {}
+    if page not in pages or took.get("reports") is not True:
+        return "the calendar's run does not say that it harvested the page %s and how each request went" % page
+    return ""
+
+
+def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None, producer: Any = None, page: str = "") -> Dict[str, Any]:
     """1.1.0: the health of the earnings calendar as its own rows say it: {"rows", "failed": the rows whose Source says that the provider gave nothing,
     "answers": how many rows of each outcome (earnings_answer), "newest": the latest time on the page - of a date that was seen or of a
-    request, "age_h", "fresh", "why"}. A page without a Source column says nothing of its health: "said" is False. The tab is written whole
-    by each run, so its newest time is its last run's; with `at` (the cut), "fresh" says that this time still stands (answer_age): a name
-    that such a calendar has no row for was not on its pages when it ran."""
+    request, "age_h", "fresh", "why"}. A page without a Source column says nothing of its health: "said" is False. With `at` (the cut),
+    "fresh" says that the newest time still stands (answer_age). A time on the page that is no time (P2 of 5b57d31b) is a fault of the page:
+    not fresh. With `page` (the page whose names the cut judges), "complete" says whether the calendar is demonstrably the whole work of
+    one run that harvested that page (harvest_fault, on `producer`: the run's own record) - what a name WITHOUT a row is read by; the
+    record and the digest of the page as read are kept beside it."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in list(grid)]
     n = next((i for i, r in enumerate(rows[:8]) if "Symbol" in r and "Source" in r), None)
     if n is None:
-        return {"said": False, "rows": 0, "failed": 0, "answers": {}, "newest": None, "age_h": None, "fresh": False, "why": "the calendar has no table with its Source column"}
+        return {"said": False, "rows": 0, "failed": 0, "answers": {}, "newest": None, "age_h": None, "fresh": False, "why": "the calendar has no table with its Source column",
+                "complete": False, "complete_why": "the calendar has no table with its Source column"}
     s, src = rows[n].index("Symbol"), rows[n].index("Source")
     upd = rows[n].index("Updated At (Riyadh)") if "Updated At (Riyadh)" in rows[n] else None
     body = [r for r in rows[n + 1:] if len(r) > s and r[s]]
@@ -484,15 +586,21 @@ def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = N
     for r in body:
         said = earnings_answer(r[src] if len(r) > src else "")
         answers[said["outcome"]] = answers.get(said["outcome"], 0) + 1
-        stamps += [said["at"]] if said["at"] else []
-    out = {"said": True, "rows": len(body), "failed": sum(1 for r in body if len(r) > src and calendar_failed(r[src])), "answers": answers, "newest": max(stamps, default=None),
-           "age_h": None, "fresh": False, "why": ""}
+        stamps += [x for x in (said["at"], said["kept_from"]) if x]
+    odd = sum(1 for x in stamps if when_riyadh(x) is None)                    # a time that is no time
+    good = [x for x in stamps if when_riyadh(x) is not None]
+    out = {"said": True, "rows": len(body), "failed": sum(1 for r in body if len(r) > src and calendar_failed(r[src])), "answers": answers, "newest": max(good, default=None),
+           "age_h": None, "fresh": False, "why": "", "complete": False, "complete_why": ""}
     if at is not None:
-        wrong = answer_age(out["newest"], at)
+        wrong = "it holds %d time(s) that are no time" % odd if odd else answer_age(out["newest"], at)
         out["why"] = ("the calendar: " + wrong) if wrong else ""
         if out["newest"]:
-            out["age_h"] = round((at - _dt.datetime.strptime(out["newest"], "%Y-%m-%d %H:%M").replace(tzinfo=_RIYADH)).total_seconds() / 3600.0, 2)
+            out["age_h"] = round((at - when_riyadh(out["newest"])).total_seconds() / 3600.0, 2)
         out["fresh"] = not wrong
+        if page:
+            out["page"], out["page_sha256"], out["producer"] = page, page_sha(grid, "calendar_sync"), producer if isinstance(producer, dict) else None
+            out["complete_why"] = (wrong and "the calendar: " + wrong) or harvest_fault(out["producer"], out["page_sha256"], at, page)
+            out["complete"] = not out["complete_why"]
     return out
 
 
@@ -505,15 +613,38 @@ def is_technical(labels: Any) -> bool:
     return str("" if labels is None else labels).lstrip().startswith(TECHNICAL)
 
 
+def when_utc(at: Any) -> Optional[_dt.datetime]:
+    """A time as stamp() writes it, or None."""
+    try:
+        return _dt.datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+
+
 def names_fault(cut: Dict[str, Any], source: str) -> str:
     """'' when no name of `source` was judged on evidence that had failed, else what failed: an earnings answer that a name of the main list
     needed and did not have, or a profit test that decides and whose own numbers were not there (P1-2, P1-4 and P1-5 of fa11e129). A cut that
-    does not say whether a failed answer was needed, or whether the test decided, is held as one in which it did."""
+    does not say whether a failed answer was needed, or whether the test decided, is held as one in which it did.
+    After the review of 5b57d31b (P1-10, ruling i) every clearance is measured AGAIN, at the one time that the cut keeps as its own: a
+    name that was cleared by a date, or by an answer that names no report, on a time that does not stand at that instant - after it, or
+    more than 36 hours before it - and a name that waited as "not asked" while the calendar is not shown to be the whole work of a run that
+    read the plan's page (harvest_fault, on the record and the digest that the cut kept), make the day technical."""
     part = ((cut.get("considered") or {}).get(source)) or {}
     if not isinstance(part, dict):
         return ""
     if any(isinstance(x, dict) and x.get("earn_failed") and x.get("earn_needed") is not False for x in part.values()):
         return "a name was to be judged on an earnings calendar that gave no answer for it: no clearance and no turning away rests on that"
+    at, cal = when_utc(cut.get("at")), ((cut.get("evidence") or {}).get("calendar")) or {}
+    for x in part.values():
+        if at is None or not isinstance(x, dict) or x.get("earn_needed") is False or "earn" not in x or x.get("earn") is None:
+            continue                                                          # a cut without its time is a fault of its own (the receipt's)
+        if x.get("earn") == "CLEAR" and answer_age(x.get("earn_seen"), at):
+            return "a name was cleared by an earnings date whose time does not stand at the cut's own time"
+        if x.get("earn_absent") and harvest_fault(cal.get("producer"), cal.get("page_sha256"), at, str(cal.get("page") or "")):
+            return "a name waited as one the calendar was not asked about, and the calendar is not shown to be the whole work of a run that read the plan's page"
+        if x.get("earn") == "UNKNOWN" and not x.get("earn_absent") and answer_age(x.get("earn_asked"), at):      # cleared on paper, or turned away by rule: on an answer
+            return "a name was cleared by an earnings answer whose time does not stand at the cut's own time" if x.get("earn_eligible") else \
+                "a name was turned away by an earnings answer whose time does not stand at the cut's own time"
     if any(isinstance(x, dict) and isinstance(x.get("retest"), dict) and x["retest"].get("fault") and x["retest"].get("decides") is not False for x in part.values()):
         return "a name back after a loss was to be judged by a profit test whose numbers were not there"
     return ""
@@ -532,7 +663,7 @@ def technical(cut: Dict[str, Any]) -> Dict[str, str]:
     if second.get("mode") != "off":
         out["rebound_list"] = both or ("" if second.get("whole") is True else "the rebound list was not whole at the cut: %s" % (second.get("why") or "not read"))
     for source in out:
-        out[source] = out[source] or record_fault(cut, source) or names_fault(cut, source)
+        out[source] = out[source] or record_fault(cut, source) or record_age_fault(cut, source) or names_fault(cut, source)
     if out["primary"] and out.get("rebound_list") == "" and second.get("read") and second.get("page_sha256"):
         out["rebound_list"] = "it is bought from with the seats that the main list leaves, and that list's evidence was not whole"
     return out
@@ -548,6 +679,50 @@ def window_open(day: str, at: str) -> bool:
     return h is not None and t >= _dt.datetime(d.year, d.month, d.day, *h[0], tzinfo=us_sessions.NEW_YORK) - _dt.timedelta(hours=WINDOW_H)
 
 
+def prior(grid: Sequence[Sequence[Any]], day: str) -> Optional[Dict[str, Any]]:
+    """1.1.0 (P1-1 and P1-2 of ChatGPT's review of 5b57d31b): what the tab holds of the last plan day before `day` - {"plan_date", "accepted"}.
+    While that day's own record still stands in the tab it is read from it; once a look of `day` has replaced it, from what that look carried
+    over ("previous"). None when the tab holds neither: not there, torn, or of `day` with nothing carried."""
+    record = read(grid)
+    if record is None:
+        return None
+    if record.get("plan_date") == day:
+        return record["previous"] if isinstance(record.get("previous"), dict) else None
+    return {"plan_date": record.get("plan_date"), "accepted": record.get("accepted"), "broken": str(record.get("broken") or "")}
+
+
+def kept(before: Optional[Dict[str, Any]], day: str) -> Tuple[List[str], str]:
+    """1.1.0: (the names that may be kept picks at the cut of `day`, why none). A name carries its place and its size over from the plan day
+    before only when that day is the calendar day before `day`, its record's chain was not broken, it says what each list decided
+    (decision_receipt.accepted: the rules of the day's receipt, on the plan's own record, at its last look before the open) and that this
+    was judged where a decision of the day is taken ("taken": inside the receipt's window, or on a day without a session), the name's
+    list decided on whole evidence - a BUY day or a NO BUY day - and the name was a pick of that decision. A day that was not cut, a day
+    whose list was technical, a day that listed no name and a pick that the list's accepted decision does not hold give nothing: a row
+    of the ledger alone is no right."""
+    try:
+        yesterday = (_dt.date.fromisoformat(day) - _dt.timedelta(days=1)).isoformat()
+    except ValueError:
+        return [], "the plan day is not a date"
+    if not isinstance(before, dict):
+        return [], "the record of the plan day before is not there"
+    if before.get("plan_date") != yesterday:
+        return [], "the last recorded plan day is not the day before"
+    if before.get("broken"):                                                  # its rows were changed, or its cut was lost or made again: also after the open
+        return [], "the day before's record says that its chain was broken"
+    said = before.get("accepted")
+    lists = said.get("sources") if isinstance(said, dict) else None
+    if not isinstance(lists, dict) or not lists:
+        return [], "the day before left no accepted decision"
+    if said.get("taken") is not True:                                         # judged before the window of its session, or after the open: a look, and no decision
+        return [], "the day before's decision was not taken inside the window before its session's open"
+    names = sorted({str(n).upper() for x in lists.values() if isinstance(x, dict) and x.get("day") in ("BUY", "NO BUY") and isinstance(x.get("picks"), list)
+                    for n in x["picks"] if str(n).strip()})
+    if names:
+        return names, ""
+    whole = [s for s, x in lists.items() if isinstance(x, dict) and x.get("day") in ("BUY", "NO BUY")]
+    return [], "no list accepted a pick the day before" if whole else "the day before was technical for every list"
+
+
 def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[str, Any]], before: Sequence[Sequence[str]], ledger: Sequence[Sequence[Any]],
            decided: Sequence[Sequence[Any]], look: Dict[str, Any], env: Dict[str, str], root: Path,
            meant: Optional[Sequence[Dict[str, Any]]] = None) -> Dict[str, Any]:
@@ -556,6 +731,7 @@ def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[st
     meant: the status columns (MUTABLE) that this run gave each row."""
     head, after = head_of(ledger), day_rows(ledger, day)
     old = read(grid_before)
+    previous = prior(grid_before, day)                                        # 1.1.0: what the plan day before left, while the tab still says it
     torn = old is None and bool(grid_before) and len(grid_before[0]) > 1 and str(grid_before[0][1]) == day
     old = old if old and old["plan_date"] == day else None
     earlier, stood = list((old or {}).get("earlier") or []), (old or {}).get("stood")
@@ -591,7 +767,8 @@ def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[st
     look = dict(look, made=bool(cut) and cut is not first)                    # did this look make the cut that stands?
     mine = {"at": look["at"], "tables_fault": tables_fault(look.pop("tables", None)), "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root))}
     return {"format": FORMAT, "plan_date": day, "cut": cut, "earlier": earlier, "stood": stood, "broken": broken, "status": dict(look, rows=len(after), rows_sha256=digest(after)),
-            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves}
+            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves,
+            "previous": previous, "accepted": (old or {}).get("accepted")}      # 1.1.0: the caller lays this look's own judgement over "accepted" (decision_receipt.accepted)
 
 
 def settings(env: Dict[str, str]) -> Dict[str, str]:
@@ -686,6 +863,23 @@ def record_fault(cut: Dict[str, Any], source: str) -> str:
     return "the forecast record was not whole at the cut and a rule of the plan reads it: %s" % (rec.get("why") or "not said")
 
 
+def record_age_fault(cut: Dict[str, Any], source: str) -> str:
+    """P1-10 of 5b57d31b: '' when `source` did not need the forecast record, or the record stands at the ONE time that the cut keeps as its
+    own - built not after it and not more than RECORD_MAX_H before it, the last of those hours included. The plan measures the record's
+    age at that same instant; a look that began inside the limit and cut past it is past it, for the plan and for the receipt alike."""
+    rec = ((cut.get("evidence") or {}).get("forecast_record")) or {}
+    if not isinstance(rec.get("required"), dict) or rec["required"].get(source) is not True or rec.get("whole") is not True:
+        return ""                                                             # not needed, or already no decision by record_fault()
+    at, built = when_utc(cut.get("at")), when_utc(rec.get("built"))
+    if at is None:
+        return ""                                                             # a cut without its time is a fault of its own (the receipt's)
+    if built is None:
+        return "the cut does not say when its forecast record was built"
+    if built > at or (at - built).total_seconds() / 3600.0 > RECORD_MAX_H:
+        return "the forecast record was built after the cut's own time, or more than %g hours before it" % RECORD_MAX_H
+    return ""
+
+
 def producer_tab(name: str) -> str:
     return "_Run_" + name
 
@@ -705,13 +899,15 @@ def page_sha(grid: Sequence[Sequence[Any]], name: str) -> str:
 PROOF = "PRODUCER_PAGE_PROOF"                                             # the path of the file, set by the producer's step alone
 
 
-def leave_proof(tab: str, rows: Sequence[Sequence[Any]]) -> None:
-    """What this process wrote to a producer's page, for the record after it. Never raises; without the path it does nothing."""
+def leave_proof(tab: str, rows: Sequence[Sequence[Any]], extra: Optional[Dict[str, Any]] = None) -> None:
+    """What this process wrote to a producer's page, for the record after it. Never raises; without the path it does nothing. extra (1.1.0):
+    what the run says of itself beside its page - the calendar's harvest - which its record keeps word for word."""
     path = os.environ.get(PROOF)
     if not path or tab not in {t for t, _r in PAGES.values()}:
         return
     try:
-        Path(path).write_text(json.dumps({"tab": tab, "rows": [["" if c is None else c if isinstance(c, (int, float, str)) else str(c) for c in r] for r in rows]}), encoding="utf-8")
+        Path(path).write_text(json.dumps({"tab": tab, "rows": [["" if c is None else c if isinstance(c, (int, float, str)) else str(c) for c in r] for r in rows],
+                                          **({"extra": extra} if isinstance(extra, dict) else {})}), encoding="utf-8")
     except Exception:  # noqa: BLE001 - a proof that is missing is seen by its reader
         pass
 
@@ -730,9 +926,19 @@ def proved(name: str, page: Sequence[Sequence[Any]], path: Optional[str]) -> str
     return "%d cell(s) of the page are not as this run wrote them" % other if other else ""
 
 
-def producer_record(name: str, env: Dict[str, str], root: Path, now: _dt.datetime, page: Sequence[Sequence[Any]] = ()) -> List[List[str]]:
-    """What a producer ran with and the page it left, as cells: its record and the digest of it."""
-    said = json.dumps({"format": FORMAT, "producer": name, "at": stamp(now), "run_id": env.get("GITHUB_RUN_ID") or None, "commit": env.get("GITHUB_SHA") or None, "page_sha256": page_sha(page, name),
+def proof_extra(path: Optional[str]) -> Dict[str, Any]:
+    """What the run said of itself in its proof (leave_proof's extra), or {}."""
+    try:
+        said = json.loads(Path(path or "").read_text(encoding="utf-8")).get("extra")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def producer_record(name: str, env: Dict[str, str], root: Path, now: _dt.datetime, page: Sequence[Sequence[Any]] = (), extra: Optional[Dict[str, Any]] = None) -> List[List[str]]:
+    """What a producer ran with and the page it left, as cells: its record and the digest of it. extra: what the run said of itself."""
+    said = json.dumps({**(extra or {}),
+                       "format": FORMAT, "producer": name, "at": stamp(now), "run_id": env.get("GITHUB_RUN_ID") or None, "commit": env.get("GITHUB_SHA") or None, "page_sha256": page_sha(page, name),
                        "settings": settings(env), "files": {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in PRODUCERS[name]}},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return [["Producer run", name, hashlib.sha256(said.encode("utf-8")).hexdigest()], [said, "", ""]]
@@ -777,7 +983,7 @@ def main(argv: Optional[Sequence[str]] = None, *, book: Any = None, now: Optiona
         if why:
             out("no record: %s" % why)
             return 0
-        cells_ = producer_record(a.producer, env, Path(__file__).resolve().parents[1], now or _dt.datetime.now(_dt.timezone.utc), page)
+        cells_ = producer_record(a.producer, env, Path(__file__).resolve().parents[1], now or _dt.datetime.now(_dt.timezone.utc), page, proof_extra(env.get(PROOF)))
         sheets_quota.call(lambda: write_grid(book, producer_tab(a.producer), cells_, 3, 5), time.sleep, out, "writing the record of %s" % a.producer)
         out("the run of %s is on record" % a.producer)
     except Exception as e:  # noqa: BLE001

@@ -12,6 +12,20 @@ the plan asked at the cut, and the two answers must be one. A DIAGNOSTIC row - a
 evidence was not whole - is no pick and no NO BUY: its decision reads NO DECISION and its list's day is technical, whatever else the
 cut says. A failed earnings answer counts where the name had to be judged on it (earn_needed; a cut that does not say is held as one
 in which it was), and a profit test that decides and whose numbers were not there counts for the list of its name, the rebound list too.
+After ChatGPT's review of that correction (5b57d31b; P1-1, P1-2, P1-10, rulings g and l), still 1.0.2:
+judged() and accepted() are THE PLAN'S OWN WORD ON ITS DECISION, made by the receipt's rules. judged(record, ledger, day, registry) holds
+the plan's record, as it stands after a look, to record_faults() and settled() at that look's time, and says of each list BUY, NO BUY
+or technical with the names of its picks - none for a list that is technical, or that had decided NO BUY on an earlier whole cut.
+accepted() is judged() at every look before the open of the day's session (at every look of a plan day that is no session) and, from the
+open on, what the look before left: a look after the open decides nothing and takes nothing back. It says ("taken") whether the look
+that judged lay inside the window in which a decision of the day is taken - the four hours before the open; a look before the window is
+a look and no decision, as it is for the receipt, which needs a look of the plan no older than three hours. daily_plan 1.38.0 writes it into the
+publication record at each look, and the next day's cut keeps a pick only on it (plan_publication.kept). It reads no seal and no receipt:
+a fault of the receipt's own run - the action plan's hour, a page that run did not read - is not in it, and a day without a session has
+no receipt at all. record_faults() takes the open it holds the record to (next_open: a Saturday's plan is cut for Monday's session), and
+holds the cut to the right it kept picks on (retention_fault: every kept name is one that the record's "previous" day accepted). The
+ages of the forecast record and of every earnings clearance are measured again at the cut's own time (plan_publication.technical).
+No seal, kind, readiness word or log line of the receipt changes.
 
 v1.0.1 (2026-12-23) - A HOLDING THE EXIT PLAN DID NOT READ HAS NO LEVEL TO HOLD THE BROKER'S STOP AGAINST. exit_plan 1.16.0 gives
 such a row CHECK and the ledger's stop of record; the action plan marks the holding (exit_not_read). Protection then counts its stop
@@ -326,6 +340,8 @@ def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any]) -> Dict[
     """{source: when} of the sources that have decided NO BUY for the day: an empty cut that stood in the window and passed, for that source,
     every rule that a receipt holds a cut to, at its own last look and still at the opening of the window. One that failed any of them decides nothing (P1-2 of 7353ffd9)."""
     out: Dict[str, str] = {}
+    if session_open(day) is None:                                             # a day without a session has no window: nothing stood in one
+        return out
     all_ = canonical(record.get("looks") or [])[:-1]
     for e in [*(record.get("earlier") or []), *([record["stood"]] if record.get("stood") else [])]:
         made, status = e.get("cut") or {}, e.get("status") or {}
@@ -340,9 +356,11 @@ def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any]) -> Dict[
     return out
 
 
-def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]], day: _dt.date, now: _dt.datetime, reg: Dict[str, Any], both: List[str]
-                  ) -> Dict[str, List[str]]:
-    """What the plan's own record says against each source; `both` begins with what the run itself has against both."""
+def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]], day: _dt.date, now: _dt.datetime, reg: Dict[str, Any], both: List[str],
+                  opens: Optional[_dt.datetime] = None) -> Dict[str, List[str]]:
+    """What the plan's own record says against each source; `both` begins with what the run itself has against both. opens: the open that
+    the record's moments are held to - the session's own, or (judged(): a plan day that is no session) the next session's."""
+    opens = opens or session_open(day)
     wrong = plan_publication.matches(record, grid, day.isoformat())
     made = (record or {}).get("cut") or {}
     own: Dict[str, List[str]] = {"primary": [], "rebound_list": []}
@@ -351,12 +369,15 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
     elif made.get("quality") != "VERIFIED" or not str(made.get("render") or "").strip():
         both.append("the source page was not verified at the cut, or its render is not known")
     else:
-        disorder = order_fault(record, session_open(day))
+        disorder = order_fault(record, opens)
         if disorder:
             both.append(disorder)
+        kept_wrong = retention_fault(record, day)                             # 1.0.2 (P1-1, P1-2 of 5b57d31b): a place carried over without a right to it
+        if kept_wrong:
+            both.append(kept_wrong)
         for what, at_ in (("cut", made.get("at")), ("status", (record.get("status") or {}).get("at"))):
             t = _when_iso(at_)
-            if t is None or t > now or t >= session_open(day):
+            if t is None or t > now or t >= opens:
                 both.append("the time of the %s is missing or in the future" % what)
             elif what == "status" and now - t > _dt.timedelta(hours=PAGE_MAX_H["Daily_Plan"]):
                 both.append("the plan was last looked at more than %g hours ago" % PAGE_MAX_H["Daily_Plan"])
@@ -410,6 +431,70 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
         if any(n > 1 for n in seen.values()):
             both.append("a source decided one name twice")
     return {s: sorted({*both, *v}) for s, v in own.items()}
+
+
+def retention_fault(record: Dict[str, Any], day: _dt.date) -> str:
+    """'' when every name that the cut kept from the plan day before had the right to it (plan_publication.kept, on what the record itself
+    carries of that day); else what is wrong. A cut that does not say which names it kept is held as one that kept without a right."""
+    said = ((record.get("cut") or {}).get("evidence") or {}).get("retention")
+    if not isinstance(said, dict) or not isinstance(said.get("names"), list):
+        return "the cut does not say which picks it kept from the day before"
+    rights, _ = plan_publication.kept(record.get("previous"), day.isoformat())
+    if any(str(n).upper() not in rights for n in said["names"]):
+        return "the cut kept a pick that the day before had not accepted"
+    return ""
+
+
+def next_open(day: _dt.date) -> Optional[_dt.datetime]:
+    """The open of `day`'s own session, or of the first session after it: the open that a plan day which is no session is cut for."""
+    for n in range(11):
+        opens = session_open(day + _dt.timedelta(days=n))
+        if opens is not None:
+            return opens
+    return None
+
+
+def judged(record: Dict[str, Any], grid: Sequence[Sequence[Any]], day: _dt.date, reg: Dict[str, Any]) -> Dict[str, Any]:
+    """1.0.2 (P1-1 and P1-2 of ChatGPT's review of 5b57d31b; its ruling l): what each list has decided on the plan's own record as it
+    stands after its last look - by record_faults() and settled(), the rules that the day's receipt holds that record to, at that look's own
+    time. {"rule", "at", "sources": {list: {"day": "BUY" | "NO BUY" | "technical", "picks": [the names of its picks], "why": [...]}}}.
+    A list that is technical, or that had decided NO BUY on an earlier whole cut (settled), has no pick, whatever rows the ledger shows.
+    It is the plan's own durable word on its decision: it reads no receipt and no seal. A fault of the receipt's own run (the action plan's
+    hour, a page that run did not read) is not in it."""
+    status = record.get("status") or {}
+    at, opens = _when_iso(status.get("at")), next_open(day)
+    try:
+        if at is None or opens is None:
+            fault = {s: ["the record's last look has no time" if at is None else "no session of the calendar follows the plan day"] for s in SOURCES}
+            done: Dict[str, str] = {}
+        else:
+            fault = record_faults(record, grid, day, at, reg, [], opens)
+            done = settled(record, day, reg)
+    except Exception as exc:  # noqa: BLE001 - a record that cannot be judged has decided nothing
+        fault, done = {s: ["the record could not be judged (%s)" % type(exc).__name__] for s in SOURCES}, {}
+    out: Dict[str, Any] = {"rule": __version__, "at": status.get("at"), "sources": {}}
+    rows = plan_publication.by_name(grid, day.isoformat())
+    for source, why in fault.items():
+        mine = [r for r in rows if r.get("Kind") == "PICK" and source_of(r.get("Labels")) == source] if not why and source not in done else []
+        bought = sum(1 for r in mine if STATUS.get(str(r.get("Status") or "").upper()) == "BUY")
+        out["sources"][source] = {"day": "technical" if why else "BUY" if bought else "NO BUY", "picks": sorted({str(r.get("Symbol") or "").upper() for r in mine}),
+                                  "why": list(why)[:3]}
+    return out
+
+
+def accepted(record: Dict[str, Any], grid: Sequence[Sequence[Any]], day: _dt.date, reg: Dict[str, Any], before: Any = None) -> Dict[str, Any]:
+    """The record's "accepted": judged() for as long as the day's decision can be taken - at every look before the open of its session,
+    and at every look of a plan day that is no session; from the open on, what the look before left (`before`), unchanged: a look after
+    the open decides nothing and takes nothing back. "taken" says whether that judgement was made where a decision of the day is taken:
+    inside the window of WINDOW_H before the open (a look before the window is a look and no decision, as for the receipt), or on a day
+    without a session. A day whose first look came after the open, or that had no look inside its window, has no accepted decision."""
+    at, opens = _when_iso((record.get("status") or {}).get("at")), session_open(day)
+    if opens is None or at is None or at < opens:
+        return dict(judged(record, grid, day, reg), taken=opens is None or (at is not None and at >= opens - _dt.timedelta(hours=WINDOW_H)))
+    if isinstance(before, dict) and isinstance(before.get("sources"), dict) and before["sources"]:
+        return before
+    return {"rule": __version__, "at": (record.get("status") or {}).get("at"), "taken": False,
+            "sources": {s: {"day": "technical", "picks": [], "why": ["no look of the day was judged before the open"]} for s in SOURCES}}
 
 
 def order_fault(record: Dict[str, Any], opens: _dt.datetime) -> str:

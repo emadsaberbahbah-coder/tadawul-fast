@@ -361,13 +361,13 @@ def test_z6_the_forward_window_reads_the_plans_from_its_day(monkeypatch):
 # ----------------------------------------------------------------------------- Z7
 def test_z7_version_switch_workflow_pin_and_lane():
     src = (ROOT / "scripts" / "paper_book.py").read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.9.0" and "v1.9.0 (2026-12-22) - [SIZE]" in src
+    assert src.isascii() and pb.__version__ in ("1.9.0", "1.9.1") and "v1.9.0 (2026-12-22) - [SIZE]" in src
     assert (pb.SIZE_TARGET_PCT, pb.SIZE_MIN_PCT, pb.SIZE_MAX_NAMES, pb.SIZE_FROM) == (10.0, 9.0, 9, D(2026, 12, 23))
     assert pb.SIZE_LOSS_PCT == {"P": 1.0, "Q": 1.25, "R": None}
     assert not set(pb.SIZE_ARMS) & (set(pb.ARMS) | set(pb.TRIAL_ARMS))     # no arm of 1.8.0 is replaced
     wf = (ROOT / ".github" / "workflows" / "paper_book.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.9.0 (2026-12-22)" in wf and "TFB_PAPER_SIZE: ${{ vars.TFB_PAPER_SIZE || 'on' }}" in wf
     assert yaml.safe_load(wf)["name"]
-    assert '("paper_book", "1.9.0", "paper book")' in (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
+    assert '("paper_book", "%s", "paper book")' % pb.__version__ in (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_paper_book_v190_size.py" in ci

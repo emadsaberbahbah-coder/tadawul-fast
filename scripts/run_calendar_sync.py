@@ -228,6 +228,33 @@ from zoneinfo import ZoneInfo
 # whole run left it, with that run's own times. Dates, counts, times, the
 # carry rules and the exit codes of a run that read its pages are unchanged.
 # Added: _EARNINGS_NOTE_RE, _earnings_note, _read_page. Rollback: git revert.
+# After ChatGPT's review of that correction (5b57d31b; P1-6, P1-7, rulings i,
+# j and k), still 1.3.4:
+# (3) A PAGE IS READ WHOLE OR THE RUN STOPS. A page that came back empty, or
+# without a Symbol column (a renamed header), was harvested as "no symbols"
+# and the tab was replaced by the calendar of the other page: page_fault()
+# ends the run with exit 2 before anything is fetched or written. A page
+# whose table lists no symbol is whole - an empty table is an answer.
+# (4) THE EARNINGS DATE HAS ITS OWN TIME. A row has one Updated At for two
+# dates: a row that kept an ex-dividend date of 1 Nov and took a fresh
+# earnings answer carried 1 Nov for both. The earnings note is now the
+# date's own record: "answered at <time>" is when a fresh date was seen; a
+# date that an earlier answer gave says "; date kept from <the time that
+# answer was seen>" - the original time, taken from the prior row's own note
+# and never renewed by carrying; a kept date whose first time is not known
+# says "; date kept" alone, and clears nothing. Updated At and the source
+# before the notes are unchanged, for the readers that take them.
+# (5) A NAME THAT IS NOT ON THE PAGES OF THIS RUN and keeps its row for a
+# future date says "[earnings: not listed at <time>...]" (it said "not asked
+# - it is not on the pages of this run").
+# (6) WHAT THE RUN WROTE IS LEFT FOR ITS RECORD: after the tab is published
+# the run hands its rows, the pages it harvested with their counts and the
+# digest of the harvested names to scripts/plan_publication.py (leave_proof;
+# the workflow's next command writes the producer record _Run_calendar_sync).
+# The Daily Plan holds a name WITHOUT a row to be "not on the pages when the
+# calendar ran" only when that record shows that the tab it reads is the one
+# this run wrote, within 36 hours, from a harvest of its own decision page.
+# Added: page_fault, _prior_earnings_seen, harvest_record. Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -269,19 +296,62 @@ def _failed_word(source: str) -> str:
     return next((w for w in _FAILED_SOURCES if low.startswith(w)), "")
 
 
-def _earnings_note(said: Optional[Dict[str, Any]], kept: bool, stamp: str = "") -> str:
+_NOTE_STAMP = r"\d{4}-\d\d-\d\d \d\d:\d\d"
+_EARNINGS_SEEN_RE = re.compile(r"\[earnings: (answered|failed|rejected|not covered|not asked|not listed|not said)(?: at (%s))?[^\];]*(; date kept(?: from (%s))?)?\]"
+                               % (_NOTE_STAMP, _NOTE_STAMP))
+
+
+def _earnings_note(said: Optional[Dict[str, Any]], kept: bool, stamp: str = "", kept_from: str = "") -> str:
     """v1.3.4: how this run's earnings request for one symbol went, as the
     note that ends its source: the outcome, the time of this run (a row
     without a date has no other time), why, and whether the row's earnings
-    date is an earlier answer's (kept). said is the provider's {"outcome",
-    "why"} for it; None = the provider does not say. PURE."""
+    date is an earlier answer's (kept) - with the time that answer was seen
+    (kept_from), when it is known. said is the provider's {"outcome", "why"}
+    for it; None = the provider does not say. PURE."""
     outcome = str((said or {}).get("outcome") or "not said").strip().lower()
     why = " ".join(str((said or {}).get("why") or "").replace("]", " ").replace("[", " ").replace(";", ",").split())
-    if outcome not in ("answered", "failed", "rejected", "not covered", "not asked"):
+    if outcome not in ("answered", "failed", "rejected", "not covered", "not asked", "not listed"):
         outcome, why = "not said", ""
     return " [earnings: %s%s%s%s]" % (outcome, (" at " + stamp) if stamp else "",
-                                      (" - " + why) if why and outcome not in ("answered", "rejected") else "",
-                                      "; date kept" if kept else "")
+                                      (" - " + why) if why and outcome not in ("answered", "rejected", "not listed") else "",
+                                      ("; date kept from " + kept_from) if kept and re.fullmatch(_NOTE_STAMP, kept_from or "")
+                                      else "; date kept" if kept else "")
+
+
+def _prior_earnings_seen(source: Any) -> str:
+    """When the earnings date on a prior row was first seen, by that row's own
+    note: the time of an answer that gave it, or the time its note says it was
+    kept from. '' when the row does not say (a row of 1.3.3, a date read from
+    an answer that failed, a kept date without its first time). PURE."""
+    m = _EARNINGS_SEEN_RE.search(str(source or ""))
+    if not m:
+        return ""
+    if m.group(3):
+        return m.group(4) or ""
+    return (m.group(2) or "") if m.group(1) == "answered" else ""
+
+
+def page_fault(values: Any) -> str:
+    """v1.3.4 (P1-6 of 5b57d31b): '' when a decision page that was read holds
+    its table - a row with a Symbol cell; else what is wrong with it. A table
+    that lists no symbol is whole. PURE."""
+    rows = [[str(c or "").strip() for c in (r or [])] for r in (values or [])]
+    if not any(c for r in rows for c in r):
+        return "it came back empty"
+    if not any(c.lower() == "symbol" for r in rows for c in r):
+        return "it holds no table with a Symbol column"
+    return ""
+
+
+def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str, reports: bool) -> Dict[str, Any]:
+    """What this run harvested, for its producer record: when (the time its
+    notes carry), from which pages with how many names each, how many names
+    in all with the SHA-256 of their sorted list, and whether the run could
+    say how each name's request went. PURE."""
+    import hashlib  # noqa: PLC0415
+    names = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
+    return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
+                        "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports)}}
 
 
 def _read_page(book: Any, page: str) -> List[List[Any]]:
@@ -529,6 +599,8 @@ def parse_prior(values: List[List[Any]]) -> Dict[str, Dict[str, str]]:
         if rec:
             rec["asof"] = _prior_asof(row[ca] if 0 <= ca < len(row) else "")
             rec["source"] = str(row[cp] if 0 <= cp < len(row) else "").strip()
+            if rec.get("e"):                  # v1.3.4: when that earnings date was first seen, by the row's own note
+                rec["e_seen"] = _prior_earnings_seen(rec["source"])
             out[sym] = rec
     return out
 
@@ -563,6 +635,7 @@ def apply_sticky(symbols: List[str],
             c["_carried_fields"] = ",".join(fields)
             c["_carried_asof"] = _prior_asof(p.get("asof"))
             c["_carried_source"] = str(p.get("source") or "").strip()
+            c["_carried_e_seen"] = str(p.get("e_seen") or "")      # v1.3.4
             carried.add(s)
             n_fill += 1
     symbols_out = list(symbols)
@@ -575,7 +648,8 @@ def apply_sticky(symbols: List[str],
         ctx_out[s] = {"next_earnings_date": e, "next_ex_div_date": x,
                       "_carried_fields": ",".join(k for k, d in (("e", e), ("x", x)) if d),
                       "_carried_asof": _prior_asof(p.get("asof")),
-                      "_carried_source": str(p.get("source") or "").strip()}
+                      "_carried_source": str(p.get("source") or "").strip(),
+                      "_carried_e_seen": str(p.get("e_seen") or "")}      # v1.3.4
         carried.add(s)
         n_res += 1
     return symbols_out, ctx_out, carried, n_fill, n_res
@@ -672,10 +746,12 @@ def build_rows(symbols: List[str],
                ctx: Dict[str, Dict[str, Optional[str]]],
                source: str,
                carried: Optional[set] = None,
-               asked: Optional[Dict[str, Dict[str, Any]]] = None) -> List[List[Any]]:
+               asked: Optional[Dict[str, Dict[str, Any]]] = None,
+               stamp: Optional[str] = None) -> List[List[Any]]:
     """v1.3.4: with `asked` (how each symbol's earnings request went in this
-    run) every row's source ends with that; without it the rows are 1.3.3's."""
-    stamp = _dt.datetime.now(_RIYADH).strftime("%Y-%m-%d %H:%M")
+    run) every row's source ends with that; without it the rows are 1.3.3's.
+    stamp: the time of this run as its notes carry it (default: now)."""
+    stamp = stamp or _dt.datetime.now(_RIYADH).strftime("%Y-%m-%d %H:%M")
     carried = carried or set()
     rows: List[List[Any]] = []
     for s in symbols:
@@ -710,9 +786,10 @@ def build_rows(symbols: List[str],
             row_src = (row_src.removesuffix(suffix) if suffix else row_src) + f" [sync failed: {_failed_word(source)}]" + suffix
         if asked is not None:                 # v1.3.4: how this run's own request for the name went
             kept = bool(e) and s in carried and "e" in set(str(c.get("_carried_fields") or "").split(","))
-            said = asked.get(s) if s in asked else {"outcome": "not asked", "why": "it is not on the pages of this run"}
+            said = asked.get(s) if s in asked else {"outcome": "not listed"}      # it is not on the pages of this run
             suffix = " +carried" if row_src.endswith(" +carried") else ""
-            row_src = (row_src.removesuffix(suffix) if suffix else row_src) + _earnings_note(said, kept, stamp) + suffix
+            row_src = (row_src.removesuffix(suffix) if suffix else row_src) + _earnings_note(
+                said, kept, stamp, str(c.get("_carried_e_seen") or "") if kept else "") + suffix
         rows.append([s, e or "", _days_until(e), x or "", _days_until(x),
                      row_stamp, row_src])
     return rows
@@ -936,6 +1013,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
 
     symbols: List[str] = []
+    page_counts: List[Tuple[str, int]] = []     # v1.3.4: what each page gave, for the run's record
     for p in pages:
         try:
             vals = _read_page(book, p)
@@ -944,7 +1022,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             _out(f"ERROR: cannot read page {p} ({type(e).__name__}) — nothing fetched, the tab is left "
                  "as the last whole run wrote it")
             return 2
+        wrong = page_fault(vals)                # v1.3.4 (P1-6): read, and no table in it
+        if wrong:
+            _out(f"ERROR: page {p} is not whole ({wrong}) — nothing fetched, the tab is left "
+                 "as the last whole run wrote it")
+            return 2
         got = harvest_symbols(vals)
+        page_counts.append((p, len(got)))
         _dropped = list(getattr(harvest_symbols, "last_dropped", []) or [])
         _out(f"page {p}: {len(got)} symbols"
              + (f" | junk_dropped={len(_dropped)}"
@@ -1026,7 +1110,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if len(symbols) > _MAX_CALENDAR_BODY_ROWS:
         _out("ERROR: merged calendar exceeds bounded full-table capacity — preserving tab")
         return 2
-    rows = build_rows(symbols, ctx, source, carried, asked)
+    run_stamp = _dt.datetime.now(_RIYADH).strftime("%Y-%m-%d %H:%M")      # v1.3.4: one time for the notes and the run's record
+    rows = build_rows(symbols, ctx, source, carried, asked, run_stamp)
     filled = sum(1 for r in rows if r[1] or r[3])
     _out(f"rows: {len(rows)} | with at least one date: {filled} | "
          f"carried={n_fill} resurrected={n_res} | "
@@ -1093,6 +1178,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception:
             pass
         _out(f"wrote {len(rows)} rows -> {tab}")
+        try:                                   # v1.3.4: what this run wrote, for its producer record; never fails the run
+            from scripts import plan_publication  # noqa: PLC0415
+            plan_publication.leave_proof(tab, [list(headers)] + rows, harvest_record(page_counts, harvested, run_stamp, asked is not None))
+        except Exception as e:  # noqa: BLE001 - a record that is missing is seen by its reader
+            _out(f"WARN: the run's record was not prepared ({type(e).__name__})")
     except Exception as e:
         _out(f"ERROR: sheet publication unconfirmed: {e}; read back before retrying")
         return 3
