@@ -2,6 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
+#
+# v1.1.234: run tests/test_selection_evidence.py with the plan's publication suites (scripts/daily_plan.py 1.38.0 [SELECTION-EVIDENCE],
+# scripts/plan_publication.py 1.1.0, scripts/decision_receipt.py 1.0.2: a forecast record that is not whole, a score that is no number and
+# an earnings calendar whose provider failed are no pass). No other step changes.
+#
 # VERSION 1.1.233 (2026-12-23) -- THE LEAN JOB HAS TIME TO FINISH
 #
 # v1.1.233: lean-unit timeout-minutes 20 -> 30. On 23 Dec the same pytest list (12,032 passed, 36 skipped) took 687 s on one runner and
@@ -2553,6 +2559,7 @@ jobs:
             tests/test_tap_v1192_news_word.py \
             tests/test_decision_receipt.py \
             tests/test_plan_publication.py \
+            tests/test_selection_evidence.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

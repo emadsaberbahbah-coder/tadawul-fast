@@ -1,4 +1,5 @@
 """scripts/plan_publication.py 1.0.0 and daily_plan 1.37.0 [PUBLICATION]: one record of what a publication of the plan was made of.
+(1.1.0 and 1.38.0, what the rules of a cut rested on: tests/test_selection_evidence.py.)
 Invented symbols only."""
 from __future__ import annotations
 
@@ -19,11 +20,13 @@ QUAL = [qrow(1, "QQA.US", "Technology", 34.7, ""), qrow(2, "QQB.US", "Energy", 2
 MORE = [c for c in pp.TABLES["Global_Markets"] if c not in (*SRC[0], "Last Updated (UTC)")]
 ROWS = [SRC[0] + ["Last Updated (UTC)"] + MORE, ["QQA.US", "QQA", "USD", "Technology", "51.82", "", "2026-11-10 07:00:00"], ["QQB.US", "QQB", "USD", "Energy", "25.00", "", ""]]
 LEADERS = [ROWS[0], ["ZQZ.US", "ZQZ", "USD", "Energy", "9.00", "", "2026-11-10 07:00:00"]]
+CAL_HEAD = CAL[0] + ["Updated At (Riyadh)", "Source"]                      # 1.1.0: the calendar says whether its provider answered
+ANSWERED = "eodhd via calendar_provider v1.4.0"
 
 
 def tabs(qual=QUAL, **over):
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
-    return book(Top_10_Investments=Sheet(board(qual=qual)), Calendar_Events=Sheet([CAL[0], ["QQA.US", "2026-12-24", 44, "", ""]]),
+    return book(Top_10_Investments=Sheet(board(qual=qual)), Calendar_Events=Sheet([CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED]]),
                 _Portfolio_CostBasis=Sheet([list(pp.TABLES["_Portfolio_CostBasis"])]), **over)
 
 
@@ -121,7 +124,7 @@ def test_b7_no_secret_and_no_address_among_the_settings(name, kept):
 
 
 def test_b8_pins_and_ci():
-    assert pp.__version__ == "1.0.0" and dp.__version__ == "1.37.0" and "[PUBLICATION]" in dp.__doc__
+    assert pp.__version__ == "1.1.0" and dp.__version__ == "1.38.0" and "[PUBLICATION]" in dp.__doc__
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_plan_publication.py" in ci and re.search(r"TFB_PLAN_PUBLICATION: .*'on'", (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
 
@@ -496,7 +499,8 @@ def test_b16_the_columns_of_the_record_are_those_the_readers_take():
     import inspect
     names = lambda f: set(re.findall(r'col\.get\("([^"]+)"\)', inspect.getsource(f).replace("\\u2192", "\u2192")))  # noqa: E731
     assert names(dp.read_sources) == set(pp.TABLES["Global_Markets"]) == set(pp.TABLES["Market_Leaders"]) and names(dp.read_rebound) == set(pp.REBOUND_COLUMNS)
-    assert names(dp.read_calendar) == set(pp.TABLES["Calendar_Events"]) | set(pp.TABLES["Dividend_Events"]) and names(dp.read_qualified) == set(pp.BOARD_COLUMNS)
+    assert names(dp.read_calendar) | names(dp.read_earnings) == set(pp.TABLES["Calendar_Events"]) | set(pp.TABLES["Dividend_Events"]) and names(dp.read_qualified) == set(pp.BOARD_COLUMNS)
+    assert names(dp.read_record) == set(pp.RECORD_COLUMNS)                    # 1.1.0
     assert names(dp.read_ledger_lots) == set(pp.TABLES["_Portfolio_CostBasis"])
 
 

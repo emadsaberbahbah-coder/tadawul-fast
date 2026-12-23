@@ -223,6 +223,28 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.38.0 (2026-12-23): WHAT IS MISSING IS NOT A PASS [SELECTION-EVIDENCE] (an outside review of the selection criteria, 23 Dec
+2026; ChatGPT reproduced each case on main 2a0746bb and ruled that they are corrected before the paper record starts: "the selection
+freeze prevents performance-driven tuning; it still permits corrections that enforce the rules we intend to test"). Three places took
+missing evidence for a pass:
+  the forecast record  with TFB_PLAN_HONEST=enforce the record holds a name back and orders the candidates, and the profit test reads
+                       it. With the tab absent, a column of it gone or a blank row before its bands the rule dropped out, another name
+                       took the seat, and the day was still a decision on whole evidence. The cut now reads what the record was
+                       (plan_publication.record_state): a record that a rule needs and that is not whole is not used at all, every
+                       pick says so, and the publication record holds it, so the day of a source that needed it is technical
+                       (decision_receipt.py 1.0.2). A name that a whole record does not measure is as before: never held, last in order.
+  the score            under TFB_PLAN_STABLE=strict a name whose Score cell was blank passed the entry level, a kept pick too, and
+                       "72abc" was read as 72. Strict now needs the cell to be a number from 0 to 100; else the name waits and says
+                       why. The rebound list has no such score and is not asked for one, as before. prefer and off are 1.37.0 to the word.
+  the earnings date    a name without a date passed the 7-day rule with a label, and a calendar whose provider had failed looked the
+                       same. The rule itself is as it was (a report in 0 to TFB_PLAN_EARN_DAYS days holds the name). What changes is
+                       what the plan says and keeps: each name of the main list is CLEAR (a date ahead, beyond the window), BLOCK, or
+                       UNKNOWN - no date ahead, a date that is past, a day count without a date. UNKNOWN stays eligible on paper, says
+                       so on the name ("on paper only") and is kept in the publication record with the calendar's health; a name
+                       whose calendar had failed makes its source's day technical. The rebound list's own rule is unchanged.
+No setting is added and none changes. The Calendar_Events page must carry its Source column to be whole (it does since 1.1.0 of the
+calendar sync). Rollback: git revert, with plan_publication 1.1.0 and decision_receipt 1.0.2.
+
 1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
 page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
 cut were kept nowhere. The record is one chain a day: the first cut is never replaced, and every later change of a status is kept with
@@ -807,7 +829,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.37.0"
+__version__ = "1.38.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1308,6 +1330,12 @@ def fee_share_pct(price: float, k: Dict[str, Any]) -> float:
     return 100.0 * 2.0 * k.get("fee_share", 0.0199) * (1.0 + k.get("fee_vat_pct", 15.0) / 100.0) / price
 
 
+def record_needed(k: Dict[str, Any]) -> bool:
+    """1.38.0 [SELECTION-EVIDENCE] PURE: does a rule of this cut decide on the Forecast_Record - the record rule (enforce) or the profit test?
+    The honest labels alone (observe) decide nothing."""
+    return k.get("honest", "off") == "enforce" or profit_needs_record(k)
+
+
 def profit_needs_record(k: Dict[str, Any]) -> bool:
     """1.24.0 [PROFIT-TEST] PURE: the profit test reads the Forecast_Record whether or not the honest labels are on
     (Codex P2 on #1144: with TFB_PLAN_HONEST=off the test read nothing and every name was 'not read')."""
@@ -1744,10 +1772,16 @@ def read_qualified(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
             "market": text(cell(r, col.get("Market"))), "sector": text(cell(r, col.get("Sector"))),
             "roi12": num(cell(r, col.get("Engine ROI % (12M)"))), "risk": text(cell(r, col.get("Risk"))),
             "score": num(cell(r, col.get("Score"))), "rel": num(cell(r, col.get("Rel"))),
+            "score_ok": valid_score(cell(r, col.get("Score"))),                     # 1.38.0 [SELECTION-EVIDENCE]
             "selected": text(cell(r, col.get("Selected"))).lower() == "yes",
             "why": text(cell(r, col.get("Why Not Selected"))),
         })
     return out
+
+
+def valid_score(v: Any) -> bool:
+    """1.38.0 [SELECTION-EVIDENCE] PURE: is this cell a score - a number that is the whole cell, from 0 to 100? num() reads 72 of "72abc"."""
+    return plan_publication.whole_number(v, 0.0, 100.0) is not None
 
 
 def table_index(values: Sequence[Sequence[Any]], need: Sequence[str]) -> Tuple[Optional[int], Dict[str, int]]:
@@ -2019,6 +2053,39 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
                 e["exdiv_days"] = _days_until(cell(r, col.get("Ex-Div Date")), cell(r, col.get("Days To ExDiv")), today)
                 e["div_amount"] = num(cell(r, col.get("Amount")))
     return out
+
+
+def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.38.0 [SELECTION-EVIDENCE] PURE: what the calendar holds of each name's next report - {SYMBOL: {"date": its day or None, "count": the
+    stored day count or None, "failed": its row says that the provider gave nothing}}. The first row of a symbol speaks for it."""
+    out: Dict[str, Dict[str, Any]] = {}
+    h, col = table_index(cal, ("Symbol", "Days To Earnings"))
+    for r in list(cal)[h + 1:] if h is not None else []:
+        sym = text(cell(r, col.get("Symbol"))).upper()
+        if sym and sym not in out:
+            out[sym] = {"date": parse_date(cell(r, col.get("Next Earnings Date"))), "count": num(cell(r, col.get("Days To Earnings"))),
+                        "failed": text(cell(r, col.get("Source"))).lower().startswith(plan_publication.CALENDAR_FAILED)}
+    return out
+
+
+EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")
+
+
+def earnings_state(row: Optional[Dict[str, Any]], today: Optional[_dt.date], days_max: float, page_failed: bool = False) -> Dict[str, Any]:
+    """1.38.0 [SELECTION-EVIDENCE] PURE: {"state", "why", "failed"} of one name of the main list. CLEAR: a date ahead, beyond the window.
+    BLOCK: the report is in 0 to days_max days - by its date, or by the stored count where the row has no date (the 1.0.1 rule, unchanged).
+    UNKNOWN: anything else - no row, no date, a date that is past, a count without a date: none of them places the next report. failed: the
+    name is UNKNOWN on a calendar whose provider gave nothing, so nothing can be said of it at all."""
+    d, n = (row or {}).get("date"), (row or {}).get("count")
+    if d is not None and today is not None and d >= today:
+        days = (d - today).days
+        return {"state": "BLOCK" if days <= days_max else "CLEAR", "why": "its next report is on %s" % d.isoformat(), "failed": False}
+    if d is None and n is not None and 0 <= n <= days_max:
+        return {"state": "BLOCK", "why": "the calendar counts %d day(s) to its report" % n, "failed": False}
+    failed = bool((row or {}).get("failed")) or bool(page_failed)
+    why = ("the calendar's provider gave nothing" if failed else "it is not on the calendar" if row is None else "the calendar's date is past" if d is not None
+           else "the calendar holds a day count and no date" if n is not None else "the calendar holds no date for it")
+    return {"state": "UNKNOWN", "why": why, "failed": failed}
 
 
 def lot_rate(symbol: str, ccy: str, fx_cell: Any) -> Optional[float]:
@@ -2513,7 +2580,12 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         if dt and not reason and dt["wht_pct"] > 0:
             c["labels"].append("ex-dividend in %d day(s): %g%% withholding costs %.2f%%" % (dt["days"], dt["wht_pct"],
                                                                                          dt["cost_pct"]))
-        if ed is None:
+        if "earnings" in k and not q.get("rebound"):                              # 1.38.0 [SELECTION-EVIDENCE]: the main list's names
+            c["earn"] = earnings_state((k.get("earnings") or {}).get(text(q["symbol"]).upper()), k.get("plan_date"), k["earn_days"],
+                                       bool((k.get("calendar") or {}).get("failed")))
+            if c["earn"]["state"] == "UNKNOWN":
+                c["labels"].append("earnings UNKNOWN: %s - eligible on paper only, never for a funded purchase" % c["earn"]["why"])
+        elif ed is None:
             c["labels"].append("earnings date not on the calendar")
         st = k.get("state") or {}                                                 # 1.27.0 [STATE]
         st_on = bool(st.get("applies")) and c["ccy"] in st.get("ccy", ())
@@ -2664,7 +2736,16 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         outside Tadawul: the label held the next day 91.0% of the time under this rule against 79.4%."""
         return smode != "off" and not kept(c) and c.get("score") is not None and c["score"] < s_in
 
+    def scored(c: Dict[str, Any]) -> bool:
+        """1.38.0 [SELECTION-EVIDENCE]: the name carries a score that the two levels can be read on."""
+        return c["score_ok"] if "score_ok" in c else valid_score(c.get("score"))
+
     if smode == "strict":
+        for c in [c for c in cands if not scored(c)]:                            # a new name and a kept pick alike
+            c["waiting"] = "not ready: no valid score on the main page - the entry level %s cannot be read on it (a pick stays down to %s)" % (
+                fmt(s_in, 0), fmt(s_out, 0))                                       # "not ready": the action plan classes it with a missing score
+            pipeline.append(c)
+        cands = [c for c in cands if scored(c)]
         for c in [c for c in cands if low(c)]:
             c["waiting"] = "score %s is under the entry level %s (a pick stays down to %s)" % (
                 fmt(c["score"], 1), fmt(s_in, 0), fmt(s_out, 0))
@@ -3990,11 +4071,23 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     _out(k["regime"]["note"] + (" - %s" % k["regime_mode"] if k["regime"]["blocks"] else ""))
                 if k.get("honest", "off") != "off" or profit_needs_record(k):   # 1.12.0 [HONEST]; 1.24.0: the test
                     try:
-                        k["record"] = read_record(_read(book, RECORD_TAB, "A1:Z400"))
+                        rec_grid = _read(book, RECORD_TAB, "A1:Z400")
+                        k["record_state"] = plan_publication.record_state(rec_grid or [], now)
+                        k["record"] = read_record(rec_grid)
                     except Exception as e:  # noqa: BLE001 - the labels are left out; the cut goes on
                         k["record"] = {}
+                        k["record_state"] = {"whole": False, "why": "the %s tab was not read (%s)" % (RECORD_TAB, type(e).__name__), "faults": []}
                         _out("honest %s: the %s tab was not read (%s%s)" % (k["honest"], RECORD_TAB,
                                                                           type(e).__name__, _status_of(e)))
+                    # 1.38.0 [SELECTION-EVIDENCE]: a record that a rule needs and that is not whole is not used at all
+                    if record_needed(k) and not k["record_state"]["whole"]:
+                        k["record"], k["record_fault"] = {}, text(k["record_state"].get("why")) or "not whole"
+                        _out("FORECAST RECORD NOT WHOLE (%s): the record rule and the profit test are not applied, the picks say "
+                             "so, and the day of a source that needs the record is no decision of record" % k["record_fault"])
+                    elif record_needed(k):
+                        _out("forecast record whole: built %s, scored through %s, %d row(s)" % (
+                            k["record_state"].get("built"), k["record_state"].get("through"), k["record_state"].get("rows") or 0))
+                k["earnings"], k["calendar"] = read_earnings(events[0]), plan_publication.calendar_state(events[0])      # 1.38.0
                 if k.get("loss_limit", "off") != "off":                  # 1.19.0 [LOSS-LIMIT]: one read per cut
                     try:
                         twr = read_twr(_read(book, NAV_TAB, "A1:B3000"))
@@ -4047,7 +4140,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                (lambda rows: _read_stops(rows, sources, k, today, now))
                                                if k.get("stop_match") == "on" else None)
                         _out(second["line"])
-                        reb_seen["done"] = True
+                        reb_seen["done"], reb_seen["tried"] = True, int(second.get("tried") or 0)
                     except Exception as e:  # noqa: BLE001 - the engine's own plan is never lost to the second source
                         del plan["picks"][n_own:]
                         _out("rebound source on: failed (%s) - the plan is cut without it" % type(e).__name__)
@@ -4146,6 +4239,15 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                             c["labels"].append(got)
                     _out("group strength: %d of %d pick sector(s) trail the S&P 500 fund" % (
                         sum(1 for v in lbl.values() if v), len(secs)))
+                if k.get("record_fault"):                  # 1.38.0 [SELECTION-EVIDENCE]: a rule that could not be applied is said
+                    for c in plan["picks"]:
+                        c["labels"].append("the forecast record was not whole (%s): the record rule and the profit test were not "
+                                           "applied to this cut" % k["record_fault"])
+                earned = [c["earn"] for c in plan["picks"] + plan["pipeline"] if c.get("earn")]
+                _out("earnings evidence: calendar %s row(s), %s without an answer of the provider; of %d name(s) of the main list %s" % (
+                    k["calendar"].get("rows"), k["calendar"].get("failed") if k["calendar"].get("said") else "not said", len(earned),
+                    ", ".join("%d %s" % (sum(1 for e in earned if e["state"] == st_), st_) for st_ in EARN_STATES)
+                    + "; %d UNKNOWN on a calendar that had failed" % sum(1 for e in earned if e["failed"])))
                 if text((k.get("regime") or {}).get("note")).startswith("market regime not read"):
                     for c in plan["picks"]:                # 1.10.0: a rule that could not be applied is said
                         c["labels"].append(k["regime"]["note"])
@@ -4159,9 +4261,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                             c["waiting"] = "%s · %s" % (c["waiting"], note)
             if plan is not None and k.get("publication"):                # 1.37.0: before the live prices are laid over these
                 names = [c["symbol"] for c in plan["picks"] + plan["pipeline"]]
+                judged = {text(c["symbol"]).upper(): c for c in plan["picks"] + plan["pipeline"] if not c.get("rebound")}      # 1.38.0: as decide() read them
                 at_cut = {"at": plan_publication.stamp(clock()), "sources": {
                               "primary": plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in qualified]), "rebound_list": rebound_evidence(k, reb_seen)},
-                          "considered": {"primary": evidence_of([q["symbol"] for q in qualified], sources, cal), "rebound_list": evidence_of(reb_seen.get("asked") or [], sources, cal)},
+                          "considered": {"primary": evidence_of([q["symbol"] for q in qualified], sources, cal, judged), "rebound_list": evidence_of(reb_seen.get("asked") or [], sources, cal)},
+                          "evidence": cut_evidence(k, [q["symbol"] for q in qualified], reb_seen),
                           "tables": tables,
                           "sizing": {"names": evidence_of(names, sources, cal), "quote_max_h": k.get("quote_max_h"), "cash": cash_evidence(
                               cash, cash_from, num(panel_value(board, "Cash Available (SAR)")), snap, snap_at, cap, ibkr_why)}}
@@ -4257,14 +4361,41 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     return 0, bool(today_rows)
 
 
-def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """1.37.0 [PUBLICATION] PURE: {SYMBOL: its price, the time of that price, the time of its row (the call and the high), the days to its report and its ex-date} as they stand now."""
+def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]],
+                judged: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Dict[str, Any]]:
+    """1.37.0 [PUBLICATION] PURE: {SYMBOL: its price, the time of that price, the time of its row (the call and the high), the days to its report and its ex-date} as they stand now.
+    1.38.0: with `judged` (the cut's own candidates), also what the earnings evidence of each was (earn, earn_why, earn_failed), whether its score was
+    one, and what the forecast record read for it at one month (record: its third and that third's reading, or None when it is not measured)."""
     iso = lambda v: plan_publication.stamp(v) if isinstance(v, _dt.datetime) and v.tzinfo else None  # noqa: E731
     out = {}
     for sym in (text(x).upper() for x in symbols):
         src, ev = sources.get(sym) or {}, cal.get(sym) or {}
         out[sym] = {"price": src.get("price"), "quote_at": iso(src.get("quote_at")), "row_at": iso(src.get("row_at")), "earn_days": ev.get("earn_days"), "exdiv_days": ev.get("exdiv_days")}
+        if judged is not None:
+            c = judged.get(sym) or {}
+            earn, read = c.get("earn") or {}, (c.get("honest") or [None])[0]
+            out[sym].update(earn=earn.get("state"), earn_why=earn.get("why"), earn_failed=earn.get("failed"), score_ok=c.get("score_ok"),
+                            record={"band": read.get("band"), "reading": text((read.get("row") or {}).get("reading"))} if read and read.get("honest") is not None else None)
     return out
+
+
+def cut_evidence(k: Dict[str, Any], primary: Sequence[str], reb_seen: Dict[str, Any]) -> Dict[str, Any]:
+    """1.38.0 [SELECTION-EVIDENCE] PURE: what the cut's rules rested on beside the pages' tables - the forecast record (when it was built, through
+    which day it is scored, its digest, what is wrong with it, which source needed it, and the rows of it that the names of this cut were read
+    against) and the health of the earnings calendar. A source needs the record when a rule that decides reads it for a name of that source:
+    the main list under the record rule or the profit test, the rebound list under the profit test."""
+    st, rec = k.get("record_state") or {}, k.get("record") or {}
+    need = {"primary": record_needed(k) and bool(primary), "rebound_list": profit_needs_record(k) and int(reb_seen.get("tried") or 0) > 0}
+    markets = sorted({m for m in (market_of(x, rec.get("suffix") or {}) for x in [*primary, *(reb_seen.get("asked") or [])]) if m})
+    applied = {"%s|%s" % (m, h): {"cuts": list((rec.get("cuts") or {}).get((m, h)) or (None, None)),
+                                  "bands": {b: [row["calls"], row["days"], row["delivered"], row["reading"]] for b in plan_publication.RECORD_BANDS
+                                            for row in [(rec.get("rows") or {}).get((m, h, b))] if row}}
+               for m in markets for h, _ in HONEST_HORIZONS}
+    return {"forecast_record": {"mode": k.get("honest", "off"), "profit_test": profit_needs_record(k), "required": need, "read": bool(st),
+                                "whole": st.get("whole") if st else None, "why": text(st.get("why")), "faults": list(st.get("faults") or [])[:8], "built": st.get("built"),
+                                "columns": {"read": list(plan_publication.RECORD_COLUMNS), "missing": list(st.get("missing") or []), "twice": list(st.get("twice") or [])},
+                                "through": st.get("through"), "sha256": st.get("sha256"), "rows": st.get("rows"), "markets": st.get("markets"), "applied": applied},
+            "calendar": dict(k.get("calendar") or {"said": False})}
 
 
 def rebound_evidence(k: Dict[str, Any], seen: Dict[str, Any]) -> Dict[str, Any]:
@@ -4311,6 +4442,7 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:
             cut = dict(who, at=at_cut["at"], state=cut_kind, cut_at=text(today_rows[0]["Cut At (Riyadh)"]) if today_rows else riyadh_str(at), render=text(state["run_at"]), render_at=text(state.get("render_at")), tables=at_cut["tables"],
+                       evidence=at_cut.get("evidence"),                                   # 1.38.0 [SELECTION-EVIDENCE]
                        quality="VERIFIED" if state["verified"] else "UNVERIFIED", commit=_env("GITHUB_SHA") or None, sources=at_cut["sources"], sizing=at_cut["sizing"], considered=at_cut["considered"],
                        settings=plan_publication.settings(env), files=plan_publication.files(root))
         there = sheets_quota.call(lambda: _read(book, plan_publication.TAB, "A1:D60"), _SLEEP, _out, "reading the publication record")

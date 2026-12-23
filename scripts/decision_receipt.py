@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.2 (2026-12-23) - MISSING EVIDENCE OF THE SELECTION IS NO DECISION (ChatGPT's ruling of 23 Dec 2026, with daily_plan 1.38.0 and
+plan_publication 1.1.0). A source that needed the forecast record at the cut and did not have it whole has a technical day
+(plan_publication.source_faults); the rebound list is held with it when it was bought from with the seats that the main list left, as for
+any other fault of that list. A name of the main list that was judged on an earnings calendar whose provider had given nothing makes the
+main list's day technical: an UNKNOWN date on a calendar that answered is an observation on paper, one on a calendar that failed is not. A
+cut that does not say what the earnings evidence of its candidates was is held the same way. No seal, readiness word or log line changes.
+
 v1.0.1 (2026-12-23) - A HOLDING THE EXIT PLAN DID NOT READ HAS NO LEVEL TO HOLD THE BROKER'S STOP AGAINST. exit_plan 1.16.0 gives
 such a row CHECK and the ledger's stop of record; the action plan marks the holding (exit_not_read). Protection then counts its stop
 with those that could not be read (UNKNOWN), and no longer reports a raise pending against a figure that is not today's. A share
@@ -76,8 +83,9 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 FORMAT = "1"
+EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")                                          # 1.0.2: daily_plan.earnings_state
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TABLE = "decision_receipts"
@@ -236,6 +244,10 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
             first[source].append("a candidate was judged on a price without a time, of a later time than the cut, or too old for it")
         if at is not None and any((_when_iso(x.get("row_at")) or at) > at for x in part.values()):
             first[source].append("a call or a high that the cut was made on is of a later time than the cut")
+        if source == "primary" and any(x.get("earn") not in EARN_STATES for x in part.values()):      # 1.0.2: the rebound list has a rule of its own
+            first[source].append("the cut does not say what the earnings evidence of a candidate was")
+        elif source == "primary" and any(x.get("earn_failed") for x in part.values()):
+            first[source].append("a candidate was judged on an earnings calendar whose provider had given nothing: no clearance rests on it")
     return first, last
 
 

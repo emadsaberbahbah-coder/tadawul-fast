@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
 
+v1.1.0 (2026-12-23) - WHY: ChatGPT's ruling on the outside review of the selection criteria (23 Dec 2026, P1-3 and P1-2). The cut reads
+a third table that no record held - the Forecast_Record, which holds a name back and orders the candidates under TFB_PLAN_HONEST=enforce and
+feeds the profit test. With the tab absent, one column of it gone or a blank row before its bands the rule dropped out, another name won
+the seat, and the day was sealed as an economic BUY on whole evidence. The earnings calendar had the same hole: its provider failing
+wrote blank dates, and a blank date passed.
+WHAT: record_state() says what the Forecast_Record was at the cut - when it was built, through which day it is scored, the digest of its
+table, the columns the plan reads, and what is wrong with it; calendar_state() says whether the calendar's provider had failed. The cut
+keeps both under "evidence", with the bands and readings it applied. source_faults() holds a source to them: a source that needed the
+record and did not have it whole has decided nothing (decision_receipt.py: a technical day of that source). A cut that does not say what
+its record was is held the same way. A name that the record does not measure inside a whole record is no fault: that fallback stands.
+Rollback: git revert (daily_plan 1.38.0 and decision_receipt 1.0.2 go with it).
+
 v1.0.0 (2026-12-23) - WHY: ChatGPT's review of the decision receipt (8e886418, P1-5 and P1-7). The page's headline and the rows
 of the ledger are two writes: a page that was looked at a minute ago said nothing about the cut of the rows beside it, a cut
 that listed no name left no trace at all, and the settings, the code and the inputs of a cut were kept nowhere.
@@ -46,7 +58,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from scripts import us_sessions  # noqa: E402
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 TAB = "_Plan_Publication"
 FORMAT = "1"
 COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
@@ -59,7 +71,7 @@ PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch"
 BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12M)", "Rel", "Risk", "Score", "Selected", "Why Not Selected")      # daily_plan.read_qualified
 _PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High")
 TABLES = {"Global_Markets": _PRICED, "Market_Leaders": _PRICED,               # every table that a cut reads beside its lists, and the columns it takes
-          "Calendar_Events": ("Symbol", "Next Earnings Date", "Days To Earnings", "Next Ex-Div Date", "Days To ExDiv"),
+          "Calendar_Events": ("Symbol", "Next Earnings Date", "Days To Earnings", "Next Ex-Div Date", "Days To ExDiv", "Source"),      # 1.1.0: Source says whether the provider answered
           "Dividend_Events": ("Symbol", "Ex-Div Date", "Days To ExDiv", "Amount"),
           "_Portfolio_CostBasis": ("Symbol", "Ccy", "Status", "Buy Date", "Buy Price", "Shares", "Sell Date", "Market Value SAR", "Realized G/L SAR", "FX\u2192SAR")}
 REBOUND_COLUMNS = ("List", "Symbol", "Name", "Sector", "52W high", "Engine says", "Next earnings")      # daily_plan.read_rebound
@@ -67,6 +79,12 @@ HEADER_OF = {"Global_Markets": ("Symbol", "Current Price", "Currency"), "Market_
              "Dividend_Events": ("Symbol", "Days To ExDiv", "Amount"), "_Portfolio_CostBasis": ("Symbol", "Status", "Buy Date")}      # what the readers know a header by
 MAY_BE_EMPTY = ("Dividend_Events", "_Portfolio_CostBasis")
 LOTS = ("_Portfolio_CostBasis",)                                              # a row a lot: a symbol may stand on several
+RECORD_TAB = "Forecast_Record"                                              # 1.1.0: what daily_plan.read_record takes of it
+RECORD_COLUMNS = ("Market", "Horizon", "Band", "Period", "Low To %", "Mid To %", "Calls", "Days", "Scored Through", "Promised %", "Delivered %", "Rose %", "Index", "Beat %",
+                  "Reading", "Suffixes")
+RECORD_BANDS, RECORD_PERIODS = ("all", "low", "mid", "high"), ("all", "forward")
+READINGS = ("too few calls", "lost money", "beat its index", "made money, behind its index")      # scripts/forecast_record.py, fixed 28 Nov 2026
+CALENDAR_FAILED = ("provider error", "provider disabled")                  # scripts/run_calendar_sync.py: how a row's Source begins when nothing was fetched
 WINDOW_H = 4.0                                                            # a decision is taken from here before the open (decision_receipt.py)
 CELL_MAX = 45000                                                          # a cell holds 50,000 characters: a longer record is cut in parts
 _SECRET = re.compile(r"KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD|_ID$|MAIL")
@@ -189,6 +207,129 @@ def rebound_state(grid: Sequence[Sequence[Any]], read: Sequence[str]) -> Dict[st
 
 def _sha(v: Any) -> str:
     return hashlib.sha256(json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_BUILT = re.compile(r"Built (\d{4}-\d\d-\d\d \d\d:\d\d) Riyadh \| [^|]*\| [^|]*\| (\d+) market\(s\), calls scored through (\d{4}-\d\d-\d\d|-) \|")
+_RIYADH = _dt.timezone(_dt.timedelta(hours=3))
+
+
+def whole_number(v: Any, low: Optional[float] = None, high: Optional[float] = None) -> Optional[float]:
+    """1.1.0: the number that a cell IS - the whole cell, finite, and inside [low, high] when they are given - else None. A reader that takes
+    the first number it finds reads 72 of "72abc" and 5 of "5.00E+01": too little to decide on."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        x = float(v)
+    else:
+        t = str(v).strip().replace("\u2212", "-")
+        if not _NUMBER.fullmatch(t):
+            return None
+        x = float(t.replace(",", ""))
+    if x != x or x in (float("inf"), float("-inf")) or (low is not None and x < low) or (high is not None and x > high):
+        return None
+    return x
+
+
+def _day(v: Any) -> Optional[_dt.date]:
+    try:
+        return _dt.date.fromisoformat(str(v).strip()) if re.fullmatch(r"\d{4}-\d\d-\d\d", str(v).strip()) else None
+    except ValueError:
+        return None
+
+
+def record_state(grid: Sequence[Sequence[Any]], at: _dt.datetime) -> Dict[str, Any]:
+    """1.1.0: what the Forecast_Record was when a cut read it: {"built": when its page was built, "through": the last scored day, "markets", "rows",
+    "sha256": the digest of the page down to the end of its table, "missing" and "twice": of the columns the plan reads, "faults", "whole", "why"}.
+    Whole: the page says when it was built, and that is not after `at`; its header holds every column that the plan reads, once; the table is
+    one block - no row without a market or a horizon inside it and nothing of it after its end; every row is of a band and a period that the
+    reader knows, once; every number that the plan reads is a number, every reading one of the four fixed ones; it is scored through a day that
+    is not after the cut's, the one its own line says; and it holds as many markets as that line says. A market that it does not hold, or a
+    third with too few calls, is no fault: the reader has a rule for a name that is not measured."""
+    rows = [[str("" if c is None else c).strip() for c in r] for r in list(grid)[:400]]
+    out: Dict[str, Any] = {"built": None, "through": None, "markets": None, "rows": 0, "sha256": None, "missing": [], "twice": [], "faults": [], "whole": False, "why": ""}
+    say = out["faults"].append
+    n = next((i for i, r in enumerate(rows[:8]) if all(c in r for c in RECORD_COLUMNS)), None)
+    best = max(range(min(8, len(rows))), key=lambda i: sum(c in rows[i] for c in RECORD_COLUMNS), default=None)
+    if n is None:
+        out["missing"] = [c for c in RECORD_COLUMNS if best is None or c not in rows[best]]
+        say("the table's header is not there, or lacks %s" % ", ".join(out["missing"][:4]))
+    line = next((m for r in rows[:8] for c in r[:1] for m in [_BUILT.match(c)] if m), None)
+    declared = None
+    if line is None:
+        say("the page does not say when it was built")
+    else:
+        built = _dt.datetime.strptime(line.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=_RIYADH)
+        out["built"], out["markets"], declared = stamp(built), int(line.group(2)), _day(line.group(3))
+        if built > at:
+            say("the page was built after the cut")
+    if n is None:
+        out["why"] = out["faults"][0]
+        return out
+    head = rows[n]
+    out["twice"] = [c for c in RECORD_COLUMNS if head.count(c) > 1]
+    if out["twice"]:
+        say("a column of the table stands twice: %s" % ", ".join(out["twice"][:4]))
+    col = {c: head.index(c) for c in RECORD_COLUMNS}
+    get = lambda r, c: r[col[c]] if col[c] < len(r) else ""  # noqa: E731
+    end = next((i for i in range(n + 1, len(rows)) if not get(rows[i], "Market") or not get(rows[i], "Horizon")), len(rows))
+    if end < len(rows) and any(rows[end]):
+        say("a row of the table has no market or no horizon")
+    if any(any(r[1:]) for r in rows[end + 1:]):                               # the page ends with one line of words in its first cell
+        say("the table goes on after a row that ends it")
+    seen, markets, last, bad = set(), set(), "", {"band": 0, "twice": 0, "number": 0, "reading": 0, "suffix": 0, "day": 0}
+    for r in rows[n + 1: end]:
+        key = (get(r, "Market"), get(r, "Horizon").upper(), get(r, "Band").lower(), get(r, "Period").lower())
+        markets.add(key[0])
+        bad["band"] += key[2] not in RECORD_BANDS or key[3] not in RECORD_PERIODS
+        bad["twice"] += key in seen
+        seen.add(key)
+        day = _day(get(r, "Scored Through"))
+        last = max(last, day.isoformat() if day else "")
+        if key[3] != "all" or key[2] not in RECORD_BANDS:
+            continue                                                          # the plan reads the rows of every call alone
+        calls, reading = whole_number(get(r, "Calls"), 0), get(r, "Reading")
+        bad["number"] += calls is None or calls != int(calls) or whole_number(get(r, "Days"), 0) is None
+        bad["number"] += sum(1 for c in ("Low To %", "Mid To %", "Promised %", "Delivered %", "Rose %", "Beat %") if get(r, c) and whole_number(get(r, c)) is None)
+        bad["reading"] += reading not in READINGS
+        bad["number"] += reading in READINGS[1:] and whole_number(get(r, "Delivered %")) is None      # a reading of a result that is not there
+        bad["suffix"] += key[2] == "all" and not get(r, "Suffixes")
+        bad["day"] += key[2] == "all" and day is None
+    out["rows"] = end - n - 1
+    for what, words in (("band", "row(s) of a band or a period that the plan does not know"), ("twice", "row(s) that stand twice"), ("number", "cell(s) that should hold a number and do not"),
+                        ("reading", "row(s) without one of the fixed readings"), ("suffix", "market(s) without their listing suffixes"), ("day", "row(s) without the day they are scored through")):
+        if bad[what]:
+            say("%d %s" % (bad[what], words))
+    if not out["rows"]:
+        say("the table holds no row")
+    out["through"] = last or None
+    if out["rows"] and (not last or last > at.astimezone(_RIYADH).date().isoformat()):
+        say("the record is scored through no day, or through a later day than the cut's")
+    elif line is not None and out["rows"] and (declared is None or declared.isoformat() != last):
+        say("the page's own line and its rows do not agree on the last scored day")
+    if line is not None and out["rows"] and out["markets"] != len(markets):
+        say("the page says %d market(s) and its table holds %d" % (out["markets"], len(markets)))
+    kept = [list(r) for r in rows[:end]]
+    for r in kept:
+        while r and not r[-1]:
+            r.pop()
+    out["sha256"] = digest(kept)
+    out["whole"], out["why"] = not out["faults"], (out["faults"] or [""])[0]
+    return out
+
+
+def calendar_state(grid: Sequence[Sequence[Any]]) -> Dict[str, Any]:
+    """1.1.0: the health of the earnings calendar as its own rows say it: {"rows", "failed": the rows whose Source says that the provider gave nothing,
+    "newest": the latest time a row was updated}. A page without a Source column says nothing of its health: "said" is False."""
+    rows = [[str("" if c is None else c).strip() for c in r] for r in list(grid)]
+    n = next((i for i, r in enumerate(rows[:8]) if "Symbol" in r and "Source" in r), None)
+    if n is None:
+        return {"said": False, "rows": 0, "failed": 0, "newest": None}
+    s, src = rows[n].index("Symbol"), rows[n].index("Source")
+    upd = rows[n].index("Updated At (Riyadh)") if "Updated At (Riyadh)" in rows[n] else None
+    body = [r for r in rows[n + 1:] if len(r) > s and r[s]]
+    stamps = [r[upd] for r in body if upd is not None and len(r) > upd and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d", r[upd])]
+    return {"said": True, "rows": len(body), "failed": sum(1 for r in body if len(r) > src and r[src].lower().startswith(CALENDAR_FAILED)), "newest": max(stamps, default=None)}
 
 
 def window_open(day: str, at: str) -> bool:
@@ -322,7 +463,21 @@ def source_faults(record: Dict[str, Any]) -> Dict[str, str]:
     second = said.get("rebound_list") or {}
     if second.get("mode") != "off":
         out["rebound_list"] = late if second.get("whole") is True else "the rebound list was not whole at the cut: %s" % (second.get("why") or "not read")
+    for source in out:                                                        # 1.1.0: a rule that needed the forecast record and did not have it whole
+        out[source] = out[source] or record_fault(cut, source)
     return out
+
+
+def record_fault(cut: Dict[str, Any], source: str) -> str:
+    """1.1.0: '' when `source` did not need the Forecast_Record at this cut, or had it whole; else why its day is no decision. A cut that does
+    not say is held as one that needed it."""
+    rec = ((cut.get("evidence") or {}).get("forecast_record")) or {}
+    need = (rec.get("required") or {}).get(source) if isinstance(rec.get("required"), dict) else None
+    if need is False or (need is True and rec.get("whole") is True):
+        return ""
+    if need is None:
+        return "the cut does not say what its forecast record was"
+    return "the forecast record was not whole at the cut and a rule of the plan reads it: %s" % (rec.get("why") or "not said")
 
 
 def producer_tab(name: str) -> str:
