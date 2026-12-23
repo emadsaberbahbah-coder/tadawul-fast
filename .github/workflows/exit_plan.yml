@@ -253,6 +253,7 @@ jobs:
           TFB_EXIT_TAB_ORDERS: ${{ vars.TFB_EXIT_TAB_ORDERS || 'capture' }}
           # 1.12.0 [STATE]: the exits follow the US market's state
           TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
+          TFB_PLAN_PUBLICATION: ${{ vars.TFB_PLAN_PUBLICATION || 'on' }}
           TFB_EXIT_STATE_FROM: ${{ vars.TFB_EXIT_STATE_FROM || '2026-12-07' }}
           TFB_EXIT_WIDE_ATR_INIT: ${{ vars.TFB_EXIT_WIDE_ATR_INIT || '4' }}
           TFB_EXIT_WIDE_MIN_PCT: ${{ vars.TFB_EXIT_WIDE_MIN_PCT || '10' }}
@@ -280,4 +281,7 @@ jobs:
           elif [[ "$EVENT_NAME" == "schedule" && "$EVENT_CRON" == "30 4 * * *" ]]; then
             echo "::notice::no e-mail from the schedule: the 07:30 e-mail comes from the send_mail start (29_Page_Refresh_Dispatch)"
           fi
+          export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f "$PRODUCER_PAGE_PROOF"      # what this run writes to its page
           python scripts/exit_plan.py "${ARGS[@]}"
+          # plan_publication 1.0.0: the settings and the code of this run, for the day's decision receipt. It never fails this step.
+          if [[ " ${ARGS[*]} " != *" --dry-run "* ]]; then python scripts/plan_publication.py --producer exit_plan; fi

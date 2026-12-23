@@ -256,7 +256,7 @@ def test_q9c_an_earlier_buy_does_not_outlive_an_empty_or_a_failed_run(monkeypatc
 
 def test_q10_version_pins_workflow_lane_and_symbols():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.19.0", "1.19.1", "1.19.2", "1.19.3") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
+    assert tap.__version__ in ("1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
     assert '("today_action_plan", "%s"' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "PAPER_MODE" not in flow

@@ -82,6 +82,22 @@ def test_u2_the_plan_at_fifteen_and_at_thirty():
 
 
 # ----------------------------------------------------------------------------- U3
+def test_u3_the_trial_is_labelled_before_the_second_source_adds_its_pick(monkeypatch):
+    """The list is in neither arm: what the trial sees of the plan has no purchase of the rebound list yet."""
+    from tests.test_daily_plan_v1270_state import FALLING, QUAL3
+    from tests.test_daily_plan_v1310_rebound import SRC as MORE
+    from tests.test_daily_plan_v1310_rebound import on, page
+    from tests.test_daily_plan import NOW, Sheet, board, book
+    on(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_STATE", "enforce")
+    monkeypatch.setenv("TFB_PLAN_TRIAL", "observe")
+    seen, arms = [], dp.trial_arms
+    monkeypatch.setattr(dp, "trial_arms", lambda plan, *a, **k: (seen.append([p["rank"] for p in plan["picks"]]), arms(plan, *a, **k))[1])
+    b = book(Top_10_Investments=Sheet(board(qual=QUAL3[1:])), Global_Markets=Sheet(MORE), Rebound_Watch=Sheet(page()))
+    assert dp.main([], book=b, now=NOW, regime=FALLING) == 0
+    assert seen == [[]] and [r[5] for r in b.tabs["_Daily_Plan"].values[1:] if r[4] == "PICK"] == [901]
+
+
 def test_u3_the_limits_are_the_registrations():
     for live in (15.0, 30.0, 45.0):                                         # whatever the live limit is
         plan, qualified, sources, cal, k = inputs(live)
@@ -93,9 +109,6 @@ def test_u3_the_limits_are_the_registrations():
     assert dp.trial_arms(plan, qualified, sources, cal, lots(), 33125.0, 2, k) == {15: 3, 30: 1}
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert 'kt = dict(k, ev_mode="on", ev_upside_min=float(lim), trial="off", rebound="off")' in src
-    # in the run, the trial is labelled before the second source adds its pick: the list is in neither arm
-    assert src.index('tr = trial_arms(plan, qualified, sources, cal, lots, cash, mps, k, prev_picks)') < src.index(
-        "_out(second_source(plan, reb, sources, cal, lots, cash, mps, k, today,")
     assert dp._plain(86.4200) == "86.42" and dp._plain(1234.5) == "1234.5" and dp._plain(90) == "90"
 
 
@@ -289,7 +302,7 @@ def test_u9_page_archive_constants_workflows_pins_lane():
     assert "# VERSION 1.32.0 (2026-12-08)" in plan_wf and "# VERSION 1.31.0 (2026-12-08)" in plan_wf
     book_wf = (ROOT / ".github/workflows/paper_book.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.8.0 (2026-12-08)" in book_wf and "# VERSION 1.7.0 (2026-12-08)" in book_wf
-    assert dp.__version__ in ("1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1") and "1.35.0 (2026-12-08): THE UPSIDE TRIAL" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0") and "1.35.0 (2026-12-08): THE UPSIDE TRIAL" in (dp.__doc__ or "")
     src = (ROOT / "scripts/paper_book.py").read_text(encoding="utf-8")
     assert src.isascii() and pb.__version__ in ("1.8.0", "1.9.0") and "v1.8.0 (2026-12-08) - [TRIAL]" in src
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

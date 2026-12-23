@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
+
+v1.0.0 (2026-12-23) - WHY: ChatGPT's review of the decision receipt (8e886418, P1-5 and P1-7). The page's headline and the rows
+of the ledger are two writes: a page that was looked at a minute ago said nothing about the cut of the rows beside it, a cut
+that listed no name left no trace at all, and the settings, the code and the inputs of a cut were kept nowhere.
+WHAT: scripts/daily_plan.py writes this record last, to the tab _Plan_Publication, on every run that writes. follow() makes it from
+the day's record before it, so the day is one chain:
+  cut          made once, when the day is cut, and never replaced: the plan's rows as the workbook gave them back right after the cut
+               ("original", with their header and order), whether each source was whole ("sources": the main page's table with its title,
+               header and count; the rebound list with its table and its day), and what the cut was sized on before any later price
+               ("sizing": prices, times, events, cash), with the settings, the code and the time of the reading
+  status       the last look: its time (the end of the look, so no price it used is of a later time), the digest of the day's rows, the
+               prices it judged by
+  looks        every look of the day with the digests of its settings and its code
+  transitions  every change of a status with its time, the price and the reason of that look
+  earlier      each empty cut that stood when the receipt's window was open (WINDOW_H before the US open) and was followed by another cut,
+               with its last look: decision_receipt.py judges it by every rule it has for a cut. A source that it was whole for has decided
+               NO BUY for the day, whatever is cut later. Before the window an empty cut is a look and no decision
+  broken       the first thing that broke the chain, for good: the rows were changed between two looks, the cut was lost or made
+               again, a record was torn (ChatGPT's reviews of 3809db5c and 1df5c93c: a changed row was vouched for by the next look)
+matches() holds the ledger to the record, source_faults() says which source was not whole.
+A producer that is not the plan (the exit plan, the rebound list) leaves its settings and its code in a tab of its own after it has
+written its page: python scripts/plan_publication.py --producer NAME, in the same step and with the same environment. The record
+holds the digest of the page as it reads after the run, and is written only when the run itself has put that page there: write_grid()
+leaves what it wrote in a file on the runner (PRODUCER_PAGE_PROOF), and the page is read back against it. A run that wrote no page, or
+the same page, leaves the record as it was: it renews nothing.
+The tabs are private like the ledger. No page, plan or status reads them. Rollback: git revert.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import us_sessions  # noqa: E402
+
+__version__ = "1.0.0"
+TAB = "_Plan_Publication"
+FORMAT = "1"
+COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
+MUTABLE = ("Status", "Status Reason", "Last Price", "Status At (Riyadh)")       # what a later run of the day may write
+FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/market_regime.py", "scripts/rebound_watch.py", "scripts/ibkr_capture.py",
+         "scripts/us_sessions.py", "scripts/plan_publication.py", ".github/workflows/daily_plan.yml")
+PRODUCERS = {"exit_plan": ("scripts/exit_plan.py", "scripts/daily_plan.py", "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", ".github/workflows/exit_plan.yml"),
+             "rebound_watch": ("scripts/rebound_watch.py", "scripts/daily_plan.py", ".github/workflows/rebound_watch.yml")}
+PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60")}      # what a reader of the plan takes of each
+BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12M)", "Rel", "Risk", "Score", "Selected", "Why Not Selected")      # daily_plan.read_qualified
+_PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High")
+TABLES = {"Global_Markets": _PRICED, "Market_Leaders": _PRICED,               # every table that a cut reads beside its lists, and the columns it takes
+          "Calendar_Events": ("Symbol", "Next Earnings Date", "Days To Earnings", "Next Ex-Div Date", "Days To ExDiv"),
+          "Dividend_Events": ("Symbol", "Ex-Div Date", "Days To ExDiv", "Amount"),
+          "_Portfolio_CostBasis": ("Symbol", "Ccy", "Status", "Buy Date", "Buy Price", "Shares", "Sell Date", "Market Value SAR", "Realized G/L SAR", "FX\u2192SAR")}
+REBOUND_COLUMNS = ("List", "Symbol", "Name", "Sector", "52W high", "Engine says", "Next earnings")      # daily_plan.read_rebound
+HEADER_OF = {"Global_Markets": ("Symbol", "Current Price", "Currency"), "Market_Leaders": ("Symbol", "Current Price", "Currency"), "Calendar_Events": ("Symbol", "Days To Earnings"),
+             "Dividend_Events": ("Symbol", "Days To ExDiv", "Amount"), "_Portfolio_CostBasis": ("Symbol", "Status", "Buy Date")}      # what the readers know a header by
+MAY_BE_EMPTY = ("Dividend_Events", "_Portfolio_CostBasis")
+LOTS = ("_Portfolio_CostBasis",)                                              # a row a lot: a symbol may stand on several
+WINDOW_H = 4.0                                                            # a decision is taken from here before the open (decision_receipt.py)
+CELL_MAX = 45000                                                          # a cell holds 50,000 characters: a longer record is cut in parts
+_SECRET = re.compile(r"KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD|_ID$|MAIL")
+
+
+def day_rows(grid: Sequence[Sequence[Any]], day: str) -> List[List[str]]:
+    """The rows of one plan day as text, in their order, without the note column."""
+    return [[str("" if c is None else c).strip() for c in (list(r) + [""] * COLUMNS)[:COLUMNS]] for r in list(grid)[1:]
+            if r and str(r[0]).strip()[:10] == day]
+
+
+def digest(rows: Sequence[Sequence[str]]) -> str:
+    return hashlib.sha256(json.dumps([list(r) for r in rows], ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def head_of(grid: Sequence[Sequence[Any]]) -> List[str]:
+    return [str("" if c is None else c).strip() for c in (list(grid[0]) if grid else [])[:COLUMNS]]
+
+
+def original(header: Sequence[str], rows: Sequence[Sequence[str]]) -> Dict[str, Any]:
+    """The rows of a cut, cell by cell as the workbook gives them. The columns of MUTABLE are left blank: they are not of the decision."""
+    return {"header": list(header), "rows": [["" if h in MUTABLE else c for h, c in zip(header, r)] for r in rows]}
+
+
+def same_cell(decided: Any, given: str, exact: bool = False) -> bool:
+    """The workbook gave back what was decided. It shows about ten digits of a number, so a price may differ by its last one; shares may not."""
+    t = str("" if decided is None else decided).strip()
+    if t == given:
+        return True
+    try:
+        a, b = Decimal(t), Decimal(given.replace(",", ""))
+    except InvalidOperation:
+        return False
+    return a == b if exact or not (a.is_finite() and b.is_finite()) else abs(a - b) <= Decimal("1e-8") * max(1, abs(a))
+
+
+def originals(cut: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The original rows by their column's name."""
+    o = cut.get("original") or {}
+    return [dict(zip(o.get("header") or [], r)) for r in o.get("rows") or []]
+
+
+def by_name(grid: Sequence[Sequence[Any]], day: str) -> List[Dict[str, str]]:
+    """The ledger's rows of a day by their column's name."""
+    head = head_of(grid)
+    return [dict(zip(head, r)) for r in day_rows(grid, day)]
+
+
+def board_state(board: Sequence[Sequence[Any]], title: str, read: Sequence[str]) -> Dict[str, Any]:
+    """What the main page's table was: {"titles", "declared", "header", "ranked", "read", "whole"}. Whole: one title that counts its names, the
+    header under it with every column that the plan reads, and that many names read, none of them twice, and as many ranked rows down to
+    the next section: a blank row does not end the table (P1-6 of da0d4ce1)."""
+    rows = [[str("" if c is None else c).strip() for c in r] for r in board]
+    at = [n for n, r in enumerate(rows) if any(c.startswith(title) for c in r)]
+    m = re.search(r"\((\d+)\)\s*$", next((c for c in rows[at[0]] if c.startswith(title)), "")) if at else None
+    head = next((n for n in range(at[0] + 1, min(at[0] + 4, len(rows))) if all(rows[n].count(c) == 1 for c in BOARD_COLUMNS)), None) if at else None
+    header, ranked = head is not None, 0
+    for r in rows[head + 1:] if head is not None else []:
+        if any(c.startswith("NEAR MISS") for c in r):
+            break
+        c = r[rows[head].index("Rank")] if len(r) > rows[head].index("Rank") else ""
+        ranked += bool(re.fullmatch(r"[0-9]+(?:\.0+)?", c))
+    declared = int(m.group(1)) if m else None
+    return {"titles": len(at), "declared": declared, "header": header, "ranked": ranked, "read": len(read),
+            "whole": len(at) == 1 and header and declared is not None and declared == ranked == len(read) == len(set(read))}
+
+
+def table_state(name: str, grid: Sequence[Sequence[Any]], raw: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
+    """What a table that the plan reads was: {"missing": its columns that are not there, "twice": those that stand twice, "rows", "unnamed": rows with
+    something in a column that is read and no symbol, "conflicts": symbols with two rows that differ in what is read, "whole"}. raw: the page's
+    own header when the reader took only some of its columns. A name that a fault of its table left without a price, or free of an event,
+    was not judged. One symbol on two pages is no conflict: the first page speaks for it, by the plan's own rule."""
+    need = TABLES[name]
+    top = [[str("" if c is None else c).strip() for c in r] for r in list(grid)[:8]]
+    n = next((i for i, r in enumerate(top) if all(c in r for c in HEADER_OF[name])), None)      # the row that the plan's reader takes
+    if n is None:
+        n = max(range(len(top)), key=lambda i: sum(c in top[i] for c in need), default=None)
+    head = [str("" if c is None else c).strip() for c in raw] if raw is not None else top[n] if n is not None else []
+    missing = [c for c in need if n is None or c not in top[n]]
+    out: Dict[str, Any] = {"missing": missing, "twice": [c for c in need if head.count(c) > 1], "rows": 0, "unnamed": 0, "conflicts": 0, "unknown_status": 0, "whole": False}
+    if "Symbol" in missing:
+        return out
+    at = {c: top[n].index(c) for c in need if c not in missing}
+    seen: Dict[str, List[str]] = {}
+    odd = set()
+    for r in list(grid)[n + 1:]:
+        cells_ = [str("" if at[c] >= len(r) or r[at[c]] is None else r[at[c]]).strip() for c in at]
+        sym = cells_[0].upper()
+        if not sym:
+            out["unnamed"] += any(cells_)
+            continue
+        out["rows"] += 1
+        if name in LOTS and "Status" in at and cells_[list(at).index("Status")].lower() not in ("active", "inactive"):
+            out["unknown_status"] += 1                                        # held or sold? the reader takes it for sold
+        if name not in LOTS and seen.setdefault(sym, cells_[1:]) != cells_[1:]:
+            odd.add(sym)
+    out["conflicts"] = len(odd)
+    out["whole"] = not missing and not out["twice"] and not out["unnamed"] and not out["unknown_status"] and not odd and (out["rows"] > 0 or name in MAY_BE_EMPTY)
+    return out
+
+
+def tables_fault(tables: Optional[Dict[str, Any]]) -> str:
+    """'' when every table that a look of the plan read was whole, else which was not."""
+    bad = [t for t in TABLES if ((tables or {}).get(t) or {}).get("whole") is not True]
+    return "a table that the plan reads was damaged, contradicts itself, was empty or was not read: %s" % ", ".join(bad) if bad else ""
+
+
+def rebound_state(grid: Sequence[Sequence[Any]], read: Sequence[str]) -> Dict[str, Any]:
+    """What the rebound list's table was: {"tables", "places", "read", "whole"}. Whole: one table, every place of it was read, and
+    they are as many as the page says, once, that it lists - none is said too - with the places 1, 2, 3 and so on, under a header with
+    every column that the plan reads, once."""
+    rows = [[str("" if c is None else c).strip() for c in r] for r in grid]
+    at = [n for n, r in enumerate(rows) if r and r[0] == "List" and "Symbol" in r]
+    ranks = [int(float(r[0])) for r in rows[at[0] + 1:] if r and re.fullmatch(r"[0-9]+(?:\.0+)?", r[0])] if at else []
+    places, header = len(ranks), bool(at) and all(rows[at[0]].count(c) == 1 for c in REBOUND_COLUMNS)
+    said = [int(m.group(1)) for r in rows for m in [re.search(r"\| on the list (\d+)$", r[0] if r else "")] if m]
+    return {"tables": len(at), "header": header, "places": places, "declared": said[0] if len(said) == 1 else None, "read": len(read),
+            "whole": len(at) == 1 and header and places == len(read) == len(set(read)) and said == [places] and ranks == list(range(1, places + 1))}
+
+
+def _sha(v: Any) -> str:
+    return hashlib.sha256(json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def window_open(day: str, at: str) -> bool:
+    """Is a decision of `day` taken at this time: from WINDOW_H before the regular open of that US session on?"""
+    try:
+        d, t = _dt.date.fromisoformat(day), _dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    h = us_sessions.hours(d)
+    return h is not None and t >= _dt.datetime(d.year, d.month, d.day, *h[0], tzinfo=us_sessions.NEW_YORK) - _dt.timedelta(hours=WINDOW_H)
+
+
+def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[str, Any]], before: Sequence[Sequence[str]], ledger: Sequence[Sequence[Any]],
+           decided: Sequence[Sequence[Any]], look: Dict[str, Any], env: Dict[str, str], root: Path,
+           meant: Optional[Sequence[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """PURE: the record of this look. grid_before: the tab as it stands; cut: this run's cut or None; before: the day's rows as this run
+    first read them; ledger: the ledger as the workbook gives it back now; decided: this run's own rows when it cut;
+    meant: the status columns (MUTABLE) that this run gave each row."""
+    head, after = head_of(ledger), day_rows(ledger, day)
+    old = read(grid_before)
+    torn = old is None and bool(grid_before) and len(grid_before[0]) > 1 and str(grid_before[0][1]) == day
+    old = old if old and old["plan_date"] == day else None
+    earlier, stood = list((old or {}).get("earlier") or []), (old or {}).get("stood")
+    broken, first = "an earlier record of the day is torn" if torn else (old or {}).get("broken") or "", (old or {}).get("cut")
+    if old and [list(r) for r in before] and digest(before) != (old.get("status") or {}).get("rows_sha256") or old and not before and (old.get("status") or {}).get("rows"):
+        broken = broken or "the day's rows were changed between two looks"
+    if (first or {}).get("state") == "empty" and ((old or {}).get("status") or {}).get("made") and not broken:
+        stood = {"cut": first, "status": old["status"], "looks": old.get("looks")}      # as its own look left it: no later look takes from it or renews it (P1-4 of da0d4ce1)
+    if (first or {}).get("state") == "cut":
+        if cut and cut["state"] == "cut":
+            broken = broken or "the day was cut more than once"
+        cut = first                                                        # the first cut stays, whatever came after it
+    elif cut:
+        if stood and window_open(day, look["at"]) and not broken:              # was it the decision of a source? A cut before the window takes its place
+            earlier.append(stood)
+        stood = None
+        cut = dict(cut, original=original(head, after))
+        if len(after) != len(decided) or any(not same_cell(a, b, h == "Qty") for r, t in zip(decided, after) for h, a, b in zip(head, r, t) if h not in MUTABLE):
+            broken = broken or "the workbook does not hold the rows that were cut"
+    else:
+        cut = first
+    if meant is not None and (len(meant) != len(after) or any(not same_cell(want.get(h), dict(zip(head, r)).get(h, "")) for want, r in zip(meant, after) for h in MUTABLE)):
+        broken = broken or "the workbook does not hold the status that this look gave"
+    at = {h: n for n, h in enumerate(head)}
+    moves = list((old or {}).get("transitions") or [])
+    if "Status" in at and "Symbol" in at:
+        for n, x in enumerate(after):
+            was = before[n][at["Status"]] if n < len(before) and len(before[n]) > at["Status"] else ""
+            if x[at["Status"]] != was:
+                said = (look.get("names") or {}).get(x[at["Symbol"]].upper()) or {}
+                moves.append({"row": n, "symbol": x[at["Symbol"]], "from": was, "to": x[at["Status"]], "at": look["at"], "used_at": look.get("used_at") or look["at"], "price": said.get("price"), "quote_at": said.get("quote_at"), "row_at": said.get("row_at"),
+                              "why": x[at["Status Reason"]] if "Status Reason" in at else ""})
+    look = dict(look, made=bool(cut) and cut is not first)                    # did this look make the cut that stands?
+    mine = {"at": look["at"], "tables_fault": tables_fault(look.pop("tables", None)), "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root))}
+    return {"format": FORMAT, "plan_date": day, "cut": cut, "earlier": earlier, "stood": stood, "broken": broken, "status": dict(look, rows=len(after), rows_sha256=digest(after)),
+            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves}
+
+
+def settings(env: Dict[str, str]) -> Dict[str, str]:
+    """The settings this process has: every TFB_ name but those that name a secret, an address or an identity."""
+    return {n: env[n] for n in sorted(env) if n.startswith("TFB_") and not _SECRET.search(n)}
+
+
+def files(root: Path) -> Dict[str, Optional[str]]:
+    return {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in FILES}
+
+
+def cells(record: Dict[str, Any]) -> List[List[str]]:
+    text = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    parts = [text[i: i + CELL_MAX] for i in range(0, len(text), CELL_MAX)]
+    return [["Plan publication", str(record["plan_date"]), str(len(parts)), hashlib.sha256(text.encode("utf-8")).hexdigest()]] + [["part %d" % n, p, "", ""]
+                                                                                                                    for n, p in enumerate(parts, 1)]
+
+
+def read(grid: Sequence[Sequence[Any]]) -> Optional[Dict[str, Any]]:
+    """The record of the tab, or None when it is not there, not whole or not this format."""
+    try:
+        head = [str(c) for c in grid[0]]
+        text = "".join(str(r[1]) for r in list(grid)[1: 1 + int(head[2])])
+        if head[0] != "Plan publication" or hashlib.sha256(text.encode("utf-8")).hexdigest() != head[3]:
+            return None
+        record = json.loads(text)
+        return record if record.get("format") == FORMAT and record.get("plan_date") == head[1] else None
+    except (IndexError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def matches(record: Optional[Dict[str, Any]], ledger: Sequence[Sequence[Any]], day: str) -> str:
+    """'' when the ledger's rows of `day` are those of the record and the record's day is one unbroken chain; else what is wrong. Whether a
+    source was whole is another question: source_faults()."""
+    if not record:
+        return "the plan's publication record is missing or not whole"
+    if record.get("plan_date") != day:
+        return "the plan's publication record is of another day"
+    if record.get("broken"):
+        return str(record["broken"])
+    rows, status, cut = day_rows(ledger, day), record.get("status") or {}, record.get("cut") or {}
+    if not cut:
+        return "the plan was cut without a record of its evidence" if rows else "the plan is not cut yet"
+    if cut.get("state") not in ("cut", "empty"):
+        return "the plan is not cut yet"
+    first, head = cut.get("original") or {}, head_of(ledger)
+    if not first.get("header") or head != first["header"] or len(set(head)) != COLUMNS:
+        return "the ledger's columns are not those of the cut"
+    if cut["state"] == "empty" and (rows or first.get("rows")):
+        return "the record says that no name was listed and the ledger has rows"
+    if cut["state"] == "cut" and not first.get("rows"):
+        return "the record of the cut has no rows"
+    if original(head, rows)["rows"] != first.get("rows"):
+        return "the plan's rows are not as they were first cut"
+    if status.get("rows") != len(rows) or status.get("rows_sha256") != digest(rows):
+        return "the ledger's rows are not those of the publication record"
+    if any((r["Cut At (Riyadh)"], r["Source Render"], r["Cut Quality"]) != (cut.get("cut_at"), cut.get("render"), cut.get("quality")) for r in originals(cut)):
+        return "the ledger's rows are of another cut than the record's"
+    now = {m["row"]: m["to"] for m in record.get("transitions") or []}
+    if any(now.get(n, "") != r.get("Status") for n, r in enumerate(by_name(ledger, day))):
+        return "a status of the ledger is not the one that the record's looks gave it"
+    return ""
+
+
+def source_faults(record: Dict[str, Any]) -> Dict[str, str]:
+    """{source: '' when its evidence was whole at the cut, else why not}; a source that is switched off is not in it."""
+    cut, out = record.get("cut") or {}, {}
+    said = cut.get("sources") or {}
+    whole = (said.get("primary") or {}).get("whole") is True
+    out["primary"] = "" if whole else "the main page's table was not whole at the cut"
+    if whole and cut.get("state") == "empty" and ((record.get("status") or {}).get("board") or {}).get("whole") is not True:
+        out["primary"] = "the main page was not whole at the last look of a day without a name"
+    late = "the last look of a day without a name made no cut: it says nothing of the lists" if cut.get("state") == "empty" and (record.get("status") or {}).get("made") is not True else ""
+    out["primary"] = out["primary"] or late
+    second = said.get("rebound_list") or {}
+    if second.get("mode") != "off":
+        out["rebound_list"] = late if second.get("whole") is True else "the rebound list was not whole at the cut: %s" % (second.get("why") or "not read")
+    return out
+
+
+def producer_tab(name: str) -> str:
+    return "_Run_" + name
+
+
+def page_sha(grid: Sequence[Sequence[Any]], name: str) -> str:
+    """The digest of a producer's page as its readers take it (PAGES): the text of the cells, without what is blank at the ends."""
+    m = re.fullmatch(r"A1:([A-Z])([0-9]+)", PAGES[name][1])
+    rows = [[str("" if c is None else c).strip() for c in list(r)[: ord(m.group(1)) - 64]] for r in list(grid)[: int(m.group(2))]]
+    for r in rows:
+        while r and not r[-1]:
+            r.pop()
+    while rows and not rows[-1]:
+        rows.pop()
+    return digest(rows)
+
+
+PROOF = "PRODUCER_PAGE_PROOF"                                             # the path of the file, set by the producer's step alone
+
+
+def leave_proof(tab: str, rows: Sequence[Sequence[Any]]) -> None:
+    """What this process wrote to a producer's page, for the record after it. Never raises; without the path it does nothing."""
+    path = os.environ.get(PROOF)
+    if not path or tab not in {t for t, _r in PAGES.values()}:
+        return
+    try:
+        Path(path).write_text(json.dumps({"tab": tab, "rows": [["" if c is None else c if isinstance(c, (int, float, str)) else str(c) for c in r] for r in rows]}), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - a proof that is missing is seen by its reader
+        pass
+
+
+def proved(name: str, page: Sequence[Sequence[Any]], path: Optional[str]) -> str:
+    """'' when the page reads as this run wrote it, else why that is not known."""
+    try:
+        said = json.loads(Path(path or "").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "this run wrote no page"
+    m = re.fullmatch(r"A1:([A-Z])([0-9]+)", PAGES[name][1])
+    cut = lambda grid: [(list(r) + [""] * 26)[: ord(m.group(1)) - 64] for r in (list(grid) + [[]] * int(m.group(2)))[: int(m.group(2))]]  # noqa: E731
+    if said.get("tab") != PAGES[name][0]:
+        return "this run wrote no page"
+    other = sum(1 for a, b in zip(cut(said["rows"]), cut(page)) for x, y in zip(a, b) if not same_cell(x, str("" if y is None else y).strip()))
+    return "%d cell(s) of the page are not as this run wrote them" % other if other else ""
+
+
+def producer_record(name: str, env: Dict[str, str], root: Path, now: _dt.datetime, page: Sequence[Sequence[Any]] = ()) -> List[List[str]]:
+    """What a producer ran with and the page it left, as cells: its record and the digest of it."""
+    said = json.dumps({"format": FORMAT, "producer": name, "at": stamp(now), "run_id": env.get("GITHUB_RUN_ID") or None, "commit": env.get("GITHUB_SHA") or None, "page_sha256": page_sha(page, name),
+                       "settings": settings(env), "files": {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in PRODUCERS[name]}},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return [["Producer run", name, hashlib.sha256(said.encode("utf-8")).hexdigest()], [said, "", ""]]
+
+
+def read_producer(grid: Sequence[Sequence[Any]], name: str) -> Optional[Dict[str, Any]]:
+    """The record of a producer's last run, or None when it is not there or not whole."""
+    try:
+        said = str(grid[1][0])
+        if [str(c) for c in grid[0][:3]] != ["Producer run", name, hashlib.sha256(said.encode("utf-8")).hexdigest()]:
+            return None
+        d = json.loads(said)
+        return d if d["format"] == FORMAT and d["producer"] == name else None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def stamp(now: _dt.datetime) -> str:
+    return now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def main(argv: Optional[Sequence[str]] = None, *, book: Any = None, now: Optional[_dt.datetime] = None, env: Optional[Dict[str, str]] = None) -> int:
+    """Leaves a producer's settings and code after its run. Never fails the producer's step: a record that is missing is seen by its reader."""
+    ap = argparse.ArgumentParser(description="What a producer of the plan's evidence ran with")
+    ap.add_argument("--producer", required=True, choices=sorted(PRODUCERS))
+    a, env = ap.parse_args(list(argv) if argv is not None else None), dict(os.environ) if env is None else env
+    if (env.get("TFB_PLAN_PUBLICATION") or "off").strip().lower() != "on":
+        print("[plan-publication] off: nothing written", flush=True)
+        return 0
+    try:
+        from scripts import sheets_quota  # noqa: PLC0415
+        from scripts.daily_plan import _read, write_grid  # noqa: PLC0415
+        from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
+        out = lambda m: print("[plan-publication] %s" % m, flush=True)  # noqa: E731
+        book = book if book is not None else sheets_quota.call(_open_book, time.sleep, out, "opening the workbook")
+        page = sheets_quota.call(lambda: _read(book, *PAGES[a.producer]), time.sleep, out, "reading the page back")
+        there = read_producer(_read(book, producer_tab(a.producer), "A1:C2") or [], a.producer)
+        if there is not None and there.get("page_sha256") == page_sha(page, a.producer):
+            out("the page is as it was: the record of the run that made it stays")
+            return 0
+        why = proved(a.producer, page, env.get(PROOF))
+        if why:
+            out("no record: %s" % why)
+            return 0
+        cells_ = producer_record(a.producer, env, Path(__file__).resolve().parents[1], now or _dt.datetime.now(_dt.timezone.utc), page)
+        sheets_quota.call(lambda: write_grid(book, producer_tab(a.producer), cells_, 3, 5), time.sleep, out, "writing the record of %s" % a.producer)
+        out("the run of %s is on record" % a.producer)
+    except Exception as e:  # noqa: BLE001
+        print("[plan-publication] the run of %s was not recorded: %s" % (a.producer, type(e).__name__), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

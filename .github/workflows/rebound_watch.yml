@@ -123,6 +123,7 @@ jobs:
           EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
           TFB_CALENDAR_ENABLED: "1"
           TFB_CALENDAR_SPLIT_404: "on"
+          TFB_PLAN_PUBLICATION: ${{ vars.TFB_PLAN_PUBLICATION || 'on' }}
           TFB_REBOUND_WATCH: ${{ vars.TFB_REBOUND_WATCH || 'on' }}
           TFB_REBOUND_MIN_MCAP_B: ${{ vars.TFB_REBOUND_MIN_MCAP_B || '2' }}
           TFB_REBOUND_FALL_MIN: ${{ vars.TFB_REBOUND_FALL_MIN || '20' }}
@@ -146,4 +147,7 @@ jobs:
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$IN_DRY_RUN" == "true" ]]; then
             ARGS+=(--dry-run)
           fi
+          export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f "$PRODUCER_PAGE_PROOF"      # what this run writes to its page
           python scripts/rebound_watch.py "${ARGS[@]}"
+          # plan_publication 1.0.0: the settings and the code of this run, for the day's decision receipt. It never fails this step.
+          if [[ " ${ARGS[*]} " != *" --dry-run "* ]]; then python scripts/plan_publication.py --producer rebound_watch; fi
