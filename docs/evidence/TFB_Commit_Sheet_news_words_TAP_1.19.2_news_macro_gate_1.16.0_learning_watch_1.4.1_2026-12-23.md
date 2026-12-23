@@ -51,3 +51,12 @@ Agreed with the reviewer: a quiet company, searched without a match, is not cove
 1. Stories about a company are held to the 72 hours before the run before copies are folded and stories are clustered (`usable_now()`, `usable_first()`). A copy with a damaged time, an old one or one to come is recorded and puts nothing out. The macro window is its own, as before.
 2. Marketaux articles beside an error are read; the source has no credit for that company.
 3. The RSS sources are held to the same fields as the JSON ones (`feed_fault()`): no error in the feed, and a title, a web address and a time on each item. What can be read stays.
+
+## After the review of 50070892 (four P1)
+
+Storage identity, evidence and independence are three things now.
+
+1. A story that may not speak at its run is recorded under an ID of its own, so a good copy of a later run is new and is remembered. Rows written before this version block nothing.
+2. A story about a company is one observation for each address and headline (`observation_id()`), fresh or remembered, in any order. Independence is still counted by publisher. In the first 72 hours a story of the old kind may be recorded once more under its new ID.
+3. An error of a feed is recognized in its attributes too, and an address needs a host's name, in the RSS and in the JSON sources.
+4. A time at the edge of the calendar is no time: the fault is that article's alone.
