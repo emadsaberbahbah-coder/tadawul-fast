@@ -66,3 +66,8 @@ Storage identity, evidence and independence are three things now.
 1. A publisher has one voice on an event of a company (`one_voice()`), for the denials, the grade and the direction: the story that asserts the event before its own denial, the falling reading before another. All observations stay on record. Macro stories count as before.
 2. The time of publication is part of a story's ID, and a copy with a later time is not folded away: a story given out again is remembered from its last publication. It confirms nothing more.
 3. (P2) A company story's time is rounded up to the minute in the cell, so memory never speaks before it was published. A feed whose status says an error has no credit.
+
+## After the review of 14e59e9b (two P1, one P2)
+
+1. `one_voice()` chooses the independent voices on an event of a company from all its stories at once: each publisher once, each headline once, as many as can be had. A publisher asserts before it denies, and says it as a fact before as a rumour. No order of the stories changes a grade or a direction; every permutation of the reviewer's four stories is a test.
+2. (P2) The stored time of a company's story keeps its seconds. Readers that take the first 16 characters read the minute as before.

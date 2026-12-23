@@ -1868,28 +1868,44 @@ def origins(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def one_voice(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """v1.16.0 PURE: of stories about a company, one member a publisher, in first-seen order: however often it has said a thing, it is one
-    voice. The one that asserts the event speaks for it before its own denial, and the falling reading before another. A member without
-    a publisher, and macro stories, are left as they are."""
-    out: List[Dict[str, Any]] = []
-    at: Dict[str, int] = {}
-    weight = lambda m: (bool(m.get("denial")), m.get("direction", 0))  # noqa: E731
-    for m in members:
-        dom = str(m.get("domain") or "").lower()
-        if not dom or str(m.get("scope") or "MACRO") == "MACRO":
-            out.append(m)
-        elif dom not in at:
-            at[dom] = len(out)
-            out.append(m)
-        elif weight(m) < weight(out[at[dom]]):
-            out[at[dom]] = m
-    return out
+    """v1.16.0 PURE: the independent voices on an event of a company, whatever order the stories came in: each publisher once and each
+    headline once, as many as can be had. A publisher asserts before it denies, says it as a fact before it says it as a rumour, and
+    falling before rising; of what it says so, any headline will do, so a headline that two carry is given to the one that has
+    no other. What is left over are copies. Macro stories are origins(), as before."""
+    if not members or any(str(m.get("scope") or "MACRO") == "MACRO" for m in members):
+        return origins(members)
+
+    def stance(m: Dict[str, Any]) -> Tuple[bool, bool, int]:
+        return bool(m.get("denial")), bool(m.get("rumor")), int(m.get("direction") or 0)
+
+    def order(m: Dict[str, Any]) -> Tuple[Any, ...]:
+        return (*stance(m), _TIER_RANK.get(m.get("tier", "F"), 9), origin_key(m), str(m.get("url") or ""), str(m.get("published") or ""), str(m.get("source") or ""))
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    for n, m in enumerate(sorted(members, key=order)):
+        by.setdefault(str(m.get("domain") or "").lower() or "?%d" % n, []).append(m)
+    says = {who: [m for m in said if stance(m) == stance(said[0])] for who, said in by.items()}
+    ranked = sorted(says, key=lambda who: (order(says[who][0]), who))
+    holds: Dict[str, Tuple[str, Dict[str, Any]]] = {}            # headline -> (who speaks it, the story)
+
+    def give(who: str, seen: set) -> bool:
+        for m in says[who]:
+            k = origin_key(m) or "?" + who
+            if k in seen:
+                continue
+            seen.add(k)
+            if k not in holds or give(holds[k][0], seen):
+                holds[k] = (who, m)
+                return True
+        return False
+    for who in ranked:
+        give(who, set())
+    return sorted((m for _who, m in holds.values()), key=order)
 
 
 def information_grade(members: Sequence[Dict[str, Any]]) -> int:
     """Admiralty-style: 1 confirmed .. 6 social only. v1.10.0: graded on the origins - a headline reprinted
     by several sites is one member."""
-    members = one_voice(origins(members))
+    members = one_voice(members)
     denials = [m for m in members if m.get("denial")]
     if denials:
         # A denial weighs against the story only when denials are at least
@@ -1924,7 +1940,7 @@ def cluster_items(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         groups.setdefault(key, []).append(it)
     clusters = []
     for (scope, etype, anchor), members in groups.items():
-        dirs = [m.get("direction", 0) for m in one_voice(origins(members))]     # v1.12.0 (audit A4): a copy votes once; v1.16.0: so does a publisher
+        dirs = [m.get("direction", 0) for m in one_voice(members)]     # v1.12.0 (audit A4): a copy votes once; v1.16.0: so does a publisher
         direction = 1 if sum(dirs) > 0 else (-1 if sum(dirs) < 0 else 0)
         sev = min((m.get("severity") or "L" for m in members), key=lambda s: _SEV_RANK.get(s, 3))
         pubs = [m["published"] for m in members if m.get("published")]
@@ -3290,9 +3306,8 @@ def pick_new(classified: Sequence[Dict[str, Any]], existing: Iterable[str], max_
 def item_row(it: Dict[str, Any], run_id: str) -> List[Any]:
     rd = "denial" if it.get("denial") else ("rumour" if it.get("rumor") else "")
     at = it.get("published")
-    if at is not None and it["scope"] != "MACRO" and (at.second or at.microsecond):
-        at = at.replace(second=0, microsecond=0) + _dt.timedelta(minutes=1)      # v1.16.0: the cell has no seconds; never remembered as earlier than it was
-    return [it["id"], fmt_riyadh(it["first_seen"]), fmt_utc(at), it["scope"],
+    when = fmt_utc(at) + (at.astimezone(UTC).strftime(":%S") if at is not None and it["scope"] != "MACRO" and at.second else "")      # v1.16.0: to the second
+    return [it["id"], fmt_riyadh(it["first_seen"]), when, it["scope"],
             it.get("event_type", ""), it.get("direction", 0), it.get("severity", ""), rd,
             it.get("source", ""), it.get("domain", ""), it.get("tier", "F"),
             it.get("cluster_grade", ""), (it.get("title") or "")[:250], (it.get("url") or "")[:500],
