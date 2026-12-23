@@ -107,7 +107,7 @@ def names_of(receipt: Dict[str, Any]) -> List[Dict[str, Any]]:
         for d in pf.decisions_of(receipt, source):
             r = d.get("original") or {}
             out.append({"session": receipt["session"], "source": source, "symbol": d["symbol"], "decision": d["decision"], "class": receipt.get("class"), "receipt": proof,
-                        "reason": str(d.get("waits_for") or ""), "withdrawn": (receipt.get("withdrawn") or {}).get((source, d["symbol"])), "entry": pf._number(r.get("Entry")), "price": pf._number((cut.get(d["symbol"]) or {}).get("price")), "usd": str(r.get("Ccy") or "USD").strip().upper() == "USD"})
+                        "reason": str(d.get("waits_for") or ""), "withdrawn": (receipt.get("withdrawn") or {}).get((source, d["symbol"])), "entry": pf._number(r.get("Entry")), "issued": r.get("Kind") != "PIPELINE", "price": pf._number((cut.get(d["symbol"]) or {}).get("price")), "usd": str(r.get("Ccy") or "USD").strip().upper() == "USD"})
     return out
 
 
@@ -123,9 +123,10 @@ def ticket(name: Dict[str, Any], market: pf.Market, equity: Optional[float], rul
     if here is None or here.events is None:
         raise xr.Unresolved("no prices for the name")
     entry = name["entry"]
-    if not entry and name.get("price"):
+    if entry is None or not name["issued"]:                                    # a pick's own entry is already less the day's dividend; the entry of a name that waits is the plain price
+        entry = entry or name.get("price")
         paid = [a for a, kind in here.events["dividends"].get(day, []) if kind == "ordinary" and a is not None]
-        entry = name["price"] - float(sum(paid))
+        entry = entry and entry - float(sum(paid))
     if not entry or entry <= 0:
         raise xr.Unresolved("the plan had no price for the name")
     before = [r for r in here.rows if r[0] < day][-(xr.LOOKBACK + 1):]
@@ -398,13 +399,16 @@ def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: 
 
 
 # --------------------------------------------------------------------------- reading and writing
-def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]]) -> Optional[pf.Name]:
-    """The evidence of one name from the source that holds the most days, the deep history first. A day that any source shows without
+def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]], need: Sequence[_dt.date] = ()) -> Optional[pf.Name]:
+    """The evidence of one name from ONE source: the first, the deep history before the research tables, that holds every day of `need`
+    (the days before its first decision, and that session), a day without trading counting as held. When none does, the one that holds
+    the most of them. The choice looks at nothing after that session, so a later day never moves a name to other prices. A day that any source shows without
     volume is a day without trading in all of them; a bar with a volume on such a day stays, so that the contradiction is told."""
     dead = set(halts)
     for rows in raw.values():
         dead |= {_dt.date.fromisoformat(str(r["date"])[:10]) for r in rows if pf._number(r.get("volume")) == 0}
-    best = max((s for s in xr.SOURCES if raw.get(s)), key=lambda s: (len(raw[s]), s == xr.SOURCES[0]), default=None)
+    holds = {s: len({_dt.date.fromisoformat(str(r["date"])[:10]) for r in raw[s]}.union(dead) & set(need)) for s in xr.SOURCES if raw.get(s)}
+    best = max(holds, key=lambda s: holds[s], default=None)                     # the first of those that hold as many
     if best is None:
         return None
     volume = {_dt.date.fromisoformat(str(r["date"])[:10]): pf._number(r.get("volume")) for r in raw[best]}
@@ -474,8 +478,12 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
                 raw.setdefault(str(x["symbol"]), {}).setdefault(str(x["source"]), []).append(x)
         events = xr.lists_of(names, since, lambda path, q: asd.eodhd_get(path, q, token, opener or ams._default_opener), reg) if token else {}
         dead = pr.Daily(tables, [d for d in cal.sessions(since, last_day)], names, now).halts()
-        market = pf.Market([_dt.date.fromisoformat(d) for d in cal.sessions(since, last_day)],
-                           {s: n for s in names for n in [one_source(raw.get(s) or {}, [_dt.date.fromisoformat(d) for d in dead.get(s) or []], events.get(s))] if n},
+        days = [_dt.date.fromisoformat(d) for d in cal.sessions(since, last_day)]
+        begins = {SPY: receipts[0]["session"]}
+        for n in (n for r in receipts for n in names_of(r)):
+            begins.setdefault(n["symbol"], n["session"])
+        need = {s: [d for d in days if d.isoformat() <= b][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):] for s, b in begins.items()}
+        market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, [_dt.date.fromisoformat(d) for d in dead.get(s) or []], events.get(s), need[s])] if n},
                            states["by_day"], dict(reg["rule"]["settings"], state_from=_dt.date.min))
         through = settled(market, through)
         _out("prices are whole to %s; the last finished session is %s" % (through, last_day))

@@ -85,7 +85,7 @@ def test_l1_receipts_as_they_are_built_sealed_and_put_together():
 
 
 def test_l2_one_convention_for_a_pick_and_for_a_name_passed_over():
-    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "decision": "BUY", "class": "of record", "reason": "", "usd": True}
+    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "decision": "BUY", "class": "of record", "reason": "", "usd": True, "issued": True}
     m = market(names("KD1.US"))
     pick = L.ticket(dict(n, entry=100.0, price=None), m, 20000.0, X)
     other = L.ticket(dict(n, entry=None, price=100.0, decision="NO BUY"), m, 20000.0, X)
@@ -99,7 +99,7 @@ def test_l2_one_convention_for_a_pick_and_for_a_name_passed_over():
 
 
 def test_l2_nothing_of_the_session_or_later_moves_the_ticket():
-    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "usd": True, "entry": 100.0, "price": None}
+    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "usd": True, "issued": True, "entry": 100.0, "price": None}
     wild = flat(d25=(60, 200, 50, 180), d26=(10, 11, 9, 10))
     assert L.ticket(n, market(names(**{"KD1.US": name(wild)})), 20000.0, X) == L.ticket(n, market(names("KD1.US")), 20000.0, X)
 
@@ -234,9 +234,9 @@ def test_l7_late_prices_are_waited_for():
 
 def test_l7_one_source_a_name_and_a_day_without_volume():
     raw = lambda days, v=5.0: [{"date": d.isoformat(), "open": 10, "high": 11, "low": 9, "close": 10, "adj_close": 10, "volume": v} for d in days]  # noqa: E731
-    got = L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[:12]) + raw(DAYS[12:13], 0)}, [], NONE)
+    got = L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[:12]) + raw(DAYS[12:13], 0)}, [], NONE, DAYS[:13])
     assert len(got.rows) == 12 and got.halts == {DAYS[12]}
-    assert len(L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[1:11])}, [], NONE).rows) == 10 and L.one_source({}, [], NONE) is None
+    assert len(L.one_source({"deep": raw(DAYS[:10]), "research": raw(DAYS[1:11])}, [], NONE, DAYS[:13]).rows) == 10 and L.one_source({}, [], NONE, DAYS[:13]) is None
 
 
 # ---------------------------------------------------------------- L9 the review of c138a6f8
@@ -323,6 +323,26 @@ def test_l9_the_summary_keeps_apart_what_is_not_the_same():
                  "names, of record, primary, not recommended: the simulated order filled (1)", "names, of record, rebound_list, recommended: the simulated order did not fill (1)"):
         assert line in said, said
     assert "KD" not in said and "bought:" not in said
+
+
+def test_l9_the_source_is_chosen_by_the_days_before_the_first_decision():
+    """The research tables end where their one load ended: a name with a short deep history and a long research one was followed on prices that stop."""
+    need = DAYS[5:26]
+    pick = lambda deep, research: max(r[0] for r in L.one_source({"deep": RAW(deep), "research": RAW(research)}, [], NONE, need).rows)  # noqa: E731
+    assert pick(DAYS[4:40], DAYS[:39]) == DAYS[39]                           # fewer days in all, every day that is needed: the deep history
+    assert pick(DAYS[20:40], DAYS[:30]) == DAYS[29]                          # it lacks days before the decision
+    assert pick(DAYS[20:60], DAYS[:30]) == DAYS[29]                          # and later days do not move it
+    halted = L.one_source({"deep": RAW([d for d in DAYS[5:40] if d != DAYS[10]]), "research": RAW(DAYS[:30])}, [DAYS[10]], NONE, need)
+    assert max(r[0] for r in halted.rows) == DAYS[39]                        # a verified day without trading is held
+
+
+def test_l9_the_entry_of_a_name_that_waits_is_less_the_dividend_of_the_day():
+    """PIPELINE 100 with a dividend of 2 this morning: the ticket stood at 101 beside a price of 98. A pick's entry is less it already."""
+    paid = {"dividends": {E: [(Decimal("2"), "ordinary")]}, "splits": {}}
+    day = name([(d, *((100, 100.4, 99.6, 100, 0.98) if d < E else (98, 98.4, 97.6, 98, 1.0))) for d in DAYS], events=paid)
+    m = market({"KD1.US": day, "KD2.US": day, "KD3.US": day, L.SPY: name(flat())})
+    r = receipt(primary=[("KD1.US", "BUY", {"Entry": 98.0, "Zone High": 98.98, "Kind": "PICK"}), ("KD2.US", "NO BUY", {"Entry": 100.0, "Kind": "PIPELINE"}), ("KD3.US", "NO BUY")], prices={"KD3.US": 100.0})
+    assert {n["symbol"]: L.ticket(n, m, 20000.0, X)["limit"] for n in L.names_of(r)} == {"KD1.US": 98.98, "KD2.US": 98.98, "KD3.US": 98.98}
 
 
 # ---------------------------------------------------------------- L8
