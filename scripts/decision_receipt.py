@@ -12,6 +12,14 @@ the plan asked at the cut, and the two answers must be one. A DIAGNOSTIC row - a
 evidence was not whole - is no pick and no NO BUY: its decision reads NO DECISION and its list's day is technical, whatever else the
 cut says. A failed earnings answer counts where the name had to be judged on it (earn_needed; a cut that does not say is held as one
 in which it was), and a profit test that decides and whose numbers were not there counts for the list of its name, the rebound list too.
+After ChatGPT's review of da2b4d5e (P1-1, P1-2; "record and verify the grounds for dropping a right"), still 1.0.2:
+THE GROUNDS ARE READ TWICE. A right of the proved decision is kept or dropped by what the LEDGER of that session holds of its name
+(ledger_facts: how many rows, and of one row its kind, its list and its status; plan_publication.kept_of judges them). The cut says
+what it read; this step reads that ledger for itself (read_ledger, in main() - only when the proved decision gives a right at all)
+and retention_fault() takes the cut's word only when it is the ledger's: a cut that dropped a pick on a ground its row does not show,
+kept one on a row that keeps nothing, or read another ledger than the one that stands, has decided nothing - and neither has a day
+whose ledger could not be read here. receipt_id() is plan_publication.receipt_name(): one rule names a receipt, for the store and
+for the cut's own check of the tab.
 After ChatGPT's reviews of that correction (5b57d31b, then a66133c9: P1-1 to P1-3, rulings A to C), still 1.0.2:
 THE PROVED DECISION IS WHAT THE NEXT CUT KEEPS PICKS BY. The plan's own judgement of its record ("accepted", in the head before this
 one) proved nothing: a day whose receipt was sealed technical still gave its pick a place, and a later look could take a place from a
@@ -197,6 +205,19 @@ def due(now: _dt.datetime) -> Tuple[Optional[_dt.date], str]:
 # --------------------------------------------------------------------------- the receipt (pure)
 def source_of(labels: Any) -> str:
     return "rebound_list" if _REBOUND.search(str(labels or "")) else "primary"
+
+
+def ledger_facts(rows: Sequence[Dict[str, Any]], names: Any) -> Dict[str, Dict[str, Any]]:
+    """1.0.2 (P1-2 of ChatGPT's review of da2b4d5e): {name: {"count", "kind", "source", "status"}} - what the ledger of ONE session holds
+    for each of `names`: how many rows carry the name, and of a single row its kind, whose list it is and its status. rows: that
+    session's rows by column name. The plan's cut and the day's receipt each read it for themselves (plan_publication.kept_of judges it)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for name in sorted({str(n).strip().upper() for n in names or ()}):
+        mine = [r for r in rows if str(r.get("Symbol") or "").strip().upper() == name]
+        one = mine[0] if len(mine) == 1 else None
+        out[name] = {"count": len(mine), "kind": str(one.get("Kind") or "").strip() if one else None,
+                     "source": source_of(one.get("Labels")) if one else None, "status": str(one.get("Status") or "").strip().upper() if one else None}
+    return out
 
 
 def settings(env: Dict[str, str]) -> Dict[str, str]:
@@ -506,10 +527,19 @@ def retention_fault(record: Dict[str, Any], day: _dt.date, klass: str, proved: A
     by = (((entry or {}).get("sources") or {}).get("primary") or {}) if want else {}
     if (said.get("receipt_id"), said.get("sha256")) != (by.get("receipt_id"), by.get("sha256")):      # the receipt that the cut names is the one that was sealed for the list
         return "the receipt that the cut kept its picks by is not the one that was sealed for the main list in the session before"
-    names, dropped = plain(said["names"]), {str(n).upper() for n in said["dropped"]}
-    if any(want.get(n) != q for n, q in names.items()) or set(names) & dropped or set(names) | dropped != set(want):
-        return "the cut kept a pick, or a quantity, that the proved decision of the session before does not give - or left one out without saying why"
-    return ""
+    # P1-1 and P1-2 of da2b4d5e: what the cut kept and what it dropped are what the ledger of that session gives - one row a right, a
+    # pick of the main list, OPEN or WAIT to keep, EXECUTED or INVALIDATED to drop (plan_publication.kept_of) - and the grounds that the
+    # cut says it read there are the ones that this step reads there itself (main(): proved["ledger"]; ledger_facts)
+    names, dropped, fault = plan_publication.kept_of(want, said.get("rows"))
+    if plain(said["names"]) != names or {str(n).upper(): str(w) for n, w in said["dropped"].items()} != dropped or str(said.get("fault") or "") != fault:
+        return "the cut kept a pick, or a quantity, that the proved decision of the session before does not give - or left one out without the grounds for it"
+    if want:
+        seen = proved.get("ledger")
+        if not isinstance(seen, dict) or "error" in seen:
+            return "the ledger of the session before could not be read, so the grounds on which the cut kept or dropped a pick cannot be held to it"
+        if seen != said.get("rows"):
+            return "what the cut says it read of the ledger of the session before is not what that ledger holds"
+    return fault
 
 
 def order_fault(record: Dict[str, Any], opens: _dt.datetime) -> str:
@@ -909,7 +939,7 @@ def speaks_for(doc: Dict[str, Any], kind: str) -> bool:
 
 
 def receipt_id(day: str, sha: str) -> str:
-    return "%s-%s" % (day, sha[:32])
+    return plan_publication.receipt_name(day, sha)
 
 
 def seal_of(rows: Sequence[Dict[str, Any]], kind: str) -> Optional[Dict[str, Any]]:
@@ -1166,6 +1196,15 @@ def read_proved(book: Any = None) -> Optional[List[Dict[str, Any]]]:
                                                           "reading the proved decisions") or [])
 
 
+def read_ledger(session: str, book: Any = None) -> List[Dict[str, str]]:
+    """The rows of the plan's ledger of one session, by column name, as the workbook holds them now. A read that fails raises."""
+    from scripts import daily_plan as dp  # noqa: PLC0415 - the ledger is the plan's: its tab, its columns
+    from scripts import sheets_quota  # noqa: PLC0415
+    book = _book(book)
+    rng = "A1:%s%d" % (dp._col(len(dp.LEDGER_HEADERS)), dp.MAX_LEDGER_ROWS + 1)
+    return plan_publication.by_name(sheets_quota.call(lambda: dp._read(book, dp.LEDGER_TAB, rng), time.sleep, _out, "reading the ledger of the session before") or [], session)
+
+
 def leave_proved(entry: Dict[str, Any], book: Any = None) -> str:
     """1.0.2 (ruling B on a66133c9): the session's proved decision, as the store gave it back (proved_of), into the workbook's own tab
     of proved decisions (plan_publication.PROVED_TAB) - the durable local record that the plan's next cut keeps picks by, so that it
@@ -1229,6 +1268,13 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
     except Exception as exc:  # noqa: BLE001 - a decision that cannot be read proves nothing: the cut's kept picks cannot be held to it
         proved = {"error": type(exc).__name__}
         _out("the proved decision of the session before was not read: %s" % type(exc).__name__)
+    held_by = plan_publication.rights(proved.get("store") if "store" in proved else proved.get("tab"), "primary")[0] if "error" not in proved else {}
+    if held_by:                                                               # P1-2 of da2b4d5e: the grounds for keeping or dropping each right, read here and not taken from the cut
+        try:
+            proved["ledger"] = ledger_facts(read_ledger(before.isoformat(), book), held_by)
+        except Exception as exc:  # noqa: BLE001 - grounds that cannot be read hold nothing: the day's lists have decided nothing
+            proved["ledger"] = {"error": type(exc).__name__}
+            _out("the ledger of the session before was not read: %s" % type(exc).__name__)
     receipt = build(run if isinstance(run, dict) else None, day, now, env, proved=proved)
     _out("%s receipt for %s: %s" % (receipt["kind"], day, "; ".join(
         "%s %d name(s), %d to buy" % (n, len(s["decisions"]), s["bought"]) for n, s in sorted(receipt["sources"].items()))))

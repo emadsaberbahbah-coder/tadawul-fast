@@ -339,6 +339,27 @@ accepted decision and the sealed decision can still select different stocks tomo
   NOT HERE (P2-1): the confirm rule's history still knows a day without a row only when it is the day before; it follows in its own
         change, before that rule binds (it observes today).
 
+AFTER THE REVIEW OF da2b4d5e (23 Dec: "the proved-decision design is substantially better. The ordinary sealed purchase, pre-open
+withdrawal, sealed quantity, missing receipt and separate-source cases now pass"; six more cases, three smaller ones, its rulings 1 to 7):
+  P1-1  A PICK WHOSE PLAN WAS INVALIDATED KEEPS NO PLACE. QQA sealed WAIT at 11:05 and invalidated at 12:00 - or sealed BUY and
+        invalidated at 15:00, after the open - kept its place and its 22 shares the next morning: neither is a withdrawal that the
+        store proves. The ground is the ledger's own word for that session: the right is dropped, with the reason, and yesterday's
+        sealed decision stays as it was sealed ("it removes tomorrow's privilege without rewriting yesterday's decision").
+  P1-2  A RIGHT NEEDS ONE ROW OF THE MAIN LIST WITH A KNOWN STATUS (plan_publication.kept_of; decision_receipt.ledger_facts). Of each
+        right the cut reads the ledger of that session: how many rows carry the name and, of one row, its kind, its list and its
+        status. OPEN and WAIT keep the place and the sealed size. EXECUTED, INVALIDATED and CHECK (the last look could not say where
+        the pick stood) drop it, each with its reason. Anything else - no row, two rows, a row of the rebound list, a row that is
+        no pick, a status that is blank or that the plan does not write - is a ledger AGAINST the proved decision: nothing is kept,
+        and no list decides anything that day (plan_publication.technical reads retention["fault"]). The cut records what it read
+        ("rows"), what it kept, what it dropped and why; the day's receipt reads that ledger again for itself and takes the cut's
+        word only when it is the ledger's (decision_receipt.retention_fault, read_ledger).
+  Ruling 2  WHAT THE CUT CAN SEE FOR ITSELF IT REFUSES AT ONCE (plan_publication.rights): an entry of the tab whose receipt is not
+        named by its session and its digest, or whose digest is none - a tab rewritten with its line's digest rebuilt - gives no
+        right. The store's own comparison at the day's receipt stays.
+  P1-3 to P1-6 and the smaller ones are the calendar's and the provider's (run_calendar_sync 1.3.4, calendar_provider 1.5.0) and
+        plan_publication's (board_head: the table is read and judged by ONE header; producer_kept). read_qualified() takes its
+        header from plan_publication.board_head().
+
 1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
 page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
 cut were kept nowhere. The record is one chain a day: the first cut is never replaced, and every later change of a status is kept with
@@ -1847,19 +1868,7 @@ def panel_value(values: Sequence[Sequence[Any]], label: str) -> Any:
 def read_qualified(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
     """Rows of the main page's 'ALL QUALIFIED' table, in the engine's order."""
     rows = list(values)
-    start = None
-    for i, r in enumerate(rows):
-        if any(text(c).startswith(QUAL_TITLE) for c in r):
-            start = i
-            break
-    if start is None:
-        return []
-    hdr = None
-    for i in range(start + 1, min(start + 4, len(rows))):
-        cells = [text(c) for c in rows[i]]
-        if "Symbol" in cells and "Rank" in cells:
-            hdr = i
-            break
+    hdr = plan_publication.board_head(rows, QUAL_TITLE)                # 1.38.0: the one header selection, shared with the judgement of the table (board_state)
     if hdr is None:
         return []
     cells = [text(c) for c in rows[hdr]]
@@ -4272,24 +4281,26 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             eve_cut = bool(eve) and eve.get("plan_date") == (today - _dt.timedelta(days=1)).isoformat()
         except Exception:  # noqa: BLE001 - the confirm rule then reads the ledger alone, as it did
             eve_cut = False
-    of_primary = (lambda d: True) if rights is None else (lambda d: text(d["Symbol"]).upper() in rights and decision_receipt.source_of(d.get("Labels")) == "primary")
     prev_picks = [text(d["Symbol"]) for d in older if prev_day and text(d["Plan Date"]) == prev_day
-                  and text(d["Kind"]) == "PICK" and text(d["Status"]) != "EXECUTED" and of_primary(d)]
+                  and text(d["Kind"]) == "PICK" and text(d["Status"]) != "EXECUTED"]
     prior_sizes = {text(d["Symbol"]).upper(): num(d.get("Qty")) for d in older                # 1.16.0 [KEEP-SIZE]
-                   if prev_day and text(d["Plan Date"]) == prev_day and text(d["Kind"]) == "PICK" and of_primary(d)
+                   if prev_day and text(d["Plan Date"]) == prev_day and text(d["Kind"]) == "PICK"
                    and text(d["Status"]) != "EXECUTED" and (num(d.get("Qty")) or 0) > 0}
     if rights is not None:
-        prev_picks = sorted({text(s).upper() for s in prev_picks})
-        differs = sorted(s for s in prev_picks if prior_sizes.get(s) != rights[s])      # the ledger's quantity is not the sealed one: the sealed one is kept (P1-3)
-        prior_sizes = {s: rights[s] for s in prev_picks}
-        there = {text(d["Symbol"]).upper(): d for d in older if text(d["Plan Date"]) == prev_day and text(d["Kind"]) == "PICK"}
-        retention["names"] = dict(prior_sizes)
-        retention["dropped"] = {s: ("the ledger holds no pick of it in that session" if s not in there else "it was bought since" if text(there[s]["Status"]) == "EXECUTED"
-                                    else "its row of that session is not the primary list's") for s in sorted(rights) if s not in prior_sizes}
-        retention["ledger_differs"] = differs
-        _out("kept picks: %d name(s) of the session before carry their place and their sealed size over%s%s" % (
+        # P1-1 and P1-2 of da2b4d5e: what the ledger of that session makes of each right - ONE row for the name, a pick of the main
+        # list, with a status that the plan writes. OPEN and WAIT keep the place; EXECUTED and INVALIDATED drop it, with the reason;
+        # anything else contradicts the proved decision, and the list decides nothing today (plan_publication.kept_of, technical).
+        of_session = [d for d in older if text(d["Plan Date"]) == prev_day]
+        seen_rows = decision_receipt.ledger_facts(of_session, rights)
+        ledger_qty = {text(d["Symbol"]).upper(): num(d.get("Qty")) for d in of_session}
+        kept_names, dropped_names, kept_fault = plan_publication.kept_of(rights, seen_rows)
+        prev_picks, prior_sizes = sorted(kept_names), dict(kept_names)
+        differs = sorted(s for s in kept_names if ledger_qty.get(s) != kept_names[s])      # the ledger's quantity is not the sealed one: the sealed one is kept (P1-3 of a66133c9)
+        retention.update(names=dict(kept_names), dropped=dropped_names, rows=seen_rows, fault=kept_fault, ledger_differs=differs)
+        _out("kept picks: %d name(s) of the session before carry their place and their sealed size over%s%s%s%s" % (
             len(prev_picks), " (the ledger's quantity of %d of them is not the sealed one)" % len(differs) if differs else "",
-            " - %s" % retention["why"] if retention["why"] else ""))
+            "; %d right(s) dropped (%s)" % (len(dropped_names), "; ".join("%d: %s" % (list(dropped_names.values()).count(w), w) for w in sorted(set(dropped_names.values())))) if dropped_names else "",
+            " - %s" % retention["why"] if retention["why"] else "", " - LEDGER AGAINST THE PROVED DECISION: %s" % kept_fault if kept_fault else ""))
     # 1.38.0 (P1-1 of fa11e129): a day of a list that was technical gave no recommendation. Its names are DIAGNOSTIC rows, so they are no
     # previous picks and keep no size (both read Kind PICK); and no row under the technical label counts as a day on which a name was
     # listed - the day stands in the history as one on which nothing was, as the confirm rule reads a day without the name

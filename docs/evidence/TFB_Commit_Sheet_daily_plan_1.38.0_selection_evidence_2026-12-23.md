@@ -466,3 +466,113 @@ in this step: `tests/test_decision_receipt.py` (the cut's `retention` and `calen
 record; the store's steps in one test), `tests/test_plan_publication.py` (its workbook carries the calendar's run record), and the
 page name in four calendar suites that read a plain page (`test_calendar_atomic_publication`, `_completeness`, `_dividends`,
 `_last_report_a4`).
+
+## After the review of da2b4d5e
+
+ChatGPT ran 1,226 tests on the head: *"The proved-decision design is substantially better. The ordinary sealed purchase, pre-open
+withdrawal, sealed quantity, missing receipt and separate-source cases now pass."* It reproduced six more cases and three smaller
+ones, and ruled on the seven design points put to it (1 to 7). Still the same versions; no scoring weight, entry level or order of the
+candidates changes.
+
+### P1-1 and P1-2, ruling 2: the ledger's grounds for keeping or dropping a right
+
+| After QQA's decision of 10 Nov was proved (one seat; 11 Nov: QQA 68, QQB 80) | da2b4d5e on 11 Nov | This head |
+|---|---|---|
+| sealed WAIT at 11:05, its plan invalidated at 12:00 | QQA, 22 shares | **QQB**; QQA's right is dropped: "its plan was invalidated since" |
+| sealed BUY at 11:05, invalidated at 15:00 (after the open) | QQA, 22 shares | **QQB**; the same ground |
+| its PICK row of that session is deleted | QQB bought | **no recommendation** - the ledger is against the proved decision |
+| its label is changed to SECOND SOURCE | QQB bought | **no recommendation** |
+| its status is left blank | QQA bought | **no recommendation** |
+| two rows of it, OPEN and EXECUTED | QQA bought | **no recommendation** |
+| the tab's receipt id is changed to the day before and the tab's digest rebuilt | QQA kept at the cut | **no right at the cut**; the day's receipt still refuses the cut by its store |
+
+- **One row, a pick of the main list, with a status that is known** (`plan_publication.kept_of`, `decision_receipt.ledger_facts`).
+  For every right that the proved decision gives, the cut reads the ledger of that session: how many rows carry the name and, of a
+  single row, its kind, whose list it is and its status. OPEN and WAIT keep the place and the sealed size. EXECUTED ("it was bought
+  since"), INVALIDATED ("its plan was invalidated since") and CHECK ("its state at the last look of that session was not known")
+  drop it: tomorrow's privilege goes, yesterday's sealed decision is not rewritten and no execution is assumed. Anything else - no
+  row, two rows, a row of the rebound list, a row that is no pick, a blank status or one the plan does not write - is a ledger
+  against the proved decision: nothing is kept and no list decides anything that day (`plan_publication.technical` reads
+  `retention.fault`; the rows are DIAGNOSTIC rows under the technical label).
+- **Recorded and verified.** The cut's `retention` now holds `rows` (what it read of each right), `names`, `dropped` with the reason
+  of each, and `fault`. The day's receipt holds `names`, `dropped` and `fault` to `kept_of` of the store's rights and the cut's own
+  `rows`, and then reads that ledger for itself (`decision_receipt.read_ledger`, only when the proved decision gives a right): the
+  cut's `rows` must be the ledger's. A cut that dropped a pick on a ground its row does not show, kept one on a row that keeps
+  nothing, or read another ledger than the one that stands, has decided nothing - and neither has a day whose ledger could not be
+  read at the receipt. A difference of quantity alone stays what it was: the sealed quantity is kept and the difference is recorded.
+- **Ruling 2: the cut checks what it can see** (`plan_publication.rights`, `receipt_name`): the entry's receipt must be named by its
+  session and its digest (`decision_receipt.receipt_id` is the same rule) and the digest must be one; the session, the class and the
+  list were already the entry's own. The store's comparison at the receipt stays as the proof.
+
+### P1-3 and P1-4, ruling 6: the calendar's prior evidence
+
+| The last run's record covers QQA 12 Nov (cut 10 Nov) | da2b4d5e | This head |
+|---|---|---|
+| first reading of the tab says 24 Dec, the second reading and the digest 12 Nov; the request answers 503 | CLEAR, bought | **BLOCK** - one reading, held to the record; 12 Nov comes back from the record |
+| the tab is changed to 24 Dec; the provider honestly names no report | UNKNOWN, bought | **BLOCK** |
+| the date is erased; the same answer | UNKNOWN, bought | **BLOCK** |
+| the row, every row, or the tab is removed | - | **BLOCK** |
+| the tab is changed and the record has no copy, is torn, or cannot be read | - | nothing is published (exit 2); the plan decides nothing on that tab |
+
+- **One reading** (`run_calendar_sync.main`, `prior_record`): the tab is read once, A to J where the grid has those columns. That
+  reading gives `parse_prior()` its dates and is held to the digest in the last run's record; the header of H:J comes from the same
+  reading. `prior_publication_fault()` - which read the tab a second time - is gone.
+- **The record keeps what the page knew** (`kept_dates`, in `harvest_record`): each earnings day of the page with the time it was
+  seen by its row's own note and whose answer it is. A digest shows that a page was changed; it cannot say what stood there. When
+  the tab is not the record's page, the next run takes what was known from that copy (`restore_prior`): the copy's day with its time.
+  A date that only the tab holds, or a nearer day on the tab than the copy's, is carried without a time - it blocks when it is near
+  and clears nothing. The cut's own record keeps the run's record without that copy (`plan_publication.producer_kept`).
+- **Where nothing can give the dates back, nothing is published**: the record is torn, cannot be read or keeps no whole copy (a
+  record of the head before this one; a copy too large for its cell is not kept) - exit 2, the tab preserved, so the plan goes on
+  seeing a calendar that is not its run's own and decides nothing on it until a person has restored the tab or removed both it
+  and the record. A workbook in which no run has ever left a record is a beginning, as before: its dates are carried without a time.
+
+### P1-5 and P1-6, ruling 5: the fallback's readers
+
+- **P1-5** A day that has passed is left out before the earliest is chosen (`calendar_provider._yf_calendar_dates`): 7 and 12 Nov
+  read on 10 Nov give the 12th, in either order. And an adverse date that was obtained is kept, whoever gave it
+  (`_yahoo_calendar_fill` for a caller that reports its requests): Yahoo, asked about a name because its ex-dividend date was
+  missing, names an earlier report than the primary did - the earlier one stands, and the row says "by the Yahoo fallback, which
+  names an earlier report than the primary request's (...)".
+- **P1-6** A value that is no date is no date, in both Yahoo readers (`_whole_date`): "2026-12-24x" was read by its first ten
+  letters. A reading that holds such a value is no answer (`_YahooNotADate`): what could be read beside it stays on the row - a near
+  report still blocks - and the name's request is "failed", where the primary had failed and where it had answered, so nothing is
+  cleared on it.
+
+### The smaller ones
+
+- **One header** (`plan_publication.board_head`, `board_state`; `daily_plan.read_qualified`): the table of qualified names is read
+  and judged by the same row - the first row under the title with a Symbol and a Rank cell. It is whole only with every column
+  once and no second header under it. A header with Risk renamed and one name, then a whole header and another name, was read by
+  the first and counted by the second.
+- **A field that is there is read** (`calendar_provider._earnings_read`): a null, empty or non-text code, symbol or ticker is no
+  name and fails the answer; the report's day is `report_date` whenever the entry has that field - a false or a null there is no
+  date, and the entry's `date` (the provider's period end) is not read in its place.
+- **The tests' calendar day is frozen** (`_calendar_day` in both test files): a count of days to a report no longer depends on the
+  machine's clock or zone (one test expected 40 days and got 39 under UTC late in the evening).
+
+### Rulings
+
+1 a pick whose plan was invalidated loses its place, with the reason recorded - done. 2 the cut verifies locally; the store
+comparison stays - done. 3 weekend cuts are paper diagnostics; Monday derives its rights from Friday's proved decision - as built.
+4 the strict plan-page validation stays in every mode - as built. 5 a coherent, fresh, attributable fallback may clear for paper
+once P1-5 and P1-6 are corrected; a known nearer report always blocks - done. 6 the open-ended A1:J, also for the reading that
+supplies carried evidence - done (one reading). 7 the confirmation history may wait while the rule observes; the ex-dividend evidence
+and the calendar producer's registered identity are due before O1 freezes - not here.
+
+### What changes in behaviour
+
+- A kept pick now also needs its one row of the session before to say OPEN or WAIT. A pick that ended that session INVALIDATED or
+  CHECK competes the next morning as a new name.
+- A ledger that contradicts a proved decision, or that the receipt cannot read, makes that day technical for both lists.
+- The calendar's run record is larger (its page's earnings days). The first run after the merge finds no record of this kind and
+  begins as before; from the second run on a changed tab is repaired from the record instead of being carried without times.
+- A calendar tab that is not its run's page, with no copy to repair it from, stops the calendar's run (exit 2) until a person looks.
+
+### Not covered here
+
+- The workbook has no memory that cannot be rewritten: a calendar tab and its run record that are both replaced consistently, or
+  both removed, look like a beginning. An independent, append-only record of the calendar's evidence belongs with the calendar
+  producer's registered identity (ruling 7), before O1 freezes.
+- P2-1 of the review before (the confirm rule's history over days without a row) and the ex-dividend evidence, as ruled.
+

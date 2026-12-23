@@ -51,7 +51,7 @@ from scripts import run_calendar_sync as sync
 from scripts import today_action_plan as tap
 from tests import test_daily_plan_v1310_rebound as RB
 from tests import test_decision_receipt as T
-from tests.test_daily_plan import K, NOW, OK_LINE, ROOT, Sheet, _env, board, book, lots, qrow  # noqa: F401  (_env: autouse)
+from tests.test_daily_plan import K, NOW, OK_LINE, QH, ROOT, Sheet, _env, board, book, lots, qrow  # noqa: F401  (_env: autouse)
 from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, record, run
 
 TODAY = NOW.astimezone(dp.RIYADH).date()                                  # 2026-11-10; the cut is at 10:00 Riyadh
@@ -98,6 +98,13 @@ def dropped(*rows_):
     g = page()
     head, _c = at(g, "Market")
     return [r for n, r in enumerate(g) if n - head not in rows_]
+
+
+@pytest.fixture(autouse=True)
+def _calendar_day(monkeypatch):
+    """P2 of ChatGPT's review of da2b4d5e ("failed under UTC and passed under Asia/Riyadh. It expected 40 days and received 39. Freeze the
+    calendar date in the fixture"): the calendar's own day (Riyadh) is the plan day of these tests, whatever the machine's clock and zone."""
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY)
 
 
 def src(sym, price, target, fp1m, sector):
@@ -159,7 +166,8 @@ def held(b, now=NOW, day=TODAY):
     to the workbook's tab of proved decisions (a receipt that writes holds it to its store: receipt_step)."""
     before = R.preceding_session(day)
     tab = pp.proved_entry(pp.proved_read(b.tabs[pp.PROVED_TAB].values) if pp.PROVED_TAB in b.tabs else None, before.isoformat(), "rehearsal")
-    return R.record_faults(record(b), b.tabs["_Daily_Plan"].values, day, now + dt.timedelta(minutes=1), {}, [], "rehearsal", {"tab": tab})
+    seen = R.ledger_facts(pp.by_name(b.tabs["_Daily_Plan"].values, before.isoformat()), pp.rights(tab, "primary")[0])      # the step's own reading of that session's ledger
+    return R.record_faults(record(b), b.tabs["_Daily_Plan"].values, day, now + dt.timedelta(minutes=1), {}, [], "rehearsal", {"tab": tab, "ledger": seen})
 
 
 # ----------------------------------------------------------------------------- S1
@@ -765,7 +773,7 @@ def _synced(prior_rows, source, symbols=("QQA.US", "QQB.US"), fresh=None, asked=
 def test_s4_a_failed_run_says_so_on_the_rows_it_carries():
     """Codex P2 on #1359: a failed sync that carries every row forward wrote no "provider error" anywhere: a name with a carried ex-dividend date
     and no earnings date read "eodhd [events unknown:earnings] +carried", UNKNOWN on a calendar that had answered."""
-    far, soon, old = (dt.date.today() + dt.timedelta(days=40)).isoformat(), (dt.date.today() + dt.timedelta(days=12)).isoformat(), "eodhd via calendar_provider v1.4.0"
+    far, soon, old = (TODAY + dt.timedelta(days=40)).isoformat(), (TODAY + dt.timedelta(days=12)).isoformat(), "eodhd via calendar_provider v1.4.0"
     before = [["QQA.US", far, 40, "", "", "2026-11-08 15:16", old], ["QQB.US", "", "", soon, 12, "2026-11-08 15:16", old + " [events unknown:earnings]"]]
     failed = _synced(before, "provider error \u2014 blank dates")
     assert [r[6] for r in failed[1:]] == [old + " [events unknown:ex-div] [sync failed: provider error] +carried", old + " [events unknown:earnings] [sync failed: provider error] +carried"]
@@ -787,7 +795,7 @@ def test_s4_a_failed_run_says_so_on_the_rows_it_carries():
 
 def test_s4_each_row_says_how_its_own_request_went():
     """run_calendar_sync 1.3.4: the note of this run, on every row, before "+carried"; the next run drops it as it drops the others."""
-    far, new = (dt.date.today() + dt.timedelta(days=40)).isoformat(), "eodhd via calendar_provider v1.5.0"
+    far, new = (TODAY + dt.timedelta(days=40)).isoformat(), "eodhd via calendar_provider v1.5.0"
     plain = lambda cell: re.sub(r" at 20\d\d-\d\d-\d\d \d\d:\d\d", " at T", cell)  # noqa: E731  (the time of a run is the machine's)
     before = [["QQA.US", far, 40, "", "", "2026-11-08 15:16", new + " [events unknown:ex-div] [earnings: answered at 2026-11-08 15:16]"]]
     asked = {"QQA.US": {"outcome": "failed", "why": "timeout"}, "QQB.US": {"outcome": "answered", "why": ""}, "QQC.US": {"outcome": "rejected", "why": "the provider does not know its code"},
@@ -1089,7 +1097,8 @@ def test_t1_a_pick_keeps_its_place_by_the_proved_decision_and_by_nothing_else(na
         assert proved_of_tab(b)["sources"]["primary"] == {"day": "BUY", "receipt_id": seal["receipt_id"], "sha256": seal["sha256"], "built_at": proved_of_tab(b)["sources"]["primary"]["built_at"],
                                                          "picks": [{"row": 0, "symbol": "QQA.US", "decision": "BUY", "qty": str(qty)}], "withdrawn": {}}      # the sealed row's own cell
         assert kept_ == {"session": "2026-11-10", "class": "rehearsal", "source": "primary", "receipt_id": seal["receipt_id"], "sha256": seal["sha256"], "why": "",
-                         "rights": {"QQA.US": float(qty)}, "names": {"QQA.US": float(qty)}, "dropped": {}, "ledger_differs": []}
+                         "rights": {"QQA.US": float(qty)}, "names": {"QQA.US": float(qty)}, "dropped": {}, "ledger_differs": [], "fault": "",
+                         "rows": {"QQA.US": {"count": 1, "kind": "PICK", "source": "primary", "status": "OPEN"}}}      # the grounds: one row, a pick of the main list, still open
     else:
         assert (kept_["rights"], kept_["names"], kept_["dropped"]) == ({}, {}, {}) and kept_["why"] in (
             "the session before left no proved decision", "no decision of this list was proved in the session before"), name
@@ -1098,12 +1107,31 @@ def test_t1_a_pick_keeps_its_place_by_the_proved_decision_and_by_nothing_else(na
     assert held(b, utc("11:00", 1), next_.date()) == {"primary": []}
 
 
+def _other_day(e):
+    """ChatGPT's forgery of da2b4d5e: "I changed the receipt ID to the preceding date and rebuilt the tab digest"."""
+    e["sources"]["primary"]["receipt_id"] = "2026-11-09-" + e["sources"]["primary"]["sha256"][:32]
+
+
+NOT_ITS_RECEIPT = "the proved decision of the session before names a receipt that is not of its session and its digest"
+NO_ROW = "the ledger of the session before does not hold 1 pick(s) of its proved decision as one row of the main list with a status that is known"
+
+
 def test_t1_the_receipt_holds_what_the_cut_kept_to_the_store_and_not_to_the_tab(monkeypatch, tmp_path):
     """Ruling B: the tab is a copy for the cut; the proof is the store's. A tab that gives a name a right the store does not hold, or one
-    that lost the right the store holds, makes a cut that the day's receipt does not accept - whichever name it picked."""
-    for name, change, picked in (("the tab gives QQB the right", lambda e: e["sources"]["primary"]["picks"][0].update(symbol="QQB.US"), NEW_B),
-                                 ("the tab was lost", None, NEW_B),
-                                 ("the tab holds another quantity", lambda e: e["sources"]["primary"]["picks"][0].update(qty=3), KEPT_A)):
+    that lost the right the store holds, makes a cut that the day's receipt does not accept - whichever name it picked. Ruling 2 on
+    da2b4d5e: and what the cut can see for itself it refuses at once - a receipt that is not named by its session and its digest, a
+    digest that is none - so a tab that was rewritten with its line's digest rebuilt gives no right."""
+    for name, change, picked, why in (
+            ("the tab gives QQB the right", lambda e: e["sources"]["primary"]["picks"][0].update(symbol="QQB.US"), None, ""),      # QQB's row of that session is no pick: the ledger is against it
+            ("the tab was lost", None, NEW_B, "the session before left no proved decision"),
+            ("the tab holds another quantity", lambda e: e["sources"]["primary"]["picks"][0].update(qty=3), KEPT_A, ""),
+            ("the receipt's id is of the day before, the tab's digest rebuilt", _other_day, NEW_B, NOT_ITS_RECEIPT),
+            ("the receipt's id is of another digest", lambda e: e["sources"]["primary"].update(receipt_id="2026-11-10-" + "a" * 32), NEW_B, NOT_ITS_RECEIPT),
+            ("a digest that is none", lambda e: e["sources"]["primary"].update(sha256="z" * 64, receipt_id="2026-11-10-" + "z" * 32), NEW_B, NOT_ITS_RECEIPT),
+            ("a digest in capitals", lambda e: e["sources"]["primary"].update(sha256=e["sources"]["primary"]["sha256"].upper()), NEW_B, NOT_ITS_RECEIPT),
+            ("the decision moved to the rebound list", lambda e: e["sources"].update(rebound_list=e["sources"].pop("primary")), NEW_B, "no decision of this list was proved in the session before"),
+            ("the entry is of record (this run is a rehearsal)", lambda e: e.update({"class": "of record"}), NEW_B, "the session before left no proved decision"),
+            ("the entry is of the session before that one", lambda e: e.update(session="2026-11-09"), NEW_B, "the session before left no proved decision")):
         b, store = first_day(monkeypatch), T.Store()
         assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
         entry = copy.deepcopy(proved_of_tab(b))
@@ -1112,11 +1140,127 @@ def test_t1_the_receipt_holds_what_the_cut_kept_to_the_store_and_not_to_the_tab(
         else:
             change(entry)
             b.tabs[pp.PROVED_TAB] = Sheet(pp.proved_cells([entry]))
+            assert pp.proved_read(b.tabs[pp.PROVED_TAB].values) == [entry], name      # the tab's own line and digest are whole: nothing there gives the change away
         second_day(b, monkeypatch)
-        assert kinds(b, "2026-11-11") == picked, name
+        kept_ = record(b)["cut"]["evidence"]["retention"]
+        if picked is None:
+            assert "PICK" not in kinds(b, "2026-11-11").values() and record(b)["cut"]["disposition"]["primary"] == kept_["fault"] == NO_ROW, name
+        else:
+            assert kinds(b, "2026-11-11") == picked and kept_["why"] == why and kept_["fault"] == "", name
         assert run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05", 1), tmp_path) == 0
         got = R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)
         assert got["sources"]["primary"]["day"] == "technical" and any("proved decision" in w for w in got["faults"]), name
+
+
+def priced(b, price, at):
+    """QQA's price on the sources page of 10 Nov: `price` as of `at` UTC."""
+    b.tabs["Global_Markets"] = Sheet([HEAD] + [[(price if c == "50" and r[0] == "QQA.US" else c.replace("2026-11-10 06:30:00", "2026-11-10 %s:00" % at) if r[0] == "QQA.US" else c)
+                                               for c in r] for r in SOURCES[1:]])
+
+
+def test_t1_a_pick_whose_plan_was_invalidated_keeps_no_place_and_its_sealed_decision_stands(monkeypatch, tmp_path):
+    """P1-1 of ChatGPT's review of da2b4d5e, both of its rows. "QQA sealed WAIT at 11:05, invalidated at 12:00. Separately, QQA sealed BUY at
+    11:05, invalidated at 15:00. Next morning QQA 68, QQB 80, one seat. Observed: both give QQA an economic BUY of 22 shares. Required:
+    both must drop its retention right and select QQB. Preserve the original sealed decision." Neither is a withdrawal that the store
+    proves (a wait is no purchase; 15:00 is after the open): the ground is the ledger's own word for that session, and it is recorded."""
+    for name, sealed_at, sealed, after in (("sealed WAIT at 11:05, invalidated at 12:00", ("58", "10:55"), ("NO BUY", "WAIT"), ("40", "11:55", "12:00")),
+                                           ("sealed BUY at 11:05, invalidated at 15:00", None, ("BUY", "BUY"), ("40", "14:55", "15:00"))):
+        b, store = first_day(monkeypatch), T.Store()
+        if sealed_at:
+            priced(b, *sealed_at)                                             # above its entry zone (48.50 to 50.50) at the look that is sealed
+        assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+        was = copy.deepcopy(proved_of_tab(b))
+        assert (was["sources"]["primary"]["day"], was["sources"]["primary"]["picks"][0]["decision"]) == sealed, name
+        priced(b, *after[:2])                                                 # 40: under its stop of 46
+        assert run(b, now=utc(after[2]), monkeypatch=monkeypatch) == 0 and ledger(b, "2026-11-10")[0]["Status"] == "INVALIDATED", name
+        assert receipt_step(b, store, utc(after[2][:3] + "05"), tmp_path) == 0
+        assert proved_of_tab(b) == was and R.withdrawals_of(stored(store), "2026-11-10", True) == {}, name      # yesterday's decision is as it was sealed; nothing is proved withdrawn
+        second_day(b, monkeypatch)
+        kept_ = record(b)["cut"]["evidence"]["retention"]
+        assert kinds(b, "2026-11-11") == NEW_B, name                           # QQA at 68 is a new name under 72; QQB has the seat
+        assert (kept_["rights"], kept_["names"], kept_["dropped"], kept_["fault"]) == ({"QQA.US": 22.0}, {}, {"QQA.US": "its plan was invalidated since"}, ""), name
+        assert kept_["rows"] == {"QQA.US": {"count": 1, "kind": "PICK", "source": "primary", "status": "INVALIDATED"}}, name
+        assert run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05", 1), tmp_path) == 0
+        got = R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)   # and the day's receipt, on its own reading of the store and of the ledger, takes the cut
+        assert (got["sources"]["primary"]["day"], got["faults"]) == ("BUY", []), name
+        assert proved_of_tab(b) == was, name
+
+
+def _row(b, n=1):
+    return b.tabs["_Daily_Plan"].values[n]
+
+
+def _cell(b, column, value, n=1):
+    _row(b, n)[b.tabs["_Daily_Plan"].values[0].index(column)] = value
+
+
+def _twice(b):
+    b.tabs["_Daily_Plan"].values.insert(2, list(_row(b)))                     # two rows of the name in that session: OPEN and EXECUTED
+    _cell(b, "Status", "EXECUTED", 2)
+
+
+# what became of QQA's row of 10 Nov in the ledger after its purchase was proved: (the change, who has the seat on 11 Nov - None: nobody, the day is
+# technical -, the status that the cut read, why the right is dropped)
+LEDGER_AFTER = {
+    "as the plan left it": (lambda b: None, KEPT_A, "OPEN", None),
+    "its PICK row is deleted": (lambda b: b.tabs["_Daily_Plan"].values.pop(1), None, None, None),                          # ChatGPT's first pair
+    "its label says SECOND SOURCE": (lambda b: _cell(b, "Labels", "SECOND SOURCE - the rebound list of 2026-11-09, place 1"), None, "OPEN", None),
+    "its status is blank": (lambda b: _cell(b, "Status", ""), None, "", None),                                              # its second pair
+    "two rows, OPEN and EXECUTED": (_twice, None, None, None),
+    "its kind is no pick": (lambda b: _cell(b, "Kind", "PIPELINE"), None, "OPEN", None),
+    "a status that the plan does not write": (lambda b: _cell(b, "Status", "DONE"), None, "DONE", None),
+    "it was bought": (lambda b: _cell(b, "Status", "EXECUTED"), NEW_B, "EXECUTED", "it was bought since"),
+    "its last look could not say where it stood": (lambda b: _cell(b, "Status", "CHECK"), NEW_B, "CHECK", "its state at the last look of that session was not known"),
+    "it waits above its zone": (lambda b: _cell(b, "Status", "WAIT"), KEPT_A, "WAIT", None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LEDGER_AFTER))
+def test_t1_a_right_needs_one_row_of_the_main_list_with_a_known_status(name, monkeypatch, tmp_path):
+    """P1-2 of ChatGPT's review of da2b4d5e. "After a proved QQA purchase, delete its previous PICK or change its label to SECOND SOURCE.
+    Separately, leave its status blank or supply two rows, OPEN and EXECUTED. The first pair gives QQB an economic BUY. The second gives QQA
+    an economic BUY. All four require technical treatment. Require one matching primary row and a supported status. Record and verify the
+    grounds for dropping a right." """
+    change, want, status, dropped_why = LEDGER_AFTER[name]
+    b, store = first_day(monkeypatch), T.Store()
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+    assert _row(b)[b.tabs["_Daily_Plan"].values[0].index("Symbol")] == "QQA.US"
+    change(b)
+    second_day(b, monkeypatch)
+    kept_, made = record(b)["cut"]["evidence"]["retention"], record(b)["cut"]
+    assert kept_["rights"] == {"QQA.US": 22.0} and (kept_["rows"]["QQA.US"]["status"] == status or kept_["rows"]["QQA.US"]["count"] != 1), name
+    if want is None:                                                          # the ledger is against the proved decision: no list decides anything today
+        assert (kept_["names"], kept_["dropped"], kept_["fault"]) == ({}, {}, NO_ROW) and made["disposition"] == {"primary": NO_ROW}, name
+        assert "PICK" not in kinds(b, "2026-11-11").values() and all(pp.is_technical(r["Labels"]) for r in ledger(b, "2026-11-11") if r["Kind"] == DIAG), name
+    else:
+        assert kinds(b, "2026-11-11") == want and kept_["fault"] == "" and made["disposition"] == {"primary": ""}, name
+        assert (kept_["names"], kept_["dropped"]) == (({"QQA.US": 22.0}, {}) if want is KEPT_A else ({}, {"QQA.US": dropped_why})), name
+    assert run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05", 1), tmp_path) == 0
+    got = R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)
+    assert got["sources"]["primary"]["day"] == ("technical" if want is None else "BUY") and (NO_ROW in got["faults"]) is (want is None), name
+
+
+def test_t1_the_receipt_reads_the_grounds_in_the_ledger_for_itself(monkeypatch, tmp_path):
+    """"Record and verify the grounds for dropping a right." The cut says what it read of the session before; the day's receipt reads
+    that ledger again and takes the cut's word only when it is the ledger's. A row that says otherwise by then, or a ledger that cannot
+    be read, leaves a cut that kept or dropped on grounds nobody can show."""
+    differs = "what the cut says it read of the ledger of the session before is not what that ledger holds"
+    unread = "the ledger of the session before could not be read, so the grounds on which the cut kept or dropped a pick cannot be held to it"
+    for name, after_cut, fail, want in (("as it was read", None, False, None), ("the row says EXECUTED by the receipt's time", lambda b: _cell(b, "Status", "EXECUTED"), False, differs),
+                                        ("the row is gone by the receipt's time", lambda b: b.tabs["_Daily_Plan"].values.pop(1), False, differs),
+                                        ("the ledger cannot be read", None, True, unread)):
+        b, store = first_day(monkeypatch), T.Store()
+        assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0 and receipt_step(b, store, utc("11:05"), tmp_path) == 0
+        second_day(b, monkeypatch)
+        assert kinds(b, "2026-11-11") == KEPT_A and run(b, now=utc("11:00", 1), monkeypatch=monkeypatch) == 0
+        if after_cut:
+            after_cut(b)                                                      # row 1 is still QQA's of 10 Nov: the plan writes the older days first
+        if fail:
+            monkeypatch.setattr(R, "read_ledger", lambda session, book=None: (_ for _ in ()).throw(RuntimeError("no workbook")))
+        assert receipt_step(b, store, utc("11:05", 1), tmp_path) == 0
+        monkeypatch.undo() if fail else None
+        got = R.decision_of(stored(store, "2026-11-11"), "2026-11-11", True)
+        assert (got["sources"]["primary"]["day"], [w for w in got["faults"] if "ledger" in w]) == (("technical", [want]) if want else ("BUY", [])), name
 
 
 def test_t1_a_withdrawn_purchase_and_the_sealed_quantity(monkeypatch, tmp_path, capsys):
@@ -1202,30 +1346,32 @@ def test_t1_nothing_of_a_technical_day_reaches_the_next_cut(monkeypatch, capsys)
     monkeypatch.setenv("TFB_PLAN_PICKS", "2")
     monkeypatch.setenv("GITHUB_SHA", "c0ffee")
     kept_, none = {"prior": ["QQA.US"], "sizes": {"QQA.US": 33.0}, "history": {"2026-11-09": ["QQA.US", "QQB.US"]}}, {"prior": [], "sizes": {}, "history": {"2026-11-09": ["QQA.US", "QQB.US"]}}
-    for name, rows, proved, want in (
-            ("a purchase of the main list's sealed decision", older(), sealed_as(), kept_),
-            ("a pick that the sealed decision held to wait (a day on whole evidence that bought nothing)", older(), sealed_as("WAIT", day="NO BUY"), kept_),
-            ("the sealed quantity, whatever the ledger shows since", older(), sealed_as(qty=20), dict(kept_, sizes={"QQA.US": 20.0})),
-            ("a PICK row, and no tab", older(), None, none),
-            ("a PICK row, and a decision of the session before that one", older(), sealed_as(session="2026-11-06"), none),
-            ("a PICK row, and a decision of record (this run is a rehearsal)", older(), sealed_as(klass="of record"), none),
-            ("a PICK row of a list that has no seal of its own (its day was technical)", older(), Sheet(pp.proved_cells([{"session": "2026-11-09", "class": "rehearsal", "sources": {}}])), none),
-            ("a PICK row whose plan was INVALIDATED when it was sealed", older(), sealed_as("NO BUY"), none),
-            ("a PICK row that was bought before the seal", older(), sealed_as("EXECUTED"), none),
-            ("a PICK row whose verdict was not known", older(), sealed_as("NOT KNOWN"), none),
-            ("a purchase that was withdrawn, and proved withdrawn, before the open", older(), sealed_as(withdrawn=("QQA.US",)), none),
-            ("a PICK row of another name than the sealed one", older(), sealed_as(symbol="QQB.US"), none),
-            ("a sealed quantity that is no whole number of shares", older(), sealed_as(qty=1.5), none),
-            ("the rebound list's purchase (P1-2): the main list had decided NO BUY", older(second=True), sealed_as(source="rebound_list", qty=11, primary=NO_BUY), none),
-            ("the rebound list's purchase, sealed as the main list's by a damaged tab", older(second=True), sealed_as(qty=11), none),
-            ("a technical day's rows, whatever the tab says", older(label), sealed_as(), dict(none, history={"2026-11-09": []}))):
+    for name, rows, proved, want, against in (
+            ("a purchase of the main list's sealed decision", older(), sealed_as(), kept_, False),
+            ("a pick that the sealed decision held to wait (a day on whole evidence that bought nothing)", older(), sealed_as("WAIT", day="NO BUY"), kept_, False),
+            ("the sealed quantity, whatever the ledger shows since", older(), sealed_as(qty=20), dict(kept_, sizes={"QQA.US": 20.0}), False),
+            ("a PICK row, and no tab", older(), None, none, False),
+            ("a PICK row, and a decision of the session before that one", older(), sealed_as(session="2026-11-06"), none, False),
+            ("a PICK row, and a decision of record (this run is a rehearsal)", older(), sealed_as(klass="of record"), none, False),
+            ("a PICK row of a list that has no seal of its own (its day was technical)", older(), Sheet(pp.proved_cells([{"session": "2026-11-09", "class": "rehearsal", "sources": {}}])), none, False),
+            ("a PICK row whose plan was INVALIDATED when it was sealed", older(), sealed_as("NO BUY"), none, False),
+            ("a PICK row that was bought before the seal", older(), sealed_as("EXECUTED"), none, False),
+            ("a PICK row whose verdict was not known", older(), sealed_as("NOT KNOWN"), none, False),
+            ("a purchase that was withdrawn, and proved withdrawn, before the open", older(), sealed_as(withdrawn=("QQA.US",)), none, False),
+            ("a sealed quantity that is no whole number of shares", older(), sealed_as(qty=1.5), none, False),
+            ("the rebound list's purchase (P1-2): the main list had decided NO BUY", older(second=True), sealed_as(source="rebound_list", qty=11, primary=NO_BUY), none, False),
+            # P1-2 of da2b4d5e: a right that the ledger of that session does not hold as ONE pick of the main list - the ledger is against the proved decision
+            ("a sealed name whose row of that session is no pick", older(), sealed_as(symbol="QQB.US"), none, True),
+            ("the rebound list's purchase, sealed as the main list's by a damaged tab", older(second=True), sealed_as(qty=11), none, True),
+            ("a technical day's rows, whatever the tab says", older(label), sealed_as(), dict(none, history={"2026-11-09": []}), True)):
         seen.clear()
         b = tabs(forecast=False, _Daily_Plan=Sheet(rows), **({pp.PROVED_TAB: proved} if proved is not None else {}))
         assert run(b, monkeypatch=monkeypatch) == 0 and seen == want, name
         said = record(b)["cut"]["evidence"]["retention"]
         assert (said["session"], said["class"], said["names"]) == ("2026-11-09", "rehearsal", want["sizes"]) and (not said["why"] or not said["rights"]), name
-        assert set(said["names"]) | set(said["dropped"]) == set(said["rights"]) and held(b) == {"primary": []}, name      # the receipt finds what the cut kept in the tab's own word
-    assert said["dropped"] == {"QQA.US": "the ledger holds no pick of it in that session"}      # the last case: a right, and a row that is no pick
+        assert (said["fault"] == NO_ROW) is against and (said["dropped"], set(said["rows"])) == ({}, set(said["rights"])), name
+        assert (NO_ROW in held(b)["primary"]) is against, name                # the receipt finds what the cut kept in the tab's own word, and the ledger's
+    assert said["rows"] == {"QQA.US": {"count": 1, "kind": DIAG, "source": "primary", "status": ""}}      # the last case: a right, and a row that is no pick
     assert dp.confirm_read("QQB.US", "USD", {"2026-11-09": []}, TODAY, 1) == (0, 1) and dp.confirm_read("QQB.US", "USD", {"2026-11-09": ["QQB.US"]}, TODAY, 1) == (1, 1)
     assert dp.entry_reads(ledger_dicts(older(label))) == {}                   # and what a profit test reads of an earlier entry is a bought PICK's alone
     seen.clear()                                                              # a day before that was cut and listed NOTHING stands in the history as a day without a name
@@ -1235,6 +1381,7 @@ def test_t1_nothing_of_a_technical_day_reaches_the_next_cut(monkeypatch, capsys)
     seen.clear()
     b = tabs(forecast=False, _Daily_Plan=Sheet(bought), **{pp.PROVED_TAB: sealed_as()})
     assert run(b, monkeypatch=monkeypatch) == 0 and seen["prior"] == [] and record(b)["cut"]["evidence"]["retention"]["dropped"] == {"QQA.US": "it was bought since"}
+    assert record(b)["cut"]["evidence"]["retention"]["fault"] == "" and held(b)["primary"] != [NO_ROW]
     seen.clear()                                                              # without the record of the cut (TFB_PLAN_PUBLICATION off) the rule is the ledger's last day, as it was
     off = tabs(forecast=False, _Daily_Plan=Sheet([[c.replace("2026-11-09", "2026-11-05") if isinstance(c, str) else c for c in r] for r in older()]))
     monkeypatch.delenv("TFB_PLAN_PUBLICATION")
@@ -1242,31 +1389,66 @@ def test_t1_nothing_of_a_technical_day_reaches_the_next_cut(monkeypatch, capsys)
 
 
 PICK_A = {"row": 0, "symbol": "QQA.US", "decision": "BUY", "qty": 22}
+ROW_OPEN = {"count": 1, "kind": "PICK", "source": "primary", "status": "OPEN"}      # what the ledger holds of a pick that keeps its place (decision_receipt.ledger_facts)
 LIST_A = {"day": "BUY", "receipt_id": "2026-11-10-" + "a" * 32, "sha256": "a" * 64, "picks": [PICK_A], "withdrawn": {}}
+
+
+def E(**sources):
+    return {"session": "2026-11-10", "class": "rehearsal", "sources": sources}
+
+
+NO_LIST, NO_KEEP = "no decision of this list was proved in the session before", "the proved decision of the session before holds no pick that keeps its place"
 
 
 @pytest.mark.parametrize("entry,source,names,why", [
     (None, "primary", {}, "the session before left no proved decision"),
     ("x", "primary", {}, "the session before left no proved decision"),
-    ({"sources": {}}, "primary", {}, "no decision of this list was proved in the session before"),
-    ({"sources": "x"}, "primary", {}, "no decision of this list was proved in the session before"),
-    ({"sources": {"primary": LIST_A}}, "primary", {"QQA.US": 22.0}, ""),
-    ({"sources": {"primary": LIST_A}}, "rebound_list", {}, "no decision of this list was proved in the session before"),      # one list gives the other nothing
-    ({"sources": {"rebound_list": LIST_A}}, "primary", {}, "no decision of this list was proved in the session before"),
-    ({"sources": {"primary": dict(LIST_A, day="technical")}}, "primary", {}, "no decision of this list was proved in the session before"),
-    ({"sources": {"primary": dict(LIST_A, receipt_id="")}}, "primary", {}, "no decision of this list was proved in the session before"),
-    ({"sources": {"primary": dict(LIST_A, sha256=None)}}, "primary", {}, "no decision of this list was proved in the session before"),
-    ({"sources": {"primary": dict(LIST_A, day="NO BUY", picks=[dict(PICK_A, decision="WAIT")])}}, "primary", {"QQA.US": 22.0}, ""),      # a genuine wait keeps its place
-    ({"sources": {"primary": dict(LIST_A, picks=[dict(PICK_A, decision="NO BUY")])}}, "primary", {}, "the proved decision of the session before holds no pick that keeps its place"),
-    ({"sources": {"primary": dict(LIST_A, picks=[])}}, "primary", {}, "the proved decision of the session before holds no pick that keeps its place"),
-    ({"sources": {"primary": dict(LIST_A, withdrawn={"qqa.us": "2026-11-10T12:05:00+00:00"})}}, "primary", {}, "the proved decision of the session before holds no pick that keeps its place"),
-    ({"sources": {"primary": dict(LIST_A, picks=[PICK_A, dict(PICK_A, row=1, symbol="QQB.US", qty="15")], withdrawn={"QQA.US": "x"})}}, "primary", {"QQB.US": 15.0}, ""),
-    ({"sources": {"primary": dict(LIST_A, picks=[PICK_A, PICK_A])}}, "primary", {}, "the proved decision of the session before names a pick twice, or one without a name"),
-    ({"sources": {"primary": dict(LIST_A, picks=[dict(PICK_A, symbol="")])}}, "primary", {}, "the proved decision of the session before names a pick twice, or one without a name"),
-    ({"sources": {"primary": dict(LIST_A, picks="QQA.US")}}, "primary", {}, "the proved decision of the session before does not say its picks or its withdrawals"),
-    ({"sources": {"primary": dict(LIST_A, withdrawn=None)}}, "primary", {}, "the proved decision of the session before does not say its picks or its withdrawals")])
+    (E(), "primary", {}, NO_LIST),
+    ({"session": "2026-11-10", "sources": "x"}, "primary", {}, NO_LIST),
+    (E(primary=LIST_A), "primary", {"QQA.US": 22.0}, ""),
+    (E(primary=LIST_A), "rebound_list", {}, NO_LIST),                         # one list gives the other nothing
+    (E(rebound_list=LIST_A), "primary", {}, NO_LIST),
+    (E(primary=dict(LIST_A, day="technical")), "primary", {}, NO_LIST),
+    (E(primary=dict(LIST_A, receipt_id="")), "primary", {}, NO_LIST),
+    (E(primary=dict(LIST_A, sha256=None)), "primary", {}, NO_LIST),
+    (E(primary=dict(LIST_A, day="NO BUY", picks=[dict(PICK_A, decision="WAIT")])), "primary", {"QQA.US": 22.0}, ""),      # a genuine wait keeps its place
+    (E(primary=dict(LIST_A, picks=[dict(PICK_A, decision="NO BUY")])), "primary", {}, NO_KEEP),
+    (E(primary=dict(LIST_A, picks=[])), "primary", {}, NO_KEEP),
+    (E(primary=dict(LIST_A, withdrawn={"qqa.us": "2026-11-10T12:05:00+00:00"})), "primary", {}, NO_KEEP),
+    (E(primary=dict(LIST_A, picks=[PICK_A, dict(PICK_A, row=1, symbol="QQB.US", qty="15")], withdrawn={"QQA.US": "x"})), "primary", {"QQB.US": 15.0}, ""),
+    (E(primary=dict(LIST_A, picks=[PICK_A, PICK_A])), "primary", {}, "the proved decision of the session before names a pick twice, or one without a name"),
+    (E(primary=dict(LIST_A, picks=[dict(PICK_A, symbol="")])), "primary", {}, "the proved decision of the session before names a pick twice, or one without a name"),
+    (E(primary=dict(LIST_A, picks="QQA.US")), "primary", {}, "the proved decision of the session before does not say its picks or its withdrawals"),
+    (E(primary=dict(LIST_A, withdrawn=None)), "primary", {}, "the proved decision of the session before does not say its picks or its withdrawals"),
+    # ruling 2 on da2b4d5e: the receipt is named by its session and its digest - what the cut itself can hold an entry to
+    ({"sources": {"primary": LIST_A}}, "primary", {}, NOT_ITS_RECEIPT),      # no session
+    (dict(E(primary=LIST_A), session="2026-11-09"), "primary", {}, NOT_ITS_RECEIPT),      # the receipt of another day
+    (dict(E(primary=LIST_A), session="10 Nov 2026"), "primary", {}, NOT_ITS_RECEIPT),
+    (E(primary=dict(LIST_A, receipt_id="2026-11-09-" + "a" * 32)), "primary", {}, NOT_ITS_RECEIPT),      # ChatGPT's: the id of the preceding date
+    (E(primary=dict(LIST_A, receipt_id="2026-11-10-" + "b" * 32)), "primary", {}, NOT_ITS_RECEIPT),      # the id of another digest
+    (E(primary=dict(LIST_A, receipt_id="2026-11-10-" + "a" * 31)), "primary", {}, NOT_ITS_RECEIPT),
+    (E(primary=dict(LIST_A, sha256="a" * 63)), "primary", {}, NOT_ITS_RECEIPT),
+    (E(primary=dict(LIST_A, sha256="A" * 64, receipt_id="2026-11-10-" + "A" * 32)), "primary", {}, NOT_ITS_RECEIPT),      # a digest is written in small letters
+    (E(primary=dict(LIST_A, sha256="g" * 64, receipt_id="2026-11-10-" + "g" * 32)), "primary", {}, NOT_ITS_RECEIPT),
+    (E(primary=dict(LIST_A, sha256=7, receipt_id="2026-11-10-7")), "primary", {}, NOT_ITS_RECEIPT)])
 def test_t1_the_right_of_a_pick(entry, source, names, why):
     assert pp.rights(entry, source) == (names, why)
+    assert R.receipt_id("2026-11-10", "a" * 64) == pp.receipt_name("2026-11-10", "a" * 64) == LIST_A["receipt_id"]      # one rule names a receipt
+
+
+@pytest.mark.parametrize("rows,names,dropped,fault", [
+    ({"QQA.US": ROW_OPEN, "QQB.US": dict(ROW_OPEN, status="WAIT")}, {"QQA.US": 22.0, "QQB.US": 15.0}, {}, ""),
+    ({"QQA.US": dict(ROW_OPEN, status="EXECUTED"), "QQB.US": dict(ROW_OPEN, status="INVALIDATED")}, {}, {"QQA.US": "it was bought since", "QQB.US": "its plan was invalidated since"}, ""),
+    ({"QQA.US": dict(ROW_OPEN, status="check"), "QQB.US": ROW_OPEN}, {"QQB.US": 15.0}, {"QQA.US": "its state at the last look of that session was not known"}, ""),
+    ({"QQA.US": ROW_OPEN}, {}, {}, NO_ROW),                                   # one right without a row: nothing is kept, not even the other
+    ({"QQA.US": ROW_OPEN, "QQB.US": dict(ROW_OPEN, count=2)}, {}, {}, NO_ROW),
+    ({"QQA.US": dict(ROW_OPEN, kind="DIAGNOSTIC"), "QQB.US": dict(ROW_OPEN, source="rebound_list")}, {}, {}, NO_ROW.replace("1 pick(s)", "2 pick(s)")),
+    ({"QQA.US": ROW_OPEN, "QQB.US": "OPEN"}, {}, {}, NO_ROW), (None, {}, {}, NO_ROW.replace("1 pick(s)", "2 pick(s)")), ("x", {}, {}, NO_ROW.replace("1 pick(s)", "2 pick(s)"))])
+def test_t1_what_the_ledger_makes_of_the_rights(rows, names, dropped, fault):
+    """kept_of(): OPEN and WAIT keep; EXECUTED, INVALIDATED and CHECK drop with the reason; anything else is a ledger against the proved
+    decision - nothing is kept and the day is technical."""
+    assert pp.kept_of({"QQA.US": 22.0, "QQB.US": 15.0}, rows) == (names, dropped, fault)
+    assert pp.kept_of({}, rows) == pp.kept_of(None, None) == ({}, {}, "")    # no right: nothing to hold the ledger to
 
 
 @pytest.mark.parametrize("qty", [0, -1, 1.5, "", None, "22abc", True, "1e2"])
@@ -1325,20 +1507,26 @@ def test_t1_a_quota_answer_on_the_proved_decisions_is_waited_out_and_another_err
 
 
 def test_t1_the_receipt_holds_the_cut_to_the_proved_decision():
-    """retention_fault(): the cut says the session, the class, the right of every name and what it did with each - and that is held to the
-    store's word, or (a run that writes nothing) to the tab's."""
+    """retention_fault(): the cut says the session, the class, the right of every name, what it read of each in the ledger of that session
+    and what it did with each - and that is held to the store's word, or (a run that writes nothing) to the tab's, and to the ledger as
+    the receipt's own step reads it."""
     assert day()[0] == {"primary": "BUY", "rebound_list": "NO BUY"}
     base = T.EVIDENCE["retention"]
     ev = lambda **r: {"cut": {"evidence": {"retention": dict(base, **r)}}}  # noqa: E731
-    mon, entry = dt.date(2027, 1, 4), {"session": "2026-12-31", "class": "rehearsal", "sources": {"primary": LIST_A}}
-    right = dict(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}, receipt_id=LIST_A["receipt_id"], sha256=LIST_A["sha256"])
+    last = dict(LIST_A, receipt_id="2026-12-31-" + "a" * 32)                  # the receipt of the session before Monday 4 Jan 2027
+    mon, entry = dt.date(2027, 1, 4), {"session": "2026-12-31", "class": "rehearsal", "sources": {"primary": last}}
+    facts = {"QQA.US": ROW_OPEN}
+    right = dict(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}, receipt_id=last["receipt_id"], sha256=last["sha256"], rows=facts)
+    st = lambda entry_=entry, **more: dict({"store": entry_, "ledger": facts}, **more)  # noqa: E731
     f = lambda record, proved, klass="rehearsal", on=mon: R.retention_fault(record, on, klass, proved)  # noqa: E731
     assert f(ev(), None) == f(ev(), {"tab": None}) == f(ev(), {"store": None}) == f(ev(), {"store": {"session": "2026-12-31", "class": "rehearsal", "sources": {}}}) == ""
-    assert f(ev(**right), {"store": entry}) == f(ev(**right), {"tab": entry}) == f(ev(**dict(right, rights={"qqa.us": "22"}, names={"QQA.US": 22})), {"store": entry}) == ""
-    assert f(ev(**dict(right, names={}, dropped={"QQA.US": "it was bought since"})), {"store": entry}) == ""      # a right that the cut says it left out, and why
+    assert f(ev(**right), st()) == f(ev(**right), {"tab": entry, "ledger": facts}) == f(ev(**dict(right, rights={"qqa.us": "22"}, names={"QQA.US": 22})), st()) == ""
+    for status, why in pp.DROPPED.items():                                   # a right that the cut says it left out, and the ground it read for that
+        gone = {"QQA.US": dict(ROW_OPEN, status=status)}
+        assert f(ev(**dict(right, names={}, dropped={"QQA.US": why}, rows=gone)), st(ledger=gone)) == "", status
     other_receipt = "the receipt that the cut kept its picks by is not the one that was sealed for the main list in the session before"
-    assert f(ev(**dict(right, receipt_id="2026-12-31-" + "c" * 32)), {"store": entry}) == f(ev(**dict(right, sha256="c" * 64)), {"store": entry}) == other_receipt
-    assert f(ev(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}), {"store": entry}) == f(ev(receipt_id=LIST_A["receipt_id"], sha256=LIST_A["sha256"]), None) == other_receipt
+    assert f(ev(**dict(right, receipt_id="2026-12-31-" + "c" * 32)), st()) == f(ev(**dict(right, sha256="c" * 64)), st()) == other_receipt
+    assert f(ev(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}, rows=facts), st()) == f(ev(receipt_id=last["receipt_id"], sha256=last["sha256"]), None) == other_receipt
     said = "the cut does not say which picks it kept from the session before, and by what right"
     silent = copy.deepcopy(T.EVIDENCE)
     del silent["retention"]
@@ -1349,16 +1537,35 @@ def test_t1_the_receipt_holds_the_cut_to_the_proved_decision():
     lost = "the proved decision of the session before could not be read, so what the cut kept cannot be held to it"
     assert f(ev(), {"error": "ConnectionError"}) == f(ev(**right), {"error": "Conflict"}) == f(ev(), {}) == f(ev(), "x") == lost
     not_it = "what the cut held to be the rights of the session before is not what that session's proved decision gives"
-    ids = dict(receipt_id=LIST_A["receipt_id"], sha256=LIST_A["sha256"])
-    bare = dict(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0})               # the names, and no receipt: what a cut keeps where nothing was proved
-    assert f(ev(**bare), None) == f(ev(**bare), {"store": None}) == f(ev(**ids), {"store": entry}) == f(ev(**dict(ids, rights={"QQA.US": 15.0}, names={"QQA.US": 15.0})), {"store": entry}) == not_it
-    assert f(ev(**bare), {"store": {"session": "2026-12-31", "class": "rehearsal", "sources": {"rebound_list": LIST_A}}}) == not_it      # the other list's purchase
-    assert f(ev(**bare), {"store": None, "tab": entry}) == not_it             # the store's word, not the tab's, where the store was read
-    wrong = "the cut kept a pick, or a quantity, that the proved decision of the session before does not give - or left one out without saying why"
-    assert f(ev(**dict(ids, rights={"QQA.US": 22.0}, names={"QQA.US": 15.0})), {"store": entry}) == f(ev(**dict(ids, rights={"QQA.US": 22.0})), {"store": entry}) == wrong
-    assert f(ev(**dict(right, names={"QQA.US": 22.0, "QQB.US": 5.0})), {"store": entry}) == f(ev(**dict(right, dropped={"QQA.US": "x"})), {"store": entry}) == wrong
+    ids = dict(receipt_id=last["receipt_id"], sha256=last["sha256"])
+    bare = dict(rights={"QQA.US": 22.0}, names={"QQA.US": 22.0}, rows=facts)   # the names, and no receipt: what a cut keeps where nothing was proved
+    assert f(ev(**bare), None) == f(ev(**bare), {"store": None}) == f(ev(**ids), st()) == f(ev(**dict(ids, rights={"QQA.US": 15.0}, names={"QQA.US": 15.0}, rows=facts)), st()) == not_it
+    assert f(ev(**bare), st({"session": "2026-12-31", "class": "rehearsal", "sources": {"rebound_list": last}})) == not_it      # the other list's purchase
+    assert f(ev(**bare), {"store": None, "tab": entry, "ledger": facts}) == not_it      # the store's word, not the tab's, where the store was read
+    assert f(ev(**bare), st(dict(entry, sources={"primary": LIST_A}))) == not_it      # ruling 2: a receipt that is of another day than its entry's session proves nothing
+    wrong = "the cut kept a pick, or a quantity, that the proved decision of the session before does not give - or left one out without the grounds for it"
+    assert f(ev(**dict(right, names={"QQA.US": 15.0})), st()) == f(ev(**dict(right, names={})), st()) == wrong
+    assert f(ev(**dict(right, names={"QQA.US": 22.0, "QQB.US": 5.0})), st()) == f(ev(**dict(right, dropped={"QQA.US": "x"})), st()) == wrong
+    assert f(ev(**dict(right, names={}, dropped={"QQA.US": "it was bought since"})), st()) == wrong      # P1-2 of da2b4d5e: dropped, and the row that the cut read says OPEN
+    assert f(ev(**dict(right, names={}, dropped={"QQA.US": "its plan was invalidated since"}, rows={"QQA.US": dict(ROW_OPEN, status="EXECUTED")})), st()) == wrong      # another ground than the row's
+    assert f(ev(**dict(right, rows={})), st()) == f(ev(**dict(right, rows=None)), st()) == f(ev(**{k: v for k, v in right.items() if k != "rows"}), st()) == wrong      # kept, and no grounds said
+    for bad in (dict(ROW_OPEN, count=0, kind=None, source=None, status=None), dict(ROW_OPEN, count=2), dict(ROW_OPEN, kind="PIPELINE"), dict(ROW_OPEN, source="rebound_list"),
+                dict(ROW_OPEN, status=""), dict(ROW_OPEN, status="DONE"), dict(ROW_OPEN, status=None)):
+        assert f(ev(**dict(right, rows={"QQA.US": bad})), st(ledger={"QQA.US": bad})) == wrong, bad      # kept on a row that keeps nothing
+        assert f(ev(**dict(right, names={}, rows={"QQA.US": bad}, fault=NO_ROW)), st(ledger={"QQA.US": bad})) == NO_ROW, bad      # said as it is: the day is technical by that word
+    differs = "what the cut says it read of the ledger of the session before is not what that ledger holds"
+    unread = "the ledger of the session before could not be read, so the grounds on which the cut kept or dropped a pick cannot be held to it"
+    gone = {"QQA.US": dict(ROW_OPEN, status="EXECUTED")}
+    assert f(ev(**dict(right, names={}, dropped={"QQA.US": "it was bought since"}, rows=gone)), st()) == f(ev(**right), st(ledger=gone)) == differs      # each way round
+    assert f(ev(**right), st(ledger={})) == f(ev(**right), st(ledger=dict(facts, **{"QQB.US": ROW_OPEN}))) == differs
+    assert f(ev(**right), {"store": entry}) == f(ev(**right), st(ledger={"error": "RuntimeError"})) == f(ev(**right), st(ledger=None)) == f(ev(**right), {"tab": entry}) == unread
     days, got = day({"evidence": dict(copy.deepcopy(T.EVIDENCE), retention=dict(base, **right))})      # through the receipt: kept, and nothing proved
     assert days == {"primary": "technical", "rebound_list": "technical"} and not_it in got["faults"]
+    assert R.ledger_facts([{"Symbol": " qqa.us ", "Kind": "PICK", "Labels": "", "Status": "open"}, {"Symbol": "QQB.US", "Kind": "PIPELINE", "Labels": None, "Status": None},
+                           {"Symbol": "QQC.US", "Kind": "PICK", "Labels": "x · SECOND SOURCE - the rebound list", "Status": "WAIT"}, {"Symbol": "QQC.US"}], ["qqa.us", "QQB.US", "QQC.US", "QQD.US"]) == {
+        "QQA.US": ROW_OPEN, "QQB.US": {"count": 1, "kind": "PIPELINE", "source": "primary", "status": ""}, "QQC.US": {"count": 2, "kind": None, "source": None, "status": None},
+        "QQD.US": {"count": 0, "kind": None, "source": None, "status": None}}
+    assert R.ledger_facts([], None) == R.ledger_facts([{"Symbol": "QQA.US"}], []) == {}
 
 
 def ledger_dicts(grid):
@@ -1788,3 +1995,40 @@ def test_s6_pins_and_ci():
     assert "TFB_PLAN_SELECTION" not in workflow and "TFB_PLAN_PUBLICATION: ${{ vars.TFB_PLAN_PUBLICATION || 'on' }}" in workflow      # no setting was added: the record of the cut is the switch
     sheet = (ROOT / "docs/evidence/TFB_Commit_Sheet_daily_plan_1.38.0_selection_evidence_2026-12-23.md").read_text(encoding="utf-8")
     assert "1.38.0" in sheet and "Rollback" in sheet and "fa11e129" in sheet and "## After the review of 5b57d31b" in sheet and "not** a rollback to 1.37.0" in sheet
+
+
+# ----------------------------------------------------------------------------- after ChatGPT's review of da2b4d5e (P2): one header
+def _table(*parts):
+    """The main page with its qualified table made of `parts` under a title that declares one name."""
+    return [["TOP 10 INVESTMENTS - DECISION"], ["Status:", OK_LINE], [], ["ALL QUALIFIED - INVEST opportunity set (1)"], *parts, [], ["NEAR MISS"]]
+
+
+def test_s1_the_table_is_read_and_judged_by_one_header(monkeypatch):
+    """P2 of ChatGPT's review of da2b4d5e. "One title declaring one name, a header with Risk renamed Other and QQA, followed by a complete
+    header and QQB. board_state() validates the second header while read_qualified() selects QQA from the first. The receipt accepts an
+    economic BUY. Share the header selection and reject competing headers." """
+    head = QH
+    other = [("Other" if c == "Risk" else c) for c in head]
+    a, b_ = qrow(1, "QQA.US", "Technology", 20.0, ""), qrow(1, "QQB.US", "Energy", 20.0, "")
+    for name, page_, read, header in (
+            ("ChatGPT's: a header without Risk and QQA, then a whole header and QQB", _table(other, a, head, b_), ["QQA.US"], False),
+            ("a whole header and QQA, then a second header and QQB", _table(head, a, head, b_), ["QQA.US"], False),
+            ("a whole header and QQA, then a header without Risk", _table(head, a, other), ["QQA.US"], False),
+            ("one whole header and one name", _table(head, a), ["QQA.US"], True),
+            ("a header without Risk alone", _table(other, a), ["QQA.US"], False),
+            ("a blank row, then the header", _table([], head, a), ["QQA.US"], True),
+            ("no header in the three rows under the title", _table([], [], [], head, a), [], False)):
+        got = [q["symbol"] for q in dp.read_qualified(page_)]
+        state = pp.board_state(page_, dp.QUAL_TITLE, got)
+        assert (got, state["header"], state["whole"]) == (read, header, header), name
+        at = pp.board_head(page_, dp.QUAL_TITLE)
+        assert (at is None) is (not read) and (at is None or [str(c) for c in page_[at]][:2] == ["Rank", "Symbol"]), name      # the row that the reader took is the row that is judged
+    assert pp.board_head([], dp.QUAL_TITLE) is None and pp.board_head([["x"]], dp.QUAL_TITLE) is None
+    monkeypatch.setenv("TFB_PLAN_PICKS", "2")                                 # through the cut: ChatGPT's page gives no recommendation
+    monkeypatch.setenv("GITHUB_SHA", "c0ffee")
+    b = tabs(forecast=False)
+    b.tabs["Top_10_Investments"] = Sheet(_table(other, a, head, b_))
+    assert run(b, monkeypatch=monkeypatch) == 0 and "PICK" not in kinds(b).values()
+    assert record(b)["cut"]["sources"]["primary"]["whole"] is False and record(b)["cut"]["disposition"]["primary"] == "the main page's table was not whole at the cut"
+    assert sync.page_fault(_table(other, a, head, b_), sync.PLAN_PAGE) and not sync.page_fault(_table(head, a), sync.PLAN_PAGE)      # and the calendar does not harvest such a page
+

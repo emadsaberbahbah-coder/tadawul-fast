@@ -26,6 +26,22 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of da2b4d5e (P1-5, P1-6, P2), still 1.5.0: A DAY THAT HAS
+PASSED IS LEFT OUT BEFORE THE EARLIEST IS CHOSEN (_yf_calendar_dates: 7 and
+12 Nov read on 10 Nov give the 12th - the 7th was taken, thrown away as
+past, and the history's 24 Dec cleared). AN ADVERSE DATE THAT WAS OBTAINED
+IS KEPT, WHOEVER GAVE IT (_yahoo_calendar_fill with a report): Yahoo, asked
+about a name because its ex-dividend date was missing, names an earlier
+report than the primary did - the earlier one stands, and the row says
+whose it is. A VALUE THAT IS NO DATE IS NO DATE (_whole_date, both Yahoo
+readers): "2026-12-24x" was read by its first ten letters. A reading that
+holds such a value raises _YahooNotADate with what could be read beside it:
+that stays on the row - a near report still blocks - and the name's request
+is "failed", so nothing is cleared on it. A FIELD THAT IS THERE IS READ
+(_earnings_read): a null or empty code, symbol or ticker is no name and is
+not skipped; the report's day is "report_date" whenever the entry has that
+field - a false or a null there is no date, and the entry's "date" (the
+provider's period end) is not read in its place.
 After the review of a66133c9 (P1-6, P1-7), still 1.5.0: AN ANSWER IS ITS
 REQUEST'S OWN BY EVERY NAME IT GIVES. The symbols it echoes, when it echoes
 any, are a text of this request's codes - a list, a null or an empty text in
@@ -521,7 +537,8 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     for it in items:
         # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
         # that says QQB in one field and QQA in another is the report of neither
-        names = [it[k] for k in ("code", "symbol", "ticker") if k in it and it[k] not in (None, "")] if isinstance(it, dict) else []
+        # (P2 of da2b4d5e: a name field that is THERE and holds a null, an empty text or anything that is no text is no name - it is not skipped)
+        names = [it[k] for k in ("code", "symbol", "ticker") if k in it] if isinstance(it, dict) else []
         if not names or any(not isinstance(n, str) or not n.strip() for n in names):
             whole = whole or "the answer holds an entry that names no code"
             continue
@@ -539,7 +556,10 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             whole = whole or "the answer holds an entry whose names are of two codes"
             continue
         mine = found.pop()
-        raw_date = it.get("report_date") or it.get("date")
+        # P2 of da2b4d5e: the report's day is the entry's "report_date" when the entry has that field, whatever it holds - a false, a null
+        # or a number there is no date, and the entry's "date" (the provider's period end) is not read in its place; an entry without the
+        # field is read by its "date", as it was
+        raw_date = it["report_date"] if "report_date" in it else it.get("date")
         t = raw_date.strip() if isinstance(raw_date, str) else ""           # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
         d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
         if d is None:
@@ -1150,11 +1170,65 @@ def _yahoo_symbol_for_cal(symbol: str) -> str:
     return s
 
 
+class _YahooNotADate(ValueError):
+    """v1.5.0 (P1-6 of ChatGPT's review of da2b4d5e): a Yahoo reading held a
+    value that is no date. It carries what could be read beside it (earn,
+    exdiv): a report that is near must still block - but a reading with
+    such a value in it is no answer, and clears nothing."""
+
+    def __init__(self, earn: Optional[_dt.date] = None, exdiv: Optional[_dt.date] = None):
+        super().__init__("a value of the Yahoo reading is not a date")
+        self.earn, self.exdiv = earn, exdiv
+
+
+def _whole_date(v: Any) -> Tuple[Optional[_dt.date], bool]:
+    """(the day, True) when the WHOLE value is one day - a date, a time, or a
+    text that is exactly YYYY-MM-DD or one ISO time; (None, True) for a
+    value that is not there (None, an empty text, a time that is not one:
+    pandas' NaT); (None, False) for anything else: "2026-12-24x" is no
+    date, and its first ten letters are not read as one. PURE."""
+    if v is None:
+        return None, True
+    if isinstance(v, _dt.datetime):
+        try:
+            return (v.date(), True) if v == v else (None, True)     # NaT is not equal to itself
+        except Exception:
+            return None, True
+    if isinstance(v, _dt.date):
+        return v, True
+    if not isinstance(v, str):
+        try:                                   # a time of another library's own kind says its day itself
+            d = v.date() if callable(getattr(v, "date", None)) else None
+        except Exception:
+            d = None
+        if isinstance(d, _dt.date):
+            return d, True
+        if type(v).__name__ != "datetime64":   # numpy's time has no day of its own to give: its text is one ISO time
+            return None, False
+        v = str(v)
+    t = v.strip()
+    if not t:
+        return None, True
+    try:
+        if len(t) == 10:
+            return (_dt.date.fromisoformat(t), True) if (t[4] == "-" == t[7] and (t[:4] + t[5:7] + t[8:]).isdigit()) else (None, False)
+        return (_dt.datetime.fromisoformat(t).date(), True) if (len(t) >= 16 and t[4] == "-" == t[7] and t[10] in " T") else (None, False)
+    except ValueError:
+        return None, False
+
+
 def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date]]:
     """SYNC worker (runs in a thread): (next_earnings, next_exdiv) from
     yfinance Ticker(...).calendar. Tolerates the dict shape (yfinance
     >=0.2.28: {'Earnings Date': [date, ...], 'Ex-Dividend Date': date})
-    and degrades to (None, None) on anything else. Never raises."""
+    and degrades to (None, None) on anything else.
+    v1.5.0, after ChatGPT's review of da2b4d5e. P1-5: of several earnings
+    days the EARLIEST THAT IS NOT PAST is the next report - a day that has
+    passed is left out before the earliest is chosen (7 and 12 Nov read on
+    10 Nov: the 12th), and only when none is ahead is the earliest of all
+    given, as it was. P1-6: every value is read whole (_whole_date); when
+    one of them is no date the reading raises _YahooNotADate with what
+    could be read beside it."""
     try:
         cal = _yf.Ticker(ysym).calendar  # type: ignore[union-attr]
     except Exception as e:
@@ -1166,20 +1240,19 @@ def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date
     if not isinstance(cal, dict) or not cal:
         return None, None
 
-    def _coerce(v: Any) -> Optional[_dt.date]:
-        if isinstance(v, _dt.datetime):
-            return v.date()
-        if isinstance(v, _dt.date):
-            return v
-        return _parse_date(v)
-
-    earn: Optional[_dt.date] = None
+    today, bad = _today(), False
+    days: List[_dt.date] = []
     raw_e = cal.get("Earnings Date")
     for item in (raw_e if isinstance(raw_e, (list, tuple)) else [raw_e]):
-        d = _coerce(item)
-        if d is not None and (earn is None or d < earn):
-            earn = d
-    exdiv = _coerce(cal.get("Ex-Dividend Date"))
+        d, ok = _whole_date(item)
+        bad = bad or not ok
+        if d is not None:
+            days.append(d)
+    ahead = [d for d in days if d >= today]
+    earn: Optional[_dt.date] = min(ahead) if ahead else min(days) if days else None
+    exdiv, ok = _whole_date(cal.get("Ex-Dividend Date"))
+    if bad or not ok:
+        raise _YahooNotADate(earn, exdiv)
     return earn, exdiv
 
 
@@ -1196,13 +1269,14 @@ def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
         return None
     today = _today()
     best: Optional[_dt.date] = None
+    bad = False
     for x in idx:
-        try:
-            d = x.date() if hasattr(x, "date") else _parse_date(str(x)[:10])
-        except Exception:
-            d = _parse_date(str(x)[:10])
+        d, ok = _whole_date(x)                 # v1.5.0 (P1-6 of da2b4d5e): the whole value, not its first ten letters
+        bad = bad or not ok
         if d is not None and d >= today and (best is None or d < best):
             best = d
+    if bad:
+        raise _YahooNotADate(best)
     return best
 
 
@@ -1210,9 +1284,14 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
                               today: _dt.date,
                               out_earn: Dict[str, str],
                               out_exdiv: Dict[str, str],
-                              throttled: List[int]) -> None:
+                              throttled: List[int],
+                              not_dates: Optional[set] = None) -> None:
     """One symbol through the thread-pooled yfinance call, bounded by the
-    shared semaphore and the module timeout. Only FUTURE dates land."""
+    shared semaphore and the module timeout. Only FUTURE dates land.
+    not_dates (v1.5.0, P1-6 of da2b4d5e): takes the symbol when one of its
+    readings held a value that is no date - what could be read beside it
+    still lands (a near report blocks), and the caller says that the
+    reading is no answer."""
     async with sem:
         ysym = _yahoo_symbol_for_cal(orig)
         tmo = float(_env_int("TFB_CALENDAR_TIMEOUT_SEC", 12, lo=2, hi=120))
@@ -1224,6 +1303,10 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
             earn = await asyncio.wait_for(
                 asyncio.to_thread(_yf_earnings_dates_future, ysym),
                 timeout=tmo)
+        except _YahooNotADate as bad:
+            earn = bad.earn
+            if not_dates is not None:
+                not_dates.add(orig)
         except Exception as e:
             if "ratelimit" in type(e).__name__.lower():
                 throttled[0] += 1
@@ -1232,8 +1315,13 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
         # Tier 2: Ticker.calendar — ex-div (its only source) + earnings
         # backup. Throttles here are classified too, never silently eaten.
         try:
-            c_earn, exdiv = await asyncio.wait_for(
-                asyncio.to_thread(_yf_calendar_dates, ysym), timeout=tmo)
+            try:
+                c_earn, exdiv = await asyncio.wait_for(
+                    asyncio.to_thread(_yf_calendar_dates, ysym), timeout=tmo)
+            except _YahooNotADate as bad:
+                c_earn, exdiv = bad.earn, bad.exdiv
+                if not_dates is not None:
+                    not_dates.add(orig)
             # v1.5.0 (P1-6 of a66133c9): when the two readings name different days ahead, the EARLIER one stands - a report that may
             # be near must still block; the later one is never taken in its place
             if c_earn is not None and c_earn >= today and (earn is None or earn < today or c_earn < earn):
@@ -1252,10 +1340,18 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
 
 
 async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
-                               today: _dt.date) -> Tuple[int, int]:
+                               today: _dt.date,
+                               report: Optional[Dict[str, Any]] = None) -> Tuple[int, int]:
     """Fill-only pass over `base` for symbols missing either event date.
     Earnings and ex-dividend fill independently. EODHD values are never
-    overwritten. Returns (earnings_filled, exdiv_filled). Never raises."""
+    overwritten. Returns (earnings_filled, exdiv_filled). Never raises.
+    report (v1.5.0, after ChatGPT's review of da2b4d5e): a caller that says
+    how each request went hands a dict in, and gets {"earlier": {symbol: the
+    primary's date that an EARLIER Yahoo date took the place of}, "not_dates":
+    the symbols whose Yahoo reading held a value that is no date}. For such a
+    caller an adverse date is never dropped (P1-5): Yahoo was asked about a
+    name because its ex-dividend date was missing, and names an earlier
+    report than the primary did - the earlier one stands."""
     try:
         if not _yahoo_fallback_enabled():
             return 0, 0
@@ -1274,15 +1370,22 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
         f_earn: Dict[str, str] = {}
         f_exdiv: Dict[str, str] = {}
         _throttled = [0]
+        not_dates: set = set()
         await asyncio.gather(*[
-            _yahoo_calendar_one(sem, s, today, f_earn, f_exdiv, _throttled)
+            _yahoo_calendar_one(sem, s, today, f_earn, f_exdiv, _throttled, not_dates)
             for s in missing
         ])
         n_e = n_d = 0
+        earlier: Dict[str, str] = {}
         for s, d in f_earn.items():
             if base.get(s, {}).get("next_earnings_date") is None:
                 base[s]["next_earnings_date"] = d
                 n_e += 1
+            elif report is not None and d < str(base[s]["next_earnings_date"]):      # P1-5 of da2b4d5e: both are YYYY-MM-DD - the earlier day
+                earlier[s] = str(base[s]["next_earnings_date"])
+                base[s]["next_earnings_date"] = d
+        if report is not None:
+            report.update(earlier=earlier, not_dates=set(not_dates))
         for s, d in f_exdiv.items():
             if base.get(s, {}).get("next_ex_div_date") is None:
                 base[s]["next_ex_div_date"] = d
@@ -1377,13 +1480,23 @@ async def fetch_event_context_report(symbols: List[str]
             if s in base:
                 base[s]["next_ex_div_date"] = d
         blank = {s for s in syms if base[s]["next_earnings_date"] is None}
-        await _yahoo_calendar_fill(base, _today())
-        for s in blank:
-            if base[s]["next_earnings_date"] is not None:
-                first = dict(asked.get(s) or {})                    # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
+        filled: Dict[str, Any] = {}
+        await _yahoo_calendar_fill(base, _today(), filled)
+        earlier, not_dates = filled.get("earlier") or {}, filled.get("not_dates") or set()
+        for s in syms:
+            first = dict(asked.get(s) or {})                        # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
+            how = "the primary request %s%s" % (first.get("outcome") or "not said", (": " + str(first["why"])) if first.get("why") else "")
+            if s in not_dates:
+                # P1-6 of da2b4d5e: the Yahoo reading held a value that is no date. What could be read of it stays on the row - a
+                # report that is near still blocks - and the reading is no answer: it clears nothing. That holds too where the
+                # primary request had answered: what the value stood for - an earlier report, perhaps - is not known
+                asked[s] = {"outcome": "failed", "supplier": "yahoo", "primary": first,
+                            "why": "the Yahoo fallback's answer holds a value that is not a date, %s" % how}
+            elif s in blank and base[s]["next_earnings_date"] is not None:
+                asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first, "why": "by the Yahoo fallback, %s" % how}
+            elif s in earlier:                                      # P1-5 of da2b4d5e: an adverse date that was obtained is kept, whoever gave it
                 asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first,
-                            "why": "by the Yahoo fallback, the primary request %s%s" % (
-                                first.get("outcome") or "not said", (": " + str(first["why"])) if first.get("why") else "")}
+                            "why": "by the Yahoo fallback, which names an earlier report than the primary request's (%s)" % earlier[s]}
         return base, {"earnings": asked}
     except Exception as e:
         logger.error("[calendar_provider v%s] fetch_event_context failed: %s",

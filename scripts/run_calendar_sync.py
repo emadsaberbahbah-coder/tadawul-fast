@@ -264,8 +264,8 @@ from zoneinfo import ZoneInfo
 # with exit 2 and the tab untouched. A table that declares no name is whole.
 # Every qualified name is asked about (qualified_symbols).
 # (8) A PRIOR PAGE THAT IS NOT ITS RUN'S OWN GIVES ITS DATES NO TIME
-# (prior_publication_fault; under TFB_PLAN_PUBLICATION, where a run leaves
-# its record): the tab as it stands is held to the digest in the last run's
+# (under TFB_PLAN_PUBLICATION, where a run leaves its record; see (12) for
+# which reading is held): the tab is held to the digest in the last run's
 # record. A date from a page that was changed since is carried - a report
 # that may be near must still block - but as "; date kept" alone.
 # (9) A NEARER REPORT THAT WAS KNOWN IS NOT DISPLACED by a later date that
@@ -278,8 +278,36 @@ from zoneinfo import ZoneInfo
 # reconcile_classes): QQA-B and QQA.B take the earliest date that either
 # has, from this run or carried; the one that takes it holds it as a date
 # that is not its own answer's. QQAB is another security.
-# Added: PLAN_PAGE, qualified_symbols, prior_publication_fault, class_key,
-# reconcile_classes, _primary_answered. Removed: 0.
+# Added: PLAN_PAGE, qualified_symbols, class_key, reconcile_classes,
+# _primary_answered. Removed: 0.
+# After the review of da2b4d5e (P1-3, P1-4; ruling 6), still 1.3.4:
+# (12) THE READING THAT IS CARRIED FROM IS THE READING THAT IS HELD TO THE
+# RECORD. (8) read the tab a second time for its digest: a tab that said 24
+# Dec at the first reading and 12 Nov at the second passed, and 24 Dec was
+# carried with its time. The tab is read ONCE (A to J where the grid has
+# those columns); that reading gives parse_prior() its dates AND is held to
+# the digest in the last run's record (prior_record). The header of H:J is
+# taken from the same reading. prior_publication_fault() is gone.
+# (13) A DATE THAT WAS KNOWN IS NOT LOST WITH THE CELL THAT HELD IT. A digest
+# shows that a page was changed; it cannot say what stood there - so a date
+# changed to a later day, or erased, and an honest "nothing is scheduled"
+# from the provider left the name free. Each run's record now keeps its
+# page's earnings days beside the digest (kept_dates: the day, when it was
+# seen, whose answer it is). When the tab is not the record's page - a cell
+# changed, a row or the whole tab removed, a tab read while it changed -
+# the next run takes what was known from that copy (restore_prior): the
+# copy's day with its time; a date that only the tab holds, or a NEARER day
+# on the tab than the copy's, is carried without a time (it blocks when it
+# is near and clears nothing).
+# (14) WHERE NOTHING CAN GIVE THE DATES BACK, NOTHING IS PUBLISHED. The tab
+# is not its run's page and the record is torn, cannot be read, or keeps no
+# whole copy: exit 2, the tab preserved. The plan goes on seeing a calendar
+# that is not its run's own and decides nothing on it, until a person has
+# restored the tab or removed both it and the record. A workbook in which
+# no run has ever left a record is a beginning: its dates are carried
+# without a time, as in (8).
+# Added: prior_record, kept_dates, restore_prior, _DATES_MAX. Removed:
+# prior_publication_fault.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -397,25 +425,95 @@ def qualified_symbols(values: Any) -> List[str]:
     return [str(q["symbol"]).strip().upper() for q in read_qualified(values) if str(q.get("symbol") or "").strip()]
 
 
-def prior_publication_fault(book: Any) -> str:
-    """After the review of a66133c9 (P1-5): '' when the calendar tab as it
-    stands is the page that its last run's own record speaks of
-    (_Run_calendar_sync: the digest of the page as that run wrote it); else
-    why not. A date on a page that was changed since - or that no run answers
-    for - is carried, so that a report which may be near still blocks, but
-    never with the time that the page gives it: it clears nothing."""
-    try:
-        from scripts import plan_publication  # noqa: PLC0415
-        from scripts.daily_plan import _read  # noqa: PLC0415
-        page = _read(book, *plan_publication.PAGES["calendar_sync"])
-        said = plan_publication.read_producer(_read(book, plan_publication.producer_tab("calendar_sync"), "A1:C2") or [], "calendar_sync")
-    except Exception as e:  # noqa: BLE001 - what cannot be read is not verified
-        return "its record could not be read (%s)" % type(e).__name__
-    if said is None:
-        return "its last run left no record"
-    if said.get("page_sha256") != plan_publication.page_sha(page, "calendar_sync"):
-        return "it is not the page that its last run's record speaks of"
-    return ""
+def prior_record(book: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """The record that the calendar's last run left of itself
+    (_Run_calendar_sync), as (state, record): ("whole", its words);
+    ("none", None) - no run has left one: the tab is not there or holds
+    nothing; ("torn", None) - something is there and is not a whole record;
+    ("unread", None) - it could not be read. Only "none" is a beginning: a
+    record that is torn or cannot be read is evidence that was there and
+    cannot be held to anything."""
+    grid: List[List[Any]] = []
+    for attempt in range(1, _PAGE_TRIES + 1):  # read as often as a decision page is: one busy minute of the workbook does not stop the run
+        try:
+            from scripts import plan_publication  # noqa: PLC0415
+            from scripts.daily_plan import _read  # noqa: PLC0415
+            grid = _read(book, plan_publication.producer_tab("calendar_sync"), "A1:C2") or []
+            break
+        except Exception as e:  # noqa: BLE001 - what cannot be read is not verified
+            if attempt == _PAGE_TRIES:
+                return "unread", None
+            _out(f"the record of the calendar's last run: read failed ({type(e).__name__}) - try {attempt} of {_PAGE_TRIES}")
+            time.sleep(_PAGE_WAIT_S)
+    if not any(str("" if c is None else c).strip() for r in grid for c in r):
+        return "none", None
+    said = plan_publication.read_producer(grid, "calendar_sync")
+    return ("whole", said) if said is not None else ("torn", None)
+
+
+_DATES_MAX = 40000      # letters of the copy in a run's record: one cell of the workbook holds 50,000
+
+
+def kept_dates(rows: List[List[Any]]) -> Dict[str, Any]:
+    """After ChatGPT's review of da2b4d5e (P1-3, P1-4): the earnings days of
+    the page that a run writes, as its RECORD keeps them beside the digest
+    of the page - {"dates": {SYMBOL: [day, when it was seen by its row's own
+    note ('' when the row does not say), which of "sources"]}, "sources":
+    whose answers they are}. A digest shows that a page was changed; it
+    cannot say what stood there. With this copy the next run can: a date
+    that was known is not lost with the cell that held it. A copy that
+    would not fit its cell is not kept ("dates": None) - the next run then
+    has nothing to restore from, and says so. PURE."""
+    from scripts import plan_publication  # noqa: PLC0415
+    sources: List[str] = []
+    dates: Dict[str, List[Any]] = {}
+    for r in rows:
+        sym, day = str(r[0] if r else "").strip().upper(), str(r[1] if len(r) > 1 and r[1] is not None else "").strip()
+        if not sym or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):      # the day as the row holds it (a run writes days ahead only); restore_prior leaves out what has passed
+            continue
+        note = r[6] if len(r) > 6 else ""
+        src = plan_publication.earnings_source(note)
+        if src not in sources:
+            sources.append(src)
+        dates[sym] = [day, _prior_earnings_seen(note), sources.index(src)]
+    out = {"dates": dates, "sources": sources}
+    return out if len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= _DATES_MAX else {"dates": None, "sources": []}
+
+
+def restore_prior(prior: Dict[str, Dict[str, Any]], record: Optional[Dict[str, Any]]
+                  ) -> Optional[Tuple[Dict[str, Dict[str, Any]], int]]:
+    """P1-3 and P1-4 of ChatGPT's review of da2b4d5e: the calendar tab is
+    NOT the page that its last run's record speaks of - a cell was changed,
+    a date erased, a row removed, or the tab was read while it changed. What
+    that run knew is taken from the copy in its record (kept_dates), not
+    from the tab: (the prior to carry from, how many dates came from the
+    record), or None when the record keeps no whole copy.
+    A name of the copy carries the copy's day with the time it was seen
+    ("e_ok": the record answers for it). The tab's own word is nobody's: a
+    date that only the tab holds, or a NEARER day than the copy's, is
+    carried without a time - it blocks when it is near and clears nothing.
+    Days that have passed are not carried. PURE."""
+    took = (record or {}).get("harvest") if isinstance((record or {}).get("harvest"), dict) else {}
+    dates, sources = took.get("dates"), took.get("sources")
+    if not isinstance(dates, dict) or not isinstance(sources, list) or not all(isinstance(x, str) for x in sources):
+        return None
+    out = {s: dict(p) for s, p in prior.items()}
+    n = 0
+    for sym, v in dates.items():
+        if not (isinstance(sym, str) and isinstance(v, list) and len(v) == 3 and isinstance(v[0], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v[0])
+                and isinstance(v[1], str) and (v[1] == "" or re.fullmatch(_NOTE_STAMP, v[1]))
+                and isinstance(v[2], int) and not isinstance(v[2], bool) and 0 <= v[2] < len(sources)):
+            return None
+        day = _future_date(v[0])
+        if day is None:
+            continue
+        p = out.setdefault(sym.strip().upper(), {})
+        there = _future_date(p.get("e"))
+        if there and there < day:
+            continue                           # the tab names a nearer report than the record does: the nearer day stands, as the word of nobody
+        p.update(e=day, e_seen=v[1], e_ok=True, source=sources[v[2]], asof=p.get("asof") or v[1])
+        n += 1
+    return out, n
 
 
 def class_key(symbol: str) -> str:
@@ -456,15 +554,19 @@ def reconcile_classes(symbols: List[str], ctx: Dict[str, Dict[str, Optional[str]
     return took
 
 
-def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str, reports: bool) -> Dict[str, Any]:
+def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str, reports: bool,
+                   rows: Optional[List[List[Any]]] = None) -> Dict[str, Any]:
     """What this run harvested, for its producer record: when (the time its
     notes carry), from which pages with how many names each, how many names
     in all with the SHA-256 of their sorted list, and whether the run could
-    say how each name's request went. PURE."""
+    say how each name's request went. rows: the page's rows as this run
+    writes them - their earnings days are kept in the record (kept_dates),
+    so that the next run can restore what a changed tab no longer says. PURE."""
     import hashlib  # noqa: PLC0415
     names = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
     return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
-                        "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports)}}
+                        "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports),
+                        **(kept_dates(rows) if rows is not None else {})}}
 
 
 def _read_page(book: Any, page: str) -> List[List[Any]]:
@@ -744,9 +846,10 @@ def apply_sticky(symbols: List[str],
     by a later date that this run read from an answer which failed, or that
     the fallback gave while the primary request did not answer: the earlier
     one stays, as a kept date. prior_ok: the prior page is the one its last
-    run's record speaks of (P1-5, prior_publication_fault) - a date carried
-    from a page that is not keeps no time of its own: it blocks when near
-    and clears nothing."""
+    run's record speaks of (P1-5) - a date carried from a page that is not
+    keeps no time of its own: it blocks when near and clears nothing; an
+    entry that the record itself answers for ("e_ok": restore_prior) keeps
+    the time the record gives it."""
     ctx_out = {s: dict(ctx.get(s) or {}) for s in symbols}
     for c in ctx_out.values():
         for key in ("next_earnings_date", "next_ex_div_date"):
@@ -771,7 +874,7 @@ def apply_sticky(symbols: List[str],
             c["_carried_fields"] = ",".join(fields)
             c["_carried_asof"] = _prior_asof(p.get("asof"))
             c["_carried_source"] = str(p.get("source") or "").strip()
-            c["_carried_e_seen"] = str(p.get("e_seen") or "") if prior_ok else ""      # v1.3.4; P1-5: no time from a page that is nobody's
+            c["_carried_e_seen"] = str(p.get("e_seen") or "") if (prior_ok or p.get("e_ok")) else ""      # v1.3.4; P1-5: no time from a page that is nobody's
             carried.add(s)
             n_fill += 1
     symbols_out = list(symbols)
@@ -785,7 +888,7 @@ def apply_sticky(symbols: List[str],
                       "_carried_fields": ",".join(k for k, d in (("e", e), ("x", x)) if d),
                       "_carried_asof": _prior_asof(p.get("asof")),
                       "_carried_source": str(p.get("source") or "").strip(),
-                      "_carried_e_seen": str(p.get("e_seen") or "") if prior_ok else ""}      # v1.3.4; P1-5
+                      "_carried_e_seen": str(p.get("e_seen") or "") if (prior_ok or p.get("e_ok")) else ""}      # v1.3.4; P1-5
         carried.add(s)
         n_res += 1
     return symbols_out, ctx_out, carried, n_fill, n_res
@@ -852,14 +955,18 @@ def merge_last_report(symbols: List[str],
     return merged, n_fresh, n_carried
 
 
-def _stale_last_report_cols(ws: Any) -> bool:
+def _stale_last_report_cols(ws: Any, first_row: Optional[List[Any]] = None) -> bool:
     """v1.2.0 review fix: True when the tab still carries the last-report
     block of an earlier ON run - at least 10 columns AND H1:J1 equal to
     LAST_REPORT_HEADERS. A narrower tab -> False without any read; a failed
-    header read -> WARN and False (H:J left as is)."""
+    header read -> WARN and False (H:J left as is). first_row (P1-3 of
+    da2b4d5e): the tab's first row as the run's ONE reading of it gave it,
+    A to J - then the tab is not read again."""
     cols = getattr(ws, "col_count", None)
     if not isinstance(cols, int) or cols < len(HEADERS) + len(LAST_REPORT_HEADERS):
         return False
+    if first_row is not None:
+        return [str(c or "").strip() for c in first_row][7:10] == LAST_REPORT_HEADERS
     try:
         got = ws.get("A1:J1")
     except Exception as e:
@@ -1228,6 +1335,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     prior: Dict[str, Dict[str, str]] = {}
     prior_extent = 0
     prior_sheet = None
+    prior_values: List[List[Any]] = []         # the ONE reading of the tab that this run carries from - and the one that is held to the record (P1-3 of da2b4d5e)
+    wide_reading = False                       # was that reading of the columns A to J?
+    # P1-5 of a66133c9: only a run under the record of the cut (TFB_PLAN_PUBLICATION, on in the workflow) leaves the record that says
+    # whose page the tab is; without it no run answers for the page, and nothing of that is read or said.
+    evidence_on = _env("TFB_PLAN_PUBLICATION", "off").strip().lower() == "on"
     try:
         prior_sheet = book.worksheet(tab)
         allocated_rows = getattr(prior_sheet, "row_count", None)
@@ -1239,9 +1351,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         # v1.2.0: widen the read only when the tab already holds the
         # last-report columns (a read beyond the grid would fail).
         prior_cols = getattr(prior_sheet, "col_count", None)
-        read_last = "J" if (lr_on and isinstance(prior_cols, int)
+        # (under the record of the cut the reading is the whole page as its record's digest takes it, A to J, whenever the grid has
+        # those columns: the reading that is carried from is the reading that is authenticated)
+        read_last = "J" if ((lr_on or evidence_on) and isinstance(prior_cols, int)
                             and prior_cols >= len(HEADERS) + len(LAST_REPORT_HEADERS)) else "G"
         prior_values = prior_sheet.get(f"A1:{read_last}{read_rows}")
+        wide_reading = read_last == "J"
         if len(prior_values) > _MAX_CALENDAR_BODY_ROWS + 1:
             _out("ERROR: prior calendar exceeds bounded full-table capacity — preserving tab")
             return 2
@@ -1255,12 +1370,36 @@ def main(argv: Optional[List[str]] = None) -> int:
             _out("ERROR: cannot establish prior event provenance — preserving tab")
             return 2
     harvested = list(symbols)   # v1.3.0 review fix: the dividend lane's universe
-    # P1-5 of a66133c9: is the prior page the one its last run wrote? Only a run under the record of the cut (TFB_PLAN_PUBLICATION, on
-    # in the workflow) leaves the record that says so; without it no run answers for the page, and nothing is read or said here.
-    evidence_on = _env("TFB_PLAN_PUBLICATION", "off").strip().lower() == "on"
-    not_its_own = (prior_publication_fault(book) if evidence_on else "no run answers for it") if prior else ""
-    if not_its_own and evidence_on:
-        _out(f"prior calendar: {not_its_own} - its dates are carried without their time (they block when near and clear nothing)")
+    # P1-5 of a66133c9, P1-3 and P1-4 of da2b4d5e: is the tab the page that its last run wrote? The reading above - the very one
+    # that parse_prior() took its dates from - is held to the digest in that run's record; the tab is not read a second time. When it
+    # is not that page, what the run knew comes from the copy in its record (restore_prior): a date that was changed or erased on
+    # the tab is not lost, and an answer of this run that names no report does not stand in its place. A record that is torn, cannot
+    # be read, or keeps no copy leaves nothing to restore from: the tab is preserved as it is and nothing is published, so that the
+    # plan goes on seeing a calendar that is not its run's own - and decides nothing on it - until a person has looked.
+    not_its_own = "no run answers for it" if prior and not evidence_on else ""
+    if evidence_on:
+        from scripts import plan_publication as _pub  # noqa: PLC0415
+        state, last_run = prior_record(book)
+        lost = ""
+        if state == "none":
+            not_its_own = "its last run left no record" if prior else ""
+        elif state != "whole":
+            not_its_own = lost = "the record of its last run %s" % ("is not whole" if state == "torn" else "could not be read")
+        elif last_run.get("page_sha256") != _pub.page_sha(prior_values, "calendar_sync"):
+            not_its_own = "it is not the page that its last run's record speaks of"
+            back = restore_prior(prior, last_run)
+            if back is None:
+                lost = "it is not the page that its last run's record speaks of, and that record keeps no copy of its dates"
+            else:
+                prior = back[0]
+                _out(f"prior calendar: {not_its_own} - {back[1]} earnings date(s) are restored from that record's own copy, with the time each was seen")
+        if lost:
+            _out(f"ERROR: the prior calendar cannot be held to its last run ({lost}): what that run knew of a report cannot be restored. "
+                 f"Nothing is published and the tab is preserved; restore the tab, or remove both {tab} and its run's record to begin the calendar anew")
+            if write:
+                return 2
+        elif not_its_own:
+            _out(f"prior calendar: {not_its_own} - the dates that only the tab holds are carried without their time (they block when near and clear nothing)")
     symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior, asked, not not_its_own)
     n_class = reconcile_classes(symbols, ctx, carried)      # P1-7 of a66133c9: the spellings of one share class have one next report
     if n_class:
@@ -1302,7 +1441,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     # v1.2.0 review fix: lane off on a tab an earlier ON run widened -> blank
     # H:J (header included) in the same atomic update, so the old reports can
     # never be carried onto rows that moved under them.
-    if not lr_on and prior_sheet is not None and _stale_last_report_cols(prior_sheet):
+    if not lr_on and prior_sheet is not None and _stale_last_report_cols(
+            prior_sheet, (prior_values[0] if prior_values else []) if (evidence_on and wide_reading) else None):
         headers += [""] * len(LAST_REPORT_HEADERS)
         rows = [r + [""] * len(LAST_REPORT_HEADERS) for r in rows]
         last_col = "J"
@@ -1338,7 +1478,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         _out(f"wrote {len(rows)} rows -> {tab}")
         try:                                   # v1.3.4: what this run wrote, for its producer record; never fails the run
             from scripts import plan_publication  # noqa: PLC0415
-            plan_publication.leave_proof(tab, [list(headers)] + rows, harvest_record(page_counts, harvested, run_stamp, asked is not None))
+            plan_publication.leave_proof(tab, [list(headers)] + rows, harvest_record(page_counts, harvested, run_stamp, asked is not None, rows))
         except Exception as e:  # noqa: BLE001 - a record that is missing is seen by its reader
             _out(f"WARN: the run's record was not prepared ({type(e).__name__})")
     except Exception as e:
