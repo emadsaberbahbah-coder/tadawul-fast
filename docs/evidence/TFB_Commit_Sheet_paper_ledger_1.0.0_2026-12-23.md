@@ -8,3 +8,14 @@
 - **Not here:** the comparison of selected names with the eligible names at equal weights.
 - **Switch:** `TFB_PAPER_LEDGER_WRITE`, the owner's repository Variable, off by default: the run then says what it would append.
 - **Unchanged:** every page, the plan, the exit rule, every order. **Tests:** `tests/test_paper_ledger.py`. **Rollback:** the Variable, or git revert.
+
+## After the review of c138a6f8
+
+1. A dividend or a split dated on a day without trading ends a horizon of a name and of SPY, as it ends the portfolio. A bar with a volume on a verified day without trading stays in the evidence, so the contradiction is told; it is no price of a name.
+2. The hypothetical ticket is a tenth of the equity of the source's OWN portfolio at the last close before the session. When that portfolio has ended, the ticket is not measurable.
+3. The ledger is bound (`row_kind = bound`) to its settings (start, limits, ways, horizons, exit rule, versions) and to the receipt and the withdrawals of each session. Other settings, a decision that cannot be proven any more, or another decision: the run stops and writes nothing. Prices may be told again; a decision may not.
+4. A stream is not told again when the new telling would end before the one that stands, or lacks evidence that an earlier run had. The run says how many were left and why.
+5. The read-back compares every column and the number of rows. A row twice in the table stops the run.
+6. The summary keeps apart: rehearsal or of record, the source, recommended, recommended and withdrawn, not recommended, and what the SIMULATED order did.
+
+Still open before the freeze: the ex-dividend entry of the hypothetical ticket, the choice of the price source by measured coverage, and the way a dated amendment changes the settings.
