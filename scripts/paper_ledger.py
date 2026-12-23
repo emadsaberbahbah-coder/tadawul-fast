@@ -103,20 +103,23 @@ def names_of(receipt: Dict[str, Any]) -> List[Dict[str, Any]]:
     for source in pf.SOURCES:
         said = ((receipt.get("parts") or {}).get(source) or {}).get("evidence") or receipt.get("evidence") or {}      # each source by the receipt that was sealed for it
         cut = (((((said.get("publication") or {}).get("cut")) or {}).get("sizing") or {}).get("names")) or {}
+        proof = ((receipt.get("parts") or {}).get(source) or {}).get("receipt_id")
         for d in pf.decisions_of(receipt, source):
             r = d.get("original") or {}
-            out.append({"session": receipt["session"], "source": source, "symbol": d["symbol"], "decision": d["decision"], "class": receipt.get("class"),
+            out.append({"session": receipt["session"], "source": source, "symbol": d["symbol"], "decision": d["decision"], "class": receipt.get("class"), "receipt": proof,
                         "reason": str(d.get("waits_for") or ""), "withdrawn": (receipt.get("withdrawn") or {}).get((source, d["symbol"])), "entry": pf._number(r.get("Entry")), "price": pf._number((cut.get(d["symbol"]) or {}).get("price")), "usd": str(r.get("Ccy") or "USD").strip().upper() == "USD"})
     return out
 
 
-def ticket(name: Dict[str, Any], market: pf.Market, equity: float, rules: Dict[str, Any]) -> Dict[str, Any]:
+def ticket(name: Dict[str, Any], market: pf.Market, equity: Optional[float], rules: Dict[str, Any]) -> Dict[str, Any]:
     """The hypothetical order of one name, the same for a name that was bought and one that was not."""
     from scripts import exit_plan as ep  # noqa: PLC0415 - the live rule itself
     day = _dt.date.fromisoformat(name["session"])
     here = market.names.get(name["symbol"])
     if not name["usd"]:
         raise xr.Unresolved("not in US dollars")
+    if equity is None:
+        raise xr.Unresolved("the equity of the source's own portfolio is not known")
     if here is None or here.events is None:
         raise xr.Unresolved("no prices for the name")
     entry = name["entry"]
@@ -166,15 +169,17 @@ def held_return(symbol: str, market: pf.Market, day: _dt.date, fill: Optional[fl
         if any(here.rows[n - 1][0] < d < here.rows[n][0] and d not in here.halts for d in market.sessions):
             raise xr.Unresolved("a session without a bar")
         e = xr.happened(here.rows[n - 1], here.rows[n], here.events, rules["cancel"])
+        if e.kind and e.day != here.rows[n][0]:                                # as the portfolio reads it: nobody was paid at an open that was not
+            raise xr.Unresolved("an event on a day without trading")
         cash, held = cash + held * e.cash * rules["keep"], held * e.ratio
     paid = shares * (xr.traded(here.rows[i][1]) if fill is None else fill) + float(pf.fee_of(shares, rules))
     return (cash + held * here.rows[z][4] - float(pf.fee_of(held, rules))) / paid - 1.0
 
 
-def outcomes(name: Dict[str, Any], market: pf.Market, equity: float, through: _dt.date, rules: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+def outcomes(name: Dict[str, Any], market: pf.Market, equity: Optional[float], through: _dt.date, rules: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
     """[(event, session, body)] of one name that can be told by `through`: its ticket, its fill, each horizon that has passed,
     its sale by the exit rule."""
-    base = {k: name[k] for k in ("decision", "reason", "class", "withdrawn")}
+    base = {k: name[k] for k in ("decision", "reason", "class", "withdrawn", "receipt")}
     out: List[Tuple[str, str, Dict[str, Any]]] = []
     day = _dt.date.fromisoformat(name["session"])
     try:
@@ -215,10 +220,19 @@ def outcomes(name: Dict[str, Any], market: pf.Market, equity: float, through: _d
 
 
 # --------------------------------------------------------------------------- both accounts as rows
+def equity_before(book: Dict[str, Any], session: str, capital: float) -> Optional[float]:
+    """What the source's own portfolio was worth at the last close before `session`. None: it ended before that, and nobody knows."""
+    if book["not_whole_from"] is not None and book["not_whole_from"] < session:
+        return None
+    before = [d for d in book["values"] if d < session]
+    return book["values"][max(before)] if before else capital
+
+
 def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date) -> Dict[str, Any]:
     """{"rows": what can be told by `through`, "books": {(source, way): the portfolio}, "class"}. When there is a decision of record, only
     those trade; else the rehearsals do."""
     market = market._replace(sessions=[d for d in market.sessions if d <= through])
+    plain = market._replace(names={k: pf.clean(v, market.sessions)[0] for k, v in market.names.items()})      # a bar on a verified day without trading is no price of a name
     record = [r for r in receipts if r.get("class") == "of record"]
     trial, said = not record, "of record" if record else "rehearsal"
     trade = [o for r in (record or receipts) for o in pf.orders_of(r, r.get("withdrawn"), trial)]
@@ -234,11 +248,9 @@ def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: floa
             for r in book["rows"]:
                 row("portfolio", r["decision_session"], r["session"], source, way, r["symbol"] or None, r["event"], said,
                     {k: v for k, v in r.items() if k not in ("id", "source", "decision_session", "symbol", "session", "event")})
-    worth = books[("primary", "primary")]["values"]
     for receipt in receipts:
-        before = [worth[d] for d in sorted(worth) if d < receipt["session"]]
         for name in names_of(receipt):
-            for event, session, body in outcomes(name, market, before[-1] if before else capital, through, pf.RULES):
+            for event, session, body in outcomes(name, plain, equity_before(books[(name["source"], "primary")], receipt["session"], capital), through, pf.RULES):
                 row("name", name["session"], session, name["source"], "one convention", name["symbol"], event, name["class"] or "rehearsal", body)
     return {"rows": rows, "books": books, "class": said}
 
@@ -250,11 +262,20 @@ def stream_of(r: Dict[str, Any]) -> Tuple[str, ...]:
     return (kind, r["class"], r["source"], r["way"]) + ((r["decision_session"], r["symbol"] or "") if kind == "name" else ())
 
 
-def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], through: str = "9999") -> List[Dict[str, Any]]:
-    """The rows to append. What was written of a session after `through` is left alone: this run has not looked at it."""
+def _missing(r: Dict[str, Any]) -> bool:
+    """A row that says that something could not be told."""
+    body = json.loads(r["body"])
+    return r["event"] in ("unresolved", "not_measurable") or any(k in body and body[k] is None for k in ("net", "spy"))
+
+
+def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], through: str = "9999", held: Optional[List[Tuple[Any, str]]] = None) -> List[Dict[str, Any]]:
+    """The rows to append. What was written of a session after `through` is left alone: this run has not looked at it. A stream is not told
+    again, and is put into `held` with the cause, when the new telling would end before the one that stands, or would lack evidence that
+    an earlier run had: a source that does not answer today changes nothing of what was measured."""
     old: Dict[Tuple[str, ...], Dict[int, List[Dict[str, Any]]]] = {}
     for r in written:
-        old.setdefault(stream_of(r), {}).setdefault(int(r["revision"]), []).append(r)
+        if r["row_kind"] != "bound":
+            old.setdefault(stream_of(r), {}).setdefault(int(r["revision"]), []).append(r)
     new: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
     for r in now:
         new.setdefault(stream_of(r), []).append(r)
@@ -262,10 +283,18 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
     out: List[Dict[str, Any]] = []
     for key in [*new, *(k for k in old if k not in new)]:
         told, at = old.get(key) or {}, max(old.get(key) or [0])
-        stands = [r for r in told.get(at) or [] if r["row_kind"] != "revision" and r["session"] <= through]
+        whole = [r for r in told.get(at) or [] if r["row_kind"] != "revision"]
+        stands = [r for r in whole if r["session"] <= through]
         d = pf.differences([same(r) for r in stands], [same(r) for r in new.get(key) or []])
         put = {r["id"] for r in d["add"]}
         if d["restated"] or d["gone"]:
+            lacked = {r["ref"] for r in stands if _missing(r)}
+            why = ("it would end before what stands" if len(stands) < len(whole) else "no row of it came" if key not in new else
+                   "evidence that an earlier run had is missing" if any(_missing(r) and r["ref"] not in lacked for r in new[key]) else "")
+            if why:
+                if held is not None:
+                    held.append((key, why))
+                continue
             at += 1
             put = {r["ref"] for r in new.get(key) or []}
             one = (d["restated"] + d["gone"])[0]
@@ -275,6 +304,53 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
                                                                                                          "other_figures": len(d["restated"]), "no_longer": len(d["gone"])})))
         out += [dict(r, revision=at) for r in new.get(key) or [] if r["ref"] in put]
     return [dict(r, id=pf.row_id(r["ref"], r["revision"])) for r in out]
+
+
+# --------------------------------------------------------------------------- what the ledger is bound to
+class Unbound(RuntimeError):
+    """What the ledger was begun with, or a decision that it follows, is not there any more as it was."""
+
+
+def settings_of(capital: float, first: str, rule_sha: str) -> Dict[str, Any]:
+    """Everything of this program that a figure of the ledger depends on."""
+    return {"capital": capital, "first": first, "rules": pf.RULES, "limits": pf.LIMITS, "ways": WAYS, "F1": F1, "horizons": HORIZONS, "longer": LONGER, "ticket_pct": TICKET_PCT,
+            "wait": WAIT, "exit_rule": rule_sha, "portfolio": pf.__version__, "ledger": __version__}
+
+
+def _bound(cls: str, session: str, event: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    ref = pf.row_id("O1", "bound", cls, session, event)
+    return {"id": pf.row_id(ref, 0), "ref": ref, "revision": 0, "row_kind": "bound", "decision_session": session, "session": session, "source": None, "way": None, "symbol": None,
+            "event": event, "class": cls, "body": _json(body)}
+
+
+def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], follow: Sequence[Dict[str, Any]], settings: Dict[str, Any], cls: str) -> List[Dict[str, Any]]:
+    """The rows that bind the ledger to its settings and to the receipt of each session in `follow`, where they are not there yet. `every`
+    is all that can be proven today. A decision that was bound and cannot be proven any more, or is another one, raises Unbound: it is
+    never taken for a purchase again and nothing after it is written. Prices may be told again; a decision may not."""
+    said = lambda r: {"class": r.get("class"), "kind": r["kind"], "receipts": {s: p["receipt_id"] for s, p in (r.get("parts") or {}).items()}, "days": {s: day_of(r, s) for s in pf.SOURCES},  # noqa: E731
+                      "withdrawn": sorted([*k, v] for k, v in (r.get("withdrawn") or {}).items())}
+    have = {r["ref"]: r for r in written if r["row_kind"] == "bound"}
+    today = {r["session"]: r for r in every}
+    start = _bound(cls, settings["first"], "settings", settings)
+    for r in have.values():
+        if r["event"] == "settings" and r["class"] == cls and r["body"] != start["body"]:
+            raise Unbound("the settings are not those that the ledger was begun with")
+        if r["event"] == "decision":
+            now = today.get(str(r["session"]))
+            if now is None:
+                raise Unbound("a decision that the ledger follows cannot be proven any more")
+            if _json(said(now)) != r["body"]:
+                raise Unbound("a decision that the ledger follows is another one now")
+    rows = [start, *(_bound(r.get("class") or "rehearsal", r["session"], "decision", said(r)) for r in follow)]
+    return [r for r in rows if r["ref"] not in have]
+
+
+def read_back(back: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> bool:
+    """Whether each of `rows` is in the table once, with every column as it was written."""
+    keys = [c["name"] for c in SCHEMA if c["name"] != "written_at"]
+    line = lambda r: tuple(None if r.get(k) is None else str(r[k]) for k in keys)  # noqa: E731
+    mine = {r["id"] for r in rows}
+    return len(mine) == len(rows) and sorted(map(repr, (line(r) for r in back if r["id"] in mine))) == sorted(map(repr, (line(r) for r in rows)))
 
 
 def day_of(receipt: Dict[str, Any], source: str) -> str:
@@ -299,14 +375,19 @@ def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: 
         out.append("%s, %s, %s to %s: %+.2f %%%s%s; %s" % (source, way, min(b["values"]), last, 100 * (closes[-1]["equity"] / closes[-1]["capital"] - 1),
                                                            "" if b["whole"] else " (ends at %s: what follows cannot be told)" % b["not_whole_from"],
                                                            " (the pilot has ended)" if b["ended"] else "", ", ".join("%s %d" % kv for kv in sorted(done.items()))))
-    seen: Dict[Tuple[str, str], List[float]] = {}
+    seen: Dict[Tuple[str, str, str, str], List[float]] = {}
+    count: Dict[Tuple[str, str, str, str], int] = {}
     for r in got["rows"]:
-        if r["row_kind"] == "name" and r["event"].startswith(("after_", "by_the_rule")):
+        if r["row_kind"] == "name":
             body = json.loads(r["body"])
-            if body.get("net") is not None:
-                seen.setdefault((r["event"], "bought" if body["decision"] == "BUY" else "not bought"), []).append(body["net"])
-    for (event, who), v in sorted(seen.items()):
-        out.append("names %s, %s: %d, mean %+.2f %%, %d above zero" % (who, event, len(v), 100 * sum(v) / len(v), sum(1 for x in v if x > 0)))
+            who = (r["class"], r["source"], "not recommended" if body["decision"] != "BUY" else "recommended and withdrawn" if body["withdrawn"] else "recommended")
+            if r["event"] in ("filled", "not_filled", "not_measurable"):
+                count[(*who, r["event"])] = count.get((*who, r["event"]), 0) + 1
+            elif r["event"].startswith(("after_", "by_the_rule")) and body.get("net") is not None:
+                seen.setdefault((*who, r["event"]), []).append(body["net"])
+    words = {"filled": "the simulated order filled", "not_filled": "the simulated order did not fill", "not_measurable": "not measurable"}
+    out += ["names, %s, %s, %s: %s (%d)" % (*k[:3], words[k[3]], n) for k, n in sorted(count.items())]
+    out += ["names, %s, %s, %s, simulated, %s: %d, mean %+.2f %%, %d above zero" % (*k, len(v), 100 * sum(v) / len(v), sum(1 for x in v if x > 0)) for k, v in sorted(seen.items())]
     causes: Dict[str, int] = {}
     for r in got["rows"]:
         why = json.loads(r["body"]).get("why") if r["row_kind"] == "name" and r["event"] == "not_measurable" else None
@@ -319,7 +400,7 @@ def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: 
 # --------------------------------------------------------------------------- reading and writing
 def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]]) -> Optional[pf.Name]:
     """The evidence of one name from the source that holds the most days, the deep history first. A day that any source shows without
-    volume is a day without trading in all of them."""
+    volume is a day without trading in all of them; a bar with a volume on such a day stays, so that the contradiction is told."""
     dead = set(halts)
     for rows in raw.values():
         dead |= {_dt.date.fromisoformat(str(r["date"])[:10]) for r in rows if pf._number(r.get("volume")) == 0}
@@ -327,7 +408,7 @@ def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], 
     if best is None:
         return None
     volume = {_dt.date.fromisoformat(str(r["date"])[:10]): pf._number(r.get("volume")) for r in raw[best]}
-    return pf.Name(xr.rows_of(raw[best], dead), {d: v for d, v in volume.items() if v is not None}, dead, events)
+    return pf.Name(xr.rows_of(raw[best]), {d: v for d, v in volume.items() if v is not None}, dead, events)
 
 
 def settled(market: pf.Market, last_day: _dt.date) -> _dt.date:
@@ -374,7 +455,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         receipts, conflicts = receipts_of(by_day)
         cal, last_day, _s, _f = pr._calendar(now)
         through = _dt.date.fromisoformat(last_day)
-        receipts = [r for r in receipts if r["session"] <= last_day]
+        receipts = every = [r for r in receipts if r["session"] <= last_day]
         missing = dr.missing_sessions([r["session"] for r in receipts] + conflicts, _dt.date.fromisoformat(first), through) if first <= last_day else []
         if not receipts:
             _out("no decision of a finished session since %s; %d session(s) without a receipt" % (first, len(missing)))
@@ -406,18 +487,23 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         for line in summary(got, receipts, conflicts, missing):
             _out(line)
         here = tables.present(TABLE)
-        written = tables.query("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
-                               "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE)) if here else []
-        new = to_append(written, got["rows"], through.isoformat())
-        _out("%d row(s) written before; %d new; %d stream(s) told again" % (len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision")))
+        select = ("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
+                  "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))
+        written = tables.query(select) if here else []
+        if len({r["id"] for r in written}) != len(written):
+            raise RuntimeError("the ledger holds a row twice")
+        ties = bind(written, every, receipts, settings_of(capital, first, reg["rule"]["functions_sha256"]), got["class"])
+        held: List[Tuple[Any, str]] = []
+        new = ties + to_append(written, got["rows"], through.isoformat(), held)
+        _out("%d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
+            len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision"), len(held), ": " + "; ".join(sorted({w for _k, w in held})) if held else ""))
         if (env.get("TFB_PAPER_LEDGER_WRITE") or "off").strip().lower() != "on":
             _out("TFB_PAPER_LEDGER_WRITE is not on: nothing written")
             return 0
         rows = [dict(r, written_at=now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), run_id=env.get("GITHUB_RUN_ID") or None, script_version=__version__) for r in new]
         if rows:
             append(tables, rows)
-            back = {r["id"] for r in tables.query("SELECT id FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))}
-            if not {r["id"] for r in rows} <= back:
+            if not read_back(tables.query(select), rows):
                 raise RuntimeError("the rows were not read back")
         _out("appended %d row(s) and read them back" % len(rows))
         return 0
