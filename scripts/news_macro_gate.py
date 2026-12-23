@@ -1838,14 +1838,20 @@ def in_window(published: Any, since: _dt.datetime, now: _dt.datetime) -> bool:
     return isinstance(published, _dt.datetime) and since <= published <= now + _dt.timedelta(hours=1)
 
 
-def origin_key(member: Dict[str, Any]) -> str:
-    """PURE: the headline without a trailing site name, normalised; "" when it is too short to tell a copy
-    from a coincidence (or absent). The tail is removed only when is_site_tail() says it is a site's name."""
+def headline_key(member: Dict[str, Any]) -> str:
+    """PURE: the headline without a trailing site name, normalised, however short; "" when there is none. The tail is removed only when
+    is_site_tail() says it is a site's name."""
     title = str(member.get("title") or "")
     m = _SITE_TAIL.search(title)
     if m and is_site_tail(m.group(1), str(member.get("domain") or "")):
         title = title[:m.start()]
-    t = normalize_text(title).strip()
+    return normalize_text(title).strip()
+
+
+def origin_key(member: Dict[str, Any]) -> str:
+    """PURE: headline_key(), or "" when it is too short to tell a copy from a coincidence: two macro headlines of three words may be two
+    stories. Within one event of one company they are not (one_voice())."""
+    t = headline_key(member)
     return t if len(t) >= ORIGIN_MIN_CHARS else ""
 
 
@@ -1871,7 +1877,7 @@ def one_voice(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """v1.16.0 PURE: the independent voices on an event of a company, whatever order the stories came in: each publisher once and each
     headline once, as many as can be had. A publisher asserts before it denies, says it as a fact before it says it as a rumour, and
     falling before rising; of what it says so, any headline will do, so a headline that two carry is given to the one that has
-    no other. What is left over are copies. Macro stories are origins(), as before."""
+    no other. A headline is the same one at any length: within one event of one company a short one is a copy too. What is left over are copies. Macro stories are origins(), as before."""
     if not members or any(str(m.get("scope") or "MACRO") == "MACRO" for m in members):
         return origins(members)
 
@@ -1879,7 +1885,7 @@ def one_voice(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return bool(m.get("denial")), bool(m.get("rumor")), int(m.get("direction") or 0)
 
     def order(m: Dict[str, Any]) -> Tuple[Any, ...]:
-        return (*stance(m), _TIER_RANK.get(m.get("tier", "F"), 9), origin_key(m), str(m.get("url") or ""), str(m.get("published") or ""), str(m.get("source") or ""))
+        return (*stance(m), _TIER_RANK.get(m.get("tier", "F"), 9), headline_key(m), str(m.get("url") or ""), str(m.get("published") or ""), str(m.get("source") or ""))
     by: Dict[str, List[Dict[str, Any]]] = {}
     for n, m in enumerate(sorted(members, key=order)):
         by.setdefault(str(m.get("domain") or "").lower() or "?%d" % n, []).append(m)
@@ -1889,7 +1895,7 @@ def one_voice(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
     def give(who: str, seen: set) -> bool:
         for m in says[who]:
-            k = origin_key(m) or "?" + who
+            k = headline_key(m) or "?" + who
             if k in seen:
                 continue
             seen.add(k)
@@ -1930,6 +1936,16 @@ def information_grade(members: Sequence[Dict[str, Any]]) -> int:
     return grade
 
 
+def event_headline(members: Sequence[Dict[str, Any]], grade: int, direction: int) -> str:
+    """v1.16.0 PURE: the headline that speaks for an event: of a company's, one of the voices its grade and direction rest on - a denial only
+    where the denials carry it (grade 5) - from the best tier; of the macro page, the best tier's, as before."""
+    def tier(m: Dict[str, Any]) -> int:
+        return _TIER_RANK.get(m.get("tier", "F"), 9)
+    if any(str(m.get("scope") or "MACRO") == "MACRO" for m in members):
+        return str(sorted(members, key=tier)[0]["title"])
+    return str(sorted(one_voice(members), key=lambda m: (bool(m.get("denial")) != (grade == 5), (m.get("direction") or 0) != direction, tier(m)))[0]["title"])
+
+
 def cluster_items(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
     for it in items:
@@ -1955,7 +1971,7 @@ def cluster_items(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "tier": best_tier(m.get("tier", "F") for m in members), "grade": grade,
             "direction": direction, "severity": sev,
             "latest": max(pubs) if pubs else None,
-            "headline": sorted(members, key=lambda m: _TIER_RANK.get(m.get("tier", "F"), 9))[0]["title"],
+            "headline": event_headline(members, grade, direction),
         })
     clusters.sort(key=lambda c: (_SEV_RANK.get(c["severity"], 3), c["grade"], -len(c["members"])))
     return clusters

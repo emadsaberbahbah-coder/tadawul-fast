@@ -681,6 +681,30 @@ def test_w5_no_order_of_the_stories_changes_a_word():
     assert len(gate.one_voice(every)) == 1
 
 
+def test_w5_a_short_headline_is_one_voice_too():
+    """ChatGPT P1-1 of 2f69196b: the same short denial on a second site was a second voice, and the BLOCK was gone."""
+    from itertools import permutations
+    says = (("reuters.com", "Qubit files for bankruptcy protection"), ("bloomberg.com", "Qubit seeks Chapter 11 protection"))
+    denied = (("example.com", "Qubit denies bankruptcy"), ("other.com", "Qubit denies bankruptcy"))
+    assert gate.origin_key({"title": denied[0][1]}) == "" != gate.headline_key({"title": denied[0][1]})
+    for rows in (says + denied[:1], says + denied):
+        assert {tuple(judged(said_by(*p))[1]) for p in permutations(rows)} == {("BLOCK",)}, rows
+    short = said_by(("a-site.com", "Qubit bankruptcy"), ("b-site.com", "Qubit Bankruptcy!"), ("c-site.com", "Qubit bankruptcy"))       # a repeated assertion
+    every = gate.classify_all(short, gate.Classifier(gate.load_taxonomy()), NOW)
+    assert len(gate.one_voice(every)) == 1 and len(gate.origins([dict(i, scope="MACRO") for i in every])) == 3                          # macro as before
+
+
+def test_w5_the_headline_shown_is_one_the_word_rests_on():
+    """ChatGPT P2 of 2f69196b: a bankruptcy BLOCK that displayed "... denies bankruptcy filing"."""
+    from itertools import permutations
+    rows = (("a-site.com", "Qubit Works files for bankruptcy"), ("b-site.com", "Qubit Works seeks Chapter 11 protection"), ("reuters.com", "Qubit Works denies bankruptcy filing"))
+    for p in permutations(rows):
+        (c,) = gate.cluster_items(gate.classify_all(said_by(*p), gate.Classifier(gate.load_taxonomy()), NOW))
+        assert "denies" not in c["headline"] or c["grade"] == 5
+        (d,) = gate.cluster_items(gate.classify_all(said_by(*[r for r in p if r[0] != "b-site.com"]), gate.Classifier(gate.load_taxonomy()), NOW))
+        assert d["grade"] == 5 and "denies" in d["headline"]
+
+
 @pytest.mark.parametrize("sources", [("google_news", "google_news"), ("google_news", "finnhub"), ("finnhub", "google_news"), ("finnhub", "marketaux")])
 @pytest.mark.parametrize("legacy", [False, True])
 def test_w5_a_story_given_out_again_is_remembered_from_its_last_time(sources, legacy):
