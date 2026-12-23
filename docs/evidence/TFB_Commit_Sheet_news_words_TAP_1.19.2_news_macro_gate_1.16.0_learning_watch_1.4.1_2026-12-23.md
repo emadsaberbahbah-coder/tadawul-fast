@@ -60,3 +60,9 @@ Storage identity, evidence and independence are three things now.
 2. A story about a company is one observation for each address and headline (`observation_id()`), fresh or remembered, in any order. Independence is still counted by publisher. In the first 72 hours a story of the old kind may be recorded once more under its new ID.
 3. An error of a feed is recognized in its attributes too, and an address needs a host's name, in the RSS and in the JSON sources.
 4. A time at the edge of the calendar is no time: the fault is that article's alone.
+
+## After the review of 24a9c940 (two P1, two P2)
+
+1. A publisher has one voice on an event of a company (`one_voice()`), for the denials, the grade and the direction: the story that asserts the event before its own denial, the falling reading before another. All observations stay on record. Macro stories count as before.
+2. The time of publication is part of a story's ID, and a copy with a later time is not folded away: a story given out again is remembered from its last publication. It confirms nothing more.
+3. (P2) A company story's time is rounded up to the minute in the cell, so memory never speaks before it was published. A feed whose status says an error has no credit.

@@ -910,15 +910,17 @@ def item_id(url: str, title: str, source: str, scope: str = "") -> str:
 
 
 def observation_id(it: Dict[str, Any], now: Optional[_dt.datetime] = None) -> str:
-    """v1.16.0 PURE: the Item ID. A story about a company is one observation for each address AND headline: a page that said "reports
-    results" at seven and "files for bankruptcy" at eight has said both. One that may not speak at `now` (usable_now()) has an ID
+    """v1.16.0 PURE: the Item ID. A story about a company is one observation for each address, headline AND time of publication: a page that
+    said "reports results" at seven and "files for bankruptcy" at eight has said both, and a story given out again later is remembered
+    for as long as its last publication. One that may not speak at `now` (usable_now()) has an ID
     of its own with its time, so a good copy of a later run is recorded beside it. Independence is counted by publisher, not
     by ID. Macro stories and filings keep one ID an address, as before."""
     url, title, source, scope = (str(it.get(k) or "") for k in ("url", "title", "source", "scope"))
     if scope in ("", "MACRO") or source == "edgar":
         return item_id(url, title, source, scope)
-    mark = "" if now is None or usable_now(it, now) else "|not usable %s" % it.get("published")
-    return item_id("%s|%s%s" % (url.strip() or source, " ".join(title.lower().split()), mark), title, source, scope)
+    at = it.get("published")
+    mark = "" if now is None or usable_now(it, now) else "|not usable"
+    return item_id("%s|%s|%s%s" % (url.strip() or source, " ".join(title.lower().split()), at.astimezone(UTC).isoformat() if isinstance(at, _dt.datetime) else at, mark), title, source, scope)
 
 
 def web_address(v: Any) -> bool:
@@ -1318,6 +1320,8 @@ def feed_fault(payload: Any) -> str:
     root = _feed_root(payload)
     for el in root.iter():
         name = _local(el.tag).lower()
+        if name == "status" and (el.text or "").strip().lower().startswith(("err", "fail")):
+            return "a feed that says an error"
         if (name in ("error", "errors", "fault", "message") and ("".join(el.itertext()).strip() or el.attrib)
                 or any(_local(a).lower() in ("error", "errors", "fault") for a in el.attrib)):
             return "a feed that says an error"
@@ -1505,10 +1509,13 @@ def fold_new_sources(items: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, An
 
     older = set()
     claimed: Dict[Tuple[str, str, str], str] = {}
+    last: Dict[Tuple[str, str, str], _dt.datetime] = {}       # v1.16.0: a company's story, the latest publication that is kept
     for it in items:
         k = key(it)
         if k is None:
             continue
+        if it.get("published") and (it.get("source") not in NEW_SOURCES or it.get("memory")):
+            last[k] = max(last.get(k, it["published"]), it["published"])
         if it.get("source") not in NEW_SOURCES:
             older.add(k)
         elif it.get("memory"):
@@ -1519,8 +1526,11 @@ def fold_new_sources(items: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, An
         src = it.get("source")
         k = key(it) if src in NEW_SOURCES else None
         if k is not None:
-            mine = iid(it)
-            if k in older or claimed.setdefault(k, mine) != mine:
+            mine, at = iid(it), it.get("published")
+            newer = k[0] != "MACRO" and at is not None and (k not in last or at > last[k])      # given out again since: that copy is evidence for longer
+            if newer:
+                last[k] = at
+            if (k in older or claimed.setdefault(k, mine) != mine) and not newer:
                 left[src] = left.get(src, 0) + 1
                 continue
         kept.append(it)
@@ -1857,10 +1867,29 @@ def origins(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def one_voice(members: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """v1.16.0 PURE: of stories about a company, one member a publisher, in first-seen order: however often it has said a thing, it is one
+    voice. The one that asserts the event speaks for it before its own denial, and the falling reading before another. A member without
+    a publisher, and macro stories, are left as they are."""
+    out: List[Dict[str, Any]] = []
+    at: Dict[str, int] = {}
+    weight = lambda m: (bool(m.get("denial")), m.get("direction", 0))  # noqa: E731
+    for m in members:
+        dom = str(m.get("domain") or "").lower()
+        if not dom or str(m.get("scope") or "MACRO") == "MACRO":
+            out.append(m)
+        elif dom not in at:
+            at[dom] = len(out)
+            out.append(m)
+        elif weight(m) < weight(out[at[dom]]):
+            out[at[dom]] = m
+    return out
+
+
 def information_grade(members: Sequence[Dict[str, Any]]) -> int:
     """Admiralty-style: 1 confirmed .. 6 social only. v1.10.0: graded on the origins - a headline reprinted
     by several sites is one member."""
-    members = origins(members)
+    members = one_voice(origins(members))
     denials = [m for m in members if m.get("denial")]
     if denials:
         # A denial weighs against the story only when denials are at least
@@ -1895,7 +1924,7 @@ def cluster_items(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         groups.setdefault(key, []).append(it)
     clusters = []
     for (scope, etype, anchor), members in groups.items():
-        dirs = [m.get("direction", 0) for m in origins(members)]     # v1.12.0 (audit A4): a copy votes once
+        dirs = [m.get("direction", 0) for m in one_voice(origins(members))]     # v1.12.0 (audit A4): a copy votes once; v1.16.0: so does a publisher
         direction = 1 if sum(dirs) > 0 else (-1 if sum(dirs) < 0 else 0)
         sev = min((m.get("severity") or "L" for m in members), key=lambda s: _SEV_RANK.get(s, 3))
         pubs = [m["published"] for m in members if m.get("published")]
@@ -3260,7 +3289,10 @@ def pick_new(classified: Sequence[Dict[str, Any]], existing: Iterable[str], max_
 
 def item_row(it: Dict[str, Any], run_id: str) -> List[Any]:
     rd = "denial" if it.get("denial") else ("rumour" if it.get("rumor") else "")
-    return [it["id"], fmt_riyadh(it["first_seen"]), fmt_utc(it.get("published")), it["scope"],
+    at = it.get("published")
+    if at is not None and it["scope"] != "MACRO" and (at.second or at.microsecond):
+        at = at.replace(second=0, microsecond=0) + _dt.timedelta(minutes=1)      # v1.16.0: the cell has no seconds; never remembered as earlier than it was
+    return [it["id"], fmt_riyadh(it["first_seen"]), fmt_utc(at), it["scope"],
             it.get("event_type", ""), it.get("direction", 0), it.get("severity", ""), rd,
             it.get("source", ""), it.get("domain", ""), it.get("tier", "F"),
             it.get("cluster_grade", ""), (it.get("title") or "")[:250], (it.get("url") or "")[:500],
