@@ -8,10 +8,13 @@ v1.16.0 (2026-12-23) -- [NAMES-RECORD] WHAT THE RUN KNOWS ABOUT EACH COMPANY, WH
 WHY (ChatGPT's review, 23 Dec 2026): the only record of a BLOCK on a company was the Names Flagged cell, which is cut at
   1,500 characters: of fifteen BLOCKs the page could read thirteen, and a headline that held the words of a flag could
   read as one. Nothing said which companies the run had looked at, and the plan's own picks were not among them.
-WHAT: before its row in _News_Gate each run writes one row to its own tab _News_Gate_Names: the run's time and id, and a
-  record in JSON - the companies it looked at, those whose SEC filings were read, every BLOCK with its reason, whether
-  the list of names was read, and the company sources that failed. No name is ever cut from it; a long reason is. The
-  Today Action Plan reads it by the run's id and time. The list of names takes the latest plan's picks after the
+WHAT: before its row in _News_Gate each run writes one record to its own tab _News_Gate_Names, over the last one: the run's
+  time and id, and in JSON the companies it looked at, those whose SEC filings were read, every BLOCK with every reason,
+  whether the list of names was read, and the company sources that answered whole and those that failed. No name and no
+  reason is ever cut from it; the words of a long one are. The gate's row carries the record's SHA-256 in a new last column
+  (Names Record), and the Today Action Plan takes a record only with that digest. "Filings were read" needs the SEC's
+  answer to be that issuer's, with every column of its list as long as the others (edgar_fault()): an empty or a cut
+  answer is a source that failed (ChatGPT's review of 232c7d94). The list of names takes the latest plan's picks after the
   holdings (_Daily_Plan), inside the same limit TFB_NEWS_GATE_MAX_NAMES. No verdict rule and no other tab changes.
 Rollback: git revert (the gate is observe-only).
 v1.15.0 (2026-12-01) -- [SECTOR-WATCH] A US BANK FAILURE NAMES THE BANKS, NOT JUST "THE MARKET"
@@ -669,7 +672,7 @@ COMPANY_SOURCES = ("edgar", "google_news", "bing_news", "finnhub", "marketaux", 
 SITUATIONS_HEADER = ["Run At (Riyadh)", "Run ID", "Situation", "Independent"]
 GATE_HEADER = ["Run At (Riyadh)", "Run ID", "Verdict", "Drivers", "Scheduled Events",
                "Market", "Names Flagged", "Items (new/classified/collected)",
-               "Sources OK", "Sources Failed", "Mode", "Version"]
+               "Sources OK", "Sources Failed", "Mode", "Version", "Names Record"]
 ITEMS_HEADER = ["Item ID", "First Seen (Riyadh)", "Published (UTC)", "Scope", "Event Type",
                 "Direction", "Severity", "Rumour/Denial", "Source", "Domain", "Tier",
                 "Cluster Grade", "Headline", "URL", "Cluster", "Run ID"]
@@ -1522,6 +1525,25 @@ def _edgar_time(row_date: str, accept: str) -> Optional[_dt.datetime]:
         except (TypeError, ValueError):
             continue
     return None
+
+
+def edgar_fault(payload: Any, cik: int, since: _dt.datetime) -> str:
+    """v1.16.0 PURE: '' when the SEC's answer is this issuer's list of filings and whole, else what is wrong with it."""
+    try:
+        if int(str(payload["cik"])) != int(cik):
+            return "another issuer's filings"
+        rec = payload["filings"]["recent"]
+        lists = [rec[k] for k in ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "items", "primaryDocument")]
+    except (KeyError, TypeError, ValueError):
+        return "no list of filings"
+    if not all(isinstance(x, list) for x in lists) or not lists[0] or len({len(x) for x in lists}) != 1:
+        return "a list of filings that is empty or not whole"
+    when = [_edgar_time(str(d or ""), str(a or "")) for d, a in zip(lists[1], lists[2])]
+    if any(t is None or not str(f or "").strip() for t, f in zip(when, lists[3])):
+        return "a filing without a form or a time"
+    if any(t >= since and str(f) in ("8-K", "8-K/A") and not str(i or "").strip() for t, f, i in zip(when, lists[3], lists[4])):
+        return "an 8-K without its items"
+    return ""
 
 
 def parse_edgar_submissions(payload: Any, symbol: str, cik: int,
@@ -2496,11 +2518,15 @@ class Collector:
             self.sleep(0.15)
             try:
                 payload = self._get("edgar", EDGAR_SUBMISSIONS.format(cik=cik), headers=hdr).json()
-                got = parse_edgar_submissions(payload, sym, cik, since)
+                fault = edgar_fault(payload, cik, since)          # v1.16.0: what it does hold is still read; it is not "read" for coverage
+                got = parse_edgar_submissions(payload, sym, cik, since) if not fault.startswith("another") else []
                 out.extend(got)
                 self._note("edgar", len(got))
                 guard.success()
-                self.filings_read.add(sym)                 # v1.16.0 [NAMES-RECORD]
+                if fault:
+                    self._fail("edgar", f"{sym}: {fault}")
+                else:
+                    self.filings_read.add(sym)             # v1.16.0 [NAMES-RECORD]
             except Exception as exc:
                 self._fail("edgar", f"{sym}: {exc}")
                 guard.failure()
@@ -2778,7 +2804,10 @@ def ensure_tab(sheets: Any, sid: str, tab: str, header: Sequence[str]) -> None:
         if resp.status_code != 200:
             raise RuntimeError(f"create {tab}: HTTP {resp.status_code}")
         vals = []
-    if not vals or not vals[0]:
+    have = [str(x).strip() for x in vals[0]] if vals else []
+    while have and not have[-1]:
+        have.pop()
+    if not have or (len(have) < len(header) and have == list(header)[: len(have)]):   # v1.16.0: a new last column is named too
         resp = sheets.put(f"{SHEETS_API}/{sid}/values/{_rng(tab, 'A1')}?valueInputOption=RAW",
                           json={"values": [list(header)]}, timeout=60)
         if resp.status_code != 200:
@@ -3006,17 +3035,18 @@ def scope_words(rep: Dict[str, Any]) -> str:
 
 
 def names_record(rep: Dict[str, Any]) -> List[Any]:
-    """v1.16.0 PURE [NAMES-RECORD]: the run's row for NAMES_TAB. Every company looked at and every BLOCK is in it; only a reason
-    is ever shortened, to keep the cell under the sheet's limit."""
+    """v1.16.0 PURE [NAMES-RECORD]: the run's row for NAMES_TAB. Every company looked at, every BLOCK and every reason is in it; only
+    the words of a reason are ever shortened, to keep the cell under the sheet's limit."""
     blocks: Dict[str, List[str]] = {}
     for s, f in _flags(rep["gate"]):
         if f["level"] == "BLOCK":
             blocks.setdefault(s, []).append(f["why"])
     failed = sorted(k for k in rep["sources_failed"] if k in COMPANY_SOURCES)
-    for cut in (300, 80, 0):
+    whole = sorted(k for k, n in rep["sources_ok"].items() if k in COMPANY_SOURCES and k not in failed and n)     # none for any name is no answer
+    for cut in (300, 80, 20, 0):
         text = json.dumps({"format": NAMES_FORMAT, "names_read": not rep.get("scope_state"), "why": str(rep.get("scope_state") or "")[:200],
                            "checked": sorted({s["symbol"] for s in rep.get("scope") or []}), "filings_read": sorted(rep.get("filings_read") or []),
-                           "blocks": {s: [w[:cut] for w in v[:5]] for s, v in sorted(blocks.items())}, "sources_failed": failed},
+                           "blocks": {s: [w[:cut] for w in v] for s, v in sorted(blocks.items())}, "sources_failed": failed, "sources_whole": whole},
                           sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         if len(text) <= 45000:
             return [fmt_riyadh(rep["now"]), rep["run_id"], text]
@@ -3039,7 +3069,7 @@ def gate_row(rep: Dict[str, Any]) -> List[Any]:
             ", ".join(f"{k}={v}" for k, v in sorted(rep["sources_ok"].items())),
             # v1.5.0: 1000 characters (was 500), so the feeds a new source could not read stay named
             "; ".join(f"{k}: {v}" for k, v in sorted(rep["sources_failed"].items()))[:1000],
-            rep["mode"], __version__]
+            rep["mode"], __version__, hashlib.sha256(names_record(rep)[2].encode("utf-8")).hexdigest()]
 
 
 def render_digest(rep: Dict[str, Any], public: bool = False) -> str:
@@ -3352,7 +3382,9 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
                 update_rows(sheets, sid, ECON_TAB, upd)
                 append_rows(sheets, sid, ECON_TAB, new)
             ensure_tab(sheets, sid, NAMES_TAB, NAMES_HEADER)                # v1.16.0: first, so a gate row never stands without it
-            append_rows(sheets, sid, NAMES_TAB, [names_record(rep)])
+            resp = sheets.put(f"{SHEETS_API}/{sid}/values/{_rng(NAMES_TAB, 'A1')}?valueInputOption=RAW", json={"values": [NAMES_HEADER, names_record(rep)]}, timeout=60)
+            if resp.status_code != 200:
+                raise RuntimeError(f"record {NAMES_TAB}: HTTP {resp.status_code}")
             ensure_tab(sheets, sid, GATE_TAB, GATE_HEADER)
             append_rows(sheets, sid, GATE_TAB, [gate_row(rep)])
             if gate.get("situations"):   # v1.14.0 [ONGOING]: the whole history, not the cut Drivers cell

@@ -662,8 +662,8 @@ V2 = [["TOP 10 INVESTMENTS — DECISION v2", "", "EXECUTABLE", "run 1 · cockpit
       ["4", "NMM.US · Navios", "", "", "FAST-TRACK (day 2)", "88.00 USD", "—", "—", "research"],
       [], ["next table"]]
 NEWS = [["Run At (Riyadh)", "Run ID", "Verdict", "Drivers"],
-        ["2026-11-11 04:34", "1", "GO", ""],
-        ["2026-11-12 03:32", "2", "NO_NEW_ENTRY", "macro: war_escalation/hormuz grade 1, 17 sources"]]
+        ["2026-11-11 04:34:00", "1", "GO", ""],
+        ["2026-11-12 03:32:00", "2", "NO_NEW_ENTRY", "macro: war_escalation/hormuz grade 1, 17 sources"]]
 CASH = [["Date", "Time", "Type", "Amount SAR", "Balance SAR", "Delta vs Prev", "Note"],
         ["2026-11-10", "", "SNAPSHOT (broker read)", "33,125.00", "", "", ""],
         ["2026-11-12", "", "CALCULATED SNAPSHOT", "-15,578.18", "17,546.82", "-15,578.18", "deduction"]]
@@ -787,7 +787,7 @@ def test_t8_funding_news_age_optional_reads_and_off(monkeypatch, capsys):
     assert [page[cc + 2 + i][:2] for i in (0, 1)] == [["NMM.US", "NOT FUNDED"], ["EFC.US", "WAIT"]]   # section C says what A says
     assert page[2][0].startswith("3 step(s) on holdings · 0 new buy(s) open") and "· NOT FUNDED: NMM.US · NEWS GATE: NO NEW ENTRY" in page[2][0]
     assert any(r[0] == "NMM.US" and r[1] == "OPEN, not funded today" and r[8] == "ALIGNED: no page sizes it." for r in page)
-    fresh_go = aligned_book(_News_Gate=Sheet(NEWS + [["2026-11-12 08:00", "3", "GO", ""]]))   # the latest verdict is GO
+    fresh_go = aligned_book(_News_Gate=Sheet(NEWS + [["2026-11-12 08:00:00", "3", "GO", ""]]))   # the latest verdict is GO
     assert tap.run_once(False, book=fresh_go, now=NOW, capture=plan_capture()) == 0
     gp = fresh_go.tabs["Today_Action_Plan"].values
     assert not any(r[1] == "NEWS" for r in gp) and "NEWS GATE" not in gp[2][0] and any(r[0] == "GO" and r[2] == "2026-11-12 08:00 Riyadh · no driver recorded" for r in gp)

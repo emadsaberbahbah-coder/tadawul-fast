@@ -10,8 +10,9 @@ v1.19.2 (2026-12-23)
     earlier GO stand, and a BLOCK on one company (an 8-K of a bankruptcy, a default, a delisting or false accounts, or a
     graded event) stayed in the gate's own tab. Now the latest row alone counts: with a verdict, a real time that is not
     after this run, and inside TFB_TAP_NEWS_MAX_H; else the tile says NOT CURRENT. What the gate knows about a company comes
-    whole from _News_Gate_Names (news_macro_gate 1.16.0), by the run's id and time, never from the shortened cell. Without
-    that record a GO reads GO, MACRO ONLY. A paper pick names each of these among the checks that fail, and a company that
+    whole from _News_Gate_Names (news_macro_gate 1.16.0), by the run's id, its time and the digest in the gate's row, never from
+    the shortened cell. Without that record, or with fewer than two company-news sources that answered whole, a GO reads GO,
+    MACRO ONLY. Both tabs are read to their last row. A paper pick names each of these among the checks that fail, and a company that
     the gate did not look at. Words only: the gate stays observe-only and no decision, order or size changes.
     Rollback: git revert.
 v1.19.1 (2026-12-23)
@@ -669,6 +670,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import math
 import json
 import os
@@ -1376,37 +1378,57 @@ def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime, names: Se
     out.update({"read": bool(v), "verdict": v, "drivers": text(cell(r, col.get("Drivers"))), "at": _stamp(when),
                 "fault": "" if v in NEWS_VERDICTS else "the news gate's latest row has no verdict"})
     try:
-        t = _dt.datetime.strptime(when[:19], "%Y-%m-%d %H:%M:%S" if len(when) > 16 else "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH)
+        t = _dt.datetime.strptime(when if re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", when) else "", "%Y-%m-%d %H:%M:%S").replace(tzinfo=RIYADH)
     except ValueError:                                              # no time, or no such day
         t = None
     if t is not None and t <= now:
         out["age_h"] = (now - t).total_seconds() / 3600.0
     elif not out["fault"]:
         out["fault"] = "the news gate's latest row has no usable time" if t is None else "the news gate's latest row is dated after this run"
-    out["companies"] = _news_companies(names, run, when)
+    out["companies"] = _news_companies(names, run, when, text(cell(r, col.get("Names Record"))))
     return out
 
 
-def _news_companies(names: Sequence[Sequence[Any]], run: str, at: str) -> Optional[Dict[str, Any]]:
-    """1.19.2 (pure): the record that the gate's run `run` left about the companies, or None: no row of that id and time, or a
-    record that is not whole. {"checked": set, "filings": set, "blocks": {symbol: [reason]}, "names_read", "failed": [source]}."""
+def _news_companies(names: Sequence[Sequence[Any]], run: str, at: str, sha: str) -> Optional[Dict[str, Any]]:
+    """1.19.2 (pure): the record that the gate's run `run` left about the companies, or None: not that run's, not the text whose digest
+    the gate's row carries, or not whole. {"checked": set, "filings": set, "blocks": {symbol: [reason]}, "names_read", "failed": [source],
+    "whole": [source]}."""
+    def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        if len({k for k, _v in pairs}) != len(pairs):
+            raise ValueError("a key twice")
+        return dict(pairs)
     rows = [list(r) for r in names if r]
     h, col = find_table(rows, ("Run ID", "Record"))
-    if h is None or not run or not at:
+    if h is None or not run or not at or not sha:
         return None
     mine = [r for r in rows[h + 1:] if text(cell(r, col["Run ID"])) == run and text(cell(r, col.get("Run At (Riyadh)"))) == at]
-    if len(mine) != 1:
+    if len(mine) != 1 or hashlib.sha256(str(cell(mine[0], col["Record"]) or "").encode("utf-8")).hexdigest() != sha:
         return None
     try:
-        d = json.loads(text(cell(mine[0], col["Record"])))
-        lists = [d["checked"], d["filings_read"], d["sources_failed"]]
+        d = json.loads(str(cell(mine[0], col["Record"])), object_pairs_hook=once)
+        lists = [d["checked"], d["filings_read"], d["sources_failed"], d["sources_whole"]]
         if (d["format"] != "1" or type(d["names_read"]) is not bool or not all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in lists)
                 or not isinstance(d["blocks"], dict) or not all(isinstance(x, list) and x for x in d["blocks"].values())):
             return None
     except (ValueError, KeyError, TypeError):
         return None
-    return {"checked": {_bare(x) for x in lists[0]}, "filings": {_bare(x) for x in lists[1]}, "failed": lists[2], "names_read": d["names_read"],
+    return {"checked": {_bare(x) for x in lists[0]}, "filings": {_bare(x) for x in lists[1]}, "failed": lists[2], "whole": lists[3], "names_read": d["names_read"],
             "blocks": {_bare(k): [text(w) for w in x] for k, x in d["blocks"].items()}}
+
+
+NEWS_SOURCES_LEAST = 2                                              # 1.19.2: company news beside the SEC's filings, from sources that answered whole
+
+
+def news_covered(news: Dict[str, Any]) -> str:
+    """1.19.2 (pure): '' when the run looked at the companies well enough for a GO to speak of them, else why not: its list was read, the
+    SEC's filings came for a company at least, and NEWS_SOURCES_LEAST company-news sources answered without a fault."""
+    c = news.get("companies")
+    if c is None:
+        return "the news gate left no whole record of the companies it checked"
+    if not c["names_read"]:
+        return "the news gate could not read its list of companies"
+    n = len([x for x in c["whole"] if x != "edgar"])
+    return "" if n >= NEWS_SOURCES_LEAST else "only %d company-news source(s) answered the news gate whole (failed: %s)" % (n, ", ".join(c["failed"]) or "none tried")
 
 
 def _bare(s: Any) -> str:
@@ -1423,12 +1445,12 @@ def news_checks(news: Dict[str, Any], symbol: Any, max_h: float) -> List[str]:
     if not news_current(news, max_h):
         return [news.get("fault") or "the news gate is not current (%s)" % ("no usable time" if news.get("age_h") is None else "%.0f h old" % news["age_h"])]
     out = [] if news.get("verdict") == "GO" else ["news gate %s" % text(news.get("verdict")).replace("_", " ")]
-    c, s = news.get("companies"), _bare(symbol)
+    c, s, thin = news.get("companies"), _bare(symbol), news_covered(news)
     if c is None:
-        return out + ["the news gate left no whole record of the companies it checked"]
+        return out + [thin]
     out += ["news gate BLOCK on this company: %s" % (why[:160] or "no reason recorded") for why in c["blocks"].get(s, [])]
-    if not c["names_read"]:
-        out.append("the news gate could not read its list of companies")
+    if thin:
+        out.append(thin)
     if s not in c["checked"]:
         out.append("the news gate did not look at this company")
     elif s not in c["filings"]:
@@ -3401,8 +3423,8 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
         t.append(("NEWS GATE", "not read", news.get("fault") or "_News_Gate", "warn"))
     elif news.get("fault") or (news["verdict"] == "GO" and not d.get("news_known", True)):     # 1.19.2 [NEWS-WORD]
         t.append(("NEWS GATE", "NOT CURRENT", news.get("fault") or "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
-    elif news["verdict"] == "GO" and not (news.get("companies") or {}).get("names_read"):
-        t.append(("NEWS GATE", "GO, MACRO ONLY", "the companies were not checked", "warn"))
+    elif news["verdict"] == "GO" and news_covered(news):
+        t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news), "warn"))
     else:
         t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
@@ -3972,7 +3994,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                "Evidence_Board": _read(b, "Evidence_Board", "A1:L120"),
                "Consistency_Check": _read(b, "Consistency_Check", "A1:G60")}
         more: Dict[str, List[List[Any]]] = {}
-        tabs = ((T10_TAB, "A1:AE120" if agree_on() else "A1:AE60"), (V2_TAB, "A1:P70"), (NEWS_TAB, "A1:L3000"), (NEWS_NAMES_TAB, "A1:C3000"), (CASH_TAB, "A1:G2000"),
+        tabs = ((T10_TAB, "A1:AE120" if agree_on() else "A1:AE60"), (V2_TAB, "A1:P70"), (NEWS_TAB, "A1:M"), (NEWS_NAMES_TAB, "A1:C"), (CASH_TAB, "A1:G2000"),
                 (HR_TAB, HR_RANGE)) if aligned else ()               # 1.8.0: Holding_Read (optional)
         if aligned and hold_align:                                  # 1.5.0
             tabs = tabs + ((PFD_TAB, PFD_RANGE), (PF2_TAB, PF2_RANGE))

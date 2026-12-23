@@ -6,3 +6,10 @@
 - **Learning:** the page says POSITIVE EVIDENCE - REVIEW REQUIRED where it said PROVEN; the stored word stays.
 - **Unchanged:** the gate stays observe-only; no decision, order, size, verdict rule or public log changes (the public report holds a count of the filings read, no name).
 - **Tests:** `tests/test_tap_v1192_news_word.py` and the gate's suites. **Rollback:** git revert.
+
+## After the review of 232c7d94
+
+- "Filings read" needs the SEC's own answer for that issuer: its number, every list of the same length, a form and a time for each filing, the items of each recent 8-K. Anything else is a failed source; what such an answer does hold is still read.
+- A GO speaks of the companies only when at least two company-news sources, beside the SEC, answered without a fault and with something. Else GO, MACRO ONLY, with the failed sources named. A known BLOCK is always shown.
+- Both tabs are read to their last row. The record is one row, written over the last one, and the gate's row carries its SHA-256 (new last column, named in an existing tab too). A record without that digest, or with a key twice, clears nothing.
+- Every reason of a BLOCK is kept. A time counts only in the exact form that the gate writes.
