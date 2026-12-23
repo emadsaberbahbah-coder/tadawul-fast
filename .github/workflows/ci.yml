@@ -2,6 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.233 (2026-12-23) -- THE LEAN JOB HAS TIME TO FINISH
+#
+# v1.1.233: lean-unit timeout-minutes 20 -> 30. On 23 Dec the same pytest list (12,032 passed, 36 skipped) took 687 s on one runner and
+# 1,128 s to about 1,180 s on others, and the job was cut by its own limit three times that day (once on main, and on both attempts of this
+# change's pull-request run, where every test had passed): the required verdict went red on a clock, not on a test. No test, step or
+# verdict changes.
+#
 # VERSION 1.1.232 (2026-12-23) -- WHAT THE EXIT PLAN DID NOT READ GIVES NO ACTION
 #
 # v1.1.232: run tests/test_exit_plan_v1160_evidence.py with the exit plan's suites (scripts/exit_plan.py 1.16.0 [EVIDENCE],
@@ -2263,7 +2270,7 @@ jobs:
   lean-unit:
     name: 🧪 Decision-layer suites (lean)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30   # v1.1.233: 20 cut the job with every test passed when a runner took 19 minutes over the pytest list
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
