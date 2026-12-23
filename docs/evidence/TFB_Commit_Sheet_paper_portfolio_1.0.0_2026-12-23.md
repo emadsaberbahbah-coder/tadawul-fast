@@ -19,3 +19,10 @@
 - Each close also holds the overnight exposure (`overnight()`): the share invested, the largest position, the loss down to the working stops, and the loss if every position opened 5, 10 or 20 % lower. A position without a stop leaves the loss to the stops unknown. No rule reads it.
 - The numbers of `LIMITS` are the reviewer's, for paper alone.
 - A test runs the whole path: a receipt built with a failed list, its seal, the withdrawal of its purchase, the recovery of the list, and both sources in the ledger.
+
+## After the review of c138a6f8 (the four on execution; the evidence and the ledger follow)
+
+1. A stop that this session's open cancelled (a split, a special dividend) bars a new purchase of the same session; the close sets it again.
+2. The portfolio's own lines are asked before the name's evidence: a full portfolio turns a name away and does not end the simulation for want of its prices.
+3. A split that leaves no whole share is paid in cash and ends the position (`settled`); the row of every split says what was paid for a part of a share.
+4. Prices with a slippage or a spread are exact decimals.

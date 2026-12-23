@@ -38,7 +38,7 @@ import math
 import statistics
 import sys
 from pathlib import Path
-from decimal import Decimal, localcontext
+from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -293,10 +293,10 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
         out.append(dict({"id": key, "source": source, "decision_session": order["session"], "symbol": order["symbol"], "session": day.isoformat(),
                          "event": event}, **{k: float(v) if isinstance(v, Decimal) else v for k, v in more.items()}))
 
-    def sell(p: Position, shares: int, price: float, day: _dt.date, event: str, why: str) -> None:
+    def sell(p: Position, shares: int, price: Decimal, day: _dt.date, event: str, why: str) -> None:
         nonlocal cash
         fee = fee_of(shares, x)
-        cash += D(shares) * D(price) - fee
+        cash += D(shares) * price - fee
         p.shares -= shares
         say(day, p.order, event, shares=shares, price=price, commission=fee, left=p.shares, why=why)
 
@@ -309,8 +309,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
         raise _End
 
     def session(s: _dt.date) -> None:
-        nonlocal cash, held, worth, best, over
-        bare = [p for p in held if p.stop is None]                         # 1 what the last close knew
+        nonlocal cash, held, worth, best, over                             # 1 what the last close knew
         known = {"worth": worth, "capital": start, "room": cash - worth * D(x["floor_pct"]) / 100, "places": len(held), "exposure": sum((D(p.shares) * D(p.last) for p in held), Decimal(0)),
                  "risk": sum((_loss(p.shares, p.last, p.stop, x, 1) for p in held if p.stop is not None), Decimal(0)), "drawdown": best - (worth - start)}
         names = {p.order["symbol"] for p in held}
@@ -332,16 +331,21 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 cash += paid
                 say(s, p.order, "dividend", amount=paid, shares=p.shares)
             if e.ratio != 1.0:
-                exact = p.shares * e.ratio
-                p.shares = int(math.floor(exact + 1e-9))
-                cash += (D(exact) - p.shares) * D(bar[1])                  # a part of a share is paid in cash
-                say(s, p.order, "split", ratio=e.ratio, shares=p.shares)
+                exact = D(p.shares) * D(e.ratio)
+                p.shares = int((exact + Decimal("1e-9")).to_integral_value(ROUND_FLOOR))
+                paid = max(Decimal(0), exact - p.shares) * D(bar[1])       # a part of a share is paid in cash, at this open
+                cash += paid
+                say(s, p.order, "split", ratio=e.ratio, shares=p.shares, paid=paid)
+                if not p.shares:                                           # nothing whole is left: the position ends with that payment
+                    p.plan, p.fault = "", ""
+                    say(s, p.order, "settled", shares=0, left=0, amount=paid, why="the split left no whole share")
             if e.kind == "unknown":
                 p.fault = "a dividend of unknown kind"                     # it matters only to who still holds after this open
             elif e.kind and e.kind != "ordinary":
                 p.stop = None
                 say(s, p.order, "stop_cancelled", why=e.kind)
             todays.append((p, bar))
+        bare = [p for p in held if p.shares and p.stop is None]            # a stop that this open cancelled protects nothing until the close sets it again (P1-1 of c138a6f8)
         reserved: List[Tuple[Dict[str, Any], int]] = []                    # 3 reservations, before any price of this session
         opens = _opens(s)
         for o in mine.get(s.isoformat(), []):
@@ -357,6 +361,10 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
             if why:
                 say(s, o, "turned_away", why=why, recommended=o["qty"])
                 continue
+            why = _fits(1, o, x, known)                                    # what the portfolio's own lines refuse asks nothing of the name's evidence (P1-2 of c138a6f8)
+            if why:
+                say(s, o, "turned_away", why=why, recommended=o["qty"])
+                continue
             try:
                 name = market.names.get(o["symbol"])
                 if name is None:
@@ -364,7 +372,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 cap = liquid(name, s, market.sessions, x)
             except xr.Unresolved as fault:
                 end(s, o, str(fault), o["qty"])
-            why = "the volume of the name is too small" if cap < 1 else _fits(1, o, x, known)
+            why = "the volume of the name is too small" if cap < 1 else ""
             n = min(o["qty"], cap)
             while not why and _fits(n, o, x, known):                       # every line is easier to keep with a share less
                 n -= 1
@@ -381,22 +389,22 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
             say(s, o, "reserved", shares=n, recommended=o["qty"], limit=o["limit"], stop=o["stop"], volume_cap=cap)
             reserved.append((o, n))
         for p, bar in todays:                                              # 4 the open: sales decided at the last close, gaps
-            if bar is None:
+            if bar is None or not p.shares:
                 continue
             if p.plan == "all":
-                sell(p, p.shares, bar[1] * (1.0 - x["sale_spread"]), s, "sold", "the exit rule at the last close")
+                sell(p, p.shares, D(bar[1]) * (1 - D(x["sale_spread"])), s, "sold", "the exit rule at the last close")
                 p.fault = ""
             elif p.fault:
                 end(s, p.order, p.fault, p.shares, p)
             elif p.plan == "half":
                 p.half = True
                 if p.shares // 2:
-                    sell(p, p.shares // 2, bar[1] * (1.0 - x["sale_spread"]), s, "sold_half", "the first target at the last close")
+                    sell(p, p.shares // 2, D(bar[1]) * (1 - D(x["sale_spread"])), s, "sold_half", "the first target at the last close")
                 else:
                     say(s, p.order, "half_not_possible", shares=p.shares)
             p.plan = ""
             if p.shares and p.stop is not None and bar[1] <= p.stop:
-                sell(p, p.shares, bar[1] * (1.0 - x["slip"]), s, "stopped", "opened at or under the stop")
+                sell(p, p.shares, D(bar[1]) * (1 - D(x["slip"])), s, "stopped", "opened at or under the stop")
         for o, n in reserved:                                              # 5 the day's limit orders
             name = market.names[o["symbol"]]
             bar = next((r for r in name.rows if r[0] == s), None)
@@ -415,9 +423,10 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
             cash -= D(n) * D(fill) + fee
             say(s, o, "bought", shares=n, price=fill, commission=fee, why="at the open" if bar[1] <= o["limit"] else "at the limit")
             if bar[1] <= o["stop"]:                                        # sold in the same breath: nothing else is asked of the name
-                proceeds, cost = D(n) * D(bar[1] * (1.0 - x["slip"])), fee_of(n, x)
+                at = D(bar[1]) * (1 - D(x["slip"]))
+                proceeds, cost = D(n) * at, fee_of(n, x)
                 cash += proceeds - cost
-                say(s, o, "stopped", shares=n, price=bar[1] * (1.0 - x["slip"]), commission=cost, left=0, why="opened at or under the stop")
+                say(s, o, "stopped", shares=n, price=at, commission=cost, left=0, why="opened at or under the stop")
                 continue
             try:
                 p = Position(o, n, fill, s, market)
@@ -435,7 +444,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 if bar[3] is None or bar[2] is None:
                     raise xr.Unresolved("a session without the prices that the stop needs")
                 if p.stop is not None and bar[3] <= p.stop:
-                    sell(p, p.shares, min(p.stop, p.fill if p.entry == s else bar[1]) * (1.0 - x["slip"]), s, "stopped", "in the session")
+                    sell(p, p.shares, D(min(p.stop, p.fill if p.entry == s else bar[1])) * (1 - D(x["slip"])), s, "stopped", "in the session")
                     continue
                 p.last, had = bar[4], p.stop
                 p.after_close(s, x["keep"])

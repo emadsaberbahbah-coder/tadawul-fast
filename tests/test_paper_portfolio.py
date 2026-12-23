@@ -408,3 +408,50 @@ def test_the_overnight_exposure_is_reported_and_limits_nothing():
     assert P.overnight([N(shares=10, last=100.0, stop=None)], Decimal(10000), x) == {"exposure_pct": 10.0, "largest_pct": 10.0, "to_the_stops_pct": None,
                                                                                     "gap_pct": {"5": 0.5, "10": 1.0, "20": 2.0}}
     assert P.overnight([], Decimal(10000), x)["gap_pct"] == {"5": 0.0, "10": 0.0, "20": 0.0} and P.overnight([], Decimal(0), x) == {}
+
+
+# ---------------------------------------------------------------- P9 the review of c138a6f8
+def split_at(at, ratio, price=100.0):
+    """A name at `price` whose bars from `at` on are on the basis after a split of `ratio` new shares for one."""
+    return [(d, *(v / (1 if d < at else ratio) for v in r), (1 / ratio if d < at else 1.0)) for d, *r, _f in flat(price)], {"dividends": {}, "splits": {at: ratio}}
+
+
+def test_p9_a_stop_that_the_open_cancelled_bars_a_purchase_of_that_session():
+    """ChatGPT P1-1: a 2-for-1 split cancelled the stop, and a second name was bought in the same session."""
+    at = DAYS[30]
+    rows, ev = split_at(at, 2.0)
+    names = {"KD1.US": name(rows, events=ev), "KD2.US": name(flat())}
+    got = go([order(), order("KD2.US", day=at), order("KD2.US", day=DAYS[31])], names, through=DAYS[31], loss_all_pct=8.0)
+    said = [(r["event"], r["symbol"], r["session"]) for r in got["rows"]]
+    assert ("stop_cancelled", "KD1.US", at.isoformat()) in said and ("turned_away", "KD2.US", at.isoformat()) in said and ("bought", "KD2.US", at.isoformat()) not in said
+    assert why(got) == [("KD2.US", "a position has no working stop")] and ("bought", "KD2.US", DAYS[31].isoformat()) in said      # the close set it again
+
+
+def test_p9_what_the_lines_refuse_asks_nothing_of_the_names_evidence():
+    """ChatGPT P1-2: every place taken, a tenth name without prices, and the simulation ended."""
+    syms = ["KD%02d.US" % n for n in range(9)]
+    orders = [order(s_, day=DAYS[25 + n]) for n, s_ in enumerate(syms)] + [order("KD99.US", day=DAYS[36])]
+    got = go(orders, {s_: name(flat()) for s_ in syms}, capital=21000.0, through=DAYS[40], **dict(NO_LINES, positions=9))
+    assert got["whole"] and len(got["open"]) == 9 and why(got) == [("KD99.US", "every place is taken")]
+    free = go(orders[:8] + orders[9:], {s_: name(flat()) for s_ in syms}, capital=21000.0, through=DAYS[40], **dict(NO_LINES, positions=9))
+    assert not free["whole"]                                                    # with a place free the missing prices matter
+
+
+def test_p9_a_reverse_split_that_leaves_no_whole_share_is_paid_out():
+    """ChatGPT P1-3: nineteen shares, 1 for 25."""
+    at = DAYS[30]
+    rows, ev = split_at(at, 0.04)
+    got = go([order(qty=19)], {"KD1.US": name(rows, events=ev)}, through=DAYS[33])
+    said = {r["event"]: r for r in got["rows"]}
+    assert got["whole"] and got["open"] == [] and said["settled"]["amount"] == pytest.approx(0.76 * 2500) and said["settled"]["left"] == 0
+    assert got["values"][DAYS[33].isoformat()] == pytest.approx(100000.0) and [r["event"] for r in got["rows"] if r["session"] > at.isoformat()] == ["close"] * 3
+    rows, ev = split_at(at, 0.04)
+    got = go([order(qty=60)], {"KD1.US": name(rows, events=ev)}, through=at)
+    assert got["open"][0]["shares"] == 2 and {r["event"]: r for r in got["rows"]}["split"]["paid"] == pytest.approx(0.4 * 2500)
+
+
+def test_p9_a_sale_with_slippage_is_exact_money():
+    """ChatGPT P1-4: 89.08 less 0.2 % was 88.90183999999999, and the next share was refused for a part of a cent."""
+    got = go([order(qty=1, limit=100.0, stop=92.0)], {"KD1.US": name(flat(d26=(89.08, 89.5, 88.5, 89.0)))}, capital=100.0, through=DAYS[26], fee_min=0.0, fee_per_share=0.0, slip=0.002, floor_pct=0.0)
+    sold = [r for r in got["rows"] if r["event"] == "stopped"][0]
+    assert sold["price"] == 88.90184 and got["cash"] == 88.90184

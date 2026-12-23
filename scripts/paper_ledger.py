@@ -207,7 +207,7 @@ def outcomes(name: Dict[str, Any], market: pf.Market, equity: float, through: _d
     if lost:
         out.append(("by_the_rule", lost["session"], dict(base, net=None, why=lost["why"])))
     elif not alone["open"]:
-        last = [r for r in rows if r["event"] in ("sold", "stopped")][-1]
+        last = [r for r in rows if r["event"] in ("sold", "stopped", "settled")][-1]
         paid = bought["shares"] * bought["price"] + bought["commission"]
         out.append(("by_the_rule", last["session"], dict(base, net=(alone["cash"] - 10.0 * order["qty"] * order["limit"]) / paid, how=last["event"],
                                                           sessions=sum(1 for d in market.sessions if day < d <= _dt.date.fromisoformat(last["session"])))))
