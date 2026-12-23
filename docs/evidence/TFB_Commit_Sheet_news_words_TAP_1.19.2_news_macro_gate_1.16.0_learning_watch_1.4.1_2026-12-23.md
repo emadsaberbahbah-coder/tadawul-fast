@@ -71,3 +71,8 @@ Storage identity, evidence and independence are three things now.
 
 1. `one_voice()` chooses the independent voices on an event of a company from all its stories at once: each publisher once, each headline once, as many as can be had. A publisher asserts before it denies, and says it as a fact before as a rumour. No order of the stories changes a grade or a direction; every permutation of the reviewer's four stories is a test.
 2. (P2) The stored time of a company's story keeps its seconds. Readers that take the first 16 characters read the minute as before.
+
+## After the review of 2f69196b
+
+1. The same short headline (under 25 characters after normalising) on two sites was two voices, so a short denial copied once removed a BLOCK. `one_voice()` now compares headlines of any length (`headline_key()`). Macro stories keep the 25-character rule of `origin_key()`.
+2. The headline shown for an event of a company is one of the voices its grade and direction rest on (`event_headline()`): a denial is shown only when the denials carry the event. The macro page is as before.
