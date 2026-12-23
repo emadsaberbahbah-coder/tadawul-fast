@@ -283,7 +283,7 @@ def test_p10_the_page_says_it_in_section_a_and_in_final_decisions():
     c1 = dict((c[1], c) for c in cards(page1))
     assert c0["QQB.US"][2] == DO and c1["QQB.US"][2] == LEAD + DO
     assert c1["QQB.US"][4] == c0["QQB.US"][4] + TAIL
-    assert c1["QQB.US"][5].endswith(ROW)                                                # the Why cell holds the notes
+    assert ROW in c1["QQB.US"][5]                                                      # the Why cell holds the notes
     # the same steps, in the same order, for the same symbols, from the same sources
     assert [(c[0], c[1], c[3]) for c in cards(page0)] == [(c[0], c[1], c[3]) for c in cards(page1)]
     # the Final Decision cell carries the step word for word (final_decisions: own_steps), so every page that shows

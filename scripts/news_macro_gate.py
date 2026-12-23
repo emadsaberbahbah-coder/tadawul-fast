@@ -10,11 +10,15 @@ WHY (ChatGPT's review, 23 Dec 2026): the only record of a BLOCK on a company was
   read as one. Nothing said which companies the run had looked at, and the plan's own picks were not among them.
 WHAT: before its row in _News_Gate each run writes one record to its own tab _News_Gate_Names, over the last one: the run's
   time and id, and in JSON the companies it looked at, those whose SEC filings were read, every BLOCK with every reason,
-  whether the list of names was read, and the company sources that answered whole and those that failed. No name and no
+  whether the list of names was read, and for each company the news sources that were asked about IT: how many articles of
+  the last 72 hours were about it (matched to the issuer, dated, not in the future), 0 for a search without a match, and the
+  searches that failed. A macro article or another company's covers nobody. No name and no
   reason is ever cut from it; the words of a long one are. The gate's row carries the record's SHA-256 in a new last column
   (Names Record), and the Today Action Plan takes a record only with that digest. "Filings were read" needs the SEC's
   answer to be that issuer's, with every column of its list as long as the others (edgar_fault()): an empty or a cut
-  answer is a source that failed (ChatGPT's review of 232c7d94). The list of names takes the latest plan's picks after the
+  answer is a source that failed (ChatGPT's review of 232c7d94), and so is one with a filing written twice, a form, an item
+  or an accession number out of its format, or two dates that contradict each other; an adverse item that can still be read
+  in it is kept, whatever the order. A ticker with two issuers clears nobody. The list of names takes the latest plan's picks after the
   holdings (_Daily_Plan), inside the same limit TFB_NEWS_GATE_MAX_NAMES. No verdict rule and no other tab changes.
 Rollback: git revert (the gate is observe-only).
 v1.15.0 (2026-12-01) -- [SECTOR-WATCH] A US BANK FAILURE NAMES THE BANKS, NOT JUST "THE MARKET"
@@ -667,7 +671,7 @@ ECON_TAB = "_Econ_Events"
 SITUATIONS_TAB = "_News_Gate_Situations"   # v1.14.0 [ONGOING]: one row per situation a run named (Codex P2 on #1124)
 NAMES_TAB = "_News_Gate_Names"             # v1.16.0 [NAMES-RECORD]
 NAMES_HEADER = ["Run At (Riyadh)", "Run ID", "Record"]
-NAMES_FORMAT = "1"
+NAMES_FORMAT = "2"
 COMPANY_SOURCES = ("edgar", "google_news", "bing_news", "finnhub", "marketaux", "eodhd_news", "yahoo_rss", "gdelt")
 SITUATIONS_HEADER = ["Run At (Riyadh)", "Run ID", "Situation", "Independent"]
 GATE_HEADER = ["Run At (Riyadh)", "Run ID", "Verdict", "Drivers", "Scheduled Events",
@@ -1507,13 +1511,19 @@ def source_ages(items: Sequence[Dict[str, Any]], now: _dt.datetime) -> Dict[str,
 
 
 def parse_ticker_map(payload: Any) -> Dict[str, Tuple[int, str]]:
+    """{ticker: (CIK, title)}. v1.16.0: a ticker given to two issuers, or once without a readable CIK, is (0, ""): nobody's."""
     out: Dict[str, Tuple[int, str]] = {}
     rows = payload.values() if isinstance(payload, dict) else (payload or [])
     for row in rows:
         try:
-            out[str(row["ticker"]).upper()] = (int(row["cik_str"]), str(row.get("title") or ""))
-        except (KeyError, TypeError, ValueError):
+            tick = str(row["ticker"]).strip().upper()
+        except (KeyError, TypeError):
             continue
+        try:
+            got = (int(row["cik_str"]), str(row.get("title") or ""))
+        except (KeyError, TypeError, ValueError):
+            got = (0, "")
+        out[tick] = got if out.get(tick, got)[0] == got[0] else (0, "")
     return out
 
 
@@ -1527,10 +1537,35 @@ def _edgar_time(row_date: str, accept: str) -> Optional[_dt.datetime]:
     return None
 
 
-def edgar_fault(payload: Any, cik: int, since: _dt.datetime) -> str:
-    """v1.16.0 PURE: '' when the SEC's answer is this issuer's list of filings and whole, else what is wrong with it."""
+_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
+_ITEM_CODE = re.compile(r"(?<![\d.])[1-9]\.\d\d(?![\d.])")
+CURRENT_FORMS = ("8-K", "8-K/A", "6-K", "6-K/A")
+
+
+def _current_form(cell: Any) -> str:
+    """v1.16.0 PURE: which of CURRENT_FORMS a cell means, however it is spelt ("8-k", "8-K "); "" for another form."""
+    bare = re.sub(r"[\s_\-]", "", str(cell or "")).upper()
+    return {f.replace("-", ""): f for f in CURRENT_FORMS}.get(bare, "")
+
+
+def _edgar_day(cell: Any) -> Optional[_dt.date]:
     try:
-        if int(str(payload["cik"])) != int(cik):
+        return _dt.datetime.strptime(cell, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _edgar_accepted(cell: Any) -> Optional[_dt.datetime]:
+    return _edgar_time("", cell) if isinstance(cell, str) else None
+
+
+def edgar_fault(payload: Any, cik: int, since: _dt.datetime, now: Optional[_dt.datetime] = None) -> str:
+    """v1.16.0 PURE: '' when the SEC's answer is this issuer's list of filings and whole, else what is wrong with it. Every cell is text
+    in its own format and every accession number stands once; a current report (8-K, 6-K) of the window is spelt as the SEC spells
+    it, its two dates agree (a filing accepted in the evening carries the next business day) and are not in the future, and an 8-K
+    names its items by their codes."""
+    try:
+        if isinstance(payload["cik"], bool) or int(str(payload["cik"])) != int(cik):
             return "another issuer's filings"
         rec = payload["filings"]["recent"]
         lists = [rec[k] for k in ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "items", "primaryDocument")]
@@ -1538,39 +1573,65 @@ def edgar_fault(payload: Any, cik: int, since: _dt.datetime) -> str:
         return "no list of filings"
     if not all(isinstance(x, list) for x in lists) or not lists[0] or len({len(x) for x in lists}) != 1:
         return "a list of filings that is empty or not whole"
-    when = [_edgar_time(str(d or ""), str(a or "")) for d, a in zip(lists[1], lists[2])]
-    if any(t is None or not str(f or "").strip() for t, f in zip(when, lists[3])):
-        return "a filing without a form or a time"
-    if any(t >= since and str(f) in ("8-K", "8-K/A") and not str(i or "").strip() for t, f, i in zip(when, lists[3], lists[4])):
-        return "an 8-K without its items"
+    if not all(isinstance(c, str) for x in lists for c in x):
+        return "a cell that is not text"
+    acc, filed, accepted, forms, items, _docs = lists
+    if not all(_ACCESSION.fullmatch(a) for a in acc) or len(set(acc)) != len(acc):
+        return "an accession number out of its format, or given twice"
+    for d, a, f, i in zip(filed, accepted, forms, items):
+        day, at = _edgar_day(d), _edgar_accepted(a)
+        if day is None or at is None or not f.strip():
+            return "a filing without a form or a time"
+        kind = _current_form(f)
+        if not kind or max(day, at.date()) < since.date():
+            continue
+        if f != kind:
+            return "a form that is not spelt as the SEC spells it"
+        if not -1 <= (day - at.date()).days <= 5 or (now is not None and at > now + _dt.timedelta(hours=1)):
+            return "a filing whose dates do not agree"
+        if kind.startswith("8-K") and not (i and all(re.fullmatch(r"[1-9]\.\d\d", x.strip()) for x in i.split(","))):
+            return "an 8-K without its items"
     return ""
 
 
 def parse_edgar_submissions(payload: Any, symbol: str, cik: int,
-                            since: _dt.datetime) -> List[Dict[str, Any]]:
-    rec = (((payload or {}).get("filings") or {}).get("recent") or {}) if isinstance(payload, dict) else {}
-    forms = rec.get("form") or []
+                            since: _dt.datetime, now: Optional[_dt.datetime] = None) -> List[Dict[str, Any]]:
+    """The current reports of the window. v1.16.0: an answer that edgar_fault() refuses is read as far as it goes, so an item that can
+    be read in it is never lost: the form however spelt, the codes however parted, the one of its two dates that is in the window."""
+    try:
+        rec = payload["filings"]["recent"]
+        forms = rec["form"]
+    except (KeyError, TypeError):
+        return []
+    if not isinstance(rec, dict) or not isinstance(forms, list):
+        return []
+    until = now + _dt.timedelta(hours=1) if now is not None else None
     out = []
-    for i, form in enumerate(forms):
-        if form not in ("8-K", "8-K/A", "6-K", "6-K/A"):
+    for i, cell in enumerate(forms):
+        form = _current_form(cell)
+        if not form:
             continue
-        def col(name: str) -> str:
-            vals = rec.get(name) or []
-            return str(vals[i]) if i < len(vals) and vals[i] is not None else ""
-        when = _edgar_time(col("filingDate"), col("acceptanceDateTime"))
-        if when is None or when < since:
+
+        def col(name: str) -> Any:
+            vals = rec.get(name)
+            return vals[i] if isinstance(vals, list) and i < len(vals) and vals[i] is not None else ""
+        times = [t for t in (_edgar_accepted(col("acceptanceDateTime")), _edgar_time(str(col("filingDate")), "")) if t is not None]
+        when = next((t for t in times if t >= since and (until is None or t <= until)), None)
+        if when is None:
             continue
-        items = [x.strip() for x in col("items").split(",") if x.strip()]
-        acc = col("accessionNumber")
-        doc = col("primaryDocument")
+        items = list(dict.fromkeys(_ITEM_CODE.findall(str(col("items")))))
+        acc, doc = str(col("accessionNumber")), str(col("primaryDocument"))
         url = (f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc}"
                if acc and doc else "")
-        labels = [f"{x} {EIGHT_K_ITEMS[x][3]}" for x in items if x in EIGHT_K_ITEMS]
-        title = f"{form} " + ("; ".join(labels) if labels else (", ".join(items) or "filing"))
-        out.append({"source": "edgar", "query": "submissions", "scope": symbol, "title": title,
+        out.append({"source": "edgar", "query": "submissions", "scope": symbol, "title": _edgar_title(form, items),
                     "url": url, "domain": "sec.gov", "published": when, "lang": "en",
                     "form": form, "items": items})
     return out
+
+
+def _edgar_title(form: str, items: Sequence[str]) -> str:
+    labels = [f"{x} {EIGHT_K_ITEMS[x][3]}" for x in items if x in EIGHT_K_ITEMS]
+    return f"{form} " + ("; ".join(labels) if labels else (", ".join(items) or "filing"))
 
 
 def parse_econ_events(payload: Any) -> List[Dict[str, Any]]:
@@ -2165,6 +2226,7 @@ class Collector:
         self.ok: Dict[str, int] = {}
         self.failed: Dict[str, str] = {}
         self.filings_read: set = set()            # v1.16.0 [NAMES-RECORD]: the names whose SEC filings came
+        self.asked: Dict[Tuple[str, str], bool] = {}      # v1.16.0: (name, news source) -> every search about it was answered
         self.detail: Dict[str, Dict[str, int]] = {}      # v1.5.0 [SOURCES]: what each new source read and left out
 
     def _get(self, src: str, url: str, *, params: Optional[Dict[str, Any]] = None,
@@ -2193,6 +2255,11 @@ class Collector:
 
     def _fail(self, src: str, why: str) -> None:
         self.failed.setdefault(src, why[:160])
+
+    def _asked(self, src: str, scope: str, answered: bool) -> None:
+        """v1.16.0 [NAMES-RECORD]: one search of `src` about the name `scope`; a search that was skipped was not answered."""
+        if scope != "MACRO":
+            self.asked[(scope, src)] = answered and self.asked.get((scope, src), True)
 
     def _fail_part(self, src: str, part: str, why: str) -> None:
         """v1.5.0 [SOURCES]: every feed or search of a new source that failed is named, not only the first."""
@@ -2224,6 +2291,7 @@ class Collector:
         guard = _Guard(self, "gdelt")
         for i, (scope, label, q) in enumerate(queries):
             if not guard.allow():
+                self._asked("gdelt", scope, False)
                 continue
             if i:
                 self.sleep(spacing)
@@ -2238,14 +2306,17 @@ class Collector:
                     # GDELT answers a malformed query with a plain-text message
                     # (the service answered: not a breaker failure)
                     self._fail("gdelt", f"{label}: non-JSON reply: {str(getattr(resp, 'text', ''))[:100]}")
+                    self._asked("gdelt", scope, False)
                     guard.success()
                     continue
                 got = parse_gdelt(payload, scope, label)
                 out.extend(got)
                 self._note("gdelt", len(got))
+                self._asked("gdelt", scope, True)
                 guard.success()
             except Exception as exc:
                 self._fail("gdelt", f"{label}: {exc}")
+                self._asked("gdelt", scope, False)
                 guard.failure()
         guard.close()
         return out
@@ -2256,6 +2327,7 @@ class Collector:
         guard = _Guard(self, "google_news")
         for i, (scope, label, q, lang) in enumerate(queries):
             if not guard.allow():
+                self._asked("google_news", scope, False)
                 continue
             if i:
                 self.sleep(1.0)
@@ -2271,13 +2343,16 @@ class Collector:
                     # answered, so - as with GDELT's plain-text replies - the breaker does not advance and
                     # the next search is still asked: this is the gate's main source.
                     self._fail("google_news", f"{label}: {exc}")
+                    self._asked("google_news", scope, False)
                     guard.success()
                     continue
                 out.extend(got)
                 self._note("google_news", len(got))
+                self._asked("google_news", scope, True)
                 guard.success()
             except Exception as exc:
                 self._fail("google_news", f"{label}: {exc}")
+                self._asked("google_news", scope, False)
                 guard.failure()
         guard.close()
         return out
@@ -2305,6 +2380,7 @@ class Collector:
         guard = _Guard(self, "bing_news")
         for i, (scope, label, q) in enumerate(queries):
             if not guard.allow():
+                self._asked("bing_news", scope, False)
                 continue
             if i:
                 self.sleep(1.0)
@@ -2317,9 +2393,11 @@ class Collector:
                     it["domain"] = domain_of(it["url"])
                 out.extend(got)
                 self._note("bing_news", len(got))
+                self._asked("bing_news", scope, True)
                 guard.success()
             except Exception as exc:
                 self._fail_part("bing_news", label, str(exc))
+                self._asked("bing_news", scope, False)
                 guard.failure()
         guard.close()
         return out
@@ -2331,7 +2409,10 @@ class Collector:
         asked = 0
         for sym in symbols:
             code = yahoo_symbol(sym)
-            if not code or not guard.allow():
+            if not code:
+                continue
+            if not guard.allow():
+                self._asked("yahoo_rss", sym, False)
                 continue
             if asked:
                 self.sleep(0.5)
@@ -2341,9 +2422,11 @@ class Collector:
                                       hours=NAME_WINDOW_H, params={"s": code, "region": "US", "lang": "en-US"})
                 out.extend(got)
                 self._note("yahoo_rss", len(got))
+                self._asked("yahoo_rss", sym, True)
                 guard.success()
             except Exception as exc:
                 self._fail_part("yahoo_rss", sym, str(exc))
+                self._asked("yahoo_rss", sym, False)
                 guard.failure()
         guard.close()
         return out
@@ -2367,6 +2450,7 @@ class Collector:
         guard = _Guard(self, "finnhub")
         for i, (scope, label, url, params, hours) in enumerate(asks):
             if not guard.allow():
+                self._asked("finnhub", scope, False)
                 continue
             if i:
                 self.sleep(1.1)                          # 60 calls a minute on the free plan
@@ -2382,9 +2466,11 @@ class Collector:
                 self._tally("finnhub", asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
                 out.extend(kept)
                 self._note("finnhub", len(kept))
+                self._asked("finnhub", scope, True)
                 guard.success()
             except Exception as exc:
                 self._fail_part("finnhub", label, _scrub(str(exc), key))
+                self._asked("finnhub", scope, False)
                 guard.failure()
         guard.close()
         return out
@@ -2402,6 +2488,7 @@ class Collector:
         guard = _Guard(self, "marketaux")
         for i, (sym, code) in enumerate(asks):
             if not guard.allow():
+                self._asked("marketaux", sym, False)
                 continue
             if i:
                 self.sleep(0.5)
@@ -2418,9 +2505,11 @@ class Collector:
                 self._tally("marketaux", asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
                 out.extend(kept)
                 self._note("marketaux", len(kept))
+                self._asked("marketaux", sym, True)
                 guard.success()
             except Exception as exc:
                 self._fail_part("marketaux", sym, _scrub(str(exc), key))
+                self._asked("marketaux", sym, False)
                 guard.failure()
         guard.close()
         return out
@@ -2438,6 +2527,7 @@ class Collector:
         guard = _Guard(self, "eodhd_news")
         for i, (sym, code) in enumerate(asks):
             if not guard.allow():
+                self._asked("eodhd_news", sym, False)
                 continue
             if i:
                 self.sleep(0.3)
@@ -2454,9 +2544,11 @@ class Collector:
                 self._tally("eodhd_news", asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
                 out.extend(kept)
                 self._note("eodhd_news", len(kept))
+                self._asked("eodhd_news", sym, True)
                 guard.success()
             except Exception as exc:
                 self._fail_part("eodhd_news", sym, _scrub(str(exc), key))
+                self._asked("eodhd_news", sym, False)
                 guard.failure()
         guard.close()
         return out
@@ -2508,18 +2600,21 @@ class Collector:
             if not sym.upper().endswith(".US"):
                 continue
             tick = sym[:-3].upper().replace(".", "-")
-            hit = tmap.get(tick) or tmap.get(tick.replace("-", "."))
-            if not hit:
+            hits = [tmap[t] for t in dict.fromkeys((tick, tick.replace("-", "."))) if t in tmap]
+            if not hits:
                 continue
-            cik, title = hit
+            cik, title = hits[0]
+            if not cik or len({c for c, _t in hits}) != 1:         # v1.16.0: nobody's filings can speak for this name
+                self._fail("edgar", f"{sym}: its ticker is given to more than one issuer")
+                continue
             names[sym] = title
             if not guard.allow():
                 continue
             self.sleep(0.15)
             try:
                 payload = self._get("edgar", EDGAR_SUBMISSIONS.format(cik=cik), headers=hdr).json()
-                fault = edgar_fault(payload, cik, since)          # v1.16.0: what it does hold is still read; it is not "read" for coverage
-                got = parse_edgar_submissions(payload, sym, cik, since) if not fault.startswith("another") else []
+                fault = edgar_fault(payload, cik, since, self.now)      # v1.16.0: what it does hold is still read; it is not "read" for coverage
+                got = parse_edgar_submissions(payload, sym, cik, since, self.now) if not fault.startswith("another") else []
                 out.extend(got)
                 self._note("edgar", len(got))
                 guard.success()
@@ -2697,6 +2792,27 @@ def apply_issuer_link(items: List[Dict[str, Any]], names: Dict[str, str], mode: 
     return kept, info
 
 
+def name_news(asked: Dict[Tuple[str, str], bool], items: Sequence[Dict[str, Any]], names: Dict[str, str], now: _dt.datetime
+              ) -> Tuple[Dict[str, Dict[str, int]], Dict[str, List[str]]]:
+    """v1.16.0 [NAMES-RECORD] PURE: ({name: {source: articles}}, {name: [source that failed]}). A source stands under a name when every
+    search it was asked about that name was answered, with the articles of this run about that issuer, dated, of the last
+    NAME_WINDOW_H hours and not in the future; 0 is a search without one. An article that cannot be tied to the issuer counts nowhere."""
+    found: Dict[str, Dict[str, int]] = {}
+    failed: Dict[str, List[str]] = {}
+    for (sym, src), whole in sorted(asked.items()):
+        if whole:
+            found.setdefault(sym, {})[src] = 0
+        else:
+            failed.setdefault(sym, []).append(src)
+    since = now - _dt.timedelta(hours=NAME_WINDOW_H)
+    for it in items:
+        sym, src, at = str(it.get("scope") or ""), str(it.get("source") or ""), it.get("published")
+        if (not it.get("memory") and src in found.get(sym, {}) and isinstance(at, _dt.datetime) and since <= at <= now
+                and issuer_linked(it.get("title", ""), sym, names.get(sym, "")) is True):
+            found[sym][src] += 1
+    return found, failed
+
+
 def _name_query(name: str) -> str:
     cleaned = re.sub(r"\b(inc|corp|corporation|co|company|ltd|plc|holdings?|group|sa|nv|ag|se)\b\.?",
                      " ", name, flags=re.I)
@@ -2870,10 +2986,10 @@ def read_scope(sheets: Any, sid: str, max_names: int) -> List[Dict[str, str]]:
     _, dc = _header_index(plan, "Plan Date")
     _, kc = _header_index(plan, "Kind")
     if min(hr, dc, kc) >= 0:
-        rows = [r for r in plan[hr + 1:] if len(r) > max(sc, dc, kc) and r[sc] and str(r[kc]).strip().upper() == "PICK"]
-        last = max((str(r[dc])[:10] for r in rows), default="")
+        rows = [r for r in plan[hr + 1:] if len(r) > dc and _edgar_day(str(r[dc]).strip()[:10])]
+        last = max((str(r[dc]).strip()[:10] for r in rows), default="")      # the plan's own last day, with a pick or without
         for r in rows:
-            if str(r[dc])[:10] == last:
+            if str(r[dc]).strip()[:10] == last and len(r) > max(sc, kc) and str(r[kc]).strip().upper() == "PICK":
                 add(str(r[sc]), "", "pick")
     log = read_values(sheets, sid, "_Shadow_Rank_Log", "A:H") or []
     hr, sc = _header_index(log, "Symbol")
@@ -2912,8 +3028,20 @@ def parse_symbols_env(spec: str) -> List[Dict[str, str]]:
 # ----------------------------------------------------------------------------- #
 # run
 # ----------------------------------------------------------------------------- #
+def _read_items(it: Dict[str, Any]) -> None:
+    """A filing is what its gravest item is."""
+    worst = None
+    for code in it.get("items") or []:
+        meta = EIGHT_K_ITEMS.get(code)
+        if meta and (worst is None or _SEV_RANK[meta[2]] < _SEV_RANK[worst[2]]):
+            worst = meta
+    it.update({"event_type": worst[0] if worst else "disclosure",
+               "direction": worst[1] if worst else 0, "severity": worst[2] if worst else "L",
+               "rumor": False, "denial": False, "anchor": ""})
+
+
 def classify_all(items: List[Dict[str, Any]], clf: Classifier, now: _dt.datetime) -> List[Dict[str, Any]]:
-    seen = set()
+    seen: Dict[str, Dict[str, Any]] = {}
     out = []
     for it in items:
         # v1.0.2: a carried item keeps its recorded Item ID and first-seen
@@ -2921,21 +3049,20 @@ def classify_all(items: List[Dict[str, Any]], clf: Classifier, now: _dt.datetime
         iid = it.get("id") or item_id(it.get("url", ""), it.get("title", ""), it.get("source", ""),
                                       it.get("scope", ""))
         if iid in seen:
+            first = seen[iid]
+            more = [x for x in it.get("items") or [] if x not in (first.get("items") or [])]
+            if it.get("source") == first.get("source") == "edgar" and more and not it.get("memory"):
+                first["items"] = sorted([*(first.get("items") or []), *more])      # v1.16.0: one filing written twice keeps every item, in any order
+                first["title"] = _edgar_title(first.get("form", ""), first["items"])
+                _read_items(first)
             continue
-        seen.add(iid)
+        seen[iid] = it
         it["id"] = iid
         it["tier"] = "A" if it.get("source") in ("edgar", "fed_rss") else tier_of(it.get("domain", ""))
         if not it.get("first_seen"):
             it["first_seen"] = now
         if it.get("source") == "edgar":
-            worst = None
-            for code in it.get("items") or []:
-                meta = EIGHT_K_ITEMS.get(code)
-                if meta and (worst is None or _SEV_RANK[meta[2]] < _SEV_RANK[worst[2]]):
-                    worst = meta
-            it.update({"event_type": worst[0] if worst else "disclosure",
-                       "direction": worst[1] if worst else 0, "severity": worst[2] if worst else "L",
-                       "rumor": False, "denial": False, "anchor": ""})
+            _read_items(it)
         else:
             it.update(clf.classify(it.get("title", ""), it.get("scope", "MACRO")))
         out.append(it)
@@ -3041,12 +3168,10 @@ def names_record(rep: Dict[str, Any]) -> List[Any]:
     for s, f in _flags(rep["gate"]):
         if f["level"] == "BLOCK":
             blocks.setdefault(s, []).append(f["why"])
-    failed = sorted(k for k in rep["sources_failed"] if k in COMPANY_SOURCES)
-    whole = sorted(k for k, n in rep["sources_ok"].items() if k in COMPANY_SOURCES and k not in failed and n)     # none for any name is no answer
     for cut in (300, 80, 20, 0):
         text = json.dumps({"format": NAMES_FORMAT, "names_read": not rep.get("scope_state"), "why": str(rep.get("scope_state") or "")[:200],
                            "checked": sorted({s["symbol"] for s in rep.get("scope") or []}), "filings_read": sorted(rep.get("filings_read") or []),
-                           "blocks": {s: [w[:cut] for w in v] for s, v in sorted(blocks.items())}, "sources_failed": failed, "sources_whole": whole},
+                           "blocks": {s: [w[:cut] for w in v] for s, v in sorted(blocks.items())}, "news": rep.get("news_found") or {}, "news_failed": rep.get("news_failed") or {}},
                           sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         if len(text) <= 45000:
             return [fmt_riyadh(rep["now"]), rep["run_id"], text]
@@ -3168,7 +3293,7 @@ def public_report(rep: Dict[str, Any]) -> Dict[str, Any]:
     """v1.8.1: the evidence .json for a public artifact - the scope and the flagged names as counts, the
     market-wide clusters only, and every scope symbol, ticker and name masked in what is left."""
     g = rep["gate"]
-    pub = {k: v for k, v in rep.items() if k not in ("scope", "gate", "clusters", "filings_read")}
+    pub = {k: v for k, v in rep.items() if k not in ("scope", "gate", "clusters", "filings_read", "news_found", "news_failed")}
     pub["filings_read"] = len(rep.get("filings_read") or [])      # v1.16.0: a count, never the names
     pub["scope"] = {"names": len(rep.get("scope") or []), "detail": "kept out of the public log"}
     pub["gate"] = {k: v for k, v in g.items() if k != "names"}
@@ -3288,6 +3413,7 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
         _out(f"[news_gate v{__version__}] memory: {len(memory)} items within 24 h / 72 h in "
              f"{col.clock() - t0:.0f}s" + (f" | {memory_error}" if memory_error else ""))
 
+    news_found, news_failed = name_news(col.asked, raw, {s["symbol"]: s.get("name") or "" for s in scope}, now)     # v1.16.0
     link_mode = _issuer_link_mode()   # v1.1.0 [ISSUER-LINK]
     linked, link_info = apply_issuer_link(raw + memory, {s["symbol"]: s.get("name") or "" for s in scope}, link_mode)
     if link_mode != "off":
@@ -3344,6 +3470,7 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
         "version": __version__, "now": now, "run_id": run_id, "mode": mode, "wrote": False,
         "scope_state": scope_state,
         "scope": scope, "gate": gate, "clusters": clusters, "filings_read": sorted(col.filings_read),
+        "news_found": news_found, "news_failed": news_failed,
         "sources_ok": dict(col.ok), "sources_failed": dict(col.failed),
         "counts": {"collected": len(fresh_items), "classified": len(classified) - len(carried),
                    "new": 0, "carried": len(carried)},
