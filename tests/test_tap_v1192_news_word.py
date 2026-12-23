@@ -123,6 +123,48 @@ def test_w2_only_an_article_about_the_issuer_inside_the_window_counts():
     assert found == {"QQB.US": {"finnhub": 0, "google_news": 0}, "QQC.US": {"finnhub": 0}} and failed == {"QQB.US": ["gdelt"]}      # no name to match: no news of it
 
 
+@pytest.mark.parametrize("title,link,strict", [
+    ("Other Mining (TSX:QQB) announces results", False, False), ("Qubit (NYSE:QQB-P) dividend", False, False), ("Qubit (NYSE: QQB/P) dividend", False, False),
+    ("Other plc (LON:QQB) falls", False, False), ("Shares of (NASDAQ:QQB) rise", True, True), ("NYSE: QQB jumps", True, True), ("Shares (QQB) rise", True, False),
+    ("Buy $QQB now", True, False), ("Dual listing (TSX:QQB) (NYSE:QQB)", True, True), ("Qubit Works (TSX:QQB) wins", True, True)])
+def test_w2_a_ticker_links_on_its_own_exchange_alone(title, link, strict):
+    """ChatGPT P1-2 of 0f8568d9: two articles about a company of another exchange cleared this one."""
+    assert gate.issuer_linked(title, "QQB.US", "Qubit Works Inc") is link and gate.issuer_linked(title, "QQB.US", "Qubit Works Inc", strict=True) is strict
+    assert gate.issuer_linked("Bank (TADAWUL:9999) rises", "9999.SR", "Some Bank", strict=True) is True and gate.issuer_linked("Bank (NYSE:9999) rises", "9999.SR", "Some Bank") is False
+
+
+ARTICLE = {"gdelt": {"title": "Qubit Works wins", "url": "https://a.com/1", "seendate": "20261111T040000Z"}, "finnhub": {"headline": "Qubit Works wins", "url": "https://a.com/1", "datetime": 1794369600},
+           "marketaux": {"title": "Qubit Works wins", "url": "https://a.com/1", "published_at": "2026-11-11T04:00:00.000000Z"}, "eodhd_news": {"title": "Qubit Works wins", "link": "https://a.com/1", "date": "2026-11-11T04:00:00+00:00"}}
+WRAP = {"gdelt": lambda x: {"articles": x}, "finnhub": lambda x: x, "marketaux": lambda x: {"data": x}, "eodhd_news": lambda x: x}
+
+
+@pytest.mark.parametrize("src", sorted(ARTICLE))
+def test_w2_a_damaged_answer_is_a_failure_and_not_a_search_without_a_match(src):
+    """ChatGPT P1-3 of 0f8568d9: a title that was a list counted, an error under HTTP 200 read "no match", a source without its key was nobody's failure."""
+    good, key = ARTICLE[src], next(iter(ARTICLE[src]))
+
+    def ask(payload, secret="k", most=9, syms=("QQB.US",)):
+        class Web:
+            def get(self, url, **k):
+                return Resp(200, payload)
+        col = gate.Collector(Web(), lambda _s: None, NOW)
+        got = {"gdelt": lambda: col.gdelt([(s, "n", "q") for s in syms], 0), "finnhub": lambda: col.finnhub(syms, secret), "marketaux": lambda: col.marketaux(syms, secret, most),
+               "eodhd_news": lambda: col.eodhd_news(syms, secret)}[src]()
+        return gate.name_news(col.asked, got, {"QQB.US": "Qubit Works Inc"}, NOW), src in col.failed, got
+    assert ask(WRAP[src]([good]))[0] == ({"QQB.US": {src: 1}}, {}) and ask(WRAP[src]([]))[0] == ({"QQB.US": {src: 0}}, {})
+    for bad in ({"error": "please retry"}, {"message": "please retry"}, "please retry", None, WRAP[src]([dict(good, **{key: ["Qubit Works wins"]})]), WRAP[src]([dict(good, **{key: None})]),
+                WRAP[src](["x"]), WRAP[src]([good, {k: v for k, v in good.items() if k != "url" and k != "link"}]), WRAP[src]({"a": 1})):
+        (found, failed), said, got = ask(bad)
+        assert found == {} and failed == {"QQB.US": [src]} and said, bad
+        assert not any("[" in i["title"] for i in got)
+    if src != "gdelt":
+        assert ask(WRAP[src]([good]), secret="")[0] == ({}, {"QQB.US": [src]})
+    else:
+        assert ask({})[0] == ({"QQB.US": {src: 0}}, {})                      # its own way to say none
+    if src == "marketaux":                                                   # over the number of requests of a day
+        assert ask(WRAP[src]([good]), most=1, syms=("QQB.US", "QQC.US"))[0] == ({"QQB.US": {src: 1}}, {"QQC.US": [src]})
+
+
 def test_w2_each_source_says_which_company_it_was_asked_about(armed):
     assert tap.NEWS_SOURCES == set(gate.COMPANY_SOURCES) - {"edgar"}
     (_rc, rep), _sh = _run()
@@ -181,6 +223,26 @@ def test_w3_an_order_at_work_and_a_ticket_to_verify_carry_the_words(paper):
         assert "News gate" not in plain.replace("the News gate", "") and "ews gate BLOCK on this company: delisting" in said and one == two
         if paper is None or how:                                             # after its own words, which stay
             assert said == plain + " News gate BLOCK on this company: delisting. It is observe-only: no order changes for it, the decision is yours."
+
+
+def test_w3_every_working_purchase_is_asked_about():
+    """ChatGPT P1-1 of 0f8568d9: the pick went to WAIT or INVALIDATED, the order at IBKR stayed, and the BLOCK was gone."""
+    sym = pick()["symbol"]
+    rep = report(scope=(sym, "QQO.US"), flags={s: [{"level": "BLOCK", "why": "delisting"}] for s in (sym, "QQO.US")})
+
+    def page(news, status="WAIT", buys=None, picks=True):
+        plan = {"picks": [dict(pick(ccy="USD"), status=status)] if picks else [], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}
+        return tap.build([], plan, {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=("paper", "")), extra={
+            "broker": {"used": True, "why": "", "all_buys": {sym: [(50.2, 20.0)]} if buys is None else buys, "open_orders": {sym: [(50.2, 20.0)]} if status == "OPEN" else {}}, "cash": 36235.0, "news": news})
+    for status, picks in (("WAIT", True), ("INVALIDATED", True), ("OPEN", True), ("WAIT", False)):
+        d = page(read(rep), status, picks=picks)
+        got = [s for s in d["steps"] if s["symbol"] == sym and "ews gate BLOCK on this company: delisting" in s["do"]]
+        assert len(got) == 1 and "working at IBKR: 20 shares at 50.20." in got[0]["do"] and d["cash_left"] == page(read(report(scope=(sym,))), status, picks=picks)["cash_left"]
+        tile = [t for t in tap.day_tiles(d, 0, [], []) if t[0] == "NEWS GATE"][0]
+        assert tile[1] == "GO, WITH A BLOCK" and sym.split(".")[0] in tile[2] and tile[3] == "warn"
+    quiet = page(read(report(scope=("QQC.US",))), "WAIT")                    # nothing against it, and not looked at: the tile says so
+    assert not [s for s in quiet["steps"] if s["symbol"] == sym] and [t[1] for t in tap.day_tiles(quiet, 0, [], []) if t[0] == "NEWS GATE"] == ["GO, PART READ"]
+    assert not [s for s in page(read(rep), "WAIT", buys={})["steps"] if s["symbol"] == sym]
 
 
 # ---------------------------------------------------------------- W4
@@ -287,7 +349,12 @@ DAMAGE = {  # what is done to the answer -> is the BLOCK in it still there to be
     "items unknown": (lambda good, rec: rec.update(items=["???"]), False), "one item unknown": (lambda good, rec: rec.update(items=["4.02,???"]), True),
     "accession": (lambda good, rec: rec.update(accessionNumber=["1000001-26-9"]), True), "a number for text": (lambda good, rec: rec.update(primaryDocument=[7]), True),
     "accepted a year before": (lambda good, rec: rec.update(acceptanceDateTime=["2025-11-20T12:00:00.000Z"]), True),
-    "accepted in the future": (lambda good, rec: rec.update(acceptanceDateTime=["2026-11-20T12:00:00.000Z"]), True),
+    "accepted in the future": (lambda good, rec: rec.update(acceptanceDateTime=["2026-11-20T12:00:00.000Z"]), False),
+    "accepted an hour from now": (lambda good, rec: rec.update(filingDate=["2026-10-28"], acceptanceDateTime=["2026-10-28T23:59:00.000Z"]), False),
+    "8-KA": (lambda good, rec: rec.update(form=["8-KA"]), True), "another dash": (lambda good, rec: rec.update(form=["8\u2013K"]), True),
+    "form and a full stop": (lambda good, rec: rec.update(form=["8-K/A."]), True), "full-width digits": (lambda good, rec: rec.update(items=["4.\uff10\uff12,9.01"]), True),
+    "an item that no form has": (lambda good, rec: rec.update(items=["4.20"]), False), "full-width date": (lambda good, rec: rec.update(filingDate=["2026-10-2\uff10"]), True),
+    "no CIK": (lambda good, rec: good.pop("cik"), False), "CIK as a fraction": (lambda good, rec: good.update(cik=1000001.99), False), "CIK with a line": (lambda good, rec: good.update(cik="1_000_001"), False),
     "filed a year before": (lambda good, rec: rec.update(filingDate=["2025-10-20"]), True), "filed in the future": (lambda good, rec: rec.update(filingDate=["2026-11-20"]), True)}
 
 
@@ -327,6 +394,15 @@ def test_w5_one_filing_written_twice_keeps_its_adverse_item(turn, armed):
     assert len(one) == 1 and one[0]["items"] == ["4.02", "8.01"] and one[0]["severity"] == "H" and "non-reliance" in one[0]["title"]
 
 
+def test_w5_the_number_of_an_issuer():
+    """ChatGPT P1-4 of 0f8568d9: 1325670.99 and "1_325_670" were read as another issuer's number."""
+    for v in (1325670.99, 1325670.0, "1_325_670", " 1325670", "1325670.0", "", None, True, -5, 0, "0", "\uff11", "12345678901", 10 ** 10):
+        assert gate.cik_of(v) == 0, v
+        assert gate.parse_ticker_map([{"cik_str": v, "ticker": "BADCO", "title": "x"}])["BADCO"] == (0, "")
+    assert gate.cik_of("0001325670") == gate.cik_of(1325670) == 1325670
+    assert not gate._current_form("8-K12B") and not gate._current_form("10-K") and not gate._current_form("SC 13D") and gate._current_form("6-k/a") == "6-K/A"
+
+
 @pytest.mark.parametrize("second", [{"cik_str": 42, "ticker": "BADCO", "title": "x"}, {"cik_str": "?", "ticker": "badco ", "title": "x"}])
 @pytest.mark.parametrize("turn", [False, True])
 def test_w5_a_ticker_of_two_issuers_clears_nobody(second, turn, armed):
@@ -343,4 +419,4 @@ def test_w5_a_ticker_of_two_issuers_clears_nobody(second, turn, armed):
     http.get = ask
     (_rc, rep), sh = _run(http=http)
     c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
-    assert "BADCO" not in c["filings"] and "BADCO" in c["checked"] and "more than one issuer" in rep["sources_failed"]["edgar"]
+    assert "BADCO" not in c["filings"] and "BADCO" in c["checked"] and "no one issuer" in rep["sources_failed"]["edgar"]
