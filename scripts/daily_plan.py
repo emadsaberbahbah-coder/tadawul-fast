@@ -223,6 +223,17 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.36.1 (2026-12-23): THE WITHDRAWAL RULE GETS THE TWO COLUMNS IT READS [REVOKE-COLUMNS] (ChatGPT, 23 Dec 2026). A live run
+fetches only named columns of the source pages, and "Recommendation" and "52W High" were not among them. So since 1.32.0
+the rule could not see that the engine's call on a frozen pick had become STRONG_SELL or AVOID, nor that a pick of the
+rebound list was no longer 20-50 % under its high; the tests gave it whole rows. Both columns are fetched now, and a
+test holds the fetched names to every name that read_sources() takes. The rule itself, its switch and its calls are as
+they were. What the two columns now reach is held to its own evidence: at the cut the page's call takes the place of the rebound
+list's only when it is one of the engine's eight, the row is current and it was written after the minute the list was cut in, else the list's call stands, and the pick says both; the high
+keeps the time of its row when a live price is laid over the row, and the 20-50 % band is judged on a price and a high that are both
+current, the high a whole number; a fall of exactly 20 % or 50 % is inside the band.
+Rollback: git revert.
+
 1.36.0 (2026-12-23): THE EXCHANGE'S CLOSED DAYS ARE NO SESSION [US-CALENDAR] (ChatGPT's E3, 23 Dec 2026). The session a
 plan is for, and the sessions the confirmation counts, were weekdays: a plan of 25 Dec was for a day with no trading.
 Both now read scripts/us_sessions.py. A plan day that is a session, and every day before a table's holiday, reads as
@@ -777,12 +788,13 @@ import os
 import re
 import sys
 import time
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.36.0"
+__version__ = "1.36.1"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1526,6 +1538,18 @@ def num(v: Any) -> Optional[float]:
     return x
 
 
+_WHOLE_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def whole_number(v: Any) -> Optional[float]:
+    """1.36.1: a number above zero that is the whole cell, its commas between thousands; else None. num() takes the first number it finds: 5 of
+    "5.00E+01", 31 of "31abc" - too little to withdraw a pick on."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v) if 0 < v < float("inf") else None
+    x = float(text(v).replace(",", "")) if _WHOLE_NUMBER.match(text(v)) else 0.0
+    return x if x > 0 else None
+
+
 def text(v: Any) -> str:
     return str(v if v is not None else "").strip()
 
@@ -1765,11 +1789,12 @@ def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str
                         "warnings": text(cell(r, col.get("Warnings"))),
                         "risk": num(cell(r, col.get("Risk Score"))),
                         "reco": text(cell(r, col.get("Recommendation"))).upper().replace(" ", "_"),   # 1.32.0
-                        "high52": num(cell(r, col.get("52W High"))),                    # 1.32.0 [REVOKE]
+                        "high52": whole_number(cell(r, col.get("52W High"))),                    # 1.32.0 [REVOKE]
                         "target": num(cell(r, col.get("Target Price"))),
                         "fp1m": num(cell(r, col.get("Forecast Price 1M"))),             # 1.12.0 [HONEST]
                         "fp3m": num(cell(r, col.get("Forecast Price 3M"))),
                         "quote_at": parse_utc(cell(r, col.get("Last Updated (UTC)")))}   # 1.5.0: the row's sync time
+            out[sym]["row_at"] = out[sym]["quote_at"]                 # 1.36.1: of the call and the high, whatever live price comes after
     return out
 
 
@@ -3061,11 +3086,14 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     date; "earn_last" the last report's, when the cell reads 'reported YYYY-MM-DD' (rebound_watch 1.1.0). A page
     with no list reads as no row."""
     rows = [list(r) for r in values]
-    cut = None
+    cut = cut_at = None
     for r in rows[:4]:
         m = _REBOUND_CUT_RE.search(text(cell(r, 0)))
         if m:
             cut = parse_date(m.group(1))
+            t = re.match(r" ([01]\d|2[0-3]):([0-5]\d) Riyadh", text(cell(r, 0))[m.end():])
+            if cut is not None and t:                               # 1.36.1: to the minute, as the page gives it
+                cut_at = _dt.datetime(cut.year, cut.month, cut.day, int(t.group(1)), int(t.group(2)), tzinfo=RIYADH)
             break
     hdr = next((i for i, r in enumerate(rows) if text(cell(r, 0)) == "List" and "Symbol" in [text(c) for c in r]), None)
     out: List[Dict[str, Any]] = []
@@ -3079,8 +3107,8 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
         earn = text(cell(r, col.get("Next earnings")))
         reported = earn.lower().startswith("reported ")
         out.append({"list": int(place), "symbol": sym, "name": text(cell(r, col.get("Name"))),
-                    "sector": text(cell(r, col.get("Sector"))), "high52": num(cell(r, col.get("52W high"))),
-                    "engine": text(cell(r, col.get("Engine says"))),
+                    "sector": text(cell(r, col.get("Sector"))), "high52": whole_number(cell(r, col.get("52W high"))),
+                    "engine": text(cell(r, col.get("Engine says"))), "cut_at": cut_at,
                     "earn": None if reported else parse_date(cell(r, col.get("Next earnings"))),
                     "earn_last": parse_date(earn[9:].strip()) if reported else None})
     return {"cut": cut, "rows": out}
@@ -3179,10 +3207,40 @@ def report_reader_fault() -> str:
         return "the calendar reader could not be asked (%s)" % type(e).__name__
 
 
+ENGINE_CALLS = ("STRONG_BUY", "BUY", "ACCUMULATE", "HOLD", "REDUCE", "SELL", "STRONG_SELL", "AVOID")      # core/scoring.py's eight
+
+
+def is_current(at: Optional[_dt.datetime], now: Optional[_dt.datetime], k: Dict[str, Any]) -> bool:
+    """PURE (1.36.1): a time that is known, not ahead of `now` by more than quote_future_min and not older than quote_max_h (0: any age)."""
+    max_h = float(k.get("quote_max_h", 0) or 0)
+    return bool(now is not None and at is not None and (at - now).total_seconds() <= max(0.0, float(k.get("quote_future_min", 0) or 0)) * 60
+                and (max_h <= 0 or (now - at).total_seconds() <= max_h * 3600.0))
+
+
+def fall_in_band(price: float, high: float, k: Dict[str, Any]) -> bool:
+    """PURE (1.36.1): is the price rebound_fall_min to rebound_fall_max per cent under the high, both ends included, without the error of a
+    division (30 under 37.50 is 20 %, not 19.999999999999996)?"""
+    p, h, lo, hi = (Decimal(str(v)) for v in (price, high, k["rebound_fall_min"], k["rebound_fall_max"]))
+    return h * (100 - hi) <= p * 100 <= h * (100 - lo)
+
+
+def engine_call(src: Dict[str, Any], listed: Any, k: Dict[str, Any], now: Optional[_dt.datetime], listed_at: Optional[_dt.datetime] = None) -> Tuple[str, str]:
+    """PURE (1.36.1): (the engine's call that governs, the words of both readings). The source page's call takes the place of the list's when it is
+    one of ENGINE_CALLS, its row is current and it was written after the list was cut. The page gives that time to the minute: a row of
+    that minute, or a list without a time, leaves the order open and the list's call in force. A page's call that is itself one of
+    rebound_bad_calls is never set aside for being old."""
+    page, other = (text(v).upper().replace(" ", "_") for v in (src.get("reco"), listed))
+    known, row_at = page in ENGINE_CALLS, src.get("row_at")
+    later = row_at is not None and listed_at is not None and row_at >= listed_at + _dt.timedelta(minutes=1)
+    if known and (not other or (later and is_current(row_at, now, k)) or page in (k.get("rebound_bad_calls") or [])):
+        return page, page if page == other or not other else "%s on today's page (%s on the list)" % (page, other)
+    return other, other if page in ("", other) else "%s on the list (today's page: %s, %s)" % (other or "none", page, "of an old row, or not known to be later" if known else "no call of the engine")
+
+
 def rebound_unsafe(r: Dict[str, Any], src: Dict[str, Any], k: Dict[str, Any]) -> str:
     """PURE (1.32.0 [REBOUND-SAFE]): why a rebound-list name fails the second source's safety rule, or ''. The engine's
-    call is today's source page's when it has one, else the list's; the risk score is the source page's."""
-    call = text(src.get("reco") or r.get("engine")).upper().replace(" ", "_")
+    call is engine_call()'s; the risk score is the source page's."""
+    call = engine_call(src, r.get("engine"), k, k.get("cut_at"), r.get("cut_at"))[0]
     if call and call in (k.get("rebound_bad_calls") or []):
         return "the engine's call is %s" % call
     lim = float(k.get("rebound_risk_max", 101) or 101)
@@ -3217,7 +3275,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
             leave("on the engine's list")
         elif not price or price <= 0 or not high or high <= 0:
             leave("no price today or no 52-week high")
-        elif not k["rebound_fall_min"] <= (1.0 - price / high) * 100.0 <= k["rebound_fall_max"]:
+        elif not fall_in_band(price, high, k):
             leave("no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"]))
         elif r.get("earn") is not None and 0 <= (r["earn"] - today).days <= k["earn_days"]:
             leave("earnings inside the window")
@@ -3236,7 +3294,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
                          "roi12": None, "risk": "", "score": None, "rel": None,
                          "selected": True, "why": "",
                          "rebound": {"list": r["list"], "under": round((1.0 - price / high) * 100.0, 1),
-                                     "engine": r.get("engine") or "?", "earn": r.get("earn"),
+                                     "engine": engine_call(src, r.get("engine"), k, k.get("cut_at"), r.get("cut_at"))[1] or "?", "earn": r.get("earn"),
                                      "earn_last": r.get("earn_last")}})
     return rows, left
 
@@ -3544,13 +3602,9 @@ def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
         if "SECOND SOURCE" in text(d.get("Labels")).upper():
             why = rebound_unsafe({}, src, k)
             price, high = num(src.get("price")), num(src.get("high52"))
-            q_at, max_h = src.get("quote_at"), float(k.get("quote_max_h", 0) or 0)
-            fresh = bool(now is not None and q_at is not None and (q_at - now).total_seconds() <= max(
-                0.0, float(k.get("quote_future_min", 0) or 0)) * 60 and (
-                max_h <= 0 or (now - q_at).total_seconds() <= max_h * 3600.0))
-            if not why and fresh and price and high and high > 0:
-                under = (1.0 - price / high) * 100.0
-                if not k["rebound_fall_min"] <= under <= k["rebound_fall_max"]:
+            fresh = is_current(src.get("quote_at"), now, k)
+            if not why and fresh and price and high and high > 0 and is_current(src.get("row_at"), now, k):      # 1.36.1: the high's own time too
+                if not fall_in_band(price, high, k):
                     why = "no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"])
             if not why and fresh and price and k.get("revoke_report"):               # 1.34.0 [REVOKE-REPORT]
                 ask = fresh_report or (lambda s, p: report_drop(s, p, today, k))
@@ -3713,7 +3767,8 @@ def read_source_page(book, tab: str) -> List[List[Any]]:
     names = [n for n in ("Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price",
                          "Last Updated (UTC)",       # 1.5.0: the row's sync time feeds the quote-age check
                          "Forecast Price 1M", "Forecast Price 3M",       # 1.12.0 [HONEST]: the page's promise
-                         "Name", "Industry")         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
+                         "Name", "Industry",         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
+                         "Recommendation", "52W High")                   # 1.36.1 [REVOKE-COLUMNS]
              if n in col]
     ranges = ["%s%d:%s" % (_col(col[n] + 1), h + 1, _col(col[n] + 1)) for n in names]
     cols = ws.batch_get(ranges)
