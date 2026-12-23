@@ -909,6 +909,27 @@ def item_id(url: str, title: str, source: str, scope: str = "") -> str:
     return hashlib.sha1((scope + "|" + basis).encode("utf-8")).hexdigest()[:16]
 
 
+def observation_id(it: Dict[str, Any], now: Optional[_dt.datetime] = None) -> str:
+    """v1.16.0 PURE: the Item ID. A story about a company is one observation for each address AND headline: a page that said "reports
+    results" at seven and "files for bankruptcy" at eight has said both. One that may not speak at `now` (usable_now()) has an ID
+    of its own with its time, so a good copy of a later run is recorded beside it. Independence is counted by publisher, not
+    by ID. Macro stories and filings keep one ID an address, as before."""
+    url, title, source, scope = (str(it.get(k) or "") for k in ("url", "title", "source", "scope"))
+    if scope in ("", "MACRO") or source == "edgar":
+        return item_id(url, title, source, scope)
+    mark = "" if now is None or usable_now(it, now) else "|not usable %s" % it.get("published")
+    return item_id("%s|%s%s" % (url.strip() or source, " ".join(title.lower().split()), mark), title, source, scope)
+
+
+def web_address(v: Any) -> bool:
+    """v1.16.0 PURE: is this an http(s) address with the name of a host?"""
+    try:
+        u = urlparse(v.strip()) if isinstance(v, str) else None
+        return bool(u and u.scheme.lower() in ("http", "https") and re.fullmatch(r"[^\s.:/]+(?:\.[^\s.:/]+)+", u.hostname or ""))
+    except ValueError:
+        return False
+
+
 def domain_of(url: str) -> str:
     try:
         host = (urlparse(url).hostname or "").lower()
@@ -1163,7 +1184,7 @@ def _rfc822(s: str) -> Optional[_dt.datetime]:
     try:
         d = parsedate_to_datetime(s)
         return d.astimezone(UTC) if d.tzinfo else d.replace(tzinfo=UTC)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):      # v1.16.0: a time at the edge of the calendar is no time
         return None
 
 
@@ -1219,9 +1240,9 @@ def _feed_time(text: Any) -> Optional[_dt.datetime]:
         return got
     try:
         d = _dt.datetime.fromisoformat(raw[:-1] + "+00:00" if raw[-1] in "Zz" else raw)
-    except ValueError:
+        return d.astimezone(UTC) if d.tzinfo else d.replace(tzinfo=UTC)
+    except (ValueError, OverflowError):
         return None
-    return d.astimezone(UTC) if d.tzinfo else d.replace(tzinfo=UTC)
 
 
 def _feed_root(payload: Any) -> Any:
@@ -1297,11 +1318,12 @@ def feed_fault(payload: Any) -> str:
     root = _feed_root(payload)
     for el in root.iter():
         name = _local(el.tag).lower()
-        if name in ("error", "errors", "fault", "message") and "".join(el.itertext()).strip():
+        if (name in ("error", "errors", "fault", "message") and ("".join(el.itertext()).strip() or el.attrib)
+                or any(_local(a).lower() in ("error", "errors", "fault") for a in el.attrib)):
             return "a feed that says an error"
         if name in ("item", "entry"):
             t, when = _feed_child(el, ("title",)), _feed_child(el, ("pubDate", "published", "updated", "date"))
-            if t is None or not (t.text or "").strip() or not re.match(r"https?://[^\s/]+", _feed_link(el)) or when is None or _feed_time(when.text) is None:
+            if t is None or not (t.text or "").strip() or not web_address(_feed_link(el)) or when is None or _feed_time(when.text) is None:
                 return "an item of the feed whose fields are not whole"
     return ""
 
@@ -1479,8 +1501,7 @@ def fold_new_sources(items: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, An
         return (str(it.get("scope") or ""), dom, title) if dom and title else None
 
     def iid(it: Dict[str, Any]) -> str:
-        return it.get("id") or item_id(it.get("url", ""), it.get("title", ""), it.get("source", ""),
-                                       it.get("scope", ""))
+        return it.get("id") or observation_id(it)
 
     older = set()
     claimed: Dict[Tuple[str, str, str], str] = {}
@@ -2942,7 +2963,7 @@ def answer_fault(src: str, payload: Any) -> str:
     if not isinstance(rows, list):
         return "an answer without its list of articles"
     for r in rows:
-        if (not isinstance(r, dict) or not all(isinstance(r.get(k), str) and r[k].strip() for k in words) or not re.match(r"https?://[^\s/]+", r[words[1]].strip())
+        if (not isinstance(r, dict) or not all(isinstance(r.get(k), str) and r[k].strip() for k in words) or not web_address(r[words[1]])
                 or article_time(src, r.get(when)) is None or not all(r.get(k) is None or isinstance(r[k], str) for k in more)):
             return "an article whose fields are not whole"
     return ""
@@ -3202,8 +3223,7 @@ def classify_all(items: List[Dict[str, Any]], clf: Classifier, now: _dt.datetime
     for it in items:
         # v1.0.2: a carried item keeps its recorded Item ID and first-seen
         # time; fresh items come first, so a fresh copy wins on the same ID.
-        iid = it.get("id") or item_id(it.get("url", ""), it.get("title", ""), it.get("source", ""),
-                                      it.get("scope", ""))
+        iid = it.get("id") or observation_id(it, now)
         if iid in seen:
             first = seen[iid]
             more = [x for x in it.get("items") or [] if x not in (first.get("items") or [])]

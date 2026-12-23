@@ -567,3 +567,78 @@ def test_w5_a_copy_that_may_not_speak_puts_nothing_out(copy_at, turn):
     assert "usable_first(linked, now)" in src and "cluster_items([i for i in classified if usable_now(i, now)])" in src
     macro = {"scope": "MACRO", "source": "gdelt", "published": NOW + dt.timedelta(minutes=30)}
     assert gate.usable_now(macro, NOW) and gate.usable_now({"scope": "MACRO"}, NOW)                         # the macro window is its own
+
+
+def judged(items, now=NOW):
+    every = gate.classify_all(gate.usable_first([dict(i) for i in items], now)[0], gate.Classifier(gate.load_taxonomy()), now)
+    names = gate.evaluate(gate.cluster_items([i for i in every if gate.usable_now(i, now)]), [], {}, now)["names"]
+    return every, [f["level"] for f in names.get("QQB.US", [])]
+
+
+@pytest.mark.parametrize("bad_at", [NOW + dt.timedelta(minutes=33), NOW - dt.timedelta(days=59), None])
+def test_w5_a_good_copy_of_a_later_run_is_recorded_beside_the_unusable_one(bad_at):
+    """ChatGPT P1-1 of 50070892: the first run stored the ID of an article dated later today; the good copy of the next run was "not new" and
+    the third run had forgotten the bankruptcy."""
+    base = {"scope": "QQB.US", "title": "Qubit Works files for bankruptcy", "domain": "reuters.com", "url": "https://www.reuters.com/a", "lang": "en"}
+    stored = set()
+
+    def once(items, now):
+        every, levels = judged(items, now)
+        new, _left = gate.pick_new(every, stored, 200)
+        stored.update(i["id"] for i in new)
+        return new, levels
+    assert once([dict(base, source="gdelt", published=bad_at)], NOW)[1] == []
+    stored.add(gate.item_id(base["url"], base["title"], "gdelt", "QQB.US"))                                   # and a row written before this version
+    new, levels = once([dict(base, source="finnhub", published=NOW - dt.timedelta(hours=1))], NOW + dt.timedelta(minutes=2))
+    assert levels == ["BLOCK"] and len(new) == 1
+    remembered = [dict(base, id=new[0]["id"], source="finnhub", published=NOW - dt.timedelta(hours=1), memory=True, first_seen=NOW)]
+    assert once(remembered, NOW + dt.timedelta(minutes=4)) == ([], ["BLOCK"])
+    assert once([dict(base, source="finnhub", published=NOW - dt.timedelta(hours=1))], NOW + dt.timedelta(minutes=6)) == ([], ["BLOCK"])     # the same one again is not new
+
+
+@pytest.mark.parametrize("turn", [False, True])
+def test_w5_two_headlines_of_one_address_are_two_observations_and_one_publisher(turn):
+    """ChatGPT P1-2 of 50070892: the neutral headline of seven put the bankruptcy of eight out when it came first."""
+    base = {"scope": "QQB.US", "source": "google_news", "url": "https://www.reuters.com/a", "domain": "reuters.com", "lang": "en"}
+    calm = dict(base, title="Qubit Works reports results", published=NOW - dt.timedelta(hours=5))
+    grave = dict(base, title="Qubit Works files for bankruptcy", published=NOW - dt.timedelta(hours=4))
+    every, levels = judged([calm, grave][::-1 if turn else 1])
+    assert levels == ["BLOCK"] and len(every) == 2
+    old = dict(grave, memory=True, id=gate.item_id(base["url"], "", "", "QQB.US"), first_seen=NOW)              # remembered under the old ID
+    assert judged([calm, old][::-1 if turn else 1])[1] == ["BLOCK"]
+    small = [dict(grave, domain="a-site.com", url="https://a-site.com/1", title=t) for t in ("Qubit Works files for bankruptcy", "Qubit Works bankruptcy filing confirmed")]
+    one = gate.classify_all([dict(i) for i in small[:1]], gate.Classifier(gate.load_taxonomy()), NOW)
+    two = gate.classify_all([dict(i) for i in small], gate.Classifier(gate.load_taxonomy()), NOW)
+    assert len(two) == 2 and gate.information_grade(one) == gate.information_grade(two)                         # said twice by one publisher is not confirmed
+    macro = {"scope": "MACRO", "source": "gdelt", "url": "https://a.com/1", "title": "x"}
+    assert gate.observation_id(macro, NOW) == gate.item_id("https://a.com/1", "x", "gdelt", "MACRO")
+
+
+def test_w2_an_error_in_an_attribute_and_an_address_without_a_host():
+    """ChatGPT P1-3 of 50070892."""
+    when = (NOW - dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    good = ("Qubit Works wins", "https://www.reuters.com/a", when)
+    assert gate.feed_fault(rss(good)) == ""
+    for text in (rss(good, extra="<error code='429' message='retry'/>"), rss(good, extra="<status error='429'/>"), rss(good, ("Qubit Works wins", "https://?id=451", when)), rss(good, ("Qubit Works wins", "https://localhost/a", when))):
+        assert gate.feed_fault(text) != "", text
+    for bad in ("https://?id=451", "https:///a", "http://", "ftp://a.com/x", "https://[x", "a.com/x", "", None, ["https://a.com"]):
+        assert not gate.web_address(bad)
+        assert gate.answer_fault("finnhub", [dict(ARTICLE["finnhub"], url=bad)]) != ""
+    assert gate.web_address("HTTPS://WWW.Reuters.com:443/a?b=c")
+
+
+@pytest.mark.parametrize("edge", ["0001-01-01T00:00:00+03:00", "9999-12-31T23:59:59-08:00"])
+def test_w5_a_time_at_the_edge_of_the_calendar_is_one_articles_fault(edge):
+    """ChatGPT P1-4 of 50070892."""
+    at = (NOW - dt.timedelta(hours=1)).astimezone(dt.timezone.utc)
+    good = dict(ARTICLE["marketaux"], title="Qubit Works files for bankruptcy", url="https://www.reuters.com/a", published_at=at.strftime("%Y-%m-%dT%H:%M:%S.000000Z"))
+
+    class Web:
+        def get(self, url, **k):
+            return Resp(200, {"data": [good, dict(ARTICLE["marketaux"], published_at=edge)]}) if "marketaux" in url else Feed(
+                rss((good["title"], good["url"], at.strftime("%a, %d %b %Y %H:%M:%S GMT")), ("Another story", "https://a.com/b", edge)))
+    for ask, src in ((lambda c: c.marketaux(["QQB.US"], "k", 9), "marketaux"), (lambda c: c.google_news([("QQB.US", "n", "q", "en")]), "google_news"), (lambda c: c.yahoo_rss(["QQB.US"]), "yahoo_rss")):
+        col = gate.Collector(Web(), lambda _s: None, NOW)
+        got = ask(col)
+        assert gate.name_news(col.asked, got, {"QQB.US": "Qubit Works Inc"}, NOW) == ({}, {"QQB.US": [src]}) and judged(got)[1] == ["BLOCK"], src
+    assert gate._feed_time(edge) is None
