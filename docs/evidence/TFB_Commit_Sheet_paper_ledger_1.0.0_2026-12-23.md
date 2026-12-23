@@ -18,4 +18,7 @@
 5. The read-back compares every column and the number of rows. A row twice in the table stops the run.
 6. The summary keeps apart: rehearsal or of record, the source, recommended, recommended and withdrawn, not recommended, and what the SIMULATED order did.
 
-Still open before the freeze: the ex-dividend entry of the hypothetical ticket, the choice of the price source by measured coverage, and the way a dated amendment changes the settings.
+7. One price source for a name: the deep history when it holds every one of the 22 days up to the first decision's session, else the research tables when they do, else the one that holds the most of them. Nothing after that session moves the choice. Measured on 23 December: the deep history holds 1,212 US names and SPY to 21 December, from 1 September; the research tables are one load that ends on 16 December. By "the most days" a name with a short deep history was followed on prices that stop there.
+8. The entry of a name that waits (`PIPELINE`) is the plain price before the open, so the ticket takes off the dividend of that morning. A pick's entry has it off already.
+
+Still open before the freeze: the way a dated amendment changes the settings, the registry's list, and one rehearsal on the frozen configuration.
