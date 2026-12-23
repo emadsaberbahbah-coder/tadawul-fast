@@ -354,7 +354,9 @@ def test_l9_a_name_stays_on_the_source_it_was_first_followed_on():
     assert L.one_source({"deep": RAW(DAYS[:60])}, [], NONE, need, "research") is None                        # it holds nothing of the name any more: no prices
     begins = {"KD1.US": E.isoformat(), "KD2.US": E.isoformat()}
     ties = L.bind_sources([], {"KD1.US": "research", "KD2.US": None}, begins, "rehearsal")
-    assert [(r["symbol"], body(r)) for r in ties] == [("KD1.US", {"source": "research"})] and L.bind_sources(ties, {"KD1.US": "deep"}, begins, "of record") == []
+    assert [(r["symbol"], body(r)) for r in ties] == [("KD1.US", {"source": "research"})] and L.bind_sources(ties, {"KD1.US": "deep"}, begins, "rehearsal") == []
+    apart = L.bind_sources([], {"KD1.US": "deep"}, begins, "of record")      # P1-7: what a rehearsal chose is nothing to the decisions of record
+    assert [(r["class"], body(r)) for r in apart] == [("of record", {"source": "deep"})] and apart[0]["id"] != ties[0]["id"]
     assert set(ties[0]) == {c["name"] for c in L.SCHEMA} - {"written_at", "run_id", "script_version"} and L.to_append(ties, []) == []
 
 
@@ -394,14 +396,16 @@ def _run(monkeypatch, capsys, tables, now, lost=False, **env):
     return rc, capsys.readouterr().out
 
 
-def _sealed(day, r):
+def _sealed(day, r, proofs=True):
+    """The rows of one sealed receipt, under the kinds of its own class."""
     b = dr.canonical(r)
     sha, start = dr.digest(b), dr.window_of(day.isoformat())[0]
     rid = dr.receipt_id(day.isoformat(), sha)
+    kinds = [(dr.REHEARSAL if r.get("class") == "rehearsal" else "") + k for k in dr.SOURCES]
     mk = lambda what, minutes, **kw: dict({"session": day.isoformat(), "row_kind": what, "receipt_id": rid, "kind": r["kind"], "sha256": sha, "body": None, "run_id": "1",  # noqa: E731
                                            "script_version": "1.0.0", "written_at": int((start + dt.timedelta(minutes=minutes)).timestamp() * 1e6)}, **kw)
-    return [{"row_json": json.dumps(x)} for x in (mk("body", 1, body=b), *(mk("seal", 2, kind=k) for k in dr.SOURCES),
-                                                *(mk("proof", 3, kind=k, body=json.dumps({"job": "j", "read_at": (start + dt.timedelta(minutes=2)).isoformat()})) for k in dr.SOURCES))]
+    return [{"row_json": json.dumps(x)} for x in (mk("body", 1, body=b, kind=dr.row_kind_of(r)), *(mk("seal", 2, kind=k) for k in kinds),
+                                                *(mk("proof", 3, kind=k, body=json.dumps({"job": "j", "read_at": (start + dt.timedelta(minutes=2)).isoformat()})) for k in kinds if proofs))]
 
 
 def test_l8_main(monkeypatch, capsys):
@@ -421,7 +425,10 @@ def test_l8_main(monkeypatch, capsys):
     for word in ("KD1", "KD2", "k-e-y", "21333", "80000"):
         assert word not in said
     n = len(t.ledger)
-    assert sorted(r["event"] for r in t.ledger if r["row_kind"] == "bound") == ["decision", "settings", "source", "source", "source"]
+    tied = [r["event"] for r in t.ledger if r["row_kind"] == "bound"]
+    without = dr.missing_sessions([day.isoformat()], dt.date(2026, 11, 2), DAYS[33])
+    assert {e: tied.count(e) for e in set(tied)} == {"decision": 1, "settings": 1, "source": 3, "ties": 1, "missing": len(without)} and len(without) > 5
+    assert {r["class"] for r in t.ledger} == {"of record"} and L.verify(t.ledger) == [] and "rehearsal: no decision of a finished session since 2026-11-02" in said
     kept = next(r for r in t.ledger if r["event"] == "source" and r["symbol"] == "KD1.US")
     kept["body"] = json.dumps({"source": "research"})                                                         # it was first followed there, and those prices are gone
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
@@ -459,3 +466,136 @@ def test_l8_the_workflow_is_off_by_default_and_ci_runs_this_suite():
     assert "TFB_PAPER_LEDGER_WRITE: ${{ vars.TFB_PAPER_LEDGER_WRITE || 'off' }}" in wf and "contents: read" in wf and "write" not in wf.split("permissions:")[1].split("defaults:")[0]
     assert "tests/test_paper_ledger.py" in (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert '("paper_ledger", "%s"' % L.__version__ in (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- L10: bound before anything is said (P1-8 of 81057265)
+def _ledger(monkeypatch, capsys, *receipts, days=None, **env):
+    """A ledger that was begun and written once: (the tables, the bars' last day as `now`, what the run said)."""
+    bars = [{"source": "deep", "symbol": s, "date": r[0].isoformat(), "open": r[1], "high": r[2], "low": r[3], "close": r[4], "adj_close": r[4], "volume": 1e6}
+            for s in ("KD1.US", "KD2.US", L.SPY) for r in flat()]
+    now = dt.datetime.combine(DAYS[33], dt.time(23, 50), tzinfo=dt.timezone.utc)
+    t = Tables([x for d, r in receipts for x in _sealed(d, r)], bars)
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", **env)
+    assert rc == 0, said
+    return t, now, said
+
+
+BUY1 = lambda day=E, **kw: receipt(day, primary=[("KD1.US", "BUY")], **kw)  # noqa: E731
+
+
+def test_l10_a_decision_whose_proofs_are_gone_is_not_no_decision(monkeypatch, capsys):
+    """ChatGPT's first case: the only receipt's proofs were removed, and the run said "no decision" and ended well."""
+    t, now, _said = _ledger(monkeypatch, capsys, (E, BUY1()))
+    n = len(t.ledger)
+    t.sealed = _sealed(E, BUY1(), proofs=False)
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "of record: stopped: Unbound: a decision that the ledger follows cannot be proven any more" in said and len(t.ledger) == n and t.loads == 1
+    assert "no decision of a finished session" not in said.split("rehearsal:")[0] and "%" not in said      # no figure of the class was said
+    t.sealed = []                                                            # and with every receipt gone
+    assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 1
+    t.sealed = None                                                          # and with the table of the receipts gone
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "cannot be proven any more" in said and "nothing to follow" not in said
+
+
+def test_l10_a_session_without_a_decision_never_gets_one_afterwards(monkeypatch, capsys):
+    """Its second case: a session's receipt was left out and then put back: a purchase of an earlier day, and six streams told again."""
+    later = DAYS[DAYS.index(E) + 2]
+    t, now, _said = _ledger(monkeypatch, capsys, (later, BUY1(later)))
+    held = {r["session"]: r["event"] for r in t.ledger if r["event"] in L.WITHOUT}
+    assert held[E.isoformat()] == "missing" and later.isoformat() not in held and json.loads(next(r["body"] for r in t.ledger if r["event"] == "missing"))["why"]
+    n, both = len(t.ledger), [*_sealed(E, BUY1()), *_sealed(later, BUY1(later))]
+    t.sealed = both
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "a session that the ledger holds as without a decision has one now" in said and len(t.ledger) == n and t.loads == 1
+    t.sealed = _sealed(later, BUY1(later))                                   # as it was: nothing new, nothing told again
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and "0 new; 0 stream(s) told again" in said and len(t.ledger) == n
+    two = [*_sealed(E, BUY1()), *_sealed(E, receipt(E, primary=[("KD2.US", "BUY")]))]      # two receipts sealed for one session: a conflict is no missing day
+    t.sealed = [*two, *_sealed(later, BUY1(later))]
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "for another cause" in said and len(t.ledger) == n
+
+
+@pytest.mark.parametrize("gone,word", [("settings", "not those that it sealed last"), ("decision", "not those that it sealed last"), ("missing", "not those that it sealed last"),
+                                       ("source", "not those that it sealed last"), ("ties", "were never sealed")])
+def test_l10_a_tie_that_is_taken_away_is_not_made_again(gone, word, monkeypatch, capsys):
+    """Its third case: the settings row was removed and the capital changed: the run ended well and told seven streams again."""
+    t, now, _said = _ledger(monkeypatch, capsys, (E, BUY1()))
+    whole = list(t.ledger)
+    t.ledger = [r for r in whole if r is not next(x for x in whole if x["event"] == gone)]
+    n = len(t.ledger)
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_START_SAR="800000")
+    assert rc == 1 and word in said and len(t.ledger) == n and t.loads == 1 and "%" not in said.split("rehearsal:")[0]
+    assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 1      # with the capital it was begun with too
+    t.ledger = whole
+    assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 0
+
+
+def test_l10_the_ties_are_complete_by_themselves():
+    r = dict(BUY1(), parts={"primary": {"receipt_id": "r1"}}, withdrawn={})
+    has = L.settings_of(20000.0, E.isoformat(), "s")
+    ties = L.bind([], [r], [r], has, "of record", {DAYS[DAYS.index(E) + 1].isoformat(): "missing"})
+    assert [x["event"] for x in ties] == ["settings", "decision", "missing"] and L.verify(ties) == ["the ledger's ties were never sealed"]
+    one = L.seal([], ties, "of record")
+    said = json.loads(one[0]["body"])
+    assert said["n"] == 3 and said["previous"] is None and len(said["sha256"]) == 64 and L.verify(ties + one) == [] and L.seal(ties + one, [], "of record") == []
+    src = L.bind_sources(ties + one, {"KD1.US": "deep"}, {"KD1.US": E.isoformat()}, "of record")
+    two = L.seal(ties + one, src, "of record")
+    table = ties + one + src + two
+    assert json.loads(two[0]["body"])["previous"] == one[0]["id"] and json.loads(two[0]["body"])["n"] == 4 and L.verify(table) == []
+    L.check(table, [r], {DAYS[DAYS.index(E) + 1].isoformat(): "missing"}, has)            # nothing wrong: it says nothing
+    assert L.verify(ties + src + two) == ["the seals of the ledger's ties are not one chain"]                 # the first seal is gone
+    assert "the ledger's ties are not those that it sealed last" in L.verify(ties + one + two)             # a tie that was sealed is gone
+    assert "the ledger's ties are not those that it sealed last" in L.verify(table[1:])
+    name_row = {"id": "x", "ref": "x", "revision": 0, "row_kind": "name", "decision_session": DAYS[DAYS.index(E) + 3].isoformat(), "session": "", "symbol": "KD9.US", "class": "of record", "event": "filled", "body": "{}"}
+    assert L.verify(table + [name_row]) == ["a row of the ledger follows a decision that is not bound", "a name of the ledger has no bound price source"]
+    assert L.verify([name_row])[0] == "the ledger holds rows and nothing that binds them" and L.verify([]) == []
+    assert "each class is verified by itself" in " ".join(L.verify(table + [dict(name_row, **{"class": "rehearsal"})]))
+    for every, without, settings, why in (([r], {}, has, "has one now, or is without one for another cause"), ([], {DAYS[DAYS.index(E) + 1].isoformat(): "missing"}, has, "cannot be proven"),
+                                          ([dict(r, session=DAYS[DAYS.index(E) + 1].isoformat()), r], {}, has, "has one now"), ([r], {DAYS[DAYS.index(E) + 1].isoformat(): "conflict"}, has, "another cause"),
+                                          ([dict(r, withdrawn={("primary", "KD1.US"): "x"})], {DAYS[DAYS.index(E) + 1].isoformat(): "missing"}, has, "another one"),
+                                          ([], {}, dict(has, capital=1.0), "the settings are not those")):      # the settings are said first
+        with pytest.raises(L.Unbound, match=why):
+            L.check(table, every, without, settings)
+
+
+# ---------------------------------------------------------------- L11: each class of evidence is a ledger of its own (P1-7 of 81057265)
+def test_l11_a_decision_of_record_changes_nothing_of_the_rehearsal(monkeypatch, capsys):
+    """A rehearsal's names were sized on the equity of the one portfolio, and a later decision of record changed that portfolio."""
+    later = DAYS[DAYS.index(E) + 2]
+    trial = receipt(E, primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], cls="rehearsal", prices={"KD2.US": 100.0})
+    t, now, said = _ledger(monkeypatch, capsys, (E, trial))
+    assert {r["class"] for r in t.ledger} == {"rehearsal"} and "1 decision(s) (rehearsal)" in said and "of record: no decision of a finished session" in said
+    first = [dict(r) for r in t.ledger]
+    t.sealed = [*_sealed(E, trial), *_sealed(later, BUY1(later))]
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and "rehearsal: %d row(s) written before; 0 new; 0 stream(s) told again" % len(first) in said, said
+    assert t.ledger[: len(first)] == first                                     # not one row of the rehearsal moved
+    mine = lambda c: [r for r in t.ledger if r["class"] == c]  # noqa: E731
+    record = mine("of record")
+    assert record and L.verify(record) == [] and L.verify(mine("rehearsal")) == []
+    count = lambda rows_, e: sum(1 for r in rows_ if r["event"] == e)  # noqa: E731
+    assert (count(record, "settings"), count(record, "decision"), count(record, "ties")) == (1, 1, 1) and count(mine("rehearsal"), "settings") == 1
+    assert {r["symbol"] for r in record if r["event"] == "source"} == {"KD1.US", L.SPY} and {r["symbol"] for r in mine("rehearsal") if r["event"] == "source"} == {"KD1.US", "KD2.US", L.SPY}
+    assert {r["decision_session"] for r in record if r["row_kind"] == "name"} == {later.isoformat()} and {r["decision_session"] for r in mine("rehearsal") if r["row_kind"] == "name"} == {E.isoformat()}
+    held = {(r["class"], r["session"]): r["event"] for r in t.ledger if r["event"] in L.WITHOUT}
+    assert held[("of record", E.isoformat())] == "missing" and ("rehearsal", E.isoformat()) not in held and held[("rehearsal", later.isoformat())] == "missing"
+    assert "1 decision(s) (of record)" in said and "1 decision(s) (rehearsal)" in said      # the counts are of each class
+    for line in said.splitlines():
+        assert not ("(of record)" in line and "rehearsal" in line.split("(of record)")[0])
+
+
+def test_l11_what_stops_one_class_leaves_the_other(monkeypatch, capsys):
+    later = DAYS[DAYS.index(E) + 2]
+    trial = receipt(E, primary=[("KD1.US", "BUY")], cls="rehearsal")
+    t, now, _said = _ledger(monkeypatch, capsys, (E, trial))
+    n = len(t.ledger)
+    t.sealed = [*_sealed(E, trial), *_sealed(later, BUY1(later))]
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM="2026-11-03")      # the rehearsals were begun from another day
+    assert rc == 1 and "rehearsal: stopped: Unbound: the settings are not those that the ledger was begun with" in said
+    assert "of record: appended" in said and len(t.ledger) > n and {r["class"] for r in t.ledger[n:]} == {"of record"} and [r for r in t.ledger[:n]] == [r for r in t.ledger if r["class"] == "rehearsal"]
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")          # as they were begun: both go on
+    assert rc == 0 and "rehearsal: %d row(s) written before; 0 new" % n in said and "of record: appended 0 row(s)" in said
+    assert L.CLASSES == ("of record", "rehearsal") and [r["class"] for r in L.receipts_of({E.isoformat(): [dict(json.loads(x["row_json"]), written_at=dr._micros(json.loads(x["row_json"])["written_at"])) for x in _sealed(E, trial)]}, "rehearsal")[0]] == ["rehearsal"]
+    assert L.receipts_of({E.isoformat(): [dict(json.loads(x["row_json"]), written_at=dr._micros(json.loads(x["row_json"])["written_at"])) for x in _sealed(E, trial)]}, "of record") == ([], [])

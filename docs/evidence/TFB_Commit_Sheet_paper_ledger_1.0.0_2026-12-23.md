@@ -24,3 +24,13 @@
 9. The source of a name is bound at its first decision (`row_kind = bound`, event `source`) and read from there afterwards: a history that is filled in later does not move the name, and a bound source that holds nothing of the name any more leaves it without prices.
 
 Still open before the freeze: the way a dated amendment changes the settings, the registry's list, and one rehearsal on the frozen configuration.
+
+## After the review of 81057265 (P1-8 and P1-7)
+
+10. **Bound before anything is said (P1-8).** Three cases went through: the only receipt's proofs were removed and the run said "no decision" and ended well; a session's receipt was left out and put back, and the session was bought afterwards with six streams told again; the settings row was removed and the capital changed, and the run ended well with seven streams told again. The run now reads the ledger first and holds it to its ties (`check()`) before the first return, the first figure and the first row:
+    - a finished session that has no decision is bound as that (`missing`, or `conflict` when its seals contradict each other), once. A receipt that turns up for it later is never a purchase: the run stops;
+    - each run that binds something adds one row that seals the ties (`ties`: how many they are, the digest of their ids, the seal before it). `verify()` needs nothing but the table's own rows: the seals are one chain and the last one seals exactly the ties that are there; the settings stand once; every order and every name has the decision of its session; every name has its price source. A tie that was taken away is therefore not made again: the run stops;
+    - a decision that cannot be proven, another decision, other settings: as before, and now also when no receipt is left at all.
+11. **Each class of evidence is a ledger of its own (P1-7).** A later decision of record changed the sizes of the rehearsal's names, and the counts were of both. A run now follows the decisions of record and the rehearsals one after the other, each with its own receipts, portfolios and equity, its own price source for each name, its own settings, sessions without a decision, ties and counts. What stops one class writes nothing of it and leaves the other as it is; the run then ends with a failure. The rehearsals begin at `TFB_PAPER_REHEARSAL_FROM` (blank: where the decisions of record begin).
+
+Still open from that review: P1-1 to P1-6 and P1-9 to P1-11, the registered way to go on after a stop (an amendment), and what the ruling asked of evidence that stays away (marked at once, "withdrawn" after ten sessions).
