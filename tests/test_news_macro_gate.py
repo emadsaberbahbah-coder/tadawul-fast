@@ -1090,8 +1090,10 @@ TRADE_LISTS = ("trade_truce", "trade_relief", "trade_hedge")
 # v1.14.0 [ONGOING] changed one on purpose: a Gulf situation named on 5 of the last 7 days is CAUTION unless it
 # surges (tests/test_news_gate_ongoing.py); with ongoing='off' or no history evaluate() reads as v1.13.2 (test_o4).
 # It also returns the situations it named, for the situations tab (Codex P2 on #1124); no threshold changes.
-RAISE_RULES_SHA = "798d8d669b622bf1673b9275661db006414ca66decb4541608db93afe7178a8f"
-EVALUATE_SHA = "341dd99c13354c28c56da9aae13eec463f876bfbb1ad622953b22fd4718bf60f"      # evaluate() of v1.14.0 [ONGOING]
+# v1.16.0 [NAMES-RECORD] changed the flags of a company alone, on purpose: a headline or a filing dated after the run raises none (test_w5
+# of tests/test_tap_v1192_news_word.py); no rule of the verdict changes.
+RAISE_RULES_SHA = "c854695f04dfaf9e7778ab6f996a05d81de2701f7cfec1953df66768c9890f01"
+EVALUATE_SHA = "2c2d9d084e05f6e17d78bd5135e28301698d4457c63d5385a2f7b4fab9f39692"      # evaluate() of v1.16.0
 
 # (headline, reading before v1.3.0, reading now, direction now). World headlines of 5 - 18 Nov 2026 (GDELT) and the
 # gate's own archive; the last block is written to probe the guards.

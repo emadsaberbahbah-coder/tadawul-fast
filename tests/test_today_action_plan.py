@@ -955,7 +955,7 @@ def test_t9_stop_states_fallbacks_and_a_stop_the_broker_already_carries(capsys):
     assert tap.run_once(False, book=b4, now=NOW, capture=tight) == 0
     p4 = b4.tabs["Today_Action_Plan"].values
     assert any(c[1] == "NMM.US" and c[2].endswith("Cash does not cover it: it needs 7,911 SAR and 1,875 SAR is left.") for c in cards(p4))
-    assert tiles_of(p4)["BUYS TODAY"] == ("1 of 1", "no open buy · 1 placed · 1 not funded")
+    assert tiles_of(p4)["BUYS TODAY"] == ("1 of 1", "no open buy of the plan · 1 other name(s) with a purchase order at IBKR · 1 placed · 1 not funded")
     assert tiles_of(p4)["CASH AFTER THE BUYS"][0] == "0 SAR"                                # the order stands at the broker
     assert tap.apply_capture([], tap.read_plan([], dt.date(2026, 11, 12)), ib_capture(cash=5000.0, settled=4000.0), 30)["cash"] == pytest.approx((4000.0 - 500 - 2109.6) * 3.75)   # no pick: every buy order is held back
 

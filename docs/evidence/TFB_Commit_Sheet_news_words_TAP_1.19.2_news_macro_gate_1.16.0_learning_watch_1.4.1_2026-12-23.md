@@ -35,3 +35,13 @@ Live effect: words on the Today page and the gate's own record. No verdict, orde
 5. A form that begins like a current report and is none of the SEC's other forms is taken for one, and the answer is not whole. Items are ASCII codes that Form 8-K has. A filing accepted after the run is no evidence and has no other date to stand on.
 
 Agreed with the reviewer: a quiet company, searched without a match, is not covered, and reads apart from a failed search.
+
+## After the review of 9b2e01a8 (six P1, P2)
+
+1. The capture keeps the day part of every purchase. The step of a BLOCK names the shares in day orders of a session that has closed as to be verified, on every path.
+2. The ticker is read as the whole symbol: any other mark or class after it is another security (`^P`, `-1`, `/1`, `_UN`, ` PR A`).
+3. Each article is read by itself. A damaged time costs the source its credit for that company and never the adverse headline beside it.
+4. An answer that says an error is a failure, also with articles beside it. The address must be a web address, the time readable, and the other fields that are read must be text.
+5. The SEC's other 8-K forms are current reports under their exact spelling and their items are read. Another form with items of Form 8-K is a contradiction: the answer is not whole and the item stands.
+6. One cutoff, the run's own time, for coverage and for a company's flags. A filing whose time names a later moment in any spelling gives no evidence and has no date to fall back to. Macro stories keep their hour of tolerance.
+7. (P2) The tile of the buys names purchases of other names; no company checked and no purchase is GO, MACRO ONLY; a further part of the SEC's list that reaches the 30 days makes the answer not whole.

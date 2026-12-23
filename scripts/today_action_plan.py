@@ -1493,17 +1493,29 @@ def news_said(step: Dict[str, Any], said: Sequence[str]) -> None:
         step["why"] = "; ".join(x for x in (step.get("why"), "news gate (observe-only): " + "; ".join(rest)) if x)
 
 
-def news_of_orders(news: Dict[str, Any], buys: Dict[str, Any], told: Sequence[Dict[str, Any]], max_h: float) -> List[Dict[str, Any]]:
+def orders_words(sym: str, orders: Sequence[Tuple[Optional[float], float]], day_part: float) -> str:
+    """1.19.2: the purchase orders of a name as the capture has them; day_part: the shares of them whose session has closed since."""
+    each, total = ", ".join("%s shares at %s" % (fmt(q, 0), fmt(px) if px is not None else "no limit") for px, q in orders), sum(q for _, q in orders)
+    if day_part <= 0:
+        return "A purchase order for %s is working at IBKR: %s." % (sym, each)
+    if day_part >= total - 1e-6:
+        return ("A day order to buy %s was read at IBKR before the US close: %s. Confirm at IBKR whether it filled or expired." % (sym, each))
+    return ("Orders to buy %s were read at IBKR before the US close: %s; %s shares of them in day orders, %s in orders that stay. Confirm at IBKR "
+            "whether the day part filled or expired." % (sym, each, fmt(day_part, 0), fmt(total - day_part, 0)))
+
+
+def news_of_orders(news: Dict[str, Any], buys: Dict[str, Any], told: Sequence[Dict[str, Any]], max_h: float,
+                   closed: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """1.19.2 [NEWS-WORD] (pure): one step for each purchase working at IBKR on a company that no open pick's step speaks of - its pick waits,
-    was withdrawn, or there is none - when the news gate has a BLOCK on it. The order and its cash stay as they are."""
+    was withdrawn, or there is none - when the news gate has a BLOCK on it. The order and its cash stay as they are. closed: the shares in day
+    orders of a US session that has closed since the capture: those are to be verified, not called working."""
     out: List[Dict[str, Any]] = []
     for sym in sorted(set(buys) - {p["symbol"] for p in told}):
         said = news_checks(news, sym, max_h)
         if not buys[sym] or not any(x.startswith(NEWS_BLOCK) for x in said):
             continue                                                # what the gate does not know of it is counted on the tile
         step = {"urgency": 4.7, "symbol": sym, "kind": "placed", "source": "IBKR",
-                "do": "A purchase order for %s is working at IBKR: %s." % (sym, ", ".join("%s shares at %s" % (
-                    fmt(q, 0), fmt(px) if px is not None else "no limit") for px, q in buys[sym])),
+                "do": orders_words(sym, buys[sym], (closed or {}).get(sym) or 0.0),
                 "levels": "today's plan has no open pick for it", "why": ""}
         news_said(step, said)
         out.append(step)
@@ -2585,6 +2597,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         out["market_h"] = open_hours(cap["as_of"], now)
         # 1.7.0: the working buys that are day orders, and whether their session has closed since the capture
         out["day_buys"] = dict((sym, q) for sym, q in (cap.get("day_buys") or {}).items() if sym in picks)
+        out["all_day_buys"] = dict(cap.get("day_buys") or {})        # 1.19.2 [NEWS-WORD]
         out["us_closed"] = us_close_between(cap["as_of"], now)
         out["shut"] = us_shut_since(cap["as_of"], now)              # 1.18.1 [CLOSED-MARKET]
     closed = cap.get("closed_today") or {}                          # 1.8.0
@@ -3267,7 +3280,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             news_said(s, p.get("news_checks") or [])
             steps.append(s)
     steps += news_of_orders(x["news"], broker.get("all_buys") or {}, [p for p in picks if p["status"] == "OPEN" and p.get("qty")],
-                            k.get("news_max_h", 24.0)) if "news" in x else []
+                            k.get("news_max_h", 24.0), (broker.get("all_day_buys") or {}) if broker.get("us_closed") else {}) if "news" in x else []
     rows = align(plan, x.get("t10") or {}, x.get("v2") or {}, precut=bool(k.get("precut"))) if x else []
     for a in rows:
         if a["level"] == "hard":
@@ -3471,12 +3484,14 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     blocks = sorted((news.get("companies") or {}).get("blocks") or {})
     blocked = " · BLOCK on %d compan%s: %s" % (len(blocks), "y" if len(blocks) == 1 else "ies", ", ".join(blocks)) if blocks else ""
     where = {"ibkr": "CASH AT IBKR", "ledger": "CASH (LEDGER)"}.get(src, "CASH")
+    other = len(set(d.get("all_buys") or []) - {p["symbol"] for p in d["picks"] if p["status"] == "OPEN" and p.get("qty")})      # 1.19.2
     t: List[Tuple[str, str, str, str]] = []
     t.append((where, "%s SAR" % fmt(cash, 0) if cash is not None else "not read",
               ("research only: " + d["funding_reason"]) if d.get("funding_reason") else (d.get("cash_at") or "the buys were not checked against cash"),
               "plain" if cash is not None and not d.get("funding_reason") else "warn"))
     t.append(("BUYS TODAY", "%d of %d" % (n_buy + placed, sum(1 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty"))),
-              ("%s SAR" % fmt(open_cost, 0) if open_cost else "no open buy") +
+              ("%s SAR" % fmt(open_cost, 0) if open_cost else "no open buy" if not other else
+               "no open buy of the plan · %d other name(s) with a purchase order at IBKR" % other) +
               (" · %d placed" % placed if placed else "") + (" · %d not funded" % len(unfunded) if unfunded else "") +
               (" · %d on paper" % on_paper if on_paper else "") + (" · %d order(s) working" % working if working else "") +
               (" · funding unverified" if d.get("funding_reason") else ""),
@@ -3489,7 +3504,7 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
         t.append(("NEWS GATE", "NOT CURRENT", news.get("fault") or "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
     elif news["verdict"] == "GO" and (news.get("companies") is None or not news["companies"]["names_read"]):
         t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news, "")[0] + blocked, "warn"))
-    elif news["verdict"] == "GO" and reach[0] < reach[1]:
+    elif news["verdict"] == "GO" and (reach[0] < reach[1] or not reach[1]):
         t.append(("NEWS GATE", "GO, PART READ" if reach[0] else "GO, MACRO ONLY", "%d of %d companies read whole: SEC filings and news of %d sources" % (*reach, NEWS_SOURCES_LEAST) + blocked, "warn"))
     elif news["verdict"] == "GO" and blocks:
         t.append(("NEWS GATE", "GO, WITH A BLOCK", blocked[3:], "warn"))
