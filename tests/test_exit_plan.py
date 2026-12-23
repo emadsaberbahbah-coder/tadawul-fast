@@ -79,6 +79,7 @@ def _env(monkeypatch):
         if name.startswith("TFB_EXIT_"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_EXIT_LAST_CLOSE", "off")         # 1.16.0: this suite's bars end weeks before its clock; the rule has its own suite
     monkeypatch.setenv("TFB_EXIT_LOG_DETAIL", "on")         # 1.6.1: the suite reads the detailed lines (X20: the rest)
 
 
@@ -1670,7 +1671,7 @@ def test_x31i_workflow_and_pins():
     assert step["env"]["TFB_EXIT_CAPTURE_LOT_DAYS"] == "${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}"
     assert any("# VERSION %s" % v in raw for v in ("1.9.0 (2026-12-01)", "1.10.0 (2026-12-04)", "1.11.0 (2026-12-06)",
                                                     "1.12.0 (2026-12-06)"))
-    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
     gs = (ROOT / "apps_script/32_Risk_Watch.gs").read_text(encoding="utf-8")
     assert "/^HOLDINGS \\((\\d+)\\)/" in gs                       # the watch's own anchor: only the HOLDINGS band
     assert ep.PROVISIONAL == "PROVISIONAL"

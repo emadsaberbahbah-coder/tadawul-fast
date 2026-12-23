@@ -758,7 +758,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-11 (pin only): 1.13.2 -> 1.14.0 [COVER-CONFIRMED] (the stop check counts confirmed stops only, from a capture of this session).
     # 2026-12-13 (pin only): 1.14.0 -> 1.14.1 [BASIS-EXACT] (a stop of record no longer rises by a rounding of its basis).
     # 2026-12-17 (pin only): 1.14.1 -> 1.14.2 [TAB-ORDERS-CAPTURE] (the orders tab counts only with its own capture time).
-    ("exit_plan", "1.15.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    ("exit_plan", "1.16.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.4", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open

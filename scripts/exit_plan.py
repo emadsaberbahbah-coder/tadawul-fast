@@ -488,6 +488,27 @@ once, after the 07:30 run. Three changes make an hourly run safe:
     it reads HOLD with its initial stop and first target until the first
     close after the purchase (Codex P2 on #959).
 
+1.16.0 (2026-12-23): THE LAST CLOSE. On 23 Dec at 07:31 Riyadh the provider's daily bar of 22 Dec carried an open, a
+high, a low and NO close, on every US share and on the market's fund; its own closing quote (regularMarketPrice at
+21:00 UTC) was whole. A bar without a close is dropped, so the page went back to the close of 21 Dec: the market read
+"in a shock and rising" where the two runs after the close had read "weak", and a TAKE PROFIT issued on the close of
+22 Dec became a RAISE STOP on the close before it. Two changes, for this page and for every reader of parse_chart
+(holding_read, market_regime, the Daily Plan's bars):
+  [QUOTE-CLOSE] the LAST daily bar with an open, a high and a low and no close takes the provider's closing quote when
+    that quote is of the same venue day and inside the day's range (quote_close). Nothing else is filled in: not an
+    older bar, not a quote of another day, not a price outside the range. The row says so and the page counts them.
+  [LAST-CLOSE] TFB_EXIT_LAST_CLOSE = on (default) | observe | off. A US share whose completed bars end before the last
+    session the exchange's calendar has closed, and a holding of any market whose bars end before a close this page
+    has already recorded for it, is given no action on the older close: it reads CHECK, with the close that was not
+    read and what the older close said; a SELL that was due on a close never followed by a later one stays a SELL.
+    The ledger row of the later close is left as it is, so the action issued on it is the action again when that
+    close is read. The market's states that end before the last closed session are not used: the state rule changes
+    nothing in that run. `observe` writes the words and changes no action or row; `off` gives no word and changes none.
+  The ledger's memory of a TAKE PROFIT: that night's run wrote a row on the close of 21 Dec that carried "TP1 Reached
+    = yes" from the row it replaced, and so the TAKE PROFIT of 22 Dec would not have been given again. A row's word
+    counts only when the row can carry it (tp1_issued): its highest close is at or above its own entry + R. This
+    reading of the ledger is the same whatever the switch says.
+
 GATE: TFB_EXIT_PLAN = off (default) | observe (compute and print, write and
 send nothing) | on. Rollback: repository variable TFB_EXIT_PLAN=off.
 """
@@ -514,7 +535,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -637,6 +658,12 @@ def state_mode() -> str:
     return v if v in ("observe", "enforce") else "off"
 
 
+def last_close_mode() -> str:
+    """1.16.0 [LAST-CLOSE]: TFB_EXIT_LAST_CLOSE = on (default; also an unknown word) | observe | off."""
+    v = _env("TFB_EXIT_LAST_CLOSE", "on").lower()
+    return v if v in ("observe", "off") else "on"
+
+
 def stop_check_mode() -> str:
     """1.13.0 [STOP-CHECK]: TFB_EXIT_STOP_CHECK = off (default; also an unknown word: the 1.12.0 page) | on."""
     return "on" if _env("TFB_EXIT_STOP_CHECK", "off").lower() in ("on", "1", "true", "yes") else "off"
@@ -713,6 +740,7 @@ def knobs() -> Dict[str, Any]:
         "lot_carry": lot_carry_mode(),                                                                  # 1.10.0
         "basis_snap": basis_snap_mode(),                                                                # 1.14.1
         "state_mode": state_mode(),                                                                     # 1.12.0
+        "last_close": last_close_mode(),                                                                # 1.16.0
         "wide_atr_init": _env_num("TFB_EXIT_WIDE_ATR_INIT", 4.0, 1.0, 8.0),
         "wide_min_pct": _env_num("TFB_EXIT_WIDE_MIN_PCT", 10.0, 2.0, 30.0),
         "wide_max_pct": _env_num("TFB_EXIT_WIDE_MAX_PCT", 15.0, 2.0, 30.0),
@@ -735,10 +763,45 @@ def knobs() -> Dict[str, Any]:
 Bar = Tuple[_dt.date, float, float, float, float, float]   # date, open, high, low, close, adjustment factor
 
 
+class Bars(list):
+    """1.16.0 [QUOTE-CLOSE]: the daily bars of one name. `quote_close` is the day whose close is the provider's closing quote because
+    its daily bar carried none; None when every close is the bar's own."""
+    quote_close: Optional[_dt.date] = None
+
+
+QUOTE_BAND = 0.001                                   # the closing quote may miss the day's range by a rounding, not by more
+
+
+def quote_close(payload: Any) -> Optional[Tuple[_dt.date, float]]:
+    """1.16.0 [QUOTE-CLOSE] (pure): (day, price) when the provider's closing quote can stand for the close of its LAST daily bar: that
+    bar carries an open, a high and a low and no close at all, the quote (meta.regularMarketPrice at meta.regularMarketTime) is of
+    the same venue day, and its price lies in the day's range. None otherwise."""
+    try:
+        r = payload["chart"]["result"][0]
+        ts, q, meta = r.get("timestamp") or [], r["indicators"]["quote"][0], r.get("meta") or {}
+        i = len(ts) - 1
+        off = int(meta.get("gmtoffset") or 0)
+        o, h, lo = (float(q[key][i]) for key in ("open", "high", "low"))
+        c = q["close"][i]
+        px, at = float(meta["regularMarketPrice"]), int(meta["regularMarketTime"])
+        day = _dt.datetime.fromtimestamp(int(ts[i]) + off, UTC).date()
+        said = _dt.datetime.fromtimestamp(at + off, UTC).date()
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError, OSError, AttributeError):
+        return None
+    if i < 0 or not (c is None or (isinstance(c, float) and math.isnan(c))):
+        return None                                  # a close of its own, whatever it is worth, is not replaced
+    if isinstance(meta.get("regularMarketPrice"), bool) or not all(math.isfinite(x) and x > 0 for x in (o, h, lo, px)) or h < lo:
+        return None
+    if said != day or not lo * (1.0 - QUOTE_BAND) <= px <= h * (1.0 + QUOTE_BAND):
+        return None
+    return day, px
+
+
 def parse_chart(payload: Dict[str, Any]) -> List[Bar]:
     """Daily bars from a Yahoo v8 chart payload, dividend-adjusted when the payload carries the adjusted
     close (factor = adjusted close / close, applied to all four prices); a bar without all four prices is
-    dropped."""
+    dropped. 1.16.0 [QUOTE-CLOSE]: the last bar without a close takes the provider's closing quote of that day
+    (quote_close), unadjusted, unless an earlier bar of the same day is whole; the list says which day (Bars)."""
     try:
         r = payload["chart"]["result"][0]
         ts = r.get("timestamp") or []
@@ -750,17 +813,21 @@ def parse_chart(payload: Dict[str, Any]) -> List[Bar]:
         adj = r["indicators"]["adjclose"][0]["adjclose"]
     except (KeyError, IndexError, TypeError):
         adj = None
+    quoted = quote_close(payload)
     out: Dict[_dt.date, Bar] = {}
+    used: Optional[_dt.date] = None
     for i, t in enumerate(ts):
+        last_quoted = quoted is not None and i == len(ts) - 1
         try:
-            o, h, lo, c = (float(q[key][i]) for key in ("open", "high", "low", "close"))
+            o, h, lo = (float(q[key][i]) for key in ("open", "high", "low"))
+            c = quoted[1] if last_quoted else float(q["close"][i])
         except (TypeError, ValueError, KeyError, IndexError):
             continue
         if not all(math.isfinite(x) and x > 0 for x in (o, h, lo, c)) or h < lo:
             continue
         f = 1.0
         try:
-            a = float(adj[i]) if adj is not None else None
+            a = float(adj[i]) if adj is not None and not last_quoted else None
             if a is not None and math.isfinite(a) and a > 0:
                 f = a / c
         except (TypeError, ValueError, IndexError):
@@ -768,8 +835,32 @@ def parse_chart(payload: Dict[str, Any]) -> List[Bar]:
         if not 0.2 <= f <= 1.5:
             f = 1.0                                      # an implausible factor is not applied
         d = _dt.datetime.fromtimestamp(int(t) + off, UTC).date()
+        if last_quoted:
+            if d in out:
+                continue                                 # an earlier bar of that day is whole: it stays
+            used = d
         out[d] = (d, o * f, h * f, lo * f, c * f, f)
-    return [out[d] for d in sorted(out)]
+    bars = Bars(out[d] for d in sorted(out))
+    bars.quote_close = used
+    return bars
+
+
+def _completed(done: Sequence[Bar], bars: Sequence[Bar]) -> List[Bar]:
+    """The completed bars, still saying which close is the provider's quote while that day is their last."""
+    out = Bars(done)
+    day = getattr(bars, "quote_close", None)
+    out.quote_close = day if day is not None and out and out[-1][0] == day else None
+    return out
+
+
+def last_close_due(now: _dt.datetime) -> Optional[_dt.date]:
+    """1.16.0 [LAST-CLOSE] (pure): the last US session that has closed by `now`, by the exchange's calendar."""
+    day = now.astimezone(us_sessions.NEW_YORK).date()
+    for back in range(0, 11):
+        d = day - _dt.timedelta(days=back)
+        if us_sessions.bar_state(d, now) == "done":
+            return d
+    return None
 
 
 def split_open_session(payload: Dict[str, Any], bars: List[Bar], now_ts: float,
@@ -787,16 +878,16 @@ def split_open_session(payload: Dict[str, Any], bars: List[Bar], now_ts: float,
         now = _dt.datetime.fromtimestamp(now_ts, UTC)
         state = [us_sessions.bar_state(b[0], now) for b in bars]
         live = [b[4] for b, s in zip(bars, state) if s == "open"]
-        return [b for b, s in zip(bars, state) if s == "done"], live[-1] if live else None
+        return _completed([b for b, s in zip(bars, state) if s == "done"], bars), live[-1] if live else None
     try:
         reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
         start, end = int(reg["start"]), int(reg["end"])
         off = int(meta.get("gmtoffset") or 0)
     except (KeyError, IndexError, TypeError, ValueError):
-        return bars, None
+        return _completed(bars, bars), None
     if bars and start <= now_ts < end and bars[-1][0] == _dt.datetime.fromtimestamp(start + off, UTC).date():
-        return bars[:-1], bars[-1][4]
-    return bars, None
+        return _completed(bars[:-1], bars), bars[-1][4]
+    return _completed(bars, bars), None
 
 
 DIV_KEEP_MIN, DIV_KEEP_MAX = 0.5, 0.995      # 1.4.0: the kept share of a dividend that is applied
@@ -2122,13 +2213,24 @@ def prior_row(ledger: Sequence[Dict[str, Any]], key: str, today: _dt.date,
     last["Was"], last["WasNorm"] = high(older)
     last["BasisExact"] = bool(factor is not None and any(                              # 1.14.1: for the run log
         _row_basis(d, factor) != (num(d.get("Basis")) or 1.0) for d in rows if num(d["Stop"]) is not None))
-    if any(text(d["TP1 Reached"]).lower() == "yes" for d in rows):
-        last["TP1 Reached"] = "yes"
+    last["TP1 Reached"] = "yes" if any(tp1_issued(d) for d in rows) else "no"         # 1.16.0: never the raw cell of the last row
     issued = [d for d in same if text(d.get("Action")).upper() == "TAKE PROFIT"]
     last["TP1 Today"] = "yes" if issued else "no"
-    last["TP1 Before"] = "yes" if any(text(d["TP1 Reached"]).lower() == "yes" for d in rows
-                                      if not any(d is i for i in issued)) else "no"
+    last["TP1 Before"] = "yes" if any(tp1_issued(d) for d in rows if not any(d is i for i in issued)) else "no"
     return last
+
+
+def tp1_issued(d: Dict[str, Any]) -> bool:
+    """1.16.0 [LAST-CLOSE] (pure): the row's 'TP1 Reached' counts. TAKE PROFIT is issued on a close at or above the first target,
+    so a row that carries 'yes' has a highest close at or above its own entry + R. A row that says 'yes' under it was written on
+    bars that end before the close the TAKE PROFIT was issued on (1.15.0, the night of 23 Dec): its word is not counted, so the
+    action is given again when that close is read. A row without the three figures is believed as it is."""
+    if text(d.get("TP1 Reached")).lower() != "yes":
+        return False
+    if text(d.get("Action")).upper() == "TAKE PROFIT":
+        return True
+    hc, entry, r = num(d.get("Highest Close")), num(d.get("Entry")), num(d.get("R"))
+    return hc is None or entry is None or r is None or hc >= (entry + r) * (1.0 - 1e-4)
 
 
 def _key_day(key: str) -> Optional[_dt.date]:
@@ -2189,6 +2291,37 @@ def rebase_carried(prev: Dict[str, Any], bars: Sequence[Bar], old_day: Optional[
 # Output
 # ----------------------------------------------------------------------------- #
 ORDER = {"SELL": 0, "TAKE PROFIT": 1, "RAISE STOP": 2, "REVIEW": 3, "CHECK": 4, "HOLD": 5, "NO RULE": 6}
+
+
+def last_close_reading(res: Dict[str, Any], due: Optional[_dt.date], quoted: Optional[_dt.date], k: Dict[str, Any],
+                       read_to: Optional[_dt.date] = None) -> None:
+    """1.16.0 (in place). [QUOTE-CLOSE]: the row says when its last close is the provider's closing quote. [LAST-CLOSE]: a row whose
+    bars end before a close that counts gets no action on the older close - CHECK, with the close that was not read and what the
+    older close said. Two closes count: `due`, the last session the exchange's calendar has closed (a US share), and `read_to`,
+    the last close the ledger already holds for the lot (any market: a run never goes back behind its own record). A SELL that was
+    due on the older close stays, unless a later close was already read. `observe` writes the words only."""
+    if not res.get("ok") or not res.get("bars_to"):
+        return
+    if quoted is not None and quoted == res["bars_to"]:
+        res["quote_close"] = quoted
+        res["why"].append("the close of %s is the provider's closing quote: its daily bar carried no close" % quoted.isoformat())
+    mode = k.get("last_close", "on")
+    behind = read_to is not None and res["bars_to"] < read_to
+    want = max([d for d in (due, read_to) if d is not None], default=None)
+    if mode == "off" or want is None or res["bars_to"] >= want:
+        return
+    res["close_missing"] = want
+    said = "the close of %s was not read: the daily bars end on %s" % (want.isoformat(), res["bars_to"].isoformat())
+    if mode != "on":
+        res["why"].insert(0, "[observe] %s (last close rule: it would read CHECK)" % said)
+        return
+    res["ledger_ahead"] = behind
+    if res["action"] == "SELL" and not behind:
+        res["why"].insert(0, "%s - the sale was due on that older close and stays" % said)
+        return
+    res["why"].insert(0, "%s - no action is given on an older close (it read %s)%s; the stop of record stands: check the price "
+                         "at the broker" % (said, res["action"], ", and this page had already read the later one" if behind else ""))
+    res["action_on_older_close"], res["action"] = res["action"], "CHECK"
 
 
 def market_turn_rule(k: Dict[str, Any]) -> str:
@@ -2556,10 +2689,16 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     labels: Dict[str, Dict[str, Any]] = {}
     if k["market_turn"] != "off":                                                  # 1.6.0 [MARKET-TURN]
         labels = market if market is not None else read_market(now, opener)
+    close_due = last_close_due(now)                                                # 1.16.0 [LAST-CLOSE]
     st_by: Dict[_dt.date, Dict[str, Any]] = {}                                     # 1.12.0 [STATE]
     if k["state_mode"] != "off":
         sread = states if states is not None else read_states(now, opener)
         st_by = (sread.get("by_day") or {}) if sread.get("ok") else {}
+        if st_by and close_due is not None and max(st_by) < close_due and k["last_close"] != "off":       # 1.16.0 [LAST-CLOSE]
+            _out("US market state: read to %s, the session of %s has closed (last close %s)" % (
+                max(st_by).isoformat(), close_due.isoformat(), k["last_close"]))
+            if k["last_close"] == "on":
+                st_by, sread = {}, {"ok": False, "why": "the market's close of %s was not read" % close_due.isoformat()}
         if st_by:
             _out("US market state: %s on %s - state rule %s" % (_state_words(st_by[max(st_by)]),
                                                                 max(st_by).isoformat(), k["state_mode"]))
@@ -2596,6 +2735,11 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     def bars_for(sym: str) -> List[Bar]:
         return fetched(sym)[0]
 
+    read_to: Dict[str, _dt.date] = {}                                              # 1.16.0 [LAST-CLOSE]: the last close each lot was read on
+    for d in ledger:
+        seen = parse_date(d.get("Bars To"))
+        if seen is not None and seen > read_to.get(text(d["Lot"]), _dt.date.min):
+            read_to[text(d["Lot"])] = seen
     results: List[Dict[str, Any]] = []
     for sym, lot in sorted(lots.items()) + sorted(prov.items()):
         inf = dict(info_map.get(sym) or {})
@@ -2703,6 +2847,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 # 1.13.2: the word sets the stop beside the floor on this row, so the note does too
                 res["why"] = [held_stop_note(res) if (w.startswith("broker stop ") and " is under the plan's " in w)
                               else w for w in res["why"]]
+        last_close_reading(res, close_due if us_sessions.us_stock(urllib.parse.unquote(yahoo_symbol(sym))) else None,
+                           getattr(fetched(sym)[0], "quote_close", None), k,
+                           None if is_prov else read_to.get(lot_key(sym, lot)))       # 1.16.0
         if is_prov:                                        # last, so the row's Why always opens with PROVISIONAL
             provisional_reading(res, lot)
         sink.append(res)
@@ -2720,6 +2867,14 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 stamp, bars_to.isoformat() if bars_to else "n/a", broker_note),
             "summary": "Today: " + (" · ".join("%s %d" % (a, counts[a]) for a in sorted(counts, key=lambda x: ORDER.get(
                 x, 9))) or "no holdings")}
+    quoted_n, missing_n = sum(1 for r in results if r.get("quote_close")), sum(1 for r in results if r.get("close_missing"))
+    if quoted_n:                                                                       # 1.16.0 [QUOTE-CLOSE]
+        info["summary"] += " · last close from the provider's closing quote: %d holding%s" % (quoted_n, "" if quoted_n == 1 else "s")
+    if missing_n:                                                                      # 1.16.0 [LAST-CLOSE]
+        info["summary"] += " · THE LAST CLOSE WAS NOT READ: %d holding%s%s" % (missing_n, "" if missing_n == 1 else "s",
+                                                                             " (observe)" if k["last_close"] != "on" else "")
+    if quoted_n or missing_n:
+        _out("last close (1.16.0, %s): %d from the provider's closing quote, %d not read" % (k["last_close"], quoted_n, missing_n))
     turned = sum(1 for r in results if r.get("market_turned"))
     if turned and k["market_turn"] == "observe":                                       # 1.6.0 [MARKET-TURN]
         info["summary"] += " · market not calm: %d holding%s (observe)" % (turned, "" if turned == 1 else "s")
@@ -2780,13 +2935,14 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         _out("%s - nothing written, nothing sent | %s" % ("dry run" if dry_run else "observe", log_subject))
         return 0
     day = today.isoformat()
-    keep = [d for d in ledger if text(d["Date"]) != day]
+    behind = {r.get("lot") for r in results if r.get("ledger_ahead")}                 # 1.16.0 [LAST-CLOSE]: the record of a later close stays
+    keep = [d for d in ledger if text(d["Date"]) != day or text(d["Lot"]) in behind]
     new = [[day, stamp, r["symbol"], r.get("lot", ""), _round(r.get("entry")), r.get("shares"), _round(r.get("last")),
             _round(r.get("hc")), _round(r.get("atr")), _round(r.get("r")), _round(r.get("stop")),
             _round(r.get("target")), tp1_flag(r), r["action"], "; ".join(r.get("tighten") or []),
             r["bars_to"].isoformat() if r.get("bars_to") else "", _round(r.get("basis")), r.get("market", ""),
             r.get("judgment", ""), _round(r.get("stop_no_news")), r.get("stop_check", "")]     # 1.13.0: the word
-           for r in results if r.get("ok") and not r.get("provisional")]     # 1.9.0: booked lots only
+           for r in results if r.get("ok") and not r.get("provisional") and not r.get("ledger_ahead")]     # 1.9.0: booked lots only
     tight = [r for r in results if r.get("ok") and not r.get("provisional") and r.get("news_tightened")]
     _out("news shadow (1.8.0): %d of %d lot(s) tightened by negative news; %d of them with a stop above the stop "
          "without the news" % (len(tight), len(new),

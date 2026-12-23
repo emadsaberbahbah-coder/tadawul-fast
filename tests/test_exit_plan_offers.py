@@ -45,6 +45,7 @@ def _env(monkeypatch):
         if name.startswith("TFB_EXIT_") or name == "TFB_CORPORATE_OFFERS_FILE":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_EXIT_LAST_CLOSE", "off")         # 1.16.0: this suite's bars end weeks before its clock; the rule has its own suite
     monkeypatch.setenv("TFB_EXIT_LOG_DETAIL", "on")
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 

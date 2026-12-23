@@ -68,6 +68,7 @@ def _env(monkeypatch):
                                                                   "TFB_TODAY_PLAN"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_EXIT_LAST_CLOSE", "off")         # 1.16.0: this suite's bars end weeks before its clock; the rule has its own suite
     monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "on")           # the Today Action Plan suites read the detailed lines
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
@@ -673,7 +674,7 @@ def test_l1_versions_headers_pins_workflow_and_lane():
     assert ic.__version__ == "1.5.1" and "VERSION 1.5.1 (2026-12-17)" in (ic.__doc__ or "")
     assert "1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS" in (ic.__doc__ or "")
     assert "1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER" in (ic.__doc__ or "")
-    assert ep.__version__ in ("1.14.0", "1.14.1", "1.14.2", "1.15.0")       # 1.14.1 [BASIS-EXACT], 1.14.2 [TAB-ORDERS-CAPTURE]
+    assert ep.__version__ in ("1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0")       # 1.14.1 [BASIS-EXACT], 1.14.2 [TAB-ORDERS-CAPTURE]
     assert "1.14.0 (11 Dec 2026): THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS" in (ep.__doc__ or "")
     assert tap.__version__ in ("1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0") and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
     assert "1.16.1: [COVER-CONFIRMED]" in (tap.__doc__ or "")

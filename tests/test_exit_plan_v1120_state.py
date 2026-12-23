@@ -39,6 +39,7 @@ def _env(monkeypatch):
         if name.startswith("TFB_EXIT_") or name == "TFB_CORPORATE_OFFERS_FILE":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_EXIT_LAST_CLOSE", "off")         # 1.16.0: this suite's bars end weeks before its clock; the rule has its own suite
     monkeypatch.setenv("TFB_EXIT_LOG_DETAIL", "on")
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
@@ -322,7 +323,7 @@ def test_t9_workflow_and_pins():
     assert env["TFB_EXIT_MARKET_TURN"] == "${{ vars.TFB_EXIT_MARKET_TURN || 'observe' }}"   # the sell rule stays a note
     raw = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.12.0 (2026-12-06)" in raw
-    assert ep.__version__ in ("1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0") and "1.12.0 (6 Dec 2026): THE EXITS FOLLOW" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0") and "1.12.0 (6 Dec 2026): THE EXITS FOLLOW" in (ep.__doc__ or "")
     assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     assert "tests/test_exit_plan_v1120_state.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
