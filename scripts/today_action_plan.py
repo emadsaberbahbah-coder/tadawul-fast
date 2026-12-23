@@ -11,9 +11,11 @@ v1.19.2 (2026-12-23)
     graded event) stayed in the gate's own tab. Now the latest row alone counts: with a verdict, a real time that is not
     after this run, and inside TFB_TAP_NEWS_MAX_H; else the tile says NOT CURRENT. What the gate knows about a company comes
     whole from _News_Gate_Names (news_macro_gate 1.16.0), by the run's id, its time and the digest in the gate's row, never from
-    the shortened cell. Without that record, or with fewer than two company-news sources that answered whole, a GO reads GO,
-    MACRO ONLY. Both tabs are read to their last row. A paper pick names each of these among the checks that fail, and a company that
-    the gate did not look at. Words only: the gate stays observe-only and no decision, order or size changes.
+    the shortened cell. A GO speaks of a company only when its SEC filings were read and two news sources had an article about it;
+    a search without a match is said apart from one that failed. The tile reads GO when every company looked at and every open
+    pick is so covered, GO, PART READ when some are, GO, MACRO ONLY when none is or the record is missing. Both tabs are read
+    to their last row. A paper pick names each of these among the checks that fail; an order that is working and a ticket that waits
+    for verification keep their own instruction, with a BLOCK after it and the rest among the reasons, in the paper mode and outside it. Words only: the gate stays observe-only and no decision, order or size changes.
     Rollback: git revert.
 v1.19.1 (2026-12-23)
   1.19.1: [US-CALENDAR] THE EXCHANGE'S CLOSED DAYS AND HALF DAYS (ChatGPT's E3, 23 Dec 2026). The two readers of a US session's
@@ -1391,8 +1393,8 @@ def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime, names: Se
 
 def _news_companies(names: Sequence[Sequence[Any]], run: str, at: str, sha: str) -> Optional[Dict[str, Any]]:
     """1.19.2 (pure): the record that the gate's run `run` left about the companies, or None: not that run's, not the text whose digest
-    the gate's row carries, or not whole. {"checked": set, "filings": set, "blocks": {symbol: [reason]}, "names_read", "failed": [source],
-    "whole": [source]}."""
+    the gate's row carries, or not whole. {"checked": set, "filings": set, "blocks": {symbol: [reason]}, "names_read", "news": {symbol:
+    {source: articles about it}}, "news_failed": {symbol: [source]}}."""
     def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
         if len({k for k, _v in pairs}) != len(pairs):
             raise ValueError("a key twice")
@@ -1406,29 +1408,57 @@ def _news_companies(names: Sequence[Sequence[Any]], run: str, at: str, sha: str)
         return None
     try:
         d = json.loads(str(cell(mine[0], col["Record"])), object_pairs_hook=once)
-        lists = [d["checked"], d["filings_read"], d["sources_failed"], d["sources_whole"]]
-        if (d["format"] != "1" or type(d["names_read"]) is not bool or not all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in lists)
-                or not isinstance(d["blocks"], dict) or not all(isinstance(x, list) and x for x in d["blocks"].values())):
+        if not all(isinstance(d[k], dict) for k in ("news", "news_failed", "blocks")):
+            return None
+        checked, filings = _names_once(d["checked"]), _names_once(d["filings_read"])
+        news, failed, blocks = [{s: d[k][full] for full, s in zip(d[k], _names_once(list(d[k])))} for k in ("news", "news_failed", "blocks")]
+        if (d["format"] != "2" or type(d["names_read"]) is not bool or not {*filings, *news, *failed} <= {*checked}
+                or not all(isinstance(x, list) and x and all(isinstance(w, str) for w in x) for x in blocks.values())
+                or not all(isinstance(x, dict) and {*x} <= NEWS_SOURCES and all(type(n) is int and n >= 0 for n in x.values()) for x in news.values())
+                or not all(isinstance(x, list) and len({*x}) == len(x) and {*x} <= NEWS_SOURCES and not {*x} & {*news.get(s, {})} for s, x in failed.items())):
             return None
     except (ValueError, KeyError, TypeError):
         return None
-    return {"checked": {_bare(x) for x in lists[0]}, "filings": {_bare(x) for x in lists[1]}, "failed": lists[2], "whole": lists[3], "names_read": d["names_read"],
-            "blocks": {_bare(k): [text(w) for w in x] for k, x in d["blocks"].items()}}
+    return {"checked": set(checked), "filings": set(filings), "names_read": d["names_read"], "news": news, "news_failed": failed,
+            "blocks": {s: [text(w) for w in x] for s, x in blocks.items()}}
 
 
-NEWS_SOURCES_LEAST = 2                                              # 1.19.2: company news beside the SEC's filings, from sources that answered whole
+def _names_once(names: Any) -> List[str]:
+    """The names of one list of the record without their .US; ValueError for one that is no text or stands twice."""
+    if not isinstance(names, list) or not all(isinstance(x, str) and x for x in names) or len({_bare(x) for x in names}) != len(names):
+        raise ValueError("a name twice")
+    return [_bare(x) for x in names]
 
 
-def news_covered(news: Dict[str, Any]) -> str:
-    """1.19.2 (pure): '' when the run looked at the companies well enough for a GO to speak of them, else why not: its list was read, the
-    SEC's filings came for a company at least, and NEWS_SOURCES_LEAST company-news sources answered without a fault."""
-    c = news.get("companies")
+NEWS_SOURCES = frozenset(("google_news", "bing_news", "finnhub", "marketaux", "eodhd_news", "yahoo_rss", "gdelt"))      # news_macro_gate.COMPANY_SOURCES less the SEC
+NEWS_SOURCES_LEAST = 2                                              # 1.19.2: company news beside the SEC's filings, from sources with an article about the company
+
+
+def news_covered(news: Dict[str, Any], symbol: Any) -> List[str]:
+    """1.19.2 (pure): [] when the run looked at this company well enough for a GO to speak of it, else why not: it was on the run's list, its
+    SEC filings were read, and NEWS_SOURCES_LEAST sources gave news of it. A search that found none is said apart from one that failed."""
+    c, s = news.get("companies"), _bare(symbol)
     if c is None:
-        return "the news gate left no whole record of the companies it checked"
+        return ["the news gate left no whole record of the companies it checked"]
     if not c["names_read"]:
-        return "the news gate could not read its list of companies"
-    n = len([x for x in c["whole"] if x != "edgar"])
-    return "" if n >= NEWS_SOURCES_LEAST else "only %d company-news source(s) answered the news gate whole (failed: %s)" % (n, ", ".join(c["failed"]) or "none tried")
+        return ["the news gate could not read its list of companies"]
+    if s not in c["checked"]:
+        return ["the news gate did not look at this company"]
+    out = [] if s in c["filings"] else ["the news gate did not read this company's SEC filings"]
+    found = c["news"].get(s, {})
+    n = sum(1 for x in found.values() if x)
+    if n < NEWS_SOURCES_LEAST:
+        none, bad = sorted(k for k, x in found.items() if not x), sorted(c["news_failed"].get(s, []))
+        out.append("%d of the %d news sources needed had news of this company in 72 h (searched, no match: %s; failed: %s)" % (
+            n, NEWS_SOURCES_LEAST, ", ".join(none) or "none", ", ".join(bad) or "none"))
+    return out
+
+
+def news_reach(news: Dict[str, Any], picks: Sequence[Any]) -> Tuple[int, int]:
+    """1.19.2 (pure): (companies a GO speaks of, companies it should speak of): those the run looked at and today's open picks."""
+    c = news.get("companies")
+    every = {_bare(x) for x in picks} | (c["checked"] if c else set())
+    return sum(1 for x in every if not news_covered(news, x)), len(every)
 
 
 def _bare(s: Any) -> str:
@@ -1440,22 +1470,26 @@ def news_current(news: Dict[str, Any], max_h: float) -> bool:
     return bool(news.get("read") and not news.get("fault") and news.get("age_h") is not None and news["age_h"] <= max_h)
 
 
+NEWS_BLOCK = "news gate BLOCK on this company: "
+
+
 def news_checks(news: Dict[str, Any], symbol: Any, max_h: float) -> List[str]:
     """1.19.2 [NEWS-WORD] (pure): what the news gate says against a purchase of `symbol`, and what it does not know."""
     if not news_current(news, max_h):
         return [news.get("fault") or "the news gate is not current (%s)" % ("no usable time" if news.get("age_h") is None else "%.0f h old" % news["age_h"])]
     out = [] if news.get("verdict") == "GO" else ["news gate %s" % text(news.get("verdict")).replace("_", " ")]
-    c, s, thin = news.get("companies"), _bare(symbol), news_covered(news)
-    if c is None:
-        return out + [thin]
-    out += ["news gate BLOCK on this company: %s" % (why[:160] or "no reason recorded") for why in c["blocks"].get(s, [])]
-    if thin:
-        out.append(thin)
-    if s not in c["checked"]:
-        out.append("the news gate did not look at this company")
-    elif s not in c["filings"]:
-        out.append("the news gate did not read this company's SEC filings")
-    return out
+    blocks = (news.get("companies") or {}).get("blocks", {}).get(_bare(symbol), [])
+    return out + [NEWS_BLOCK + "%s" % (why[:160] or "no reason recorded") for why in blocks] + news_covered(news, symbol)
+
+
+def news_said(step: Dict[str, Any], said: Sequence[str]) -> None:
+    """1.19.2 [NEWS-WORD]: a pick's step without a paper line. Its instruction stays; a BLOCK on the company follows it, the rest goes to its reasons."""
+    block = [x for x in said if x.startswith(NEWS_BLOCK)]
+    rest = [x for x in said if x not in block]
+    if block:
+        step["do"] += " %s. It is observe-only: no order changes for it, the decision is yours." % ("; ".join(block)[:1].upper() + "; ".join(block)[1:])
+    if rest:
+        step["why"] = "; ".join(x for x in (step.get("why"), "news gate (observe-only): " + "; ".join(rest)) if x)
 
 
 def pick_cost(p: Dict[str, Any]) -> Optional[float]:
@@ -3196,17 +3230,22 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             p["review_reason"] = reason
         p.pop("paper", None)
         p.pop("paper_placed", None)
+        p.pop("news_checks", None)
+        said = news_checks(x["news"], p["symbol"], k.get("news_max_h", 24.0)) if "news" in x and p["status"] == "OPEN" and p.get("qty") else []
         if k.get("paper") and p["status"] == "OPEN" and p.get("qty"):                # 1.19.0 [PAPER-MODE]
             if p.get("placed"):
                 if not p.get("placed_stale"):                       # a day order of a closed session is to be verified
                     p["paper_placed"] = True
             elif not p.get("review_reason"):
                 p["paper"] = {"note": k["paper"][1], "checks": "; ".join(     # 1.19.2 [NEWS-WORD]
-                    plan_cautions(p.get("labels")) + (news_checks(x["news"], p["symbol"], k.get("news_max_h", 24.0)) if "news" in x else []))}
+                    plan_cautions(p.get("labels")) + said)}
+        if said and not p.get("paper"):                             # with the paper mode or without: an order at work, a ticket to verify
+            p["news_checks"] = said
     cash_left = fund([p for p in picks if (not p.get("review_reason") or p.get("placed")) and not p.get("paper")], None if funding_reason else x.get("cash"))
     for p in picks:
         s = pick_step(p, evidence.get("names") or {}, plan.get("quality", "").upper() == "VERIFIED")
         if s:
+            news_said(s, p.get("news_checks") or [])
             steps.append(s)
     rows = align(plan, x.get("t10") or {}, x.get("v2") or {}, precut=bool(k.get("precut"))) if x else []
     for a in rows:
@@ -3406,6 +3445,7 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale") and not p.get("paper_placed"))   # 1.7.0
     working = sum(1 for p in d["picks"] if p.get("paper_placed"))   # 1.19.0: an order that is there, never a new buy
     news = d.get("news") or {}
+    reach = news_reach(news, [p["symbol"] for p in d["picks"] if p["status"] == "OPEN" and p.get("qty")])      # 1.19.2 [NEWS-WORD]
     where = {"ibkr": "CASH AT IBKR", "ledger": "CASH (LEDGER)"}.get(src, "CASH")
     t: List[Tuple[str, str, str, str]] = []
     t.append((where, "%s SAR" % fmt(cash, 0) if cash is not None else "not read",
@@ -3423,8 +3463,10 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
         t.append(("NEWS GATE", "not read", news.get("fault") or "_News_Gate", "warn"))
     elif news.get("fault") or (news["verdict"] == "GO" and not d.get("news_known", True)):     # 1.19.2 [NEWS-WORD]
         t.append(("NEWS GATE", "NOT CURRENT", news.get("fault") or "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
-    elif news["verdict"] == "GO" and news_covered(news):
-        t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news), "warn"))
+    elif news["verdict"] == "GO" and (news.get("companies") is None or not news["companies"]["names_read"]):
+        t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news, "")[0], "warn"))
+    elif news["verdict"] == "GO" and reach[0] < reach[1]:
+        t.append(("NEWS GATE", "GO, PART READ" if reach[0] else "GO, MACRO ONLY", "%d of %d companies read whole: SEC filings and news of %d sources" % (*reach, NEWS_SOURCES_LEAST), "warn"))
     else:
         t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))

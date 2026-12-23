@@ -21,12 +21,13 @@ from tests.test_tap_v1170_plan_caution import pick
 HEAD, NAMES = gate.GATE_HEADER, gate.NAMES_HEADER
 
 
-ANSWERED = {"edgar": 3, "google_news": 5, "finnhub": 2}
+FOUND = {"google_news": 5, "finnhub": 2, "marketaux": 0}
 
 
-def report(ago_s=3600, verdict="GO", flags=None, scope=("QQB.US", "QQC.US"), filings=None, state="", run="7", failed=None, ok=None):
+def report(ago_s=3600, verdict="GO", flags=None, scope=("QQB.US", "QQC.US"), filings=None, state="", run="7", failed=None, found=None):
     return {"gate": {"verdict": verdict, "drivers": ["a driver"], "scheduled": [], "market": {"spx_change_p": None, "vix": None}, "names": flags or {}},
-            "run_id": run, "now": NOW - dt.timedelta(seconds=ago_s), "counts": {"new": 0, "classified": 0, "collected": 0}, "sources_ok": ANSWERED if ok is None else ok, "sources_failed": failed or {},
+            "run_id": run, "now": NOW - dt.timedelta(seconds=ago_s), "counts": {"new": 0, "classified": 0, "collected": 0}, "sources_ok": {"google_news": 9}, "sources_failed": {}, "news_failed": failed or {},
+            "news_found": {s: FOUND for s in scope} if found is None else found,
             "mode": "m", "scope": [{"symbol": s, "name": "", "role": "holding"} for s in scope], "filings_read": list(scope if filings is None else filings), "scope_state": state}
 
 
@@ -84,27 +85,65 @@ def test_w2_words_make_no_block_and_a_block_is_named_on_its_company_alone():
 def test_w2_what_the_gate_did_not_look_at_is_said():
     assert checks(report(), "QQZ.US") == ["the news gate did not look at this company"]
     assert checks(report(filings=["QQC.US"])) == ["the news gate did not read this company's SEC filings"]
-    assert checks(report(state="HTTP 429", scope=())) == ["the news gate could not read its list of companies", "the news gate did not look at this company"]
+    assert checks(report(state="HTTP 429", scope=())) == ["the news gate could not read its list of companies"]
 
 
 def test_w2_the_record_never_drops_a_name():
     many = ["QQ%03d.US" % n for n in range(600)]
-    rec = gate.names_record(report(flags={s: [{"level": "BLOCK", "why": "x" * 400}] * 3 for s in many}, scope=many))
+    rec = gate.names_record(report(flags={s: [{"level": "BLOCK", "why": "x" * 400}] * 3 for s in many}, scope=many, found={}))
     assert len(rec[2]) <= 45000 and set(json.loads(rec[2])["blocks"]) == set(many) and {len(v) for v in json.loads(rec[2])["blocks"].values()} == {3}
     seven = {"QQB.US": [{"level": "BLOCK", "why": "reason %d" % n} for n in range(7)]}
     assert len(checks(report(flags=seven))) == 7                             # every reason
 
 
-def test_w2_a_company_is_covered_only_by_sources_that_answered():
-    """ChatGPT P1-2: the filings came and the seven news sources did not, and the page read GO."""
-    down = {k: "HTTP 503" for k in gate.COMPANY_SOURCES if k != "edgar"}
-    rep = report(ok={"edgar": 3}, failed=down)
-    assert len(checks(rep)) == 1 and "only 0 company-news source(s)" in checks(rep)[0] and "finnhub" in checks(rep)[0]
-    rep = report(ok={"edgar": 3}, failed=down, flags={"QQB.US": [{"level": "BLOCK", "why": "delisting"}]})
+def test_w2_a_company_is_covered_by_news_of_its_own():
+    """ChatGPT P1-1 of 581773f8: two sources had articles about the market or another company, and this one was covered."""
+    said = checks(report(found={"QQC.US": FOUND}))
+    assert said == ["0 of the 2 news sources needed had news of this company in 72 h (searched, no match: none; failed: none)"]
+    said = checks(report(found={"QQB.US": {"finnhub": 0, "google_news": 3}}, failed={"QQB.US": ["yahoo_rss"]}))
+    assert said == ["1 of the 2 news sources needed had news of this company in 72 h (searched, no match: finnhub; failed: yahoo_rss)"]
+    assert checks(report(found={"QQB.US": {"finnhub": 1, "google_news": 1}}, failed={"QQB.US": ["yahoo_rss"], "QQC.US": ["finnhub"]})) == []
+    rep = report(found={}, flags={"QQB.US": [{"level": "BLOCK", "why": "delisting"}]})
     assert checks(rep)[0] == "news gate BLOCK on this company: delisting" and len(checks(rep)) == 2
-    assert checks(report(ok={"edgar": 3, "finnhub": 1, "google_news": 1}, failed={"google_news": "one search"}))[0].startswith("only 1")
-    assert checks(report(ok={"edgar": 3, "finnhub": 1, "google_news": 0}))[0].startswith("only 1")       # nothing for any name is no answer
-    assert checks(report(failed={"gdelt": "429"})) == [] and gate.names_record(report(failed={"econ": "x"}))[2].count("econ") == 0
+
+
+def test_w2_only_an_article_about_the_issuer_inside_the_window_counts():
+    """ChatGPT P1-2: old, undated and future articles, and articles about others, counted."""
+    def item(title="Qubit Works wins an order", scope="QQB.US", source="finnhub", ago=1.0, **more):
+        return dict({"title": title, "scope": scope, "source": source, "published": None if ago is None else NOW - dt.timedelta(hours=ago)}, **more)
+    asked = {("QQB.US", "finnhub"): True, ("QQB.US", "google_news"): True, ("QQB.US", "gdelt"): False, ("QQC.US", "finnhub"): True}
+    names = {"QQB.US": "Qubit Works Inc", "QQC.US": ""}
+
+    def n(*items):
+        return gate.name_news(asked, items, names, NOW)[0]["QQB.US"]["finnhub"]
+    assert n(item()) == n(item(ago=72)) == n(item(ago=0)) == 1 and n(item(), item()) == 2
+    assert n(item(ago=72.1)) == n(item(ago=-0.01)) == n(item(ago=None)) == n(item(memory=True)) == 0
+    assert n(item("Oil rises")) == n(item(scope="MACRO")) == n(item(scope="QQC.US")) == n(item(source="gdelt")) == 0
+    found, failed = gate.name_news(asked, [item(source="gdelt"), item("Zed Labs falls", "QQC.US")], names, NOW)
+    assert found == {"QQB.US": {"finnhub": 0, "google_news": 0}, "QQC.US": {"finnhub": 0}} and failed == {"QQB.US": ["gdelt"]}      # no name to match: no news of it
+
+
+def test_w2_each_source_says_which_company_it_was_asked_about(armed):
+    assert tap.NEWS_SOURCES == set(gate.COMPANY_SOURCES) - {"edgar"}
+    (_rc, rep), _sh = _run()
+    scope = {s["symbol"] for s in rep["scope"]}
+    asked = {(s, k) for s, v in rep["news_found"].items() for k in v} | {(s, k) for s, v in rep["news_failed"].items() for k in v}
+    assert asked and {s for s, _k in asked} <= scope and {k for _s, k in asked} <= tap.NEWS_SOURCES
+    col = gate.Collector(FakeHTTP(), lambda _s: None, NOW)
+    col._asked("finnhub", "QQB.US", True), col._asked("finnhub", "QQB.US", False), col._asked("finnhub", "QQB.US", True), col._asked("finnhub", "MACRO", True)
+    assert col.asked == {("QQB.US", "finnhub"): False}                       # one search of two is not an answer
+
+    class Down:
+        def get(self, url, **k):
+            return Resp(404, {})
+    for name, ask in (("gdelt", lambda c: c.gdelt([("QQB.US", "n", "q")] * 9, 0)), ("google_news", lambda c: c.google_news([("QQB.US", "n", "q", "en")] * 9)),
+                      ("bing_news", lambda c: c.bing_news([("QQB.US", "n", "q")] * 9)), ("yahoo_rss", lambda c: c.yahoo_rss(["QQ%s.US" % x for x in "ABCDEFGH"])),
+                      ("finnhub", lambda c: c.finnhub(["QQ%s.US" % x for x in "ABCDEFGH"], "k")), ("marketaux", lambda c: c.marketaux(["QQ%s.US" % x for x in "ABCDEFGH"], "k", 9)),
+                      ("eodhd_news", lambda c: c.eodhd_news(["QQ%s.US" % x for x in "ABCDEFGH"], "k"))):
+        col = gate.Collector(Down(), lambda _s: None, NOW)
+        ask(col)
+        assert col.asked and not any(col.asked.values()) and {k for _s, k in col.asked} == {name}
+        assert len(col.asked) == (1 if name in ("gdelt", "google_news", "bing_news") else 8)      # those after the breaker opened too
 
 
 # ---------------------------------------------------------------- W3
@@ -116,13 +155,32 @@ def day(news):
 
 @pytest.mark.parametrize("rep,tile,tone,clear", [
     (report(scope=(pick()["symbol"],)), "GO", "good", True), (report(40 * 3600), "NOT CURRENT", "warn", False), (report(-180), "NOT CURRENT", "warn", False),
-    (report(verdict="NO_NEW_ENTRY"), "NO NEW ENTRY", "bad", False), (report(verdict=""), "not read", "warn", False), (report(state="HTTP 429"), "GO, MACRO ONLY", "warn", False), (report(ok={"edgar": 3}), "GO, MACRO ONLY", "warn", False),
-    (report(scope=("QQC.US",)), "GO", "good", False)])
+    (report(verdict="NO_NEW_ENTRY"), "NO NEW ENTRY", "bad", False), (report(verdict=""), "not read", "warn", False), (report(state="HTTP 429"), "GO, MACRO ONLY", "warn", False), (report(scope=(pick()["symbol"],), found={}), "GO, MACRO ONLY", "warn", False),
+    (report(scope=(pick()["symbol"], "QQC.US"), filings=()), "GO, MACRO ONLY", "warn", False), (report(scope=(pick()["symbol"], "QQC.US"), filings=(pick()["symbol"],)), "GO, PART READ", "warn", True),
+    (report(scope=("QQC.US",)), "GO, PART READ", "warn", False)])
 def test_w3_the_tile_and_the_pick_and_no_decision(rep, tile, tone, clear):
     d = day(read(rep))
     got = [t for t in tap.day_tiles(d, 0, [], []) if t[0] == "NEWS GATE"]
     assert (got[0][1], got[0][3]) == (tile, tone)
     assert (d["picks"][0]["paper"]["checks"] == "") is clear and tap._pick_decision(d["picks"][0])[0] == "WATCH"
+
+
+@pytest.mark.parametrize("paper", [("paper", ""), None])
+def test_w3_an_order_at_work_and_a_ticket_to_verify_carry_the_words(paper):
+    """ChatGPT P1-5: with a BLOCK on the company the page said nothing beside a working purchase, or beside a ticket to verify."""
+    sym = pick()["symbol"]
+    rep = report(scope=(sym,), flags={sym: [{"level": "BLOCK", "why": "delisting"}]})
+
+    def step(news, quality="VERIFIED", **broker):
+        plan = {"picks": [pick(ccy="USD")], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": quality}
+        d = tap.build([], plan, {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=paper), extra={"broker": dict({"used": True, "why": ""}, **broker), "cash": 9e9, "news": news})
+        return [s for s in d["steps"] if s["symbol"] == sym][0]["do"], tap._pick_decision(d["picks"][0])[0]
+    clean = read(report(scope=(sym,)))
+    for how in ({"open_orders": {sym: [(10.0, 5.0)]}}, {"quality": "PARTIAL"}, {}):
+        (plain, one), (said, two) = step(clean, **how), step(read(rep), **how)
+        assert "News gate" not in plain.replace("the News gate", "") and "ews gate BLOCK on this company: delisting" in said and one == two
+        if paper is None or how:                                             # after its own words, which stay
+            assert said == plain + " News gate BLOCK on this company: delisting. It is observe-only: no order changes for it, the decision is yours."
 
 
 # ---------------------------------------------------------------- W4
@@ -132,7 +190,8 @@ def signed(row, text):
     return row[:-1] + [hashlib.sha256(text.encode()).hexdigest()]
 
 
-@pytest.mark.parametrize("change", ["none", "run", "time", "twice", "json", "format", "blocks", "list", "key twice", "emptied", "no digest"])
+@pytest.mark.parametrize("change", ["none", "run", "time", "twice", "json", "format", "blocks", "list", "key twice", "emptied", "no digest",
+                                    "source twice", "unknown source", "ok and failed", "a name twice", "news of a stranger", "count", "the SEC as news"])
 def test_w4_a_record_that_is_not_whole_clears_no_company(change):
     """ChatGPT P1-4: the BLOCKs were taken out, or their key was written twice, and the company was clear."""
     rep = report(flags={"QQB.US": [{"level": "BLOCK", "why": "delisting"}]})
@@ -153,7 +212,10 @@ def test_w4_a_record_that_is_not_whole_clears_no_company(change):
         row = row[:-1]
     else:                                                                    # whole by its digest, and still no record
         said = {"json": rec[2][:-3], "key twice": rec[2][:-1] + ',"blocks":{}}'}.get(change) or json.dumps(
-            dict(d, **{"format": {"format": "2"}, "blocks": {"blocks": []}, "list": {"checked": "QQB.US"}}[change]))
+            dict(d, **{"format": {"format": "1"}, "blocks": {"blocks": []}, "list": {"checked": "QQB.US"}, "source twice": {"news_failed": {"QQB.US": ["gdelt", "gdelt"]}},
+                       "unknown source": {"news": {"QQB.US": {"finnhub": 1, "a site": 1}}}, "ok and failed": {"news_failed": {"QQB.US": ["finnhub"]}},
+                       "a name twice": {"checked": ["QQB.US", "QQB", "QQC.US"]}, "news of a stranger": {"news": {"QQZ.US": {"finnhub": 1}}},
+                       "count": {"news": {"QQB.US": {"finnhub": True, "google_news": 2}}}, "the SEC as news": {"news": {"QQB.US": {"edgar": 2, "finnhub": 1}}}}[change]))
         rows, row = [[rec[0], rec[1], said]], signed(row, said)
     news = tap.read_news_gate([HEAD, row], NOW, [NAMES, *rows])
     assert news["companies"] is None and tap.news_checks(news, "QQB.US", 24.0) == ["the news gate left no whole record of the companies it checked"]
@@ -197,10 +259,12 @@ def test_w5_the_plans_picks_are_looked_at_after_the_holdings():
     sh = workbook()
     before = [x["symbol"] for x in gate.read_scope(sh, sh.SID, 15)]
     head = ["Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kind", "Rank", "Symbol", "Name"]
-    sh.tabs["_Daily_Plan"] = [head, ["2026-10-29", "", "", "", "PICK", 1, "QQA.US"], ["2026-10-30", "", "", "", "PICK", 1, "QQB.US"], ["2026-10-30", "", "", "", "PIPELINE", 2, "QQC.US"]]
+    plan = sh.tabs["_Daily_Plan"] = [head, ["2026-10-29", "", "", "", "PICK", 1, "QQA.US"], ["2026-10-30", "", "", "", "PICK", 1, "QQB.US"], ["2026-10-30", "", "", "", "PIPELINE", 2, "QQC.US"]]
     got = gate.read_scope(sh, sh.SID, 15)
     n = sum(1 for x in got if x["role"] == "holding")
     assert [x["symbol"] for x in got if x["role"] == "pick"] == ["QQB.US"] and got[n]["symbol"] == "QQB.US" and [x["symbol"] for x in got if x["role"] != "pick"] == before
+    plan += [["2026-10-31", "", "", "", "PIPELINE", 1, "QQD.US"], ["not a day", "", "", "", "PICK", 1, "QQE.US"]]      # ChatGPT P2: the last day has no pick
+    assert not [x for x in gate.read_scope(sh, sh.SID, 15) if x["role"] == "pick"]
 
 
 def test_w5_an_old_header_gets_the_new_column():
@@ -213,36 +277,70 @@ def test_w5_an_old_header_gets_the_new_column():
     assert sh.tabs["X"][0] == ["other"]
 
 
-def _bad(change):
-    good = json.loads(json.dumps(BAD_SUB))
-    rec = good["filings"]["recent"]
-    if change == "empty answer":
-        return {}
-    if change == "another issuer":
-        return dict(good, cik="0000000042")
-    if change == "cut items":
-        rec["items"] = []
-    elif change == "a list less":
-        del rec["acceptanceDateTime"]
-    elif change == "no filings":
-        for k in rec:
-            rec[k] = []
-    elif change == "blank items":
-        rec["items"] = [""]
-    elif change == "no time":
-        rec["filingDate"], rec["acceptanceDateTime"] = [""], [""]
-    return good
+DAMAGE = {  # what is done to the answer -> is the BLOCK in it still there to be read?
+    "empty answer": (lambda good, rec: {}, False), "another issuer": (lambda good, rec: dict(good, cik="0000000042"), False),
+    "cut items": (lambda good, rec: rec.update(items=[]), False), "a list less": (lambda good, rec: rec.pop("acceptanceDateTime"), True),
+    "no filings": (lambda good, rec: [rec.update({k: []}) for k in list(rec)] and None, False), "blank items": (lambda good, rec: rec.update(items=[""]), False),
+    "no time": (lambda good, rec: rec.update(filingDate=[""], acceptanceDateTime=[""]), False),
+    "form with a space": (lambda good, rec: rec.update(form=["8-K "]), True), "form in small letters": (lambda good, rec: rec.update(form=["8-k"]), True),
+    "items as a list": (lambda good, rec: rec.update(items=[["4.02", "9.01"]]), True), "items parted otherwise": (lambda good, rec: rec.update(items=["4.02;9.01"]), True),
+    "items unknown": (lambda good, rec: rec.update(items=["???"]), False), "one item unknown": (lambda good, rec: rec.update(items=["4.02,???"]), True),
+    "accession": (lambda good, rec: rec.update(accessionNumber=["1000001-26-9"]), True), "a number for text": (lambda good, rec: rec.update(primaryDocument=[7]), True),
+    "accepted a year before": (lambda good, rec: rec.update(acceptanceDateTime=["2025-11-20T12:00:00.000Z"]), True),
+    "accepted in the future": (lambda good, rec: rec.update(acceptanceDateTime=["2026-11-20T12:00:00.000Z"]), True),
+    "filed a year before": (lambda good, rec: rec.update(filingDate=["2025-10-20"]), True), "filed in the future": (lambda good, rec: rec.update(filingDate=["2026-11-20"]), True)}
 
 
-@pytest.mark.parametrize("change", ["whole", "empty answer", "another issuer", "cut items", "a list less", "no filings", "blank items", "no time"])
+@pytest.mark.parametrize("change", ["whole", *DAMAGE])
 def test_w5_filings_are_read_only_when_the_answer_is_whole_and_the_issuers(change, armed):
-    """ChatGPT P1-1: an empty answer took the BLOCK away and the company still counted as read."""
+    """ChatGPT P1-1 of 232c7d94 and P1-3 of 581773f8: a damaged answer took the BLOCK away and the company still counted as read."""
+    good = json.loads(json.dumps(BAD_SUB))
+    how, kept = DAMAGE.get(change, (lambda good, rec: None, True))
+    got = how(good, good["filings"]["recent"])
+    answer = got if change in ("empty answer", "another issuer") else good
     http = FakeHTTP()
     get = http.get
-    http.get = lambda url, **k: Resp(200, _bad(change)) if "CIK0001000001" in url else get(url, **k)
+    http.get = lambda url, **k: Resp(200, answer) if "CIK0001000001" in url else get(url, **k)
     (_rc, rep), sh = _run(http=http)
     c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
-    if change == "whole":
-        assert "BADCO" in c["filings"] and "BADCO" in c["blocks"]
-    else:
-        assert "BADCO" not in c["filings"] and "edgar" in c["failed"] and "FRST" in c["filings"]
+    assert ("BADCO" in c["filings"]) is (change == "whole") and ("BADCO" in c["blocks"]) is kept and "FRST" in c["filings"]
+    assert ("edgar" in rep["sources_failed"]) is (change != "whole")
+
+
+@pytest.mark.parametrize("turn", [False, True])
+def test_w5_one_filing_written_twice_keeps_its_adverse_item(turn, armed):
+    """ChatGPT P1-4: the first copy won, and the other one held the BLOCK."""
+    good = json.loads(json.dumps(BAD_SUB))
+    rec = good["filings"]["recent"]
+    for k in rec:
+        rec[k] = rec[k] * 2
+    rec["items"] = ["4.02,9.01", "8.01"][::-1 if turn else 1]
+    http = FakeHTTP()
+    get = http.get
+    http.get = lambda url, **k: Resp(200, good) if "CIK0001000001" in url else get(url, **k)
+    (_rc, rep), sh = _run(http=http)
+    c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
+    assert "BADCO" in c["blocks"] and "BADCO" not in c["filings"]
+    t = dt.datetime(2026, 10, 20, tzinfo=dt.timezone.utc)
+    copies = [{"source": "edgar", "scope": "QQB.US", "url": "u", "form": "8-K", "title": "t", "items": x, "published": t} for x in (["8.01"], ["4.02"])][::-1 if turn else 1]
+    one = gate.classify_all(copies, None, NOW)
+    assert len(one) == 1 and one[0]["items"] == ["4.02", "8.01"] and one[0]["severity"] == "H" and "non-reliance" in one[0]["title"]
+
+
+@pytest.mark.parametrize("second", [{"cik_str": 42, "ticker": "BADCO", "title": "x"}, {"cik_str": "?", "ticker": "badco ", "title": "x"}])
+@pytest.mark.parametrize("turn", [False, True])
+def test_w5_a_ticker_of_two_issuers_clears_nobody(second, turn, armed):
+    first = {"cik_str": 1000001, "ticker": "BADCO", "title": "Bad Co"}
+    rows = [first, second][::-1 if turn else 1]
+    assert gate.parse_ticker_map(rows)["BADCO"] == (0, "") and gate.parse_ticker_map([first, dict(first)])["BADCO"][0] == 1000001
+    http = FakeHTTP()
+    get = http.get
+
+    def ask(url, **k):
+        if url != gate.EDGAR_TICKERS:
+            return get(url, **k)
+        return Resp(200, {str(n): r for n, r in enumerate([*rows, *[r for r in get(url, **k).json().values() if r["ticker"] != "BADCO"]])})
+    http.get = ask
+    (_rc, rep), sh = _run(http=http)
+    c = tap.read_news_gate(sh.tabs[gate.GATE_TAB], rep["now"], sh.tabs[gate.NAMES_TAB])["companies"]
+    assert "BADCO" not in c["filings"] and "BADCO" in c["checked"] and "more than one issuer" in rep["sources_failed"]["edgar"]

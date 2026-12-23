@@ -13,3 +13,15 @@
 - A GO speaks of the companies only when at least two company-news sources, beside the SEC, answered without a fault and with something. Else GO, MACRO ONLY, with the failed sources named. A known BLOCK is always shown.
 - Both tabs are read to their last row. The record is one row, written over the last one, and the gate's row carries its SHA-256 (new last column, named in an existing tab too). A record without that digest, or with a key twice, clears nothing.
 - Every reason of a BLOCK is kept. A time counts only in the exact form that the gate writes.
+
+## After the review of 581773f8 (five P1, two P2)
+
+1. A company is covered by news of its own: two sources, each asked about that company and each with an article about it. The record holds, for each name, the articles by source; 0 is a search without a match, and a search that failed is listed apart. Macro articles and articles about others count nowhere.
+2. An article counts when it is of this run, matched to the issuer, dated, inside 72 hours and not in the future (`name_news()`).
+3. `edgar_fault()` checks each cell: text, the accession format, a form spelt as the SEC spells it, items as codes, two dates that agree and are not in the future. An adverse item that can still be read in a damaged answer is kept; the company is not "read".
+4. One filing written twice keeps every item in any order, and is not a whole answer. A ticker given to two issuers, or once without a readable CIK, clears nobody.
+5. A working purchase and a ticket that waits for verification say what the gate knows, in the paper mode and outside it. The instruction stays; a BLOCK follows it and the rest is among the reasons. The tile counts the companies read whole among those looked at and today's open picks: GO, GO PART READ, or GO MACRO ONLY.
+6. (P2) The scope takes the picks of the plan's own last day; a last day without a pick adds none.
+7. (P2) A record with a name or a source twice, an unknown source, or a source both answered and failed is refused.
+
+Live effect: words on the Today page and the gate's own record. No verdict, order, size or decision changes.
