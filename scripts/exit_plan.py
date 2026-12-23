@@ -2,7 +2,7 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.15.0 (2026-12-23) - first written 2026-11-11 (1.0.0)
+VERSION 1.17.0 (2026-12-23) - first written 2026-11-11 (1.0.0)
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
     split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
@@ -565,6 +565,52 @@ became a RAISE STOP on the close before it; and the day's ledger row was replace
     page ends on 31 Dec 2027. The table of today's picks (information: no page takes an instruction from it) is
     still calculated on the bars as they were read.
 
+1.17.0 (2026-12-23): A MISSING LAST CLOSE IS READ A SECOND TIME, AS EVIDENCE BESIDE A ROW THAT STAYS CHECK. Since 1.16.0 a
+US holding whose last close the provider did not give reads CHECK with "NOT READ" until the daily bar is whole. That
+stays exactly so. This version adds, beside it, a PROVISIONAL reading of that one close - and nothing it reads can
+become an action, a stop, a target, a ledger row, an instruction of the action page or a line of the receipt.
+  [RECOVERY] scripts/exit_recovery.py 1.0.0 (new, rule "recovery 1.0.0") accepts a close of the last closed session
+    only when two independently delivered readings agree within 5 basis points: for a share, the primary's own
+    closing quote - stamped at the exchange's closing second of that session (13:00 New York on a half day; a
+    trade stamped later is not the close) - and a second vendor's end-of-day record; for the index, its provider's
+    own daily file and a second vendor's record (an index quote is never taken). Refused: another security,
+    currency or venue; a reading of another session; a record with a hole in the 20 sessions before, on either
+    side; a dividend or a split that goes ex at the missing session or at the next one; a corporate-action record
+    that was not read; two endpoints of one vendor (one channel is one reading); readings apart by more than the
+    limit (each pair is recorded). Only the last closed session is ever filled.
+  [WHAT-IF] What an admissible reading would lead to is worked out by running THIS run again as a what-if on the
+    very answers and sheet reads the pass itself got (recorded in order, refusals included), with the close put
+    into the one missing bar and nothing else changed: the same clock, settings, broker capture and offers - or
+    their absence. The what-if cannot write, print, send, or read anything the pass did not read: an attempt voids
+    it. A what-if with nothing put in must first give the pass's own rows value for value, or no reading is given.
+    The market's state is rebuilt from closes alone (no range is made up for the index). Every combination of
+    admissible readings is run and the structured results are compared before any formatting.
+  [PAGE] In mode `on` one sentence is added LAST to the row's Why, after the NOT READ sentence and whatever else
+    stands there: "RECOVERED PROVISIONAL - two sources agree within X basis points." (X rounded up) and one of:
+    "All tested readings give the same calculation." / "The tested readings do not give one calculation." / "The
+    calculation could not be completed for every tested reading." / "The row lacks more than this close." - then
+    "Awaiting the primary daily bar." Without two agreeing readings: "... no second reading stands for the close
+    of <session>." The sentence carries no action word and no level. The row's action, stop, target, stop check
+    and the page's summary are those of 1.16.0.
+  [EVIDENCE TAB] The readings and what each would lead to are kept apart from the ledger, in the tab
+    `_Exit_Recovery` (rows only ever added; a record is known by a hash of its content, so a repeated or an
+    interrupted run leaves each observation once; a RESULT names the readings it stands on, so a revised reading
+    is a new result). The authoritative ledger `_Exit_Plan` is not read for this, not written by this and not
+    attached to it. When the primary's whole bar is back, the run that calculates on it adds one COMPARED record
+    per earlier result: the primary's close, its distance from the recovered value, and whether the calculation
+    is the one each reading led to - also when the closes agree within the limit, since a close inside it can
+    still move a cent-rounded stop, a target crossing or the market's state.
+  [MODES] TFB_EXIT_RECOVERY = observe (default: the readings are taken and one count line is logged; the page, the
+    ledger, the mail, the action page and the receipt are those of `off`, byte for byte) | on (the sentence and
+    the evidence tab) | off. The second vendor's key is read from the environment by name; without it the
+    sentence says no second reading was available. No address, key, body, symbol's candidate action or level is
+    logged or mailed.
+  [LOG] Two lines counted two populations ("2 of 0 lot(s)"): the dividend-basis line and the news-shadow line now
+    count the rows written. A stop that is not given is not compared: "no stop-level comparison available (N
+    holding(s) not read)" stands where "no holding with a stop" was printed.
+  Not in this version: VERIFIED recovery - no recovered close gives an action; the record of the close a TAKE PROFIT
+    was issued on; the two-year request; a close older than the last closed session.
+
 GATE: TFB_EXIT_PLAN = off (default) | observe (compute and print, write and
 send nothing) | on. Rollback: repository variable TFB_EXIT_PLAN=off.
 """
@@ -572,6 +618,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import html
 import json
 import math
@@ -591,7 +638,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -622,6 +669,7 @@ YAHOO_UA = "Mozilla/5.0 (tfb-exit-plan)"
 READ_ATTEMPTS = 3
 READ_RETRY_S = 20
 _SLEEP = time.sleep
+_CLOCK = time.monotonic                      # 1.17.0: what the recovery's time budget is counted by
 NO_STOP_CLASSES = ("fixed income", "sukuk", "bond", "fund", "money market")
 
 
@@ -634,7 +682,12 @@ def _status_of(e: BaseException) -> str:
     return " [%s]" % code if code else ""
 
 
+_QUIET = [0]                                         # 1.17.0 [RECOVERY]: inside a what-if nothing is printed (its actions are hypothetical)
+
+
 def _out(msg: str) -> None:
+    if _QUIET[0]:
+        return
     print("[exit_plan %s] %s" % (__version__, msg), flush=True)
 
 
@@ -720,6 +773,13 @@ def evidence_mode() -> str:
     return v if v in ("observe", "off") else "on"
 
 
+def recovery_mode() -> str:
+    """1.17.0 [RECOVERY]: TFB_EXIT_RECOVERY = observe (default; also an unknown word) | on | off. observe: the recovered
+    readings are worked out and counted in the log, and nothing else of the run differs from off."""
+    v = _env("TFB_EXIT_RECOVERY", "observe").lower()
+    return v if v in ("on", "off") else "observe"
+
+
 def stop_check_mode() -> str:
     """1.13.0 [STOP-CHECK]: TFB_EXIT_STOP_CHECK = off (default; also an unknown word: the 1.12.0 page) | on."""
     return "on" if _env("TFB_EXIT_STOP_CHECK", "off").lower() in ("on", "1", "true", "yes") else "off"
@@ -797,6 +857,7 @@ def knobs() -> Dict[str, Any]:
         "basis_snap": basis_snap_mode(),                                                                # 1.14.1
         "state_mode": state_mode(),                                                                     # 1.12.0
         "evidence": evidence_mode(),                                                                    # 1.16.0
+        "recovery": recovery_mode(),                                                                    # 1.17.0
         "wide_atr_init": _env_num("TFB_EXIT_WIDE_ATR_INIT", 4.0, 1.0, 8.0),
         "wide_min_pct": _env_num("TFB_EXIT_WIDE_MIN_PCT", 10.0, 2.0, 30.0),
         "wide_max_pct": _env_num("TFB_EXIT_WIDE_MAX_PCT", 15.0, 2.0, 30.0),
@@ -2943,17 +3004,353 @@ def _mail(subject: str, text_body: str, html_body: str) -> None:  # pragma: no c
     send_email(html_body, text_body, subject, _mail_config())
 
 
+# ----------------------------------------------------------------------------- #
+# 1.17.0 [RECOVERY]: a missing last close as PROVISIONAL evidence (scripts/exit_recovery.py holds the rule)
+# ----------------------------------------------------------------------------- #
+RECOVERY_TAB = "_Exit_Recovery"
+RECOVERY_HEADERS = ["Recorded At", "Recovery Id", "Kind", "Session", "Security", "Position", "Accepted", "Value", "Readings",
+                    "Apart bp", "Reasons", "Agreement", "Results", "Rule"]
+RECOVERY_WORDS = {2: "two", 3: "three", 4: "four"}
+MAX_RECOVERY_ROWS = 5000
+RECOVERY_BUDGET_S = 90.0                     # the second readings and their what-ifs together: past it nothing more is asked or run
+
+
+def _shape(r: Dict[str, Any]) -> Tuple[Any, ...]:
+    """What a row of the run comes to, as values (before any wording): what two calculations are compared by."""
+    return (r.get("action"), _round(r.get("stop")), _round(r.get("target")), tp1_flag(r), bool(r.get("not_read")),
+            tuple(r.get("gap_kinds") or ()), bool(r.get("state_pause")), _round(r.get("state_floor")), r.get("stop_check", ""),
+            r.get("bars_to").isoformat() if r.get("bars_to") else "")
+
+
+def _row_key(r: Dict[str, Any]) -> Tuple[str, str]:
+    """A row of the page by its share and its lot: two rows of one share are two rows."""
+    return (r["symbol"], text(r.get("lot")))
+
+
+def _recovery_id(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """The record with its id: sixteen hex digits of everything it says, so the same observation is the same record."""
+    rec["Recovery Id"] = hashlib.sha256(json.dumps([rec[h] for h in RECOVERY_HEADERS if h not in ("Recorded At", "Recovery Id")],
+                                                   sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return rec
+
+
+def _shape_words(shape: Sequence[Any]) -> Dict[str, Any]:
+    return dict(zip(("action", "stop", "target", "tp1", "not_read", "lacks", "state_pause", "state_floor", "stop_check", "bars_to"), shape))
+
+
+def recovery_readings(k: Dict[str, Any], now: _dt.datetime, results: Sequence[Dict[str, Any]], close_due: Optional[_dt.date],
+                      rec_open: Any, rec_book: Any, args: Dict[str, Any],
+                      sources: Optional[Dict[str, Callable[..., Any]]],
+                      clock: Optional[Callable[[], float]] = None) -> Dict[str, Any]:
+    """1.17.0 [RECOVERY]: {"notes": {symbol: one sentence}, "records": [evidence rows], "log": counts} for the rows that lack the
+    close of the last closed session (their own, or the market's) - {} when no row does. Nothing of `results` is changed here.
+    The close is judged by exit_recovery.accept(); what it would lead to is worked out by replaying THIS run as a what-if
+    (run(dry_run, collect=...)) on the answers and sheet reads this pass itself got, with the close put in, once for every
+    combination of admissible readings. A what-if that reads anything the pass did not read, or writes, is void. A replay
+    with nothing put in must first give this pass's own rows, value for value - or no reading is given at all. The page
+    never gets an action word, a stop or a target from here: those stay in the evidence records. The whole of it has
+    RECOVERY_BUDGET_S by `clock`: past it no source is asked and no what-if is run (what is missing reads as not read, or
+    not completed), and a what-if never waits - its retries have nothing to wait for."""
+    from scripts import exit_recovery as xr  # noqa: PLC0415
+    from scripts import market_regime as mr  # noqa: PLC0415
+    if close_due is None:
+        return {}
+    rows = [r for r in results if r.get("gap_kinds") and market_of(r["symbol"]) == "us" and set(r["gap_kinds"]) & {"close", "state"}]
+    if not rows:
+        return {}
+    session = close_due
+    clock = clock or _CLOCK
+    until = clock() + RECOVERY_BUDGET_S
+    notes: Dict[Any, str] = {}
+    records: List[Dict[str, Any]] = []
+    wait = "Awaiting the primary daily bar."
+    if not sources or not rec_book.faithful:
+        return {"notes": {_row_key(r): "%s \u2014 no second reading of the close of %s was available. %s" % (
+            xr.PROVISIONAL, session.isoformat(), wait) for r in rows}, "records": [],
+            "log": "%d row(s) lack the close of %s; no second source this run" % (len(rows), session.isoformat())}
+
+    def asked(fn: str, sym: str) -> Any:
+        if clock() > until:
+            return None
+        try:
+            return sources[fn](sym)
+        except Exception:  # noqa: BLE001 - a source that fails for one security does not interrupt another
+            return None
+
+    verdicts: Dict[str, Any] = {}
+
+    def judge(sym: str, kind: str) -> Any:
+        if sym not in verdicts:
+            ysym = urllib.parse.unquote(yahoo_symbol(sym))
+            body = rec_open.body_of(ysym)
+            try:
+                payload = json.loads(body.decode("utf-8", "replace")) if body else None
+            except ValueError:
+                payload = None
+            readings = []
+            if kind == "share":
+                quote, _why = xr.primary_quote(payload, "yahoo", now)
+                if quote is not None:
+                    readings.append(quote)
+                acts = xr.actions_record(*(asked("actions", sym) or (None, None)))
+            else:
+                official, _closes, _why = xr.index_history(asked("index", sym), session, "cboe", ysym, now)
+                if official is not None:
+                    readings.append(official)
+                acts = []
+            second, closes2, _why = xr.daily_record(asked("daily", sym), session, "second_source", "eodhd", ysym, "USD", "US", now)
+            if second is not None:
+                readings.append(second)
+            verdicts[sym] = xr.accept(session, ysym, "USD", "US", readings, xr.raw_closes(payload), closes2, acts, kind=kind,
+                                      key_of=security_key)
+        return verdicts[sym]
+
+    def replay(patches: Dict[str, Any], states: Optional[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+        global _SLEEP
+        if clock() > until:
+            return None
+        bucket: List[Dict[str, Any]] = []
+        view, op = rec_book.what_if(), xr.ReplayOpener(rec_open.calls, patches)
+        waits = (_SLEEP, mr._SLEEP)
+        _QUIET[0] += 1
+        _SLEEP = mr._SLEEP = lambda _s: None                 # every answer is already here: a what-if has nothing to wait for
+        try:
+            code = run(True, False, book=view, now=now, opener=op, capture=args["capture"], market=args["market"],
+                       offers=args["offers"], market_closes=args["market_closes"], states=states, collect=bucket)
+        except Exception:  # noqa: BLE001 - a what-if that fails is void
+            return None
+        finally:
+            _SLEEP, mr._SLEEP = waits
+            _QUIET[0] -= 1
+        return bucket if code == 0 and not op.violations and not view.violations else None
+
+    own = [(_row_key(r), _shape(r)) for r in results]
+    null = replay({}, args["states"])
+    if null is None or [(_row_key(r), _shape(r)) for r in null] != own:
+        return {"notes": {}, "records": [], "log": "%d row(s) lack the close of %s; the what-if did not reproduce this run, so no "
+                                                 "reading is given" % (len(rows), session.isoformat())}
+    need_state = any("state" in r["gap_kinds"] or ("close" in r["gap_kinds"] and k["state_mode"] != "off") for r in rows) and args["states"] is None
+    fund = judge("SPY", "share") if need_state else None
+    fear = judge("^VIX", "index") if need_state else None
+    market_ok = not need_state or (fund.accepted and fear.accepted)
+
+    def states_with(fund_close: Any, fear_close: Any) -> Optional[Dict[str, Any]]:
+        op = xr.ReplayOpener(rec_open.calls)
+        _sleep, mr._SLEEP = mr._SLEEP, (lambda s: None)
+        try:
+            spy, vix = mr._bars("SPY", op, now.timestamp()), mr._bars("%5EVIX", op, now.timestamp())
+        finally:
+            mr._SLEEP = _sleep
+        if op.violations or len(spy) < 50:
+            return None
+        spy2 = list(spy) + ([(session, None, None, None, float(fund_close), 1.0)] if spy[-1][0] < session else [])
+        vix2 = list(vix) + ([(session, None, None, None, float(fear_close), 1.0)] if not vix or vix[-1][0] < session else [])   # the close alone: no range is made up
+        out = {"ok": True, "by_day": mr.states_by_day(spy2, vix2), "last": spy2[-1][0], "fund_days": [b[0] for b in spy2],
+               "vix_days": [b[0] for b in vix2]}
+        if isinstance(spy, mr._Bars):
+            out["fund_unadjusted"] = spy.unadjusted
+        return out
+
+    mine: Dict[str, Any] = {}                                # the rows whose own last bar is the one lacking
+    for r in rows:
+        if r.get("ok") is not False and r.get("bars_to") and r["bars_to"] < session and us_sessions.us_stock(security_key(r["symbol"])):
+            mine[r["symbol"]] = judge(r["symbol"], "share")
+    seen: Dict[Any, List[Optional[Tuple[Any, ...]]]] = {_row_key(r): [] for r in rows}
+    usable = [r for r in rows if market_ok and (r["symbol"] not in mine or mine[r["symbol"]].accepted)]
+    if usable:
+        width = max([len(mine[r["symbol"]].readings) for r in usable if r["symbol"] in mine] or [1])
+        for i in range(width):
+            for a in (fund.readings if need_state else [None]):
+                for b in (fear.readings if need_state else [None]):
+                    failed: Dict[str, str] = {}
+                    patches: Dict[str, Any] = {}
+                    for r in usable:
+                        v = mine.get(r["symbol"])
+                        if v is None:
+                            continue
+                        pick = v.readings[min(i, len(v.readings) - 1)]
+
+                        def fix(payload: Any, _pick: Any = pick, _sym: str = r["symbol"]) -> Any:
+                            new, why = xr.patch_chart(payload, session, session, _pick.close, (_pick.open, _pick.high, _pick.low))
+                            if new is None:
+                                failed[_sym] = why
+                                return payload
+                            return new
+                        patches[urllib.parse.unquote(yahoo_symbol(r["symbol"]))] = fix
+                    states = states_with(a.close, b.close) if need_state else args["states"]
+                    got = replay(patches, states) if (states is not None or not need_state) else None
+                    by_row = {_row_key(x): _shape(x) for x in got or []}
+                    for r in usable:
+                        seen[_row_key(r)].append(None if got is None or r["symbol"] in failed else by_row.get(_row_key(r)))
+    tally = {"same": 0, "different": 0, "indeterminate": 0, "refused": 0, "more": 0}
+    for r in rows:
+        sym, v = r["symbol"], mine.get(r["symbol"])
+        needed = [x for x in (v, fund, fear) if x is not None]
+        refused = [x for x in needed if not x.accepted]
+        shapes = seen[_row_key(r)]
+        if refused or not shapes:
+            word, said = "refused", "no second reading stands for the close of %s." % session.isoformat()
+        else:
+            apart = max((x.apart_bp for x in needed), default=None)
+            n = max(len(x.readings) for x in needed)
+            lead = "%s sources agree within %s basis points." % (RECOVERY_WORDS.get(n, str(n)),
+                                                               apart.quantize(xr.Decimal("0.1"), rounding="ROUND_UP"))
+            if any(x is None for x in shapes):
+                word, said = "indeterminate", lead + " The calculation could not be completed for every tested reading."
+            elif len(set(shapes)) > 1:
+                word, said = "different", lead + " The tested readings do not give one calculation."
+            elif shapes[0][4]:
+                word, said = "more", lead + " The row lacks more than this close."
+            else:
+                word, said = "same", lead + " All tested readings give the same calculation."
+        tally[word] += 1
+        notes[_row_key(r)] = "%s \u2014 %s %s" % (xr.PROVISIONAL, said, wait)
+        on: List[str] = []                                 # the readings this row's result stands on, by their ids
+        for name, x in (("own", v), ("fund", fund), ("index", fear)):
+            if x is not None:
+                records.append(_recovery_id({
+                    "Kind": "READING " + name, "Session": session.isoformat(), "Security": security_key(sym),
+                    "Position": r.get("lot", ""), "Accepted": "yes" if x.accepted else "no",
+                    "Value": str(x.value) if x.value is not None else "",
+                    "Readings": ", ".join("%s %s=%s" % (y.source, xr.channel(y.vendor), y.close) for y in x.readings),
+                    "Apart bp": str(x.apart_bp.quantize(xr.Decimal("0.001"))) if x.apart_bp is not None else "",
+                    "Reasons": " | ".join(x.reasons + x.contradictions + x.set_aside), "Agreement": "", "Results": "", "Rule": x.rule}))
+                on.append("%s %s" % (name, records[-1]["Recovery Id"]))
+        records.append(_recovery_id({
+            "Kind": "RESULT", "Session": session.isoformat(), "Security": security_key(sym), "Position": r.get("lot", ""),
+            "Accepted": "", "Value": "", "Readings": ", ".join(on), "Apart bp": "", "Reasons": "", "Agreement": word,
+            "Results": json.dumps([None if x is None else _shape_words(x) for x in shapes], sort_keys=True), "Rule": xr.RULE}))
+    return {"notes": notes, "records": records,
+            "log": "%d row(s) lack the close of %s; second readings: %d refused; of the rest, one calculation %d, different %d, "
+                   "not completed %d, lacking more %d" % (len(rows), session.isoformat(), tally["refused"], tally["same"],
+                                                          tally["different"], tally["indeterminate"], tally["more"])}
+
+
+def append_recovery(book: Any, records: Sequence[Dict[str, Any]], stamp: str) -> int:
+    """The evidence records added under the _Exit_Recovery tab, each once: a record whose Recovery Id (its whole content) is
+    already there is not written again, so a repeated or an interrupted run leaves one record of each observation. Rows are
+    only ever added; the authoritative ledger is not touched. Returns how many were added."""
+    try:
+        have = [list(r) for r in _read(book, RECOVERY_TAB, "A1:%s%d" % (_col(len(RECOVERY_HEADERS)), MAX_RECOVERY_ROWS + 1))]
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ != "WorksheetNotFound":
+            raise
+        have = []
+    if have and [text(c) for c in have[0][:len(RECOVERY_HEADERS)]] != RECOVERY_HEADERS:
+        raise ValueError("the %s tab stands under another header" % RECOVERY_TAB)
+    body = [r for r in have[1:] if any(text(c) for c in r)]
+    known = {text(r[1]) for r in body if len(r) > 1}
+    new = []
+    for rec in records:
+        if rec["Recovery Id"] not in known:
+            known.add(rec["Recovery Id"])
+            new.append([stamp] + [rec.get(h, "") for h in RECOVERY_HEADERS[1:]])
+    if new:
+        grid = [list(RECOVERY_HEADERS)] + ([(list(r) + [""] * len(RECOVERY_HEADERS))[:len(RECOVERY_HEADERS)] for r in body] + new)[-MAX_RECOVERY_ROWS:]
+        write_grid(book, RECOVERY_TAB, grid, len(RECOVERY_HEADERS), 200)
+    return len(new)
+
+
+CALC_FIELDS = ("action", "stop", "target", "tp1", "state_pause", "state_floor")     # what a calculation comes to, without the broker's side
+
+
+def compare_recovery(book: Any, results: Sequence[Dict[str, Any]], stamp: str) -> int:
+    """1.17.0 [RECOVERY]: the primary's whole bar is back - what this run calculated on it, against what each recovered reading
+    would have led to. For every row calculated whole whose close has RESULT records in the evidence tab and no comparison
+    yet: one COMPARED record with the primary's close, its distance from the recovered value, and `same` or `different`
+    with the fields that differ - also when the two closes are within the limit, since a close inside the limit can still
+    move a stop, a target or the state. Rows are only added. Returns how many."""
+    from scripts import exit_recovery as xr  # noqa: PLC0415
+    try:
+        have = [list(r) for r in _read(book, RECOVERY_TAB, "A1:%s%d" % (_col(len(RECOVERY_HEADERS)), MAX_RECOVERY_ROWS + 1))]
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ != "WorksheetNotFound":
+            raise
+        return 0
+    if not have or [text(c) for c in have[0][:len(RECOVERY_HEADERS)]] != RECOVERY_HEADERS:
+        return 0
+    recs = [dict(zip(RECOVERY_HEADERS, (list(r) + [""] * len(RECOVERY_HEADERS))[:len(RECOVERY_HEADERS)])) for r in have[1:]]
+    by_id = {text(d["Recovery Id"]): d for d in recs}
+    done = {text(d["Readings"]) for d in recs if text(d["Kind"]) == "COMPARED"}
+    new: List[Dict[str, Any]] = []
+    for r in results:
+        if not r.get("ok") or r.get("not_read") or not r.get("bars_to"):
+            continue
+        mine = {key: value for key, value in _shape_words(_shape(r)).items() if key in CALC_FIELDS}
+        for d in recs:
+            if (text(d["Kind"]) != "RESULT" or text(d["Security"]) != security_key(r["symbol"]) or text(d["Position"]) != text(r.get("lot"))
+                    or text(d["Session"]) != r["bars_to"].isoformat() or "result " + text(d["Recovery Id"]) in done):
+                continue
+            try:
+                tried = json.loads(text(d["Results"]) or "[]")
+            except ValueError:
+                tried = []
+            differs = []
+            for i, cand in enumerate(tried, 1):
+                if cand is None:
+                    differs.append("reading %d was not completed" % i)
+                    continue
+                off = [key for key in CALC_FIELDS if cand.get(key) != mine[key]]
+                if off:
+                    differs.append("reading %d differs on %s" % (i, ", ".join(off)))
+            own = next((by_id[x.split(" ", 1)[1]] for x in text(d["Readings"]).split(", ") if x.startswith("own ") and x.split(" ", 1)[1] in by_id), None)
+            was, now_ = xr.dec(text(own["Value"])) if own else None, xr.dec(r.get("raw_last") if r.get("raw_last") is not None else r.get("last"))
+            new.append(_recovery_id({
+                "Kind": "COMPARED", "Session": text(d["Session"]), "Security": text(d["Security"]), "Position": r.get("lot", ""),
+                "Accepted": "", "Value": str(now_) if now_ is not None else "", "Readings": "result " + text(d["Recovery Id"]),
+                "Apart bp": str(xr.apart_bp(was, now_, was).quantize(xr.Decimal("0.001"))) if was is not None and now_ is not None else "",
+                "Reasons": " | ".join(differs), "Agreement": "different" if differs or not tried else "same",
+                "Results": json.dumps(mine, sort_keys=True), "Rule": xr.RULE}))
+    return append_recovery(book, new, stamp) if new else 0
+
+
+def recovery_sources(opener: Optional[Callable[..., Any]] = None, timeout: float = 10.0) -> Optional[Dict[str, Callable[..., Any]]]:
+    """The live second readings: a vendor's end-of-day record and corporate actions (its key is read from the environment by
+    name; None - no second source - without it) and the index provider's own daily file. Each answers the decoded body or
+    None; no address, key or body is ever printed."""
+    key = _env("EODHD_API_KEY") or _env("EODHD_API_TOKEN")
+    if not key:
+        return None
+    base = (_env("EODHD_BASE_URL") or "https://eodhd.com/api").rstrip("/")
+    opener = opener or _default_opener
+
+    def code(sym: str) -> str:
+        name = security_key(sym)
+        return "VIX.INDX" if name == "^VIX" else name + ".US"
+
+    def get(url: str, as_json: bool = True) -> Any:
+        req = urllib.request.Request(url, headers={"User-Agent": YAHOO_UA, "Accept": "application/json" if as_json else "text/csv"})
+        with opener(req, timeout) as resp:
+            body = resp.read().decode("utf-8", "replace")
+        return json.loads(body) if as_json else body
+
+    def since() -> str:
+        return (_dt.datetime.now(UTC).date() - _dt.timedelta(days=60)).isoformat()
+
+    return {
+        "daily": lambda sym: get("%s/eod/%s?from=%s&period=d&fmt=json&api_token=%s" % (base, urllib.parse.quote(code(sym)), since(), key)),
+        "actions": lambda sym: (get("%s/div/%s?from=%s&fmt=json&api_token=%s" % (base, urllib.parse.quote(code(sym)), since(), key)),
+                                get("%s/splits/%s?from=%s&fmt=json&api_token=%s" % (base, urllib.parse.quote(code(sym)), since(), key))),
+        "index": lambda sym: get("https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv", as_json=False)
+        if security_key(sym) == "^VIX" else None,
+    }
+
+
 def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None,
         opener: Optional[Callable[..., Any]] = None, mailer: Optional[Callable[[str, str, str], None]] = None,
         capture: Optional[Dict[str, Any]] = None, market: Optional[Dict[str, Dict[str, Any]]] = None,
         offers: Optional[Sequence[Dict[str, Any]]] = None,
         market_closes: Optional[Dict[str, Sequence[Tuple[_dt.date, float]]]] = None,
-        states: Optional[Dict[str, Any]] = None) -> int:
+        states: Optional[Dict[str, Any]] = None, collect: Optional[List[Dict[str, Any]]] = None,
+        sources: Optional[Dict[str, Callable[..., Any]]] = None) -> int:
     """`capture` (1.3.2): a parsed IBKR capture; left out, the live run (no `book` given) reads the newest one.
     `market` (1.6.0): the market labels ({market id: {"label", "day", "text"}}); left out, they are read live.
     `offers` (1.7.0): the parsed offers registry; left out, the live run reads config/corporate_offers.json.
     `market_closes` (1.7.0): {market id: [(day, close)]} for the stop judgment; left out, each market a holding
-    belongs to is read live - unless `market` was given (a caller that supplies the labels supplies the closes)."""
+    belongs to is read live - unless `market` was given (a caller that supplies the labels supplies the closes).
+    `collect` (1.17.0 [RECOVERY]): a what-if - the rows are put into this list after the holdings are calculated, and the
+    run ends there: nothing is printed, written or sent. `sources` (1.17.0): the second readings of a missing close
+    ({"daily", "actions", "index"}: functions of a symbol); left out, only the live run reads them."""
     k = knobs()
     own_book = book is None
     write = mode() == "on" and not dry_run
@@ -2961,6 +3358,11 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     today = now.astimezone(RIYADH).date()
     stamp = riyadh_str(now)
     opener = opener or _default_opener
+    rec_open = rec_book = None                                    # 1.17.0 [RECOVERY]: what this pass reads, kept for a what-if
+    if collect is None and k["recovery"] != "off" and k["evidence"] != "off":
+        from scripts import exit_recovery as _xr  # noqa: PLC0415 - stdlib only
+        rec_open = _xr.RecordingOpener(opener)
+        opener = rec_open
     if book is None:
         from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
         try:
@@ -2969,6 +3371,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         except Exception as e:  # noqa: BLE001
             _out("ERROR: cannot open workbook: %s%s" % (type(e).__name__, _status_of(e)))
             return 2
+    if rec_open is not None:
+        rec_book = _xr.RecordingBook(book)
+        book = rec_book
     for attempt in range(1, READ_ATTEMPTS + 1):
         try:
             # 1.16.0 [EVIDENCE]: every row of the table, as the Daily Plan reads it - a lot under row 600 was no lot (1.15.0, and off)
@@ -2994,7 +3399,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             ledger = parse_ledger(ledger_grid)
             break
         except Exception as e:  # noqa: BLE001
-            if type(e).__name__ == "WorksheetNotFound" or attempt == READ_ATTEMPTS:
+            if type(e).__name__ == "WorksheetNotFound" or attempt == READ_ATTEMPTS or collect is not None:   # 1.17.0: a what-if does not try again
                 _out("ERROR: cannot read the workbook: %s; nothing written" % type(e).__name__)
                 return 2
             from scripts.sheets_quota import wait_for  # noqa: PLC0415
@@ -3262,6 +3667,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                         asis = carried_row(ledger, sym, lot_key(sym, lot), today, to, lot.get("dates"))[1]
                 res["record_stop"] = record_stop(asis, None, None)
                 no_action(res, lacks, k["evidence"])
+                if res.get("not_read"):                    # 1.17.0 [RECOVERY]: which things were lacking, as kinds
+                    res["gap_kinds"] = [kind for kind, _w in lacks]
         if k["stop_check"] == "on":                                                    # 1.13.0 [STOP-CHECK]
             word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k,
                                     bstop if from_capture is None else None)
@@ -3279,6 +3686,23 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         if is_prov:                                        # last, so the row's Why always opens with PROVISIONAL
             provisional_reading(res, lot)
         sink.append(res)
+    if collect is not None:                                # 1.17.0 [RECOVERY]: a what-if ends here, with its rows and nothing else
+        collect.extend(results)
+        return 0
+    recovered: Dict[str, Any] = {}
+    if rec_open is not None and rec_book is not None:
+        try:
+            recovered = recovery_readings(k, now, results, close_due, rec_open, rec_book,
+                                          {"capture": capture, "market": market, "offers": offers, "market_closes": market_closes,
+                                           "states": states}, sources if sources is not None else (recovery_sources() if own_book else None))
+        except Exception as e:  # noqa: BLE001 - evidence beside the page: its fault changes nothing of the run
+            _out("recovery (1.17.0, %s): not worked out this run (%s)" % (k["recovery"], type(e).__name__))
+        if recovered:
+            _out("recovery (1.17.0, %s): %s" % (k["recovery"], recovered["log"]))
+            if k["recovery"] == "on":
+                for r in results:
+                    if _row_key(r) in recovered["notes"]:
+                        r["why"].append(recovered["notes"][_row_key(r)])
     for p in picks:
         p_wide = (k["state_mode"] == "enforce" and bool(st_days) and market_of(p["symbol"]) == "us"
                   and _state_wide(st_by[st_days[-1]]))                                # 1.12.0 [STATE]
@@ -3320,7 +3744,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         tally = stop_check_counts(results)
         if tally:
             info["summary"] += " · stop check: %s" % tally
-        _out("stop check (1.13.0, on): %s%s" % (tally or "no holding with a stop", (
+        held_back = sum(1 for r in results if r.get("not_read"))                        # 1.17.0: a level that is not given is not compared
+        _out("stop check (1.13.0, on): %s%s" % (tally or (
+            "no stop-level comparison available (%d holding(s) not read)" % held_back if held_back else "no holding with a stop"), (
             "" if (evidence or {}).get("ok") else " - %s" % ((evidence or {}).get("why") or "no capture"))))
     detail = log_detail()                                                              # 1.6.1 [LOG-PRIVACY]
     for i, r in enumerate(results, 1):
@@ -3377,14 +3803,13 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             r["bars_to"].isoformat() if r.get("bars_to") else "", _round(r.get("basis")), r.get("market", ""),
             r.get("judgment", ""), _round(r.get("stop_no_news")), r.get("stop_check", "")]     # 1.13.0: the word
            for r in whole]
-    tight = [r for r in results if r.get("ok") and not r.get("provisional") and r.get("news_tightened")]
+    tight = [r for r in whole if r.get("news_tightened")]                              # 1.17.0: of the rows written, as the count beside it
     _out("news shadow (1.8.0): %d of %d lot(s) tightened by negative news; %d of them with a stop above the stop "
          "without the news" % (len(tight), len(new),
                                sum(1 for r in tight if (r.get("stop") or 0) > (r.get("stop_no_news") or 0) * 1.0005)))
     _out("dividend basis (1.14.1): %d of %d lot(s) read their stop record on the exact factor of today's bars "
          "(TFB_EXIT_BASIS_SNAP=%s): a stored Basis is that factor to four decimals, and the stop is no longer "
-         "moved by the rounding" % (sum(1 for r in results if r.get("ok") and not r.get("provisional")
-                                        and r.get("basis_exact")), len(new), k.get("basis_snap", "on")))
+         "moved by the rounding" % (sum(1 for r in whole if r.get("basis_exact")), len(new), k.get("basis_snap", "on")))
     grid = [list(LEDGER_HEADERS)] + ([[d.get(h, "") for h in LEDGER_HEADERS] for d in keep] + new)[-MAX_LEDGER_ROWS:]
     from scripts import sheets_quota  # noqa: PLC0415
 
@@ -3397,6 +3822,19 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         _out("ERROR: publication unconfirmed: %s; read back before retrying" % type(e).__name__)
         return 3
     _out("wrote %d ledger row(s) for %s and the %s page" % (len(new), day, PAGE_TAB))
+    if k["recovery"] == "on" and recovered.get("records"):                             # 1.17.0 [RECOVERY]: after the page, beside it
+        try:
+            added = sheets_quota.call(lambda: append_recovery(book, recovered["records"], stamp), _SLEEP, _out, "writing the recovery evidence")
+            _out("recovery (1.17.0, on): %d evidence record(s) added to %s" % (added, RECOVERY_TAB))
+        except Exception as e:  # noqa: BLE001 - the page and the ledger are written: the evidence is added by the next run
+            _out("recovery (1.17.0, on): evidence not written (%s): the next run adds it" % type(e).__name__)
+    if k["recovery"] == "on" and rec_book is not None:                                 # the primary is back: what it gives, against what was recovered
+        try:
+            compared = sheets_quota.call(lambda: compare_recovery(book, results, stamp), _SLEEP, _out, "comparing the recovery evidence")
+            if compared:
+                _out("recovery (1.17.0, on): %d earlier recovery result(s) compared with the primary's bar" % compared)
+        except Exception as e:  # noqa: BLE001
+            _out("recovery (1.17.0, on): comparison not written (%s): the next run adds it" % type(e).__name__)
     if send and k["mail"]:
         try:
             (mailer or _mail)(subject, text_body, html_body)

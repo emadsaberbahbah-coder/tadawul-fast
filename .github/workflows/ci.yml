@@ -2,6 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.234 (2026-12-23) -- A MISSING LAST CLOSE IS READ A SECOND TIME, AS EVIDENCE
+#
+# v1.1.234: run tests/test_exit_recovery.py and tests/test_exit_plan_v1170_recovery.py with the exit plan's suites (NEW
+# scripts/exit_recovery.py 1.0.0; scripts/exit_plan.py 1.17.0 [RECOVERY]: a PROVISIONAL second reading of a close the provider did not
+# give, kept beside a row that stays CHECK). No other step changes.
+#
 # VERSION 1.1.233 (2026-12-23) -- THE LEAN JOB HAS TIME TO FINISH
 #
 # v1.1.233: lean-unit timeout-minutes 20 -> 30. On 23 Dec the same pytest list (12,032 passed, 36 skipped) took 687 s on one runner and
@@ -2569,6 +2575,8 @@ jobs:
             tests/test_exit_plan_v1141_basis_exact.py \
             tests/test_exit_plan_v1142_tab_orders.py \
             tests/test_exit_plan_v1160_evidence.py \
+            tests/test_exit_recovery.py \
+            tests/test_exit_plan_v1170_recovery.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \
