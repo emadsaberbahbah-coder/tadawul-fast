@@ -418,6 +418,7 @@ jobs:
           TFB_PLAN_RISK_PCT_NAV: ${{ vars.TFB_PLAN_RISK_PCT_NAV || '1.0' }}
           TFB_PLAN_MAX_WEIGHT_PCT: ${{ vars.TFB_PLAN_MAX_WEIGHT_PCT || '15' }}
           TFB_PLAN_CASH_FLOOR_PCT: ${{ vars.TFB_PLAN_CASH_FLOOR_PCT || '10' }}
+          TFB_PLAN_PUBLICATION: ${{ vars.TFB_PLAN_PUBLICATION || 'on' }}   # 1.37.0: one private record of what each publication was made of
           TFB_PLAN_MIN_TICKET_SAR: ${{ vars.TFB_PLAN_MIN_TICKET_SAR || '2000' }}
           TFB_PLAN_KEEP_RANK: ${{ vars.TFB_PLAN_KEEP_RANK || '8' }}
           TFB_PLAN_COOLDOWN_DAYS: ${{ vars.TFB_PLAN_COOLDOWN_DAYS || '10' }}

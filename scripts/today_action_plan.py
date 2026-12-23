@@ -4,6 +4,11 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.0 (2026-12-23)
+  1.20.0: [RECEIPT] THIS RUN, FOR THE DAY'S DECISION RECEIPT. With TFB_RECEIPT_OUT set to a path (the workflow), a live run
+    leaves there, on the runner, what it read and decided: its own data and today's rows of the plan's ledger, word for
+    word. scripts/decision_receipt.py reads it in the next step. It is written after the page; a fault is said and changes
+    nothing. A dry run and a preview leave nothing. No decision, page or archive row changes. Rollback: git revert.
 v1.19.3 (2026-12-23)
   1.19.3: THE EXIT PLAN PAGE IS READ WHOLE OR NOTHING IS SOLD ON IT (ChatGPT, 23 Dec 2026, on invented rows; no such page is known: the Exit Plan
     writes one row a security and counts them in its title). [TWO-ROWS] Each row was held against the broker's whole position, so two
@@ -666,7 +671,7 @@ SAFETY
 ENV
     DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_TODAY_PLAN,
     TFB_TAP_STALE_H (3), TFB_TAP_STOP_TOL_PCT (1), TFB_TAP_PIPELINE (5),
-    TFB_TAP_HIDE_TABS (_Daily_Plan,_Exit_Plan,_Evidence_Log; "none" = hide none),
+    TFB_TAP_HIDE_TABS (_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication; "none" = hide none),
     TFB_TAP_RETRIES (3; tries after a Sheets quota answer, 0 = none),
     TFB_TAP_STYLE (on | off = plain grid), TFB_TAP_PREVIEW (false | true = write the preview tab),
     TFB_TAP_STALE_EVIDENCE_H (18), TFB_TAP_ALIGN (on | off), TFB_TAP_HOLD_ALIGN (on | off; 1.5.0), TFB_TAP_NEWS_MAX_H (24),
@@ -692,7 +697,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.3"
+__version__ = "1.20.0"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -700,7 +705,7 @@ RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TAB = "Today_Action_Plan"
 PREVIEW_TAB = "Today_Action_Plan_Preview"                    # written instead of TAB when TFB_TAP_PREVIEW is true
 WIDTH = 10
-DEFAULT_HIDE = "_Daily_Plan,_Exit_Plan,_Evidence_Log"
+DEFAULT_HIDE = "_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication"
 URGENCY = {"SELL": 0, "TAKE PROFIT": 1, "RAISE STOP": 2, "REVIEW": 3, "CHECK": 4}
 _TAB_RE = re.compile(r"^[A-Za-z0-9_ ]{1,60}$")
 _TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})")
@@ -900,6 +905,8 @@ def read_holdings(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
 def exit_set_on() -> bool:
     """1.16.0 [EXIT-SET]: a pick's first target is the Exit Plan's, the TP1 is called a forecast (off = 1.15.0)."""
     return _env("TFB_TAP_EXIT_SET", "on").lower() not in ("off", "0", "false", "no")
+
+
 
 
 def pick_exit_set(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
@@ -2420,6 +2427,21 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
                      "differs": _differs(dec, held, h, views, tol_pct, pf2),
                      "control": control, "order": order, "order_qty": order_qty}             # 1.7.0
 
+    def put_lot(sym: str, dec: str, do: str, rule: str, why: str, h: Dict[str, Any], qty: Any, control: str, order: str) -> None:
+        """1.20.0 [LOTS]: one row a stock whatever its lots (the last lot's shares stood for all): a sale of any lot is the decision, with
+        the shares that every sale touches; else the whole position. The highest stop, each lot's words and any VERIFY stay."""
+        was = rows.get(sym)
+        if was is None:
+            put(sym, dec, do, rule, why, True, h, qty=qty, stop=h.get("stop"), control=control, order=order)
+            return
+        lots = [(was["decision"], was["qty"]), (dec, qty)]
+        first = min((x for x, _q in lots), key=lambda x: _DEC_ORDER[x])
+        part = [q for x, q in lots if x == first or first != "SELL"]
+        both = lambda a, b, sep: a if not b or b in a else b if not a else a + sep + b  # noqa: E731
+        put(sym, first, both(was["do"], do, " "), rule if dec == first else was["rule"], both(was["why"], why, "; "), True, h,
+            qty=None if any(q is None for q in part) else sum(part), stop=max((x for x in (was["stop"], h.get("stop")) if x is not None), default=None),
+            control=next((c for c in (was["control"], control) if c.startswith("VERIFY")), control), order=both(was["order"], order, "; "))
+
     # the steps section A already gives (Codex P1 x2, #1000): a stop to place or repair, a verification, a working buy's
     # stop and funding - the final row carries them word for word, so no page drops an instruction the plan gives
     own_steps: Dict[Tuple[str, str], List[str]] = {}                # 1.19.0: by source too - a pick's step is no holding's
@@ -2437,8 +2459,7 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
             rule, why = "Owner", "%s. Exit Plan: %s" % (owner_measure(h, oh), why)
         elif oh:
             why = "%s %s" % (owner_note(h, oh, oh["max_loss"]), why)
-        put(h["symbol"], dec, do, rule, why, True, h, qty=sale_quantity(h, dec), stop=h.get("stop"),
-            control=_holding_control(h), order=_holding_order(h, tol_pct))
+        put_lot(h["symbol"], dec, do, rule, why, h, sale_quantity(h, dec), _holding_control(h), _holding_order(h, tol_pct))
     plan_rows = [(p, False) for p in d.get("picks") or []] + [(p, True) for p in d.get("pipeline") or []]
     for p, in_pipe in plan_rows:
         sym = p["symbol"]
@@ -4378,7 +4399,40 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     if not preview:                                                 # 1.4.0: the run, kept for the dashboard
         from scripts import plan_archive  # noqa: PLC0415
         plan_archive.archive(archive_rows(d, now, plan_archive.run_id(now)), _out, session=bq_session)
+        leave_receipt(d, ledger, now, book, capture, pages["Exit_Plan"])      # 1.20.0 [RECEIPT]
     return 0
+
+
+def leave_receipt(d: Dict[str, Any], ledger: Sequence[Sequence[Any]], now: _dt.datetime, book: Any = None,
+                  capture: Optional[Dict[str, Any]] = None, exit_page: Sequence[Sequence[Any]] = ()) -> None:
+    """1.20.0 [RECEIPT]: the run as a file for scripts/decision_receipt.py: what this page read and decided, today's rows of the
+    plan's ledger, the plan's own publication record and its producers' (three reads more) and the broker's capture with a digest. Never raises;
+    never says a name or an amount."""
+    path = _env("TFB_RECEIPT_OUT")
+    if not path:
+        return
+    try:
+        from scripts import decision_receipt as dr  # noqa: PLC0415
+        from scripts import plan_publication  # noqa: PLC0415
+        from scripts.daily_plan import _read  # noqa: PLC0415
+        today = now.astimezone(RIYADH).date().isoformat()
+        grid = [list(r) for n, r in enumerate(ledger) if n == 0 or (r and text(r[0])[:10] == today)]      # with its header, as the workbook gave it
+        cap = {k: (capture or {}).get(k) for k in ("ok", "reason", "name", "as_of", "positions", "stops", "limits", "buys", "stops_unsure", "unread", "day_buys")}
+        cap["sha256"] = dr.digest(dr.canonical(capture)) if capture and capture.get("ok") else None
+        def tab(name: str, rng: str) -> List[List[Any]]:
+            """Each of these is evidence of one thing: one that cannot be read takes nothing from the others."""
+            try:
+                return _read(book, name, rng) or []
+            except Exception as e:  # noqa: BLE001
+                _out("%s was not read for the decision receipt: %s" % (name, type(e).__name__))
+                return []
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(dr.canonical({"at": now.isoformat(), "version": __version__, "d": d, "ledger_grid": grid,
+                                  "publication": tab(plan_publication.TAB, "A1:D60"), "capture": cap,
+                                  "exit_page_sha256": plan_publication.page_sha(exit_page, "exit_plan"), "producers": {p: tab(plan_publication.producer_tab(p), "A1:C2") for p in ("exit_plan", "rebound_watch")}}))
+        _out("left this run for the decision receipt (%d row(s) of the plan)" % max(0, len(grid) - 1))
+    except Exception as e:  # noqa: BLE001 - the page is written; a receipt without this file is a technical one
+        _out("the run was not left for the decision receipt: %s" % type(e).__name__)
 
 
 def main(argv: Optional[Sequence[str]] = None, **kw) -> int:

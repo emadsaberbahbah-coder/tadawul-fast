@@ -374,7 +374,7 @@ def test_t4_workflow_manifest_and_single_write():
     assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'"
     step = [s for s in job["steps"] if "today_action_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_TODAY_PLAN"] == "${{ vars.TFB_TODAY_PLAN || 'on' }}" and "--dry-run" in step["run"]
-    assert step["env"]["TFB_TAP_HIDE_TABS"] == "${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log' }}"
+    assert step["env"]["TFB_TAP_HIDE_TABS"] == "${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication' }}"
     src = (ROOT / "scripts/today_action_plan.py").read_text(encoding="utf-8")
     read_by = src + (ROOT / "scripts/plan_archive.py").read_text(encoding="utf-8")   # 1.4.0: the archive reads its own
     for name in re.findall(r"(TFB_T[A-Z_]+): \$\{\{", raw):
