@@ -30,7 +30,7 @@ EXIT = [["EXIT PLAN - stop and target per holding, reviewed after every close"],
         ["SUPN.US", "Supernus", "95", "27.49", "29.45", "", "+7.1%", "31", "2.9", "0.6", "24.25", "24.25", "30.73",
          "TAKE PROFIT", "first target reached", "23.00"],
         ["5023.SR", "Sukuk", "10", "", "", "", "", "", "", "", "", "", "", "NO RULE", "fixed income", ""],
-        [], ["PICKS"], ["Symbol", "Entry", "Plan stop"]]
+        [], ["TODAY'S PLAN PICKS - per-stock levels (0)"], ["Symbol", "Entry", "Plan stop"]]
 HDR = ["Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kind", "Rank", "Symbol", "Name", "Market", "Sector",
        "Ccy", "Entry", "Zone Low", "Zone High", "Qty", "Alloc SAR", "Stop", "TP1", "TP2", "Risk SAR", "Score", "ROI 12M %",
        "Labels", "Waiting For", "Status", "Status Reason", "Last Price", "Status At (Riyadh)"]
