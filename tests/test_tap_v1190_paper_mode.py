@@ -82,7 +82,7 @@ def test_q6_the_paper_pick_takes_no_cash_and_the_news_gate_is_named():
     stop = {"read": True, "verdict": "NO_NEW_ENTRY", "age_h": 1.0, "at": "x"}
     d = run(("paper", ""), stop)
     assert d["cash_left"] == 10.0 and not d["picks"][0].get("unfunded") and "news gate NO NEW ENTRY" in d["picks"][0]["paper"]["checks"]
-    seen = {"checked": {tap._bare(pick()["symbol"])}, "filings": {tap._bare(pick()["symbol"])}, "blocks": {}, "names_read": True, "failed": []}
+    seen = {"checked": {tap._bare(pick()["symbol"])}, "filings": {tap._bare(pick()["symbol"])}, "blocks": {}, "names_read": True, "failed": [], "whole": ["finnhub", "google_news"]}
     assert run(("paper", ""), dict(stop, verdict="GO", companies=seen))["picks"][0]["paper"]["checks"] == ""
     for unknown in (dict(stop, age_h=99.0), dict(stop, age_h=None), {}):    # 1.19.2 [NEWS-WORD]: not known is said, never quiet
         assert "news gate" in run(("paper", ""), unknown)["picks"][0]["paper"]["checks"]
