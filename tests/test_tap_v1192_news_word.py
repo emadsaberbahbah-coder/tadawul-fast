@@ -505,3 +505,65 @@ def test_w3_the_capture_keeps_every_purchase_and_its_day_part():
     assert got["all_buys"] == cap["buys"] and got["all_day_buys"] == {"QQB.US": 20.0} and got["day_buys"] == {} and got["us_closed"] is True
     held = tap.apply_capture([], {"picks": [], "is_today": True}, dict(cap, buys={}, day_buys={}), 24.0, at + dt.timedelta(hours=9))
     assert got["reserved"] > held["reserved"] == 0
+
+
+def rss(*items, extra=""):
+    row = "<item><title>%s</title><link>%s</link><pubDate>%s</pubDate><source url='https://www.reuters.com'>Reuters</source></item>"
+    return "<?xml version='1.0'?><rss version='2.0'><channel><title>News</title>%s%s</channel></rss>" % (extra, "".join(row % i for i in items))
+
+
+class Feed:
+    def __init__(self, text):
+        self.status_code, self.text, self.content = 200, text, text.encode()
+
+
+@pytest.mark.parametrize("src", ["google_news", "bing_news", "yahoo_rss"])
+def test_w2_a_feed_is_held_to_the_same_fields(src):
+    """ChatGPT P1-3 of 40f69ed7: an item with an empty link, and a channel that said an error, gave the second source."""
+    when, name = (NOW - dt.timedelta(hours=1)).strftime("%a, %d %b %Y %H:%M:%S GMT") if NOW.tzinfo is None else (NOW - dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"), {"QQB.US": "Qubit Works Inc"}
+
+    def ask(text):
+        class Web:
+            def get(self, url, **k):
+                return Feed(text)
+        col = gate.Collector(Web(), lambda _s: None, NOW)
+        got = {"google_news": lambda: col.google_news([("QQB.US", "n", "q", "en")]), "bing_news": lambda: col.bing_news([("QQB.US", "n", "q")]), "yahoo_rss": lambda: col.yahoo_rss(["QQB.US"])}[src]()
+        return gate.name_news(col.asked, got, name, NOW), got, col
+    good, bad = ("Qubit Works files for bankruptcy", "https://www.reuters.com/a", when), ("Qubit Works wins", "", when)
+    assert ask(rss(good))[0] == ({"QQB.US": {src: 1}}, {}) and ask(rss())[0] == ({"QQB.US": {src: 0}}, {})
+    for text in (rss(bad), rss(good, bad), rss(good, extra="<error>please retry</error>"), rss(good, ("Qubit Works wins", "https://a.com/b", "soon")), rss(good, ("", "https://a.com/b", when))):
+        (found, failed), got, col = ask(text)
+        assert (found, failed) == ({}, {"QQB.US": [src]}) and src in col.failed, text
+        assert ("bankruptcy" in text) == any("bankruptcy" in i["title"] for i in got)                       # what can be read stays
+
+
+def test_w5_an_error_beside_a_bankruptcy_keeps_the_block():
+    """ChatGPT P1-2 of 40f69ed7."""
+    row = dict(ARTICLE["marketaux"], title="Qubit Works files for bankruptcy", url="https://www.reuters.com/a", published_at=(NOW - dt.timedelta(hours=1)).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z"))
+
+    class Web:
+        def get(self, url, **k):
+            return Resp(200, {"error": "retry", "data": [row]})
+    col = gate.Collector(Web(), lambda _s: None, NOW)
+    got = col.marketaux(["QQB.US"], "k", 9)
+    assert [i["title"] for i in got] == [row["title"]] and gate.name_news(col.asked, got, {"QQB.US": "Qubit Works Inc"}, NOW)[1] == {"QQB.US": ["marketaux"]}
+    names = gate.evaluate(gate.cluster_items(gate.classify_all(got, gate.Classifier(gate.load_taxonomy()), NOW)), [], {}, NOW)["names"]
+    assert [f["level"] for f in names["QQB.US"]] == ["BLOCK"]
+
+
+@pytest.mark.parametrize("copy_at", [NOW + dt.timedelta(minutes=33), NOW - dt.timedelta(days=59), None])
+@pytest.mark.parametrize("turn", [False, True])
+def test_w5_a_copy_that_may_not_speak_puts_nothing_out(copy_at, turn):
+    """ChatGPT P1-1 of 40f69ed7: the same headline of the same publisher by an older source, dated later today, in September or not at all."""
+    base = {"scope": "QQB.US", "title": "Qubit Works files for bankruptcy", "domain": "reuters.com", "lang": "en"}
+    good = dict(base, source="finnhub", url="https://www.reuters.com/a", published=NOW - dt.timedelta(hours=1))
+    items = [good, dict(base, source="gdelt", url="https://www.reuters.com/a?x=1", published=copy_at), dict(good, source="gdelt", published=copy_at)][::-1 if turn else 1]
+    kept, _n = gate.usable_first([dict(i) for i in items], NOW)
+    every = gate.classify_all(kept, gate.Classifier(gate.load_taxonomy()), NOW)
+    names = gate.evaluate(gate.cluster_items([i for i in every if gate.usable_now(i, NOW)]), [], {}, NOW)["names"]
+    assert [f["level"] for f in names["QQB.US"]] == ["BLOCK"] and kept[0]["source"] == "finnhub"
+    import inspect
+    src = inspect.getsource(gate.run) if hasattr(gate, "run") else open(gate.__file__, encoding="utf-8").read()
+    assert "usable_first(linked, now)" in src and "cluster_items([i for i in classified if usable_now(i, now)])" in src
+    macro = {"scope": "MACRO", "source": "gdelt", "published": NOW + dt.timedelta(minutes=30)}
+    assert gate.usable_now(macro, NOW) and gate.usable_now({"scope": "MACRO"}, NOW)                         # the macro window is its own

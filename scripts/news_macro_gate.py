@@ -1291,6 +1291,21 @@ def parse_feed(payload: Any, scope: str, label: str, source: str, lang: str,
     return out
 
 
+def feed_fault(payload: Any) -> str:
+    """v1.16.0 PURE: '' when an RSS / Atom reply says no error and each of its items has a title, a web address and a time, else what is
+    wrong. A reply that is no feed raises ValueError, as in parse_feed()."""
+    root = _feed_root(payload)
+    for el in root.iter():
+        name = _local(el.tag).lower()
+        if name in ("error", "errors", "fault", "message") and "".join(el.itertext()).strip():
+            return "a feed that says an error"
+        if name in ("item", "entry"):
+            t, when = _feed_child(el, ("title",)), _feed_child(el, ("pubDate", "published", "updated", "date"))
+            if t is None or not (t.text or "").strip() or not re.match(r"https?://[^\s/]+", _feed_link(el)) or when is None or _feed_time(when.text) is None:
+                return "an item of the feed whose fields are not whole"
+    return ""
+
+
 def parse_rss(xml_text: str, scope: str, label: str, source: str, lang: str) -> List[Dict[str, Any]]:
     """The lenient reader of v1.0.0, kept for its contract: [] for a reply that is not a feed. The
     collectors call parse_feed(), which says so."""
@@ -1403,7 +1418,7 @@ def parse_marketaux(payload: Any, scope: str, label: str) -> List[Dict[str, Any]
     an error reply or any other shape, so a refusal is named rather than counted as zero."""
     if not isinstance(payload, dict):
         raise ValueError("not a news reply")
-    if payload.get("error"):
+    if payload.get("error") and not isinstance(payload.get("data"), list):      # v1.16.0: articles beside an error are read; answer_fault() takes the credit
         err = payload["error"]
         raise ValueError("refused: %s" % str(err.get("code") if isinstance(err, dict) else err)[:60])
     rows = payload.get("data")
@@ -1489,6 +1504,22 @@ def fold_new_sources(items: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, An
                 continue
         kept.append(it)
     return kept, left
+
+
+def usable_now(it: Dict[str, Any], now: _dt.datetime) -> bool:
+    """v1.16.0 PURE: may this item speak today? A story about a company needs a time, of the last NAME_WINDOW_H hours and not to come;
+    macro stories and the SEC's filings have rules of their own."""
+    at = it.get("published")
+    return (str(it.get("scope") or "MACRO") == "MACRO" or it.get("source") == "edgar"
+            or isinstance(at, _dt.datetime) and now - _dt.timedelta(hours=NAME_WINDOW_H) <= at <= now)
+
+
+def usable_first(items: Sequence[Dict[str, Any]], now: _dt.datetime) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """v1.16.0 PURE: fold_new_sources() among the items that may speak today, then the others, which are recorded and take the place of
+    nothing: a copy of a story with a damaged time or one to come used to put the good one out."""
+    good, repeated = fold_new_sources([i for i in items if usable_now(i, now)])
+    rest, _n = fold_new_sources([i for i in items if not usable_now(i, now)])
+    return good + rest, repeated
 
 
 def source_ages(items: Sequence[Dict[str, Any]], now: _dt.datetime) -> Dict[str, Dict[str, int]]:
@@ -2276,6 +2307,7 @@ class Collector:
         self.ok: Dict[str, int] = {}
         self.failed: Dict[str, str] = {}
         self.filings_read: set = set()            # v1.16.0 [NAMES-RECORD]: the names whose SEC filings came
+        self.feed_wrong = ""                      # v1.16.0: what feed_fault() said of the last feed that _read_feed() gave
         self.asked: Dict[Tuple[str, str], bool] = {}      # v1.16.0: (name, news source) -> every search about it was answered
         self.detail: Dict[str, Dict[str, int]] = {}      # v1.5.0 [SOURCES]: what each new source read and left out
 
@@ -2334,6 +2366,7 @@ class Collector:
         resp = self._get(src, url, params=params, headers=headers, attempts=1,
                          timeout=min(self.timeout, FEED_TIMEOUT_S))
         got = parse_feed(_feed_payload(resp), scope, label, src, lang, domain)
+        self.feed_wrong = feed_fault(_feed_payload(resp))
         kept, left = within_window(got, self.now, hours)
         self._tally(src, asked=1, read=len(got), outside=left["outside"], undated=left["undated"])
         return kept
@@ -2395,6 +2428,7 @@ class Collector:
                 resp = self._get("google_news", GNEWS_RSS, params=params)
                 try:
                     got = parse_feed(_feed_payload(resp), scope, label, "google_news", lang[:2])
+                    wrong = feed_fault(_feed_payload(resp))
                 except ValueError as exc:
                     # v1.5.0: a reply that is not a feed is named, not counted as zero items. The service
                     # answered, so - as with GDELT's plain-text replies - the breaker does not advance and
@@ -2405,7 +2439,9 @@ class Collector:
                     continue
                 out.extend(got)
                 self._note("google_news", len(got))
-                self._asked("google_news", scope, True)
+                if wrong and scope != "MACRO":                 # v1.16.0: what can be read of it is kept; it covers nobody
+                    self._fail("google_news", f"{label}: {wrong}")
+                self._asked("google_news", scope, not wrong)
                 guard.success()
             except Exception as exc:
                 self._fail("google_news", f"{label}: {exc}")
@@ -2450,7 +2486,9 @@ class Collector:
                     it["domain"] = domain_of(it["url"])
                 out.extend(got)
                 self._note("bing_news", len(got))
-                self._asked("bing_news", scope, True)
+                if self.feed_wrong and scope != "MACRO":
+                    self._fail_part("bing_news", label, self.feed_wrong)
+                self._asked("bing_news", scope, not self.feed_wrong)
                 guard.success()
             except Exception as exc:
                 self._fail_part("bing_news", label, str(exc))
@@ -2479,7 +2517,9 @@ class Collector:
                                       hours=NAME_WINDOW_H, params={"s": code, "region": "US", "lang": "en-US"})
                 out.extend(got)
                 self._note("yahoo_rss", len(got))
-                self._asked("yahoo_rss", sym, True)
+                if self.feed_wrong:
+                    self._fail_part("yahoo_rss", sym, self.feed_wrong)
+                self._asked("yahoo_rss", sym, not self.feed_wrong)
                 guard.success()
             except Exception as exc:
                 self._fail_part("yahoo_rss", sym, str(exc))
@@ -3539,7 +3579,7 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
              + (f"; issuer not checked {link_info['unchecked']} (no company name for {link_info['unnamed']} "
                 f"symbol(s), kept)" if link_info.get("unchecked") else ""))
     # v1.5.0 [SOURCES]: one story from one publisher is one member, whichever sources carried it
-    folded, repeated = fold_new_sources(linked)
+    folded, repeated = usable_first(linked, now)
     for src, n in repeated.items():
         col._tally(src, repeated=n)
     if repeated:
@@ -3549,7 +3589,7 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
     fresh_items = [i for i in items if not i.get("memory")]
     classified = [i for i in items if i.get("event_type") and i["event_type"] != "law_firm_noise"]
     carried = [i for i in classified if i.get("memory")]
-    clusters = cluster_items(classified)
+    clusters = cluster_items([i for i in classified if usable_now(i, now)])      # v1.16.0
     o_mode = ongoing_mode()   # v1.14.0 [ONGOING]
     history: Dict[str, Dict[str, Any]] = {}
     sw_mode = sector_watch_mode()   # v1.15.0 [SECTOR-WATCH]

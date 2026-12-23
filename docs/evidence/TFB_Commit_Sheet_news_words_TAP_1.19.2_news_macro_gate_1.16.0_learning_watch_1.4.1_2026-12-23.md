@@ -45,3 +45,9 @@ Agreed with the reviewer: a quiet company, searched without a match, is not cove
 5. The SEC's other 8-K forms are current reports under their exact spelling and their items are read. Another form with items of Form 8-K is a contradiction: the answer is not whole and the item stands.
 6. One cutoff, the run's own time, for coverage and for a company's flags. A filing whose time names a later moment in any spelling gives no evidence and has no date to fall back to. Macro stories keep their hour of tolerance.
 7. (P2) The tile of the buys names purchases of other names; no company checked and no purchase is GO, MACRO ONLY; a further part of the SEC's list that reaches the 30 days makes the answer not whole.
+
+## After the review of 40f69ed7 (three P1)
+
+1. Stories about a company are held to the 72 hours before the run before copies are folded and stories are clustered (`usable_now()`, `usable_first()`). A copy with a damaged time, an old one or one to come is recorded and puts nothing out. The macro window is its own, as before.
+2. Marketaux articles beside an error are read; the source has no credit for that company.
+3. The RSS sources are held to the same fields as the JSON ones (`feed_fault()`): no error in the feed, and a title, a web address and a time on each item. What can be read stays.
