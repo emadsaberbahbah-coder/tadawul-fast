@@ -2,7 +2,10 @@
 """
 scripts/ibkr_capture.py - the latest read-only IBKR capture, for the plan pages
 ================================================================================
-VERSION 1.5.1 (2026-12-17) - first written 2026-11-13 (1.0.0)
+VERSION 1.5.2 (2026-12-20) - first written 2026-11-13 (1.0.0)
+
+1.5.2 [STOP-REPLAY]: Count identical sell stop rows with a positive broker order ID once per capture.
+Distinct IDs, differing payloads and cash reservations retain their previous treatment.
 
 1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER
 (joint review by ChatGPT and Claude, 17 Dec 2026, exits of the holdings). IBKR's
@@ -149,7 +152,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "1.5.1"
+__version__ = "1.5.2"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -292,6 +295,7 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
     if not isinstance(orders, list):
         out["reason"] = "capture has no orders list"
         return out
+    seen_stops: set[str] = set()
     for o in orders:
         o = o or {}
         if _DONE_RE.match(re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip())):
@@ -313,6 +317,14 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
         if not sym or not qty or qty <= 0:
             continue
         typ = str(o.get("order_type") or "").upper()
+        # Repeated transport rows are not additional protection. Never infer identity from price or size.
+        if side == "SELL" and ("STOP" in typ or "STP" in typ):
+            order_id = str(o.get("order_id") or "").strip()
+            if order_id.isdecimal() and order_id.strip("0"):
+                fingerprint = json.dumps(o, sort_keys=True, separators=(",", ":"))
+                if fingerprint in seen_stops:
+                    continue
+                seen_stops.add(fingerprint)
         out["n_orders"] += 1
         if side == "BUY":
             out["buys"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
