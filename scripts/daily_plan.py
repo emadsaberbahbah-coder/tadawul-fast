@@ -238,7 +238,8 @@ answered; the tab's row has to be the record's in its day, its amount and its cu
 before the session (0.05 on the session took 8.00 of two days later with it, and the name was bought). The names of the rebound list are not on the calendar's
 pages; its own rules stand. The cut's record keeps it ("dividend"), and seals no entry for a name whose price a dividend of unknown size
 may leave. After its review of 5bdf9f08: the sums and the two limits are read on exact decimals (exact), and the cut says of which names one
-of the two rules took the seat ("decided"), so that the receipt holds that to the record too.
+of the two rules took the seat ("decided"), so that the receipt holds that to the record too. After its review of 577ef970: the tab's rows are
+held to a name by the calendar's own word for the security (plan_publication.security_key), not by the letters of the page.
 Pure: dividend_rows, dividend_evidence, dividends_read, dividends_between, exact. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
 run_calendar_sync 1.3.6 and calendar_provider 1.6.0 go with it). Tests: tests/test_dividend_evidence.py.
 
@@ -2638,14 +2639,15 @@ DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")
 
 
 def dividend_rows(div: Sequence[Sequence[Any]]) -> Dict[str, List[Tuple[Optional[_dt.date], Optional[float], str]]]:
-    """1.40.0 PURE: every row that the dividend tab holds of each name, as it stands there: (its ex-date or None, its amount or None, its
-    currency)."""
+    """1.40.0 PURE: every row that the dividend tab holds of each security, as it stands there: (its ex-date or None, its amount or None, its
+    currency) - by the one word for all of its spellings (plan_publication.security_key): a dividend under QQA is one of QQA.US, by which the
+    calendar's run holds it, and none of QQAB.US (P1-3 of ChatGPT's review of 577ef970)."""
     out: Dict[str, List[Tuple[Optional[_dt.date], Optional[float], str]]] = {}
     h, col = table_index(div, ("Symbol", "Days To ExDiv", "Amount"))
     for r in list(div)[h + 1:] if h is not None else ():
         sym = text(cell(r, col.get("Symbol"))).upper()
         if sym:
-            out.setdefault(sym, []).append((parse_date(cell(r, col.get("Ex-Div Date"))), num(cell(r, col.get("Amount"))), text(cell(r, col.get("Currency"))).upper()))
+            out.setdefault(plan_publication.security_key(sym), []).append((parse_date(cell(r, col.get("Ex-Div Date"))), num(cell(r, col.get("Amount"))), text(cell(r, col.get("Currency"))).upper()))
     return out
 
 
@@ -2718,7 +2720,7 @@ def dividends_read(names: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
         sym = q["symbol"]
         src = sources.get(sym) or {}
         off = listing_offset(k, sym, src.get("ccy"))
-        d = dividend_evidence(sym, src.get("ccy") or "", src.get("price"), (tab or {}).get(text(sym).upper()) or [], k.get("plan_date"),
+        d = dividend_evidence(sym, src.get("ccy") or "", src.get("price"), (tab or {}).get(plan_publication.security_key(sym)) or [], k.get("plan_date"),
                               max(k["exdiv_days"], k["div_tax_days"] if k.get("div_tax") else 0, off), off, k.get("calendar"))
         out[text(sym).upper()] = d
         if not d["failed"] or d["ex_date"]:

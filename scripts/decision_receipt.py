@@ -147,7 +147,7 @@ SEAL_TRIES = 3
 SETTINGS_FROM = ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan")     # workflows; the step's env copies them (a test)
 FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/rebound_watch.py", "scripts/today_action_plan.py",
          "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", "scripts/decision_receipt.py",
-         "scripts/plan_publication.py",
+         "scripts/plan_publication.py", "core/symbols/security.py", "core/symbols/normalize.py",
          ".github/workflows/daily_plan.yml", ".github/workflows/exit_plan.yml", ".github/workflows/rebound_watch.yml",
          ".github/workflows/today_action_plan.yml")
 REGISTRY = "config/operating_registry_v1.json"

@@ -27,9 +27,14 @@ AFTER CHATGPT'S REVIEW OF 10c21c5a: an answer's every dividend ahead is kept
 ("every", the earliest first; _div_details_of) and not its next one alone -
 0.05 on one day hid 8.00 on the day after it. An entry that names another
 security or carries the provider's error is not the asked security's own
-(_div_stranger): the answer is malformed. The fallback's ex-date is given
-also where the primary names another ("others"): the caller keeps both.
-Added: 6 (_div_requests, _div_read, _div_stranger, _div_details_of,
+(_div_foreign, _div_error): the answer is malformed. The fallback's ex-date is
+given also where the primary names another ("others"): the caller keeps both.
+AFTER ITS REVIEW OF 577ef970: whose an entry is and whether it can be relied
+on are two questions. A whole day beside an error of the provider is known,
+without an amount; an entry of another security gives no day. The rule that
+says which spellings are one security stands in core/symbols/security.py, for
+the plan and the receipt too, under its old names here.
+Added: 7 (_div_requests, _div_read, _div_foreign, _div_error, _div_details_of,
 _div_detail_on, fetch_next_exdiv_report). Removed: 0.
 
 v1.5.0 (2026-12-23) — a request that failed is not an empty answer.
@@ -571,6 +576,7 @@ __all__ = [
 try:  # pragma: no cover - environment dependent
     from core.symbols.normalize import is_ksa as _is_ksa  # type: ignore
     from core.symbols.normalize import to_eodhd_symbol as _to_eodhd  # type: ignore
+    from core.symbols.security import explicit_us as _explicit_us, request_code as _request_code, us_class as _us_class, venue_code as _calendar_code  # type: ignore
 except Exception:  # standalone fallback (mirrors eodhd_provider's guard style)
     _KSA_RE = re.compile(r"^\d{4}(\.SR)?$", re.IGNORECASE)
 
@@ -583,6 +589,18 @@ except Exception:  # standalone fallback (mirrors eodhd_provider's guard style)
         if not s or any(ch in s for ch in "=^/"):
             return s
         return s if "." in s else f"{s}.US"
+
+    def _us_class(symbol: str) -> str:  # type: ignore
+        return symbol
+
+    def _explicit_us(symbol: Any) -> bool:  # type: ignore
+        return str(symbol or "").strip().upper().endswith(".US")
+
+    def _calendar_code(code: str, says_us: bool = False) -> str:  # type: ignore
+        return code
+
+    def _request_code(symbol: Any, venues: bool = True) -> str:  # type: ignore
+        return _to_eodhd(symbol)
 
 
 # ----------------------------------------------------------------------------- #
@@ -652,23 +670,6 @@ def _parse_date(raw: Any) -> Optional[_dt.date]:
         return _dt.datetime.strptime(s, "%Y-%m-%d").date()
     except Exception:
         return None
-
-
-def _us_class(symbol: str) -> str:
-    """P1-5 of ChatGPT's review of d8e850a2: a share class written with a dash
-    and NO venue - QQA-C, QQA-L - is a US class share by the pages' own
-    convention (a venue stands after a dot), and is asked as that spelling
-    with its venue: QQA-C.US, the code of the page's QQA-C.US itself. The
-    shared normalizer turns a one-letter class into a dot first and then
-    reads QQA.L as a London listing and QQA.C as no US listing at all: QQA-C
-    and QQA-C.US were two securities under one Yahoo ticker, and QQA-L was
-    asked about in London. A class of several letters already gets .US there;
-    a symbol with a dot is the page's own word for its venue and is left as
-    it is. PURE."""
-    head, dash, cls = symbol.partition("-")
-    if dash and "." not in symbol and head.isalnum() and len(cls) == 1 and cls.isalpha():
-        return symbol + ".US"
-    return symbol
 
 
 def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
@@ -1456,35 +1457,6 @@ def _suffix_map_enabled() -> bool:
     return _env_str("TFB_CALENDAR_SUFFIX_MAP").lower() in ("on", "1", "true", "yes")
 
 
-def _explicit_us(symbol: Any) -> bool:
-    """Whether a symbol of the pages says ".US" itself (P1-4 of ChatGPT's
-    review of 013bbe3c): QQA.IS.US is a US class share by the page's own
-    word, QQA.IS a listing in Istanbul to which the shared normalizer appends
-    its default ".US". PURE."""
-    return str(symbol or "").strip().upper().endswith(".US")
-
-
-def _calendar_code(code: str, explicit_us: bool = False) -> str:
-    """The code EODHD's earnings calendar knows for a to_eodhd_symbol code.
-    Evidence (calendar_sync run 40498374271, 27 Oct): EODHD rejected every
-    '.L' and '.KL' code and the 'X.IS.US' / 'X.LS.US' codes the shared
-    normalizer builds for Istanbul and Lisbon (it does not list those
-    suffixes, so it appends the default '.US'). EODHD's exchange codes for
-    those venues: LSE (exchanges API), KLSE, IS, LS. Anything else comes back
-    unchanged - '.T', '.SI' and 'IG.MI' were rejected too, but their EODHD
-    codes are not established here. PURE.
-    explicit_us (P1-4 of 013bbe3c): the page itself wrote ".US" - the code is
-    a US class share's and is not repaired into the foreign listing; the
-    repair is for a ".US" that the normalizer introduced."""
-    venue_code = {"L": "LSE", "KL": "KLSE"}
-    parts = code.split(".")
-    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US" and not explicit_us:
-        return parts[0] + "." + parts[1]
-    if len(parts) == 2 and parts[0] and parts[1] in venue_code:
-        return parts[0] + "." + venue_code[parts[1]]
-    return code
-
-
 def _earnings_codes(code_map: Dict[str, str]
                     ) -> Tuple[Dict[str, str], Dict[str, str], str]:
     """(code to request -> ORIGINAL symbol, untranslated code -> ORIGINAL
@@ -1664,16 +1636,7 @@ def request_code(symbol: str) -> str:
     review of b3b9da28): the calendar's run holds what it knows by this code,
     so that the order of the harvest decides nothing. PURE but for the
     suffix map's switch."""
-    sym = str(symbol or "").strip().upper()
-    if not sym:
-        return ""
-    try:
-        code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
-    except Exception:
-        code = ""
-    if not code:
-        return ""
-    return _calendar_code(code, _explicit_us(sym)) if (_suffix_map_enabled() and not _is_ksa(sym)) else code
+    return _request_code(symbol, _suffix_map_enabled())
 
 
 async def fetch_earnings_map(symbols: List[str],
@@ -1894,6 +1857,10 @@ def _div_detail_on(same: List[Dict[str, Any]], best: _dt.date) -> Dict[str, Any]
     else:
         amount = None if any(a is None for a in amounts) else round(sum(amounts), 6)
         currency = currencies[0] if currencies else None
+    parts: Dict[str, float] = {}
+    for c, a in zip(labels, amounts):
+        if a is not None:
+            parts[c] = parts.get(c, 0.0) + a
 
     def _first_date(key: str) -> Optional[str]:
         for it in same:
@@ -1906,7 +1873,8 @@ def _div_detail_on(same: List[Dict[str, Any]], best: _dt.date) -> Dict[str, Any]
     return {"ex_date": _iso(best), "amount": amount, "currency": currency,
             "pay_date": _first_date("paymentDate"), "record_date": _first_date("recordDate"),
             "declaration_date": _first_date("declarationDate"),
-            "period": "/".join(periods) or None, "items": len(same)}
+            "period": "/".join(periods) or None, "items": len(same),
+            **({"parts": sorted((c, round(a, 6)) for c, a in parts.items())} if amount is None and parts else {})}      # v1.6.0: what IS said of a day whose amount is not known
 
 
 async def fetch_next_exdiv_detail(symbols: List[str],
@@ -1961,40 +1929,51 @@ _DIV_TRIES = 3                                  # one name, one request: a lost 
 _DIV_WAIT_S = 1.0                               # ... after 1 s, then 3 s
 
 
-def _div_stranger(item: Dict[str, Any], code: str) -> str:
-    """PURE (v1.6.0): '' when an entry of the answer for `code` may be its own,
-    else what is wrong with it: it names another security, or it carries the
-    provider's error (ChatGPT's review of 10c21c5a: a dividend of December
-    under the code QQA, and one beside "Rate limit exceeded", were each taken
-    as QQB's own answer, and QQB was bought). A field that is there is read by
-    its name in any case of its letters."""
+def _div_foreign(item: Dict[str, Any], code: str) -> bool:
+    """PURE (v1.6.0): an entry of the answer for `code` that names ANOTHER
+    security (ChatGPT's review of 10c21c5a: a dividend of December under the
+    code QQA was taken as QQB's own answer, and QQB was bought). A field that
+    is there is read by its name in any case of its letters."""
     word = lambda v: str(v or "").strip().upper().replace("-", ".")  # noqa: E731
-    head = code.rpartition(".")[0] or code
-    for key, v in item.items():
-        name = str(key).strip().lower()
-        if name in ("code", "symbol", "ticker") and word(v) and word(v) not in (word(code), word(head)):
-            return "names another security"
-        if name in ("error", "errors", "message") and v not in (None, "", False, 0, [], {}):
-            return "carries an error of the provider"
-    return ""
+    own = (word(code), word(code.rpartition(".")[0] or code))
+    return any(str(key).strip().lower() in ("code", "symbol", "ticker") and word(v) and word(v) not in own for key, v in item.items())
+
+
+def _div_error(item: Dict[str, Any]) -> bool:
+    """PURE (v1.6.0): an entry that carries the provider's error ("Rate limit
+    exceeded" beside a dividend was taken as an answer)."""
+    return any(str(key).strip().lower() in ("error", "errors", "message") and v not in (None, "", False, 0, [], {}) for key, v in item.items())
 
 
 def _div_read(payload: Any, today: _dt.date, code: str = "") -> Tuple[List[Dict[str, Any]], str, str]:
     """PURE (v1.6.0): (every dividend ahead, the earliest first, "answered" |
     "malformed", why). An answer is read WHOLE: a list, of entries that each
-    hold one whole day as their ex-date and are the asked security's own
-    (_div_stranger). An empty list is an answer - no dividend is declared in
+    hold one whole day as their ex-date, are the asked security's own and
+    carry no error. An empty list is an answer - no dividend is declared in
     the window. Of a malformed one the dividends that could still be read are
-    given (they must block when they are near); the answer clears nothing."""
-    if not isinstance(payload, list):
+    given (they must block when they are near); the answer clears nothing.
+    After its review of 577ef970 (P1-4: "Separate issuer
+    identification from answer validity"): whose an entry is and whether it
+    can be relied on are two questions. A day that stands beside an error is
+    known, without an amount - a dividend of the 12th went with its error, and
+    the next empty answer cleared the name; one of another security gives no
+    day. One entry that was sent without its list is read as such an entry."""
+    alone = isinstance(payload, dict)
+    if not alone and not isinstance(payload, list):
         return [], "malformed", "not a list of dividends"
-    strange = [w for w in (_div_stranger(it, code) if isinstance(it, dict) and code else "" for it in payload) if w]
-    good = [it for it in payload if isinstance(it, dict) and not (code and _div_stranger(it, code))]
-    whole = [it for it in good if _whole_date(it.get("date"))[0] is not None]
-    odd = len(payload) - len(strange) - len(whole)
-    why = "; ".join(w for w in ("%d of %d entries hold no whole ex-date" % (odd, len(payload)) if odd else "",
-                                "%d of %d entries %s" % (len(strange), len(payload), strange[0]) if strange else "") if w)
-    return _div_details_of(whole, today), "malformed" if why else "answered", why
+    items = [payload] if alone else payload
+    mine = [it for it in items if isinstance(it, dict) and not (code and _div_foreign(it, code))]
+    whole = [it for it in mine if _whole_date(it.get("date"))[0] is not None]
+    said = [it for it in mine if code and _div_error(it)]
+    foreign = sum(1 for it in items if isinstance(it, dict)) - len(mine)
+    odd = len(items) - foreign - len(whole) - sum(1 for it in said if it not in whole)
+    why = "; ".join(w for w in ("not a list of dividends" if alone else "",
+                                "%d of %d entries hold no whole ex-date" % (odd, len(items)) if odd and not alone else "",
+                                "%d of %d entries names another security" % (foreign, len(items)) if foreign and not alone else "",
+                                "%d of %d entries carries an error of the provider" % (len(said), len(items)) if said and not alone else "") if w)
+    unsure = {_iso(_whole_date(it.get("date"))[0]) for it in (whole if alone else said) if _whole_date(it.get("date"))[0] is not None}
+    return ([dict(d, amount=None, currency=None) if d["ex_date"] in unsure else d for d in _div_details_of(whole, today)],
+            "malformed" if why else "answered", why)
 
 
 async def fetch_next_exdiv_report(symbols: List[str],

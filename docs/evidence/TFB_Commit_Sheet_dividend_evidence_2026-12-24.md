@@ -9,6 +9,7 @@
 | `scripts/daily_plan.py` | 1.40.0 `[DIVIDEND-EVIDENCE]` |
 | `scripts/plan_publication.py` | 1.1.1 |
 | `scripts/decision_receipt.py` | 1.0.4 |
+| `core/symbols/security.py` | 1.0.0 (new) |
 
 ## The hole
 The calendar's run asks the provider for each name's next declared dividend. A timeout, an HTTP error and "none is declared" left the same empty cell. The plan then bought the name at a price, a size and a stop that the dividend would leave. A second hole beside it: a dividend that was known, with an amount that was not (or in other money), was bought with a note to lower the levels by hand.
@@ -34,6 +35,12 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 4. **The two limits are read on exact decimals (P1-2).** 0.02 and 0.12 are 0.14. The limits and their "at or above" are unchanged.
 5. **A name that a dividend turned away is held to the record like one that was cleared (P1-3).** The cut says which names one of the two rules decided (`decided`); a cut that does not say it is held as one in which they did.
 
+## After the review of 577ef970 (HOLD: 7 of the reviewer's 17 cases failed)
+1. **The other dividends of a row are read whatever became of its own day (P1-1).** The first of two dividends passed, the run after it had no record of the one before, and the second went with the first.
+2. **What was said of a day is kept apart from whether today's answer can be used (P1-2).** The largest amount of each currency that a whole answer named stands until the ex-date has passed ("held" of the record; " | also said: ..." in the tab's Source, for a run that is cut off before its record). Another currency, an answer without an amount or a malformed one makes the amount unknown and forgets nothing: 8.13 USD, then 0.05 CAD, then 0.05 USD is not 0.05. Two currencies of one day are never added up and never chosen between; the day stays without an amount. The same inside one answer: 8.13 USD and 0.05 CAD of one day, or a part without an amount, give no sum, and what the parts did say is held.
+3. **One word for a security (P1-3).** `core/symbols/security.py` holds the rule by which the calendar's run asks its provider, without any package; the provider, the run, the plan and the record read it from there. QQA and QQA.US are one, QQA-B.US and QQA.B are one, QQAB.US is another. A record that says two things of one security says nothing, and the name waits.
+4. **Whose an entry is and whether it holds are two questions (P1-4).** A whole ex-date beside the provider's error is known, without an amount. An entry of another security gives no day.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -42,7 +49,7 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 163 cases from the provider's real code to the receipt. `tests/test_dividend_review_10c21c5a.py` and `tests/test_dividend_review_5bdf9f08.py`: the reviewer's 23 and 19, byte for byte (sha256 1ab3f859..., 5407c7e0...). Deliberate faults, all caught: 34 of the first version, 41 and 26 of the two corrections.
+`tests/test_dividend_evidence.py`: 223 cases from the provider's real code to the receipt, 40 of them chains of ten runs at random. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py` and `_577ef970.py`: the reviewer's 23, 19 and 17, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38...). Deliberate faults, all caught: 34 of the first version, 41, 26 and 31 of the three corrections.
 
 ## Rollback
-Revert the commit: the five scripts go together.
+Revert the commit: the five scripts and the new module go together.

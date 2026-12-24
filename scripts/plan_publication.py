@@ -7,7 +7,9 @@ list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says no
 dividend_answer() reads what the calendar's record says of one name's request and dividends; the plan judges by it, and dividend_fault()
 holds what the cut says to it a second time, from the record that the cut kept (P1-1 of ChatGPT's review of 10c21c5a: a CLEAR stood beside
 "failed: timeout", and the receipt sealed the day). A name that a dividend turned away is held to it like one that was cleared ("decided";
-P1-3 of its review of 5bdf9f08). The dividend tab's currency is a column of the cut.
+P1-3 of its review of 5bdf9f08). The dividend tab's currency is a column of the cut. security_key() is the calendar's own word for a
+security, whichever way a page or a tab spells it (P1-3 of its review of 577ef970: a dividend under QQA was none of QQA.US), and a record
+that says two things of one security says nothing.
 v1.1.0 (2026-12-23) - WHY: ChatGPT's ruling on the outside review of the selection criteria (23 Dec 2026, P1-3 and P1-2). The cut reads
 a third table that no record held - the Forecast_Record, which holds a name back and orders the candidates under TFB_PLAN_HONEST=enforce and
 feeds the profit test. With the tab absent, one column of it gone or a blank row before its bands the rule dropped out, another name won
@@ -129,10 +131,11 @@ COLUMNS = 28                                                              # the 
 MUTABLE = ("Status", "Status Reason", "Last Price", "Status At (Riyadh)")       # what a later run of the day may write
 FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/market_regime.py", "scripts/rebound_watch.py", "scripts/ibkr_capture.py",
          "scripts/us_sessions.py", "scripts/plan_publication.py", "scripts/decision_receipt.py",      # 1.1.0: the plan's own word on its decision is made by the receipt's rules
+         "core/symbols/security.py", "core/symbols/normalize.py",                                     # 1.1.1: which names are one security
          ".github/workflows/daily_plan.yml")
 PRODUCERS = {"exit_plan": ("scripts/exit_plan.py", "scripts/daily_plan.py", "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", ".github/workflows/exit_plan.yml"),
              "rebound_watch": ("scripts/rebound_watch.py", "scripts/daily_plan.py", ".github/workflows/rebound_watch.yml"),
-             "calendar_sync": ("scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", "scripts/daily_plan.py",      # (review of ac0eff29: the sync reads the tab's
+             "calendar_sync": ("scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", "core/symbols/security.py", "core/symbols/normalize.py", "scripts/daily_plan.py",      # (review of ac0eff29: the sync reads the tab's
                                ".github/workflows/calendar_sync.yml")}      # 1.1.0                                                       header and its date cells with the plan's own reader)
 PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60"),      # what a reader of the plan takes of each
          "calendar_sync": ("Calendar_Events", "A1:J")}                          # 1.1.0: the calendar to its last row, as the Daily Plan's own cut reads it
@@ -707,6 +710,13 @@ def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
 
 
+def security_key(symbol: Any) -> str:
+    """1.1.1: one word for every spelling of one security - the rule by which the calendar's run asks its provider (core/symbols/security.py).
+    Without that rule there is no reading of a page's names: it is imported here, and nothing stands in for it."""
+    from core.symbols.security import security_key as rule  # noqa: PLC0415 - of the repository itself; it needs no package
+    return rule(symbol)
+
+
 def _dividends_said(producer: Any) -> Optional[Dict[str, Any]]:
     """1.1.1: what the run of the calendar recorded of its dividend requests (run_calendar_sync.dividend_record), or None where its record does
     not say it whole."""
@@ -731,6 +741,9 @@ def dividend_answer(producer: Any, symbol: Any) -> Tuple[str, List[List[Any]]]:
     if said is None:
         return "not said: the record of the calendar's run does not hold its dividend requests whole", []
     known = said["known"].get(sym) or []
+    own = security_key(sym)
+    if any(x != known for other, x in said["known"].items() if other != sym and security_key(other) == own):      # the run holds one security's dividends once, whatever its pages call it
+        return "not said: the record holds other dividends of the same security under another spelling", []
     try:
         days = [_dt.date.fromisoformat(x[0]).isoformat() for x in known]
         whole = all(isinstance(x, (list, tuple)) and len(x) == 3 and isinstance(x[2], str) and (x[1] is None or (_number(x[1]) and x[1] > 0)) for x in known) and days == sorted(set(days)) == [x[0] for x in known]

@@ -8,6 +8,10 @@ plan's cut and the receipt's rule.
 """
 import copy
 import datetime as dt
+import json
+import random
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -419,7 +423,8 @@ def test_d6_an_answer_is_the_asked_securitys_own(monkeypatch, extra, word):
     real(monkeypatch, {"QQA.US": [paying("2026-11-12", 0.5, **extra), paying("2026-12-12", 0.6)]})
     paid, said = cp._run_sync(cp.fetch_next_exdiv_report(["QQA.US"], today=DAY))
     assert said["QQA.US"] == ({"outcome": "malformed", "why": "1 of 2 entries " + word} if word else {"outcome": "answered", "why": ""})
-    assert [d["ex_date"] for d in paid["QQA.US"]["every"]] == (["2026-12-12"] if word else ["2026-11-12", "2026-12-12"])
+    first = [] if "names" in word else [("2026-11-12", None if word else 0.5)]      # its own day beside an error is known, and no amount (P1-4 of 577ef970)
+    assert [(d["ex_date"], d["amount"]) for d in paid["QQA.US"]["every"]] == first + [("2026-12-12", 0.6)]
 
 
 @pytest.mark.parametrize("name,by,want", [
@@ -579,12 +584,12 @@ def test_d7_the_row_names_the_others_and_a_run_without_its_record_loses_none(mon
     code, grid, tab, said, *_rest = ran(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-09", 0.05), paying("2026-11-12", 8.13), paying("2026-12-14", 0.05)]})
     assert code == 0 and tab[1][:5] == ["QQB.US", "2026-11-09", 0, 0.05, "USD"] and tab[1][9].endswith(" | also ahead: 2026-11-12 8.130000 USD; 2026-12-14 0.050000 USD")
     code, _g, tab, said, *_rest = again_on(monkeypatch, tmp_path, lambda said: dict(said, known={}), main=("QQA.US",))      # the last RECORD is of a run before that knew none
-    assert code == 0 and said["known"] == {"QQB.US": [["2026-11-09", None, ""], ["2026-11-12", None, ""]]} and tab[1][0] == "QQB.US" and tab[1][9].endswith("+carried | also ahead: 2026-11-12 ?")
+    assert code == 0 and said["known"] == {"QQB.US": [["2026-11-09", None, ""], ["2026-11-12", None, ""]]} and tab[1][0] == "QQB.US" and tab[1][9].endswith("+carried | also said: 2026-11-09 0.050000 USD; 2026-11-12 8.130000 USD | also ahead: 2026-11-12 ?")
     past = [list(sync.DIV_HEADERS), drow("QQB.US", "2026-11-12")]
     past[1][9] += " | also ahead: 2026-11-01 1.000000 USD; 2026-12-14 ?"
     assert [(d["ex_date"], d["amount"]) for d in sync.prior_div_rows(past)[0][sync.class_key("QQB.US")]] == [("2026-11-12", 8.13), ("2026-12-14", None)]      # what has passed is carried from nowhere
     rows, odd = sync.prior_div_rows(tab)
-    assert odd == {} and [d["ex_date"] for d in rows[sync.class_key("QQB.US")]] == ["2026-11-09", "2026-11-12"] and sync.build_div_rows(["QQB.US"], {"QQB.US": dict(rows[sync.class_key("QQB.US")][0], carried=True)}, "x")[0][9].count("also ahead") == 0
+    assert odd == {} and [(d["ex_date"], d["amount"]) for d in rows[sync.class_key("QQB.US")]] == [("2026-11-09", None), ("2026-11-12", None), ("2026-11-09", 0.05), ("2026-11-12", 8.13)] and sync.build_div_rows(["QQB.US"], {"QQB.US": dict(rows[sync.class_key("QQB.US")][0], carried=True)}, "x")[0][9].count("also ahead") == 0
 
 
 @pytest.mark.parametrize("fails", ["the provider raises", "the lane is off", "the provider is off"])
@@ -623,6 +628,147 @@ def test_d7_a_name_that_a_dividend_turned_away_is_held_to_the_record(monkeypatch
         one["evidence"]["calendar"]["producer"]["harvest"]["dividends"]["known"] = {}
         change(one["considered"]["primary"]["QQA.US"]["dividend"])
         assert bool(pp.names_fault(one, "primary")) is fault
+
+# ----------------------------------------------------------------------------- D8: the review of 577ef970: two things at once, and one run after the other
+def test_d8_one_word_for_a_security_wherever_it_is_read(monkeypatch):
+    """The plan, the receipt and the calendar's run name a security by one rule, and the plan's needs no package."""
+    monkeypatch.setenv("TFB_CALENDAR_SUFFIX_MAP", "on")
+    names = ["QQA", "QQA.US", "qqa.us ", "QQA.B", "QQA-B", "QQA.B.US", "QQA-B.US", "QQAB", "QQAB.US", "QQA-WS", "QQA-WS.US", "QQA.IS", "QQA.IS.US", "QQV.L", "QQV.LSE", "QQV.LS", "2222", "2222.SR", "7203.T", "QQK.KL", "", None]
+    assert [pp.security_key(x) for x in names] == [sync.class_key(x) for x in names]
+    one = {pp.security_key(x) for x in ("QQA", "QQA.US", " qqa")}
+    assert one == {"QQA.US"} and pp.security_key("QQAB.US") not in one and pp.security_key("QQA-B.US") == pp.security_key("QQA.B") == "QQA.B.US"
+    assert {"core/symbols/security.py", "core/symbols/normalize.py"} <= set(pp.FILES) & set(pp.PRODUCERS["calendar_sync"]) & set(R.FILES)
+    said = subprocess.run([sys.executable, "-S", "-c", "import sys; sys.path[:0] = [%r]; from core.symbols.security import security_key as k; print(k('QQA'), k('QQA-B.US'), 'httpx' in sys.modules)" % str(ROOT)],
+                          capture_output=True, text=True, timeout=60)
+    assert said.stdout.split() == ["QQA.US", "QQA.B.US", "False"], said.stderr[-300:]
+
+
+def test_d8_two_spellings_of_one_security(monkeypatch):
+    """A row under each spelling that says what the record says is no discrepancy; a record that says two things of one security says nothing."""
+    near = ["2026-11-12", 0.05, "USD"]
+    kinds, _w, made, _b = cut(monkeypatch, ev={"QQA.US": near, "QQA": near}, paid={"QQA.US": near})
+    assert pp.technical(made) == {"primary": ""} and made["considered"]["primary"]["QQA.US"]["dividend"]["state"] == "DUE"
+    _k, _w, made, _b = cut(monkeypatch, ev={"QQA.US": near, "QQA": ["2026-11-12", 8.0, "USD"]}, paid={"QQA.US": near})
+    assert "do not agree" in made["considered"]["primary"]["QQA.US"]["dividend"]["why"] and pp.technical(made)["primary"]
+    seen = {}
+    monkeypatch.setattr(dp, "dividend_evidence", lambda sym, ccy, price, rows, *a: seen.update({sym: rows}) or {"failed": True, "ex_date": None})
+    tab = dp.dividend_rows([DIV, *[[{"Symbol": s, "Ex-Div Date": "2026-11-12", "Amount": n, "Currency": "USD"}.get(c, "") for c in DIV] for n, s in enumerate(("QQA", "QQK-B.US", "QQKB.US"), 1)]])
+    dp.dividends_read([{"symbol": s} for s in ("QQA.US", "QQA", "QQK.B", "QQKB")], {}, {}, {"plan_date": DAY, "exdiv_days": 3, "div_tax_days": 0}, tab)      # the page's spelling, and the tab's
+    assert {s: [r[1] for r in rows] for s, rows in seen.items()} == {"QQA.US": [1.0], "QQA": [1.0], "QQK.B": [2.0], "QQKB": [3.0]}
+    record = {"harvest": {"dividends": {"answered": ["QQA.US"], "unread": {}, "never": {}, "tab": True, "known": {"QQA": [["2026-11-12", 8.0, "USD"]]}}}}
+    assert pp.dividend_answer(record, "QQA.US")[0].startswith("not said") and pp.dividend_answer(record, "QQAB.US") == ("not asked", [])
+    record["harvest"]["dividends"]["known"]["QQA.US"] = [["2026-11-12", 8.0, "USD"]]
+    assert pp.dividend_answer(record, "QQA.US") == ("answered", [["2026-11-12", 8.0, "USD"]])
+
+
+@pytest.mark.parametrize("entries,want,why", [
+    ([paying("2026-11-12", 8.13, error="quota")], [("2026-11-12", None)], "1 of 1 entries carries an error"),
+    ([paying("2026-11-12", 8.13), {"code": "QQB.US", "date": "2026-11-12", "message": "partial"}], [("2026-11-12", None)], "1 of 2 entries carries an error"),      # one part of the day is in doubt: so is its sum
+    ([paying("2026-11-12", 8.13), {"code": "QQB.US", "date": "2026-12-12", "message": "partial"}], [("2026-11-12", 8.13), ("2026-12-12", None)], "1 of 2 entries carries an error"),
+    ([paying("2026-11-12", 8.13, code="QQX.US", error="quota")], [], "1 of 1 entries names another security"),
+    ([paying("2026-11-12", 8.13), {"error": "quota", "date": "soon"}], [("2026-11-12", 8.13)], "1 of 2 entries carries an error"),
+    (paying("2026-11-12", 8.13, code="QQB.US"), [("2026-11-12", None)], "not a list of dividends"),                                                      # sent without its list
+    (paying("2026-11-12", 8.13, code="QQX.US"), [], "not a list of dividends"), ({"error": "quota"}, [], "not a list of dividends"),
+    ("quota", [], "not a list of dividends"), (None, [], "not a list of dividends"),
+    ([paying("2026-11-12", 8.13, error=None, message="")], [("2026-11-12", 8.13)], "")])
+def test_d8_whose_an_entry_is_and_whether_it_holds_are_two_questions(entries, want, why):
+    days, outcome, said = cp._div_read(entries, DAY, "QQB.US")
+    assert [(d["ex_date"], d["amount"]) for d in days] == want and outcome == ("malformed" if why else "answered") and said.startswith(why)
+
+
+def test_d8_what_was_said_of_a_day_is_held_by_currency(monkeypatch):
+    """8.13 dollars, then 0.05 Canadian dollars: nobody knows what is paid, and neither of the two is forgotten until the day has passed."""
+    know = lambda said, last, tab=None, how="answered": sync.known_dividends(["QQB.US"], {"QQB.US": {"every": said}} if said else {}, {}, {}, tab or {}, last, {"QQB.US": {"outcome": how}})  # noqa: E731
+    of = lambda days: [[d["ex_date"], d.get("amount"), d.get("currency"), d.get("held")] for d in days.get("QQB.US") or []]  # noqa: E731
+    leave = lambda days: json.loads(json.dumps(sync.dividend_record(["QQB.US"], days, {"QQB.US": {"outcome": "answered"}}, True)["dividends"]))  # noqa: E731
+    pay = lambda a, c="USD", day="2026-11-12": {"ex_date": day, "amount": a, "currency": c}  # noqa: E731
+    usd = know([pay(8.13)], {"known": {}})
+    assert of(usd) == [["2026-11-12", 8.13, "USD", None]] and "held" not in leave(usd)
+    cad = know([pay(0.05, "CAD")], leave(usd))
+    assert of(cad) == [["2026-11-12", None, None, [(0.05, "CAD"), (8.13, "USD")]]] and leave(cad)["held"] == {"QQB.US": [["2026-11-12", 0.05, "CAD"], ["2026-11-12", 8.13, "USD"]]}
+    for said in ([pay(0.05)], [pay(99.0, "CAD")], [pay(None, None)], []):                      # whatever comes after it: two currencies are not added up
+        after = know(said, leave(cad))
+        assert after["QQB.US"][0]["amount"] is None and {c for _a, c in after["QQB.US"][0]["held"]} == {"CAD", "USD"}, said
+    none = know([pay(None, None)], leave(usd))
+    assert of(none) == [["2026-11-12", None, None, [(8.13, "USD")]]] and of(know([pay(0.05)], leave(none))) == [["2026-11-12", 8.13, "USD", None]]
+    assert of(know([pay(9.0)], leave(none))) == [["2026-11-12", 9.0, "USD", None]] and of(know([pay(9.0)], leave(none), how="malformed"))[0][1:] == [None, None, [(8.13, "USD")]]
+
+
+@pytest.mark.parametrize("name,first,held,then,want", [
+    ("two currencies in one answer", [paying("2026-11-12", 8.13), paying("2026-11-12", 0.05, "CAD")], [(0.05, "CAD"), (8.13, "USD")], [paying("2026-11-12", 0.05)], None),
+    ("a part without an amount", [paying("2026-11-12", 8.13), paying("2026-11-12", None)], [(8.13, "USD")], [paying("2026-11-12", 0.05)], 8.13),
+    ("a part without a currency", [paying("2026-11-12", 8.13), paying("2026-11-12", 0.05, "")], [(0.05, ""), (8.13, "USD")], [paying("2026-11-12", 0.05)], None),
+    ("two parts of one currency", [paying("2026-11-12", 8.0), paying("2026-11-12", 0.13), paying("2026-11-12", None)], [(8.13, "USD")], [paying("2026-11-12", 9.0)], 9.0)])
+def test_d8_one_answer_that_does_not_add_up_is_evidence_too(monkeypatch, tmp_path, name, first, held, then, want):
+    """The day has no amount, and what the answer did say of it is held: a smaller one tomorrow is not the dividend."""
+    code, _before, said, tab, grid = twice(monkeypatch, tmp_path, {"QQB.US": first}, {"QQB.US": then})
+    assert code == 0 and _before["known"]["QQB.US"][0][1] is None and _before["held"] == {"QQB.US": [["2026-11-12", a, c] for a, c in held]}, name
+    assert said["known"]["QQB.US"][0][:2] == ["2026-11-12", want], name
+
+
+def test_d8_a_record_that_does_not_hold_it_whole_stops_the_run(monkeypatch, tmp_path):
+    code, _g, _t, said, _b, _a, writes = again_on(monkeypatch, tmp_path, lambda said: dict(said, held=[1]))
+    assert code == 2 and said is None and not [w for w in writes or [] if w]
+
+
+def test_d8_a_run_that_was_cut_off_leaves_what_it_read_on_the_tab(monkeypatch):
+    """The tab of a run whose record was never written says more than the last record: an amount that no record knows, and what two answers said."""
+    tab = lambda *said: [list(sync.DIV_HEADERS), ["QQB.US", said[0], 4, said[1], said[2], "", "", "", "2026-11-10 15:16", BY + (said[3] if len(said) > 3 else "")]]  # noqa: E731
+    know = lambda last, rows, said=(): sync.known_dividends(["QQB.US"], {"QQB.US": {"every": list(said)}} if said else {}, {}, {}, sync.prior_div_rows(rows)[0], last, {"QQB.US": {"outcome": "answered"}})["QQB.US"]  # noqa: E731
+    low = {"known": {"QQB.US": [["2026-11-12", 0.05, "USD"]]}}
+    assert know(low, tab("2026-11-12", 8.13, "USD"))[0]["amount"] == 8.13                       # larger than the record: an answer that came after it
+    assert know({"known": {"QQB.US": [["2026-11-12", 8.13, "USD"]]}}, tab("2026-11-12", 0.05, "USD"))[0]["amount"] == 8.13
+    both = know(low, tab("2026-11-12", "", "", " | also said: 2026-11-12 11.000000 CAD; 2026-11-12 0.050000 USD"))[0]
+    assert both["amount"] is None and both["held"] == [(0.05, "USD"), (11.0, "CAD")]
+    row = sync.build_div_rows(["QQB.US"], {"QQB.US": dict(both, also=[{"ex_date": "2026-12-14", "amount": 0.1, "currency": "USD"}])}, BY)[0]
+    assert row[3:5] == ["", ""] and row[9].endswith(" | also said: 2026-11-12 0.050000 USD; 2026-11-12 11.000000 CAD | also ahead: 2026-12-14 0.100000 USD")
+    back = sync.prior_div_rows([list(sync.DIV_HEADERS), row])[0]["QQB.US"]
+    assert [(d["ex_date"], d["amount"], d["currency"], bool(d.get("said"))) for d in back] == [("2026-11-12", None, None, False), ("2026-12-14", 0.1, "USD", False), ("2026-11-12", 0.05, "USD", True), ("2026-11-12", 11.0, "CAD", True)]
+    again = sync.build_div_rows(["QQB.US"], {"QQB.US": dict(back[0], carried=True, held=[(1.0, "USD")])}, "x")[0][9]
+    assert again.count("also said") == 1 and "also ahead" not in again and again.endswith(" +carried | also said: 2026-11-12 1.000000 USD")
+    passed = tab("2026-11-01", 0.05, "USD", " | also said: 2026-11-12 3.000000 USD | also ahead: 2026-11-12 ?")      # the row's own day has passed: what stands beside it has not
+    for last in (None, {"known": {}}):
+        assert [(d["ex_date"], d["amount"], d["held"]) for d in know(last, passed)] == [("2026-11-12", None, [(3.0, "USD")])]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_d8_no_chain_of_runs_makes_a_dividend_smaller(seed):
+    """Ten runs at random - whole, malformed and lost answers, amounts and currencies that change, runs cut off before their record or before
+    their tab: a dividend that a whole answer named, and that a page or a record then held, is known until its day has passed; it is never
+    smaller than the largest amount that was said of it, and unknown as soon as two currencies were."""
+    rnd, names = random.Random(seed), ["QQB.US", "QQA"]
+    days = ["2026-11-11", "2026-11-12", "2026-12-14"]
+    last, tab, truth = rnd.choice([None, {"known": {}}]), [list(sync.DIV_HEADERS)], {}
+    for _turn in range(10):
+        said, paid, seen = {}, {}, []
+        for s in names:
+            how = rnd.choice(["answered", "answered", "malformed", "failed"])
+            said[s] = {"outcome": how}
+            every = [{"ex_date": d, "amount": rnd.choice([None, 0.05, 1.0, 8.13]), "currency": rnd.choice(["USD", "USD", "USD", "CAD"])} for d in days if rnd.random() < 0.5] if how != "failed" else []
+            for d in every:
+                d["currency"] = d["currency"] if d["amount"] is not None else None
+            if every:
+                paid[s] = {"every": every}
+                seen += [(s, d["ex_date"], d["amount"], d["currency"]) for d in every if how == "answered"]
+        rows, odd = sync.prior_div_rows(tab)
+        known = sync.known_dividends(names, paid, {}, {}, rows, last, said)
+        left = rnd.choice(["whole", "whole", "no record", "nothing"])
+        if left != "nothing":
+            first = {s: next((d for d in v if not d.get("bare")), None) for s, v in known.items()}
+            tab = [list(sync.DIV_HEADERS), *sync.build_div_rows(list(known), {s: dict(d, also=[x for x in known[s] if x is not d]) for s, d in first.items() if d}, BY)]
+            for s, day, amount, money in seen:
+                truth.setdefault((s, day), {}).setdefault(money, 0.0)
+                truth[(s, day)][money] = max(truth[(s, day)][money], amount or 0.0)
+        if left == "whole":
+            last = json.loads(json.dumps(sync.dividend_record(names, known, said, True)["dividends"]))
+        assert odd == {}
+        for (s, day), by in truth.items():
+            mine = {d["ex_date"]: d for d in known.get(s) or []}
+            if left != "nothing" or (s, day) in {(a, b) for a, b, *_x in seen}:
+                assert day in mine, (seed, s, day)
+            real_ = {c: a for c, a in by.items() if c and a}
+            if day in mine and mine[day]["amount"] is not None:
+                assert len(real_) <= 1 and all(mine[day]["currency"] == c and mine[day]["amount"] >= a for c, a in real_.items()), (seed, s, day, by, mine[day])
 
 
 # ----------------------------------------------------------------------------- D5: end to end

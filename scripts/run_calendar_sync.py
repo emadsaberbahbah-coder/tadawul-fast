@@ -612,9 +612,15 @@ from zoneinfo import ZoneInfo
 # its day has passed, and one that was not whole names a day and no amount;
 # the row of the tab names the other dividends of its name (also_ahead), so
 # that a run whose record was never written takes none of them with it.
+# After its review of 577ef970: what whole answers have said of a day is kept
+# by security, ex-date and currency apart from whether today's answer can be
+# used ("held" of the record, also_said of the tab's row) - 8.13 dollars, then
+# an answer of 0.05 Canadian dollars or without an amount, then 0.05 dollars
+# was 0.05; the other dividends of a row are read also after the row's own day
+# has passed.
 # Without the record of the cut the lane is 1.3.0's, request for request.
-# Added: 6 (dividend_record, known_dividends, prior_div_rows, dividend_read,
-# dividend_publish, also_ahead). Removed: 0.
+# Added: 7 (dividend_record, known_dividends, prior_div_rows, dividend_read,
+# dividend_publish, also_ahead, also_said). Removed: 0.
 __version__ = "1.3.6"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -1094,7 +1100,10 @@ def dividend_record(symbols: List[str], known: Dict[str, List[Dict[str, Any]]], 
     each that did not answer}, "never": {the same, of a name that the provider
     cannot answer for}, "known": {SYMBOL: [[ex-date, amount or None,
     currency], ...]} - EVERY dividend ahead (known_dividends), the earliest
-    first, "tab": did this run write the dividend tab}. A name in none of the first three was not asked about by this run:
+    first, "held" (only where it says more than "known"): {SYMBOL: [[ex-date,
+    amount, currency], ...]} - what whole answers have said of a day whose
+    amount is not known now, "tab": did this run write the dividend tab}. A
+    name in none of the first three was not asked about by this run:
     that it stands on no list of failures is no answer (ChatGPT's review of
     10c21c5a, P1-1: "Require affirmative evidence that this security's
     dividend request was answered. Absence from the failure list proves
@@ -1116,6 +1125,9 @@ def dividend_record(symbols: List[str], known: Dict[str, List[Dict[str, Any]]], 
            "never": {s: word(s) for s in names if how[s] in ("rejected", "not covered")},
            "known": {s: [[d["ex_date"], None if d.get("amount") is None else round(float(d["amount"]), 6), str(d.get("currency") or "")] for d in days] for s, days in known.items() if days},
            "tab": bool(tab)}
+    held = {s: [[d["ex_date"], round(float(a), 6), c] for d in days for a, c in d.get("held") or []] for s, days in known.items()}
+    if any(held.values()):
+        out["held"] = {s: x for s, x in held.items() if x}
     if said is None or size(out) > _DIV_RECORD_MAX:
         out.update(answered=None, unread=None, never=None)
     return {"dividends": out if size(out) <= _DIV_RECORD_MAX else None}
@@ -1146,13 +1158,46 @@ def known_dividends(symbols: List[str], paid: Dict[str, Dict[str, Any]], others:
     adverse amount" (P1-1 of ChatGPT's review of 5bdf9f08) - and it tells no
     amount of its own either: of an answer that was not whole (said) a day is
     known, and how much is paid on it only as far as the last record knew it
-    and the answer names no more. PURE."""
+    and the answer names no more.
+    After its review of 577ef970 (P1-2: "Preserve the authenticated amount by
+    security, ex-date and currency separately from the current answer's
+    usability"): what whole answers have said of a day is kept by
+    currency (hold), the largest of each, until the day has passed - "held" of
+    an entry, where its amount does not say the same. Another currency, or an
+    answer without an amount, makes the amount of the day unknown and takes
+    nothing of that away - in one answer ("parts" of the provider's detail) or
+    in two; a later, smaller answer is then no smaller than what
+    is held. The tab adds to it what no record knows: a run that was cut off
+    before its record had shown it there. PURE."""
     was: Dict[str, List[List[Any]]] = {}
     left: Dict[str, str] = {}
-    for sym, days in ((last or {}).get("known") or {}).items() if isinstance(last, dict) else ():
-        if isinstance(days, (list, tuple)):
-            was.setdefault(class_key(sym), []).extend(d for d in days if isinstance(d, (list, tuple)) and len(d) == 3)
-            left.setdefault(class_key(sym), str(sym).strip().upper())
+    hold: Dict[str, Dict[str, Dict[str, float]]] = {}
+
+    def note(key: str, day: Any, amount: Any, money: Any) -> None:
+        if amount is not None and amount > 0 and _future_date(day):
+            by = hold.setdefault(key, {}).setdefault(str(day), {})
+            by[str(money or "")] = max(by.get(str(money or ""), 0.0), float(amount))
+    for word in ("known", "held"):
+        for sym, days in ((last or {}).get(word) or {}).items() if isinstance(last, dict) else ():
+            if isinstance(days, (list, tuple)):
+                mine_ = [d for d in days if isinstance(d, (list, tuple)) and len(d) == 3]
+                if word == "known":
+                    was.setdefault(class_key(sym), []).extend(mine_)
+                    left.setdefault(class_key(sym), str(sym).strip().upper())
+                for d in mine_:
+                    note(class_key(sym), d[0], _to_num(d[1]), d[2])
+    for key, shown in tab.items():
+        for d in shown:                                          # a cell that says another currency than the record was changed: the record stands
+            there, money = (hold.get(key) or {}).get(str(d.get("ex_date"))) or {}, str(d.get("currency") or "")
+            if last is None or d.get("said") or not there or set(there) == {money}:
+                note(key, d.get("ex_date"), _to_num(d.get("amount")), money)
+    whole = lambda s: said is None or (said.get(s) or {}).get("outcome") == "answered"  # noqa: E731
+    answer = lambda s: [d for d in ((paid or {}).get(s) or {}).get("every") or ([paid[s]] if (paid or {}).get(s) else []) if _future_date(d.get("ex_date"))]  # noqa: E731
+    for s in dict.fromkeys(str(x).strip().upper() for x in symbols if str(x or "").strip()):
+        for d in answer(s) if whole(s) else ():
+            note(class_key(s), d["ex_date"], _to_num(d.get("amount")), d.get("currency"))
+            for money, part in d.get("parts") or []:             # one answer that names 8.13 dollars and 0.05 Canadian dollars of one day says both of them
+                note(class_key(s), d["ex_date"], _to_num(part), money)
     out: Dict[str, List[Dict[str, Any]]] = {}
     names = list(dict.fromkeys(str(x).strip().upper() for x in symbols if str(x or "").strip()))
     asked = {class_key(s) for s in names}
@@ -1163,27 +1208,34 @@ def known_dividends(symbols: List[str], paid: Dict[str, Dict[str, Any]], others:
         bare.setdefault(class_key(s), []).extend(more or [])
     for s in [*names, *(sym for key, sym in left.items() if key not in asked)]:
         days: Dict[str, Dict[str, Any]] = {}
-        mine = {str(d.get("ex_date")): d for d in tab.get(class_key(s)) or []}
-        before = {day: (_to_num(amount), str(money or "")) for day, amount, money in was.get(class_key(s)) or []}
-        for d in ((paid or {}).get(s) or {}).get("every") or ([paid[s]] if (paid or {}).get(s) else []):
-            if _future_date(d.get("ex_date")):
-                amount, money = _to_num(d.get("amount")), str(d.get("currency") or "")
-                stood = before.get(d["ex_date"], (None, ""))
-                if stood[0] is not None and stood[1] == money and stood[0] >= (amount or 0):
-                    amount = stood[0]
-                elif stood[0] is not None and stood[1] != money or not (said is None or (said.get(s) or {}).get("outcome") == "answered"):
-                    amount, money = None, ""
-                days[d["ex_date"]] = dict(d, amount=amount, currency=money or None, carried=False)
+        by = hold.get(class_key(s)) or {}
+
+        def of_day(day: Any, amount: Any, money: Any) -> Dict[str, Any]:
+            """What is paid on the day: what is held of it, when that is of one currency - the answer's - and no less than the answer."""
+            there, money = by.get(str(day)) or {}, str(money or "")
+            if set(there) == {money} and there[money] >= (amount or 0):
+                return {"amount": there[money], "currency": money or None}
+            return {"amount": None, "currency": None if there or amount is not None else money or None}
+        mine: Dict[str, Dict[str, Any]] = {}
+        for d in tab.get(class_key(s)) or []:                    # one day a line: the row that has the most to tell of it
+            if not d.get("said") and len(d) > len(mine.get(str(d.get("ex_date"))) or {}):
+                mine[str(d.get("ex_date"))] = d
+        for d in answer(s):
+            days[d["ex_date"]] = dict(d, carried=False, **({"amount": None, "currency": None} if d.get("parts") else of_day(d["ex_date"], _to_num(d.get("amount")), d.get("currency"))))      # parts: it does not add up
         for day, amount, money in was.get(class_key(s)) or []:
             if _future_date(day) and day not in days:
                 there = mine.get(day) or {}                      # the pay and the record date, the row's own time: what the tab alone holds
-                days[day] = {**there, "ex_date": day, "amount": _to_num(amount), "currency": str(money or "") or None, "carried": True}
+                days[day] = {**there, "ex_date": day, "carried": True, **({"amount": None, "currency": str(money or "") or None} if _to_num(amount) is None else of_day(day, _to_num(amount), money))}
         for day, d in mine.items():
             if day not in days:
-                days[day] = dict(d, carried=True, **({} if last is None else {"amount": None, "currency": None}))
+                days[day] = dict(d, carried=True, **(of_day(day, _to_num(d.get("amount")), d.get("currency")) if last is None else {"amount": None, "currency": None}))
         for day in bare.get(class_key(s)) or []:
             if _future_date(day) and day not in days:
                 days[str(day)] = {"ex_date": str(day), "amount": None, "currency": None, "bare": True}
+        for day, d in days.items():
+            there = by.get(str(day)) or {}
+            if there and (d.get("amount") is None or there != {str(d.get("currency") or ""): d["amount"]}):
+                d["held"] = sorted((a, c) for c, a in there.items())
         if days:
             out[s] = [days[d] for d in sorted(days)]
     return out
@@ -2093,7 +2145,10 @@ def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, An
     2026-11-12 00:00:00 were blocked on by the plan and unread by the next
     run, which then published a tab without them (P1-3 of 10c21c5a). The
     detail of a row is parse_prior_div's; the other dividends that its Source
-    names (also_ahead) follow it."""
+    names (also_ahead) and what was said of a day whose amount is not known
+    (also_said: "said") stand beside it - whether or not the row's own day is
+    still ahead (P1-1 of 577ef970: the first of two dividends had passed, and
+    the second went with it)."""
     out: Dict[str, List[Dict[str, Any]]] = {}
     odd: Dict[str, str] = {}
     head = [str(c or "").strip().lower() for c in values[0]] if values else []
@@ -2104,21 +2159,22 @@ def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, An
         sym = str(row[i_s] if i_s < len(row) else "").strip().upper()
         if not sym or sym == "SYMBOL":
             continue
+        words = str(row[head.index("source")]) if "source" in head and len(row) > head.index("source") else ""
+        read = lambda pattern: [{"ex_date": ex, "amount": _to_num(amount), "currency": money or None}  # noqa: E731
+                                for hit in [pattern.search(words)] if hit for ex, amount, money in _DIV_ONE.findall(hit.group(1)) if _future_date(ex)]
+        beside = [*read(_DIV_ALSO), *(dict(d, said=True) for d in read(_DIV_SAID))]
         cell = str(row[i_d] if i_d < len(row) else "").strip()
         day = _sheet_day(cell)
         if day is None:
             if any(str(c or "").strip() for c in row[i_s + 1:]) and _plan().parse_date(cell) is None:
                 odd[class_key(sym)] = chr(ord("A") + i_d) + str(n)
-            continue
-        fixed = list(row)
-        fixed[i_d] = day
-        one = parse_prior_div([list(values[0]), fixed], guard=False).get(sym)
-        if one:
-            out.setdefault(class_key(sym), []).append(one)
-        more = _DIV_ALSO.search(str(row[head.index("source")]) if "source" in head and len(row) > head.index("source") else "")
-        for ex, amount, money in _DIV_ONE.findall(more.group(1) if more else ""):
-            if _future_date(ex):
-                out.setdefault(class_key(sym), []).append({"ex_date": ex, "amount": _to_num(amount), "currency": money or None})
+        else:
+            fixed = list(row)
+            fixed[i_d] = day
+            one = parse_prior_div([list(values[0]), fixed], guard=False).get(sym)
+            beside = ([one] if one else []) + beside
+        if beside:
+            out.setdefault(class_key(sym), []).extend(beside)
     return out, odd
 
 
@@ -2148,6 +2204,7 @@ def merge_dividends(symbols: List[str],
 
 
 _DIV_ALSO = re.compile(r"\s*\| also ahead: (.*)$")
+_DIV_SAID = re.compile(r"\s*\| also said: ([^|]*?)(?=\s*\||$)")
 _DIV_ONE = re.compile(r"(\d{4}-\d\d-\d\d) (\?|[0-9.]+)(?: ([A-Z]{3}))?")
 
 
@@ -2158,6 +2215,16 @@ def also_ahead(days: List[Dict[str, Any]]) -> str:
     taken them with it: prior_div_rows() reads them back. PURE."""
     one = lambda d: "%s %s" % (d["ex_date"], "?" if d.get("amount") is None else " ".join(x for x in ("%.6f" % float(d["amount"]), str(d.get("currency") or "")) if x))  # noqa: E731
     return " | also ahead: " + "; ".join(one(d) for d in days) if days else ""
+
+
+def also_said(days: List[Dict[str, Any]]) -> str:
+    """v1.3.6: what whole answers have said of the days whose amount is not
+    known now (known_dividends: "held"), beside them in the row's Source -
+    " | also said: 2026-11-12 11.000000 CAD; 2026-11-12 8.130000 USD". The
+    record holds it too; a run that was cut off before its record has left it
+    here. PURE."""
+    said = [(d["ex_date"], a, c) for d in days for a, c in d.get("held") or []]
+    return " | also said: " + "; ".join(" ".join(x for x in (day, "%.6f" % a, c) if x) for day, a, c in said) if said else ""
 
 
 def build_div_rows(symbols: List[str], merged: Dict[str, Dict[str, Any]],
@@ -2174,7 +2241,7 @@ def build_div_rows(symbols: List[str], merged: Dict[str, Dict[str, Any]],
         amount = m.get("amount")
         amount = "" if amount is None else round(float(amount), 6)
         if m.get("carried"):
-            prior_source = _DIV_ALSO.sub("", str(m.get("source") or "")).strip().removesuffix(" +carried")
+            prior_source = _DIV_SAID.sub("", _DIV_ALSO.sub("", str(m.get("source") or ""))).strip().removesuffix(" +carried")
             row_src = (prior_source or "prior source unknown") + " +carried"
             row_stamp = _prior_asof(m.get("asof"))
         else:
@@ -2182,7 +2249,7 @@ def build_div_rows(symbols: List[str], merged: Dict[str, Dict[str, Any]],
         rows.append([s, m["ex_date"], _days_until(m["ex_date"]), amount,
                      m.get("currency") or "", m.get("pay_date") or "",
                      m.get("record_date") or "", m.get("period") or "",
-                     row_stamp, row_src + also_ahead(m.get("also") or [])])
+                     row_stamp, row_src + also_said([m, *(m.get("also") or [])]) + also_ahead(m.get("also") or [])])
     return rows
 
 
@@ -2603,7 +2670,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
         # The dividends of the last run's record are held to the tab by security: what it held is restored where a cell was changed.
         took = last_run.get("harvest") if state == "whole" else None
         last_div = took["dividends"] or {} if isinstance(took, dict) and "dividends" in took else None      # None: that run was one that kept none
-        if last_div is not None and not isinstance(last_div.get("known") if isinstance(last_div, dict) else None, dict):
+        if last_div is not None and not (isinstance(last_div, dict) and isinstance(last_div.get("known"), dict) and isinstance(last_div.get("held", {}), dict)):
             _out("ERROR: the record of the calendar's last run does not say whole which dividends it knew: nothing is published and both tabs are preserved")
             return 2
         known: Dict[str, List[Dict[str, Any]]] = {}
