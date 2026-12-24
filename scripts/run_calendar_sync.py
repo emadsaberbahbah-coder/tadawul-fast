@@ -536,6 +536,22 @@ from zoneinfo import ZoneInfo
 # of their own - a record that is too long stops the publication, as it
 # does for the unread securities.
 # Added: 2 functions (_plan, _prior_table). Removed: 0.
+# After ChatGPT's review of a23f06d2 (three P1, one P2), still 1.3.4:
+# (42) A COUNT THAT STANDS ALONE IS CARRIED OR REFUSED (P1-1 - a regression
+# of (40); _prior_table, count_alone, parse_prior, main). The plan's table
+# with its earnings column renamed gave (40) no column: the nearer day in it
+# was dropped and the record's later one restored, while the plan - reading
+# no date - had blocked on the row's count. Where the plan's own name is not
+# on the header row, the ONE other column that says "next earnings" is read
+# by likeness, and its day is carried without the time it was seen: for
+# blocking only. A row that gives a count of nought or more and no date that
+# the plan reads is answered by a carried day that is at least as near as
+# the count, or by the record itself (with its copy of the dates put back,
+# the tab is the record's own page: only dates were taken off) - or the run
+# publishes NOTHING and exits 2. No day is made from a count.
+# (43) THE RECORD'S ROOM IS LOOKED AT ON EVERY RUN OF THE EVIDENCE (P2;
+# main): since (41) a record can be too long with no unread security at all.
+# Added: 1 function (count_alone). Removed: 0.
 # (39) A CELL OF THE TAB IS READ AS THE PLAN READS IT (P1-5; _sheet_day,
 # parse_prior). The plan read 11/13/2026 and "2026-11-13 00:00:00" in the
 # cell and blocked; the sync read the cell by the supplier's strict form,
@@ -1179,10 +1195,12 @@ def _plan() -> Any:
     return daily_plan
 
 
-def _prior_table(values: Any) -> Tuple[int, int, int, int, int, int]:
+def _prior_table(values: Any) -> Tuple[int, int, int, int, int, int, int, bool]:
     """Where the calendar tab's table stands and which of its columns are
     read: (header row, Symbol, Next Earnings Date, Next Ex-Div Date, Updated
-    At (Riyadh), Source) - -1 for what is not there.
+    At (Riyadh), Source, Days To Earnings, whether the earnings column was
+    found BY LIKENESS and not by the plan's own name) - -1 for what is not
+    there.
     P1-3 of ChatGPT's review of ac0eff29: "Sharing the date parser fixed one
     half of the worksheet boundary. Share the header selection as well." The
     plan finds the first of the top eight rows that carries both Symbol and
@@ -1197,16 +1215,32 @@ def _prior_table(values: Any) -> Tuple[int, int, int, int, int, int]:
     daily_plan.table_index with the plan's two required headers, and the
     columns by the names that this sync writes. Only where the plan finds NO
     table - it then reads nothing of the tab: no date, and no block that
-    could be lost - is the tab read as before. PURE."""
+    could be lost - is the tab read as before. PURE.
+    P1-1 of ChatGPT's review of a23f06d2 - THAT STEP LOST A DAY OF ITS OWN:
+    the plan's table with its earnings column renamed ("next earnings date",
+    "Next Earnings") gave no column at all here, the nearer day in it was
+    dropped and the record's later one restored - while the plan, reading no
+    date, had blocked on the row's count of two days: CLEAR, and a buy. "A
+    uniquely recognizable spelling of the earnings-date column can be used
+    for blocking only": where the plan's own name is not on the header row,
+    the ONE other column whose header says "next earnings" is read - by
+    likeness (the last value; parse_prior then carries its day without the
+    time it was seen: it blocks when near and clears nothing). Two such
+    columns, or none, give no column: what then stands on the rows as a
+    count alone is count_alone()'s to refuse."""
     rows = list(values or [])
     try:
         h, col = _plan().table_index(rows, ("Symbol", "Days To Earnings"))
     except Exception:  # noqa: BLE001 - a tab that the plan's reader cannot take is read as before
         h, col = None, {}
     if h is not None:
-        return (h, col.get("Symbol", -1), col.get("Next Earnings Date", -1), col.get("Next Ex-Div Date", -1),
-                col.get("Updated At (Riyadh)", -1), col.get("Source", -1))
-    hdr_i, cs, ce, cx, ca, cp = -1, -1, -1, -1, -1, -1
+        ce, like = col.get("Next Earnings Date", -1), False
+        if ce < 0:
+            alike = [j for j, c in enumerate(rows[h]) if "next earnings" in " ".join(str(c or "").split()).lower()]
+            ce, like = (alike[0], True) if len(alike) == 1 else (-1, False)
+        return (h, col.get("Symbol", -1), ce, col.get("Next Ex-Div Date", -1),
+                col.get("Updated At (Riyadh)", -1), col.get("Source", -1), col.get("Days To Earnings", -1), like)
+    hdr_i, cs, ce, cx, ca, cp, cn = -1, -1, -1, -1, -1, -1, -1
     for i, row in enumerate(rows[:5]):
         low = [str(c or "").strip().lower() for c in row]
         if "symbol" in low:
@@ -1220,8 +1254,83 @@ def _prior_table(values: Any) -> Tuple[int, int, int, int, int, int]:
                     ca = j
                 elif h_ == "source":
                     cp = j
+                elif h_ == "days to earnings" and cn < 0:
+                    cn = j
             break
-    return hdr_i, cs, ce, cx, ca, cp
+    return hdr_i, cs, ce, cx, ca, cp, cn, (ce >= 0 and str(rows[hdr_i][ce] or "").strip() != "Next Earnings Date")
+
+
+def count_alone(values: Any, prior: Optional[Dict[str, Dict[str, Any]]] = None, record: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The symbols of the calendar tab's rows whose COUNT OF DAYS TO THE
+    REPORT STANDS ALONE: a count of nought or more, no date that the plan
+    reads beside it, and nothing that says which day it stands for.
+    P1-1 of ChatGPT's review of a23f06d2: "a changed table with a readable
+    near count and a missing or ambiguous date column must preserve the
+    adverse evidence or refuse publication ... Do not manufacture an
+    announcement date from a count alone." Where a row gives no date in the
+    plan's own column, the plan judges by its count ("the calendar counts 2
+    day(s) to its report": BLOCK). This sync never writes a count without
+    its date, so such a row is a person's doing - and a run that wrote the
+    tab anew would write the count of whatever day it carries: the block
+    could be gone, and nobody would have said that the report moved.
+    prior: what this run carries from the tab, AFTER its record's copy was
+    restored (main); record: the last run's whole record, when there is one.
+    A row is resolved, and not named here, when
+      - the plan reads a date in its own column (it then judges by the date,
+        as this run does), or
+      - the day that the run carries for the symbol - read from the one
+        column found by likeness, or restored from the record's copy - is AT
+        LEAST AS NEAR as the count says: carried, it blocks as the count
+        did. A later day does not answer a nearer count; or
+      - the counts are THE LAST RUN'S OWN: with the record's copy of its
+        date put back on each such row, the tab IS the page that the record
+        speaks of (its digest). Only dates were taken off; the record says
+        which day each count stood for, and restores what is still ahead of
+        it (a tab whose date was erased gets it back, as before). A count
+        that a person wrote is on no page of the run's.
+    Every other such row is named: main() then publishes nothing and exits 2,
+    and the tab and the last run's record stay as they are. A count below
+    nought blocks nothing at the plan and is not looked at. Every row is
+    looked at, whatever its symbol's shape: the plan reads them all. PURE but
+    for the run's day."""
+    rows = list(values or [])
+    h, cs, ce, _cx, _ca, _cp, cn, like = _prior_table(rows)
+    if h < 0 or cs < 0 or cn < 0:
+        return []
+    plan, own, out, where = _plan(), (-1 if like else ce), [], []
+    for i, row in enumerate(rows[h + 1:], h + 1):
+        sym = str(row[cs] if cs < len(row) else "").strip().upper()
+        n = plan.num(row[cn] if cn < len(row) else "")
+        if not sym or sym == "SYMBOL" or n is None or n < 0:
+            continue
+        if own >= 0 and plan.parse_date(row[own] if own < len(row) else "") is not None:
+            continue
+        carried = str(((prior or {}).get(sym) or {}).get("e") or "")
+        try:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", carried) and (_dt.date.fromisoformat(carried) - _run_day()).days <= n:
+                continue
+        except ValueError:
+            pass
+        where.append(i)
+        if sym not in out:
+            out.append(sym)
+    took = (record or {}).get("harvest") if isinstance((record or {}).get("harvest"), dict) else {}
+    copy = {str(k).strip().upper(): v for k, v in took["dates"].items()} if isinstance(took.get("dates"), dict) else {}
+    if out and own >= 0 and (record or {}).get("page_sha256"):
+        back = [list(r) for r in rows]
+        for i in where:
+            was = copy.get(str(back[i][cs]).strip().upper())
+            if not (isinstance(was, list) and was and isinstance(was[0], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", was[0])):
+                return out
+            back[i] += [""] * (own + 1 - len(back[i]))
+            back[i][own] = was[0]
+        try:
+            from scripts import plan_publication as _pub  # noqa: PLC0415
+            if _pub.page_sha(back, "calendar_sync") == record["page_sha256"]:
+                return []
+        except Exception:  # noqa: BLE001 - a page that cannot be held to the record is not the record's
+            return out
+    return out
 
 
 def _sheet_day(value: Any) -> Optional[str]:
@@ -1380,7 +1489,7 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
     if not values:
         return out
     kept_keys = {class_key(k) for k in keep} if isinstance(keep, (list, tuple, set)) else set()      # the securities that are kept, by any spelling
-    hdr_i, cs, ce, cx, ca, cp = _prior_table(values)      # (P1-3 of ac0eff29: the table and its columns as the plan finds them)
+    hdr_i, cs, ce, cx, ca, cp, _cn, like = _prior_table(values)      # (P1-3 of ac0eff29: the table and its columns as the plan finds them)
     if hdr_i < 0 or cs < 0:
         return out
     for row in values[hdr_i + 1:]:
@@ -1410,7 +1519,7 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
         # ahead is the row's next report, and the others stay the reports after it. P1-3 of ab5c4d2e: the time in the row's note
         # is the time of the row's OWN date. A report that was named after it - by an answer that failed, perhaps, or by
         # another supplier - does not inherit that time when the row's date has passed: it is carried without one.
-        first, seen, after = _stand(rec.get("e"), _prior_earnings_seen(src), _prior_earnings_then(src))
+        first, seen, after = _stand(rec.get("e"), "" if like else _prior_earnings_seen(src), _prior_earnings_then(src))      # (P1-1 of a23f06d2: a day from a column found by likeness is carried without its time - for blocking only)
         rec.pop("e", None)
         if first:
             rec["e"] = first
@@ -2178,6 +2287,12 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 return 2
         elif not_its_own:
             _out(f"prior calendar: {not_its_own} - the dates that only the tab holds are carried without their time (they block when near and clear nothing)")
+    alone = count_alone(prior_values, prior, last_run if (evidence_on and state == "whole") else None)
+    if alone:      # P1-1 of a23f06d2: "must preserve the adverse evidence or refuse publication ... exit 2 with no writes"
+        _out(f"ERROR: {len(alone)} row(s) of {tab} count the days to a report and give no date that can be carried ({', '.join(alone[:5])}"
+             f"{', ...' if len(alone) > 5 else ''}): the plan blocks on such a count, and this run cannot say which day it stands for. "
+             f"Nothing is published and the tab is preserved; restore the header 'Next Earnings Date' and the dates under it, or clear those counts")
+        return 2
     symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior, asked, not not_its_own, held_unread)
     still_unread = list(apply_sticky.unread)
     if still_unread:
@@ -2237,13 +2352,17 @@ def _run(argv: Optional[List[str]] = None) -> int:
         last_col = "J"
         _out("last_report: off - clearing H:J left by an earlier ON run")
 
-    if evidence_on and still_unread:
+    if evidence_on:
         # Ruling 3 on 28a1adda: a run whose record cannot hold the securities that it holds unread publishes nothing. The tab and
         # the record of the last run stay a pair, and that record still names its unread securities.
+        # P2 of a23f06d2: "Run record_room() whenever publication evidence is enabled" - the names that are no ticker by their
+        # shape have the record's room since a23f06d2, so a record can be too long with no unread security at all (4,800 such
+        # names: the tab was written, and its record then could not be).
         full = record_room(headers, rows, harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread))
         if full:
-            _out(f"ERROR: the run's record cannot hold the {len({class_key(x) for x in still_unread})} security(ies) whose report was not read ({full}). "
-                 f"Nothing is published and the tab is preserved: the record of the last run keeps its own list")
+            _out(f"ERROR: the run's record cannot hold the {len({class_key(x) for x in still_unread})} security(ies) whose report was not read "
+                 f"and the page's names that are no ticker by their shape ({full}). "
+                 f"Nothing is published and the tab is preserved: the record of the last run keeps its own lists")
             return 2
 
     try:

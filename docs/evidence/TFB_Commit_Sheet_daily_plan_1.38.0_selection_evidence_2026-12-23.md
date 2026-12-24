@@ -1563,3 +1563,104 @@ description names no code; the bare names have no limit of their own). One test 
 As before: the ex-dividend evidence with its follow-up, failed-publication freshness in the append-only calendar evidence, and
 a manual rewrite of the tab that nothing identifies. For O1's registry: the calendar producer's code identity now includes
 `scripts/daily_plan.py`.
+
+## After the review of a23f06d2
+
+ChatGPT confirmed the head and held it: *"All three previous P1 corrections pass their original cases. The 251-name capacity case
+passes, and the calendar producer now binds daily_plan.py as requested. The remaining failures comprise three P1 findings and one
+P2."* It gave 27 further cases as source (13 failed on that head, 6 of them had passed on the head before). The first finding is a
+regression that the last step introduced, and it is said so here. Still the same versions; no scoring weight, entry level or order
+of the candidates changes.
+
+### The reviewer's fifth suite
+
+`tests/test_calendar_review_a23f06d2.py` is the reviewer's source as it was given (SHA-256
+`ee81a7f2fff19ca41a14ac83339a8a9cabb78aeb8ec51d04ef22131e19d0bb03`, the reviewer's own figure; the pasted copy was checked line by
+line against the reviewer's page). On a23f06d2 it gives 13 failed and 14 passed here too, group by group as in the reviewer's table
+(worksheet count 4/2, fiscal-only objects 3/7, child keys 3/1, descriptive metadata 2/3, capacity 1/1). On this head all 27 pass,
+with the 136 before them.
+
+### P1-1 - a count that stands alone is carried or refused (a regression of the last step)
+
+*"The new sync finds the plan's header, obtains -1 for the date column, discards the nearer report and restores 24 December from
+the producer record."* The last step read the tab's table as the plan finds it and its earnings column by the plan's exact name.
+With that header renamed ("next earnings date", "Next Earnings") there was no column at all: the nearer day in it was dropped and
+the record's later one restored, while the plan - reading no date - had blocked on the row's count of two days. CLEAR, and a buy.
+The head before had blocked.
+
+*"A changed table with a readable near count and a missing or ambiguous date column must preserve the adverse evidence or refuse
+publication. A uniquely recognizable spelling of the earnings-date column can be used for blocking only. Otherwise exit 2 with no
+writes. Do not manufacture an announcement date from a count alone."*
+
+- `_prior_table()`: where the plan's own name is not on the plan's header row, the ONE other column whose header says "next
+  earnings" (any case and spacing) is read by likeness. Two such columns, or none, give no column. `parse_prior()` carries a day
+  that was read by likeness without the time that the row's note gives: it blocks when near and clears nothing.
+- `count_alone()`: a row that gives a count of nought or more and no date that the plan reads in its own column is resolved by
+  (a) the day that the run carries for the symbol - from the column found by likeness, or restored from the record's copy - when
+  that day is at least as near as the count says; or (b) the record itself: with the record's copy of its date put back on each
+  such row, the tab is the page that the record speaks of (its digest), so only dates were taken off and the counts are the last
+  run's own. A tab whose date was erased is restored from the record, as before. Every other such row is named.
+- `main()`: when a row is named, nothing is published and the run exits 2; the tab and the last run's record stay as they are.
+  No day is made from a count. Every row of the table is looked at, whatever its symbol's shape, since the plan reads them all.
+- Where the plan finds no table at all, the tab is read as before (ruling: *"Agree conditionally. No blanket exit 2 is necessary.
+  Refuse unresolved adverse evidence as in P1-1"*): the same check runs there on a column whose header is "days to earnings" in
+  any case.
+
+### P1-2 - a day in a name's box is a report without a report date
+
+*"The new quiet flag suppresses the identified, dateless report throughout the name container. The primary's distant date
+consequently obtains replacement authority."* The last step let nothing but a report (an object with a report date) be found
+inside the box of a name field. `{"code": "QQA.US", "date": "2026-09-30"}` under the answer's own `symbol` - a report of the
+security that says its fiscal day and no day of announcement - was hidden with the identity around it, and the list's far date
+replaced the near one that was known.
+
+*"Ordinary identity metadata may remain quiet. A separately identifiable report carrying a fiscal date without an announcement
+date must still make the answer malformed."* In a name's box, an object that gives a calendar day in a field of its own
+(`dated`: YYYY-MM-DD, also with a time after it) is such a report, whoever names it - itself, a security's key above it, the
+box, the entry. The day dates nobody. A fiscal day cannot be told from another one, so every day there counts: an identity object
+that carries, say, a listing date makes the answer malformed too. That is stricter than asked, and it is said to the reviewer.
+
+### P1-3 - what a security is called and where it trades names nothing; a key over nothing but reports is their label
+
+*"JD.com and U.S happen to pass the shape test for a foreign security. Their fields already establish their descriptive roles."*
+*"named() adds the child's security key to the parent's identities before recognizing that the value is a separate report."*
+Both are made in `named()`, the one reader of a name's box, and nowhere else:
+
+- A. A field that says what the security is called or where it trades (`describes`: name, companyName, exchange, exchange_code,
+  market, venue, country, currency, type, sector, industry and their like, by the letters of the key in any case) gives no
+  identity, and nothing under it is read as a name. Every other field keeps the rule of the last step: a text that is a whole
+  code is taken, asked or not (*"neither requested nor unrequested conflicting text establishes a clean identity"*), and an
+  identifier field holds names by its role.
+- B. A security's key that stands over nothing but report(s) - a report, a list of them, an object that holds nothing else
+  (`reports_only`) - is the label of those reports, which the examination gives them; it is no name of the box. A key over
+  anything else - description, a plain value, an empty list, a record with content of its own beside a report - names its
+  security for the box as before, and a second security there is still refused.
+
+### P2 - the record's room is looked at on every run of the evidence
+
+*"The condition remains: if evidence_on and still_unread. A record can now exceed its capacity through bare alone."* The check
+runs whenever the publication evidence is on. A record that is too long without the copy of the dates stops the publication: no
+write, exit 2, and the last page and record stand.
+
+### What is deliberately left, and said to the reviewer
+
+- A descriptive OBJECT that gives a name field outside a name's box (an entry's `"exchange": {"code": "US"}`) is still read by
+  the general rule for a named object without a report date: the answer is malformed and the entry's day is kept. Stricter.
+- A child report under a security's key that names itself by the key alone still borrows the box's name and is of two: nobody's.
+  The entry around it keeps its day.
+- A key over a record with content of its own beside a report names the box: a second security there is refused, and the
+  entry's day is not kept.
+- The model of three days of runs was not widened in this step; directed cases carry it.
+
+### Evidence
+
+- The reviewer's 27 cases: 13 failed and 14 passed on a23f06d2; 27 pass here. The 136 before them pass.
+- `tests/test_calendar_request_outcomes.py` holds 954 cases: the 852 of the last step, the reviewer's 27 and 75 of this step
+  (ze1: twelve changes of the tab under an honest empty answer and under a 503, and the rows that count alone; ze2: twelve boxes
+  with and without a day; ze3: nine kinds of description beside three other requested securities, in both orders; ze4: ten keys
+  over reports and over other things; ze5: 4,800 names that are no ticker at the real limit).
+- One existing expectation changed, in that file: the tuple that `_prior_table()` returns has two more members.
+- Sixteen deliberate breaks of the new lines are each caught by a directed case of this file; the reviewer's 27 cases catch six
+  of them, the 136 before them none.
+- Local runs on this tree: the CI lean list - 12,360 passed, 26 skipped, none failed; the 36 non-lean files that touch the changed scripts, with the request-outcomes file:
+  1,738 passed, 10 skipped.

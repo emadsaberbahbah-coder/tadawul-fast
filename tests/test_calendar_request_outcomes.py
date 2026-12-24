@@ -3321,7 +3321,7 @@ def test_zd3_a_tab_that_the_plan_cannot_read_is_read_as_before(monkeypatch):
     the tab read as before: by the first row of the top five that has a Symbol, and the columns by their kind."""
     monkeypatch.setattr(sync, "_today_riyadh", lambda: NINTH)
     old = [["Symbol", "Next Earnings Date", "Ex-Div Date"], ["QQA.US", _N, _F]]      # no Days To Earnings: no table of the plan's
-    assert dp.read_earnings(old) == {} and sync._prior_table(old) == (0, 0, 1, 2, -1, -1)
+    assert dp.read_earnings(old) == {} and sync._prior_table(old) == (0, 0, 1, 2, -1, -1, -1, False)      # (since a23f06d2's review: the count's column, and whether the earnings column was found by likeness)
     assert (sync.parse_prior(old)["QQA.US"]["e"], sync.parse_prior(old)["QQA.US"]["x"]) == (_N, _F)
     deep = [[] for _ in range(8)] + [list(sync.HEADERS), ["QQA.US", _N, 3, "", "", "", ""]]      # the header below the plan's eight rows: neither reads it
     assert dp.read_earnings(deep) == {} and sync.parse_prior(deep) == {} and sync.harvest_names(deep, {"harvest": {"symbols": 1, "keys": "x"}}) == []
@@ -3355,6 +3355,174 @@ def test_zd4_the_plan_s_file_is_part_of_the_calendar_producer_s_record():
     producer's registered code identity." The record of a calendar run names the plan's file with the sync's and the provider's."""
     assert {"scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", "scripts/daily_plan.py"} <= set(pp.PRODUCERS["calendar_sync"])
     assert sync._plan() is dp or sync._plan().__name__ == "scripts.daily_plan"
+
+
+# ---- after ChatGPT's review of a23f06d2 (the fifteenth HOLD: three P1, one P2; its 27 cases are imported at the end) ----
+
+def _ze1_page(page, b1=None, b2=None, c2=None, c1=None, d1=None):
+    """What a person did to the tab that a run left: its earnings header (B1), the date under it (B2) and the count beside it (C2), the
+    count's header (C1), the header of the ex-dividend column (D1)."""
+    page = [list(r) for r in page]
+    for (r, c), value in (((0, 1), b1), ((1, 1), b2), ((1, 2), c2), ((0, 2), c1), ((0, 3), d1)):
+        if value is not None:
+            page[r][c] = value
+    return page
+
+
+@pytest.mark.parametrize("status", [200, 503])
+@pytest.mark.parametrize("name,done,want", [
+    # a column that is recognized by likeness, alone: its day is carried - for blocking only
+    ("the earnings header renamed, the 12th under it and a count of 2", dict(b1="Next Earnings", b2=_N, c2=2), "BLOCK"),
+    ("the header in another case and spacing", dict(b1="NEXT  EARNINGS DATE", b2=_N, c2=2), "BLOCK"),
+    ("... and no count on the row: there is nothing to answer, and the day is carried all the same", dict(b1="Next Earnings", b2=_N, c2=""), "BLOCK"),
+    # a count that nothing answers: nothing is published
+    ("two columns alike", dict(b1="Next Earnings", d1="Next Earnings Notes", b2=_N, c2=2), 2),
+    ("no column alike", dict(b1="Report", b2=_N, c2=2), 2),
+    ("the column alike holds a LATER day than the count says", dict(b1="Next Earnings", c2=2), 2),
+    ("the date erased under the plan's own header, the count changed by hand", dict(b2="", c2=2), 2),
+    ("a date that is none under the plan's own header", dict(b2="soon", c2=2), 2),
+    ("no table of the plan's - the count's header in another case - and no date column", dict(b1="Report", c1="days to earnings", b2=_N, c2=2), 2),
+    # nothing adverse stands on the tab alone: the record's own copy is restored, as before
+    ("the date erased, the count as the run wrote it: the record's own", dict(b2=""), "RECORD"),
+    ("no column alike and no count", dict(b1="Report", c2=""), "RECORD"),
+    ("a count below nought blocks nothing at the plan", dict(b1="Report", c2=-1), "RECORD")])
+def test_ze1_a_count_that_stands_alone_is_carried_or_refused(monkeypatch, capsys, name, done, want, status):
+    """P1-1 of a23f06d2 - a regression of that step: "The new sync finds the plan's header, obtains -1 for the date column, discards the
+    nearer report and restores 24 December from the producer record." "A changed table with a readable near count and a missing or
+    ambiguous date column must preserve the adverse evidence or refuse publication. A uniquely recognizable spelling of the earnings-date
+    column can be used for blocking only. Otherwise exit 2 with no writes. Do not manufacture an announcement date from a count alone."
+    On the 9th QQA.US has an authenticated 24 December; a person then changes the tab; the next run, on the 10th, gets an honest empty
+    answer or a 503."""
+    as_the_workflow_asks(monkeypatch)
+    original = runs(monkeypatch, (("QQA.US",), dict(respond=each({"QQA.US": _F}), day=NINTH, today=NINTH)))
+    assert original[1][:3] == ["QQA.US", _F, 45]
+    page = _ze1_page(original, **done)
+    capsys.readouterr()
+    code, grid, writes = synced(monkeypatch, earnings({"earnings": []}, status=status), main=("QQA.US",), held_=(), calendar=[list(r) for r in page],
+                                run_of=ran(original, ("QQA.US",)), day=TODAY, today=TODAY)
+    said = capsys.readouterr().err
+    if want == 2:
+        assert code == 2 and not writes and grid == page and "count the days to a report and give no date that can be carried (QQA.US)" in said, (name, code)
+        return
+    assert code == 0 and writes == 1 and "count the days to a report" not in said, (name, code)
+    seen, kind = cut_reads(grid, monkeypatch, names=("QQA.US",))
+    note = pp.earnings_answer(grid[1][6])
+    if want == "BLOCK":      # the tab's nearer day: kept WITHOUT a time - it blocks, and it could clear nothing
+        assert grid[1][:3] == ["QQA.US", _N, 2] and (note["kept"], note["kept_from"]) == (True, None), (name, grid[1])
+        assert seen["QQA.US"]["earn"] == "BLOCK" and kind["QQA.US"] != "PICK", name
+    else:
+        assert grid[1][:3] == ["QQA.US", _F, 44] and (note["kept"], note["kept_from"]) == (True, EVE), (name, grid[1])
+
+
+def test_ze1_which_rows_count_alone(monkeypatch):
+    """count_alone(): every row of the table is looked at - also one whose symbol is no ticker, since the plan reads them all; a row
+    is resolved by a date in the plan's own column, or by a carried day that is at least as near as its count."""
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY)
+    tab = [list(sync.HEADERS), ["QQA.US", "", 2], ["QQB.US", _N, 2], ["QQH.US", "", ""], ["QQK.US", "", -1], ["TOTAL", "", 3], ["QQA.US", "", 5],
+           ["QQM.US", "11/12/2026", 0], ["QQP.US", "no date", "2 days"]]
+    assert sync.count_alone(tab) == ["QQA.US", "TOTAL", "QQP.US"]
+    assert sync.count_alone(tab, {"QQA.US": {"e": _N}, "TOTAL": {"e": "2026-11-14"}, "QQP.US": {"e": "2026-11-12"}}) == ["TOTAL"]      # the 14th is later than three days from the 10th
+    assert sync.count_alone(tab, {"QQA.US": {"e": "2026-11-13"}}) == ["QQA.US", "TOTAL", "QQP.US"]      # the 13th answers the count of 5, and not the count of 2
+    assert sync.count_alone([["Symbol", "Next Earnings Date"], ["QQA.US", ""]]) == [] and sync.count_alone([]) == [] and sync.count_alone(None) == []
+    like = [["Symbol", "Next Earnings", "Days To Earnings"], ["QQA.US", _N, 2], ["QQB.US", _F, 2], ["QQH.US", "2026-11-09", 0]]
+    assert sync._prior_table(like)[2:3] + sync._prior_table(like)[6:] == (1, 2, True)
+    prior = sync.parse_prior(like)
+    assert prior["QQA.US"]["e"] == _N and prior["QQA.US"].get("e_seen", "") == "" and sync.count_alone(like, prior) == ["QQB.US", "QQH.US"]      # a later day, and a day that has passed
+    # a day that is read by likeness is carried WITHOUT the time that the row's note gives: under the plan's own header the same row keeps it
+    note = "EODHD via calendar_provider [earnings: answered at 2026-11-08 15:16]"
+    own = [list(sync.HEADERS), ["QQA.US", _N, 2, "", "", "2026-11-08 15:16", note]]
+    renamed = [["Next Earnings" if c == "Next Earnings Date" else c for c in own[0]], list(own[1])]
+    assert sync.parse_prior(own)["QQA.US"]["e_seen"] == "2026-11-08 15:16" and sync.parse_prior(renamed)["QQA.US"]["e_seen"] == ""
+    assert sync.parse_prior(renamed)["QQA.US"]["e"] == _N and sync._prior_table(renamed)[7] is True and sync._prior_table(own)[7] is False
+
+
+_ZE_FA = {"code": "QQA.US", "report_date": _F}
+_ZE_CHILD = {"code": "QQB.US", "report_date": _F}
+
+
+@pytest.mark.parametrize("name,box,want", [
+    ("a named object with its fiscal day", {"code": "QQA.US", "date": "2026-09-30"}, ("malformed", _ASTRAY, _F)),
+    ("... given with a time", {"code": "QQA.US", "date": "2026-09-30T00:00:00"}, ("malformed", _ASTRAY, _F)),
+    ("... with a time after a space", {"code": "QQA.US", "date": "2026-09-30 00:00:00"}, ("malformed", _ASTRAY, _F)),
+    ("a box that names the security by a field that is no identifier, with a day", {"value": "QQA.US", "period": "2026-09-30"}, ("malformed", _ASTRAY, _F)),
+    ("a box that names nothing, with a day: nobody's, and the answer is not whole", {"exchange": "US", "updated": "2026-11-10"}, ("malformed", _ASTRAY, _F)),
+    ("identity alone: quiet, and the answer stands", {"value": "QQA.US", "exchange": "US"}, ("answered", "", _F)),
+    ("a text that is no day: quiet", {"code": "QQA.US", "date": "Q3 2026"}, ("answered", "", _F)),
+    ("a number that is no day: quiet", {"code": "QQA.US", "year": 2026}, ("answered", "", _F))])
+def test_ze2_a_day_in_a_name_s_box_is_a_report_without_a_report_date(name, box, want):
+    """P1-2 of a23f06d2: "The new quiet flag suppresses the identified, dateless report throughout the name container. The primary's
+    distant date consequently obtains replacement authority." "Ordinary identity metadata may remain quiet. A separately identifiable
+    report carrying a fiscal date without an announcement date must still make the answer malformed." Under the answer's own symbol."""
+    got = cp._earnings_read({"earnings": [dict(_ZE_FA)], "symbol": box}, ["QQA.US", "QQB.US"], TODAY)
+    assert got["QQA.US"] == want, (name, got)
+
+
+@pytest.mark.parametrize("name,box", [
+    ("a nested object of the box that nothing names, with a day", {"value": "QQA.US", "next": {"date": "2026-09-30"}}),
+    ("a day in the box itself", {"value": "QQA.US", "listed": "2001-05-01"}),
+    ("a named report of its fiscal day in a list of the box", {"value": "QQA.US", "reports": [{"code": "QQA.US", "date": "2026-09-30"}]}),
+    ("under the security's key in the box", {"QQA.US": [{"date": "2026-09-30"}]})])
+def test_ze2_and_in_the_box_of_an_entry_s_own_name_the_near_day_is_kept(name, box):
+    """... and where the box is the name of an entry: the entry's own near day is kept, and the entry is malformed twice over."""
+    got = cp._earnings_read({"earnings": [{"code": box, "report_date": _N}]}, ["QQA.US", "QQB.US"], TODAY)
+    assert got["QQA.US"][0] == "malformed" and got["QQA.US"][2] == _N and got["QQB.US"][2] == "", (name, got)
+
+
+@pytest.mark.parametrize("other", ["QQB.US", "COM.US", "S.US"])
+@pytest.mark.parametrize("name,meta,want", [
+    # description, by the letters of its key in any case: no identity, whatever its text looks like
+    ("the company's name, shaped like a code", {"name": "JD.com"}, _NAMED_SO),
+    ("... under a key in another case", {"Name": "JD.com"}, _NAMED_SO),
+    ("... under companyName", {"companyName": "JD.com"}, _NAMED_SO),
+    ("the exchange, shaped like a code", {"exchange": "U.S"}, _NAMED_SO),
+    ("... under exchange_code", {"exchange_code": "U.S"}, _NAMED_SO),
+    ("an object under the exchange: its code and its name are the exchange's", {"exchange": {"code": "U.S", "name": "U.S"}}, _NAMED_SO),
+    ("country, currency and type", {"country": "U.S", "currency": "US.D", "type": "A.DR"}, _NAMED_SO),
+    # every other field keeps the rule of a23f06d2: a whole code is taken, asked or not - and an identifier field is a name by its role
+    ("a whole code under another field: a second security", {"note": "QQZ.US"}, _TWO),
+    ("an identifier field that holds the company's name: a name by its role", {"ticker": "JD.com"}, _TWO)])
+def test_ze3_what_a_security_is_called_and_where_it_trades_names_nothing(name, meta, want, other):
+    """P1-3 A of a23f06d2: "JD.com and U.S happen to pass the shape test for a foreign security. Their fields already establish their
+    descriptive roles." "Preserve explicit descriptive roles, particularly company name and exchange." Whatever else is asked."""
+    for batch in (["JD.US", other], [other, "JD.US"]):
+        got = cp._earnings_read({"earnings": [{"code": {"code": "JD.US", **meta}, "report_date": _N}]}, batch, TODAY)
+        assert got["JD.US"] == ("malformed", want, _N if want == _NAMED_SO else ""), (name, batch, got)
+    plain = cp._earnings_read({"earnings": [{"code": "JD.US", **{k: v for k, v in meta.items() if k not in ("note", "ticker") and not isinstance(v, dict)}, "report_date": _N}]}, ["JD.US", other], TODAY)
+    assert plain["JD.US"] == ("answered", "", _N), (name, plain)      # (beside a plain code such fields never were a name)
+
+
+@pytest.mark.parametrize("name,extra,mine,its", [
+    # a key that stands over nothing but report(s) is the label of those reports
+    ("a key over the child's report", {"QQB.US": _ZE_CHILD}, _N, _F),
+    ("... over a list of it", {"QQB.US": [_ZE_CHILD]}, _N, _F),
+    ("... over an object that holds nothing else", {"QQB.US": {"data": _ZE_CHILD}}, _N, _F),
+    ("... inside a further object", {"next": {"QQB.US": [_ZE_CHILD]}}, _N, _F),
+    ("... over a report that names the box's own security: the child is of two, the entry is not", {"QQB.US": {"code": "QQA.US", "report_date": _F}}, _N, ""),
+    ("... over a report that names itself by the key alone: it borrows the box's name, and is of two", {"QQB.US": {"report_date": _F}}, _N, ""),
+    # a key over anything else names its security for the box: a genuine conflict in the same report
+    ("a key over description", {"QQB.US": {"exchange": "US"}}, "", ""),
+    ("a key over an empty list", {"QQB.US": []}, "", ""),
+    ("a key over a plain value", {"QQB.US": "x"}, "", ""),
+    ("a key over a record with content of its own beside the report", {"QQB.US": {"meta": 1, "next": _ZE_CHILD}}, "", _F)])
+def test_ze4_a_key_over_nothing_but_reports_is_their_label(name, extra, mine, its):
+    """P1-3 B of a23f06d2: "named() adds the child's security key to the parent's identities before recognizing that the value is a
+    separate report." "Give a key belonging exclusively to an independently identified child report to that child. Continue refusing
+    genuine identity conflicts within the same report." """
+    got = cp._earnings_read({"earnings": [{"code": {"value": "QQA.US", **extra}, "report_date": _N}]}, ["QQA.US", "QQB.US"], TODAY)
+    assert (got["QQA.US"][0], got["QQA.US"][2], got["QQB.US"][0], got["QQB.US"][2]) == ("malformed", mine, "malformed", its), (name, got)
+
+
+def test_ze5_the_record_s_room_is_looked_at_with_no_unread_security(monkeypatch, capsys):
+    """P2 of a23f06d2: "The condition remains: if evidence_on and still_unread. A record can now exceed its capacity through bare
+    alone ... 4,800 synthetic bare names ... Sync exit code 0. Worksheet writes 1. Subsequent record check: the record of calendar_sync
+    is longer than its cell. Run record_room() whenever publication evidence is enabled." At the real limit."""
+    as_the_workflow_asks(monkeypatch)
+    names = tuple("QQAX%d" % i for i in range(4800))
+    code, _grid, writes = synced(monkeypatch, each({}), capsys, main=names, held_=(), day=TODAY, today=TODAY)
+    said = capsys.readouterr().err
+    assert (code, writes) == (2, 0) and "ERROR: the run's record cannot hold the 0 security(ies) whose report was not read and the page's names that are no ticker by their shape" in said
+    code, _grid, writes = synced(monkeypatch, each({}), main=names[:400], held_=(), day=TODAY, today=TODAY)      # 400 of them have room
+    assert (code, writes) == (0, 1)
 
 
 @pytest.mark.parametrize("venue,order", [("IS", 0), ("IS", 1), ("LS", 0), ("LS", 1)])
@@ -3858,4 +4026,12 @@ if _REVIEW is None or hasattr(_REVIEW, "test_incomplete_scan_cannot_authorize_a_
         test_header,
         test_keyed,
         test_two,
+    )
+    # ... and its 27 for a23f06d2 (13 of them failed on that head), as they were given (sha256 ee81a7f2fff19ca41a14ac83339a8a9cabb78aeb8ec51d04ef22131e19d0bb03)
+    from tests.test_calendar_review_a23f06d2 import (  # noqa: E402,F401
+        test_bare_room,
+        test_child_key,
+        test_count_ground,
+        test_description,
+        test_fiscal_box,
     )
