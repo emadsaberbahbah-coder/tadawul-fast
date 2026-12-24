@@ -60,6 +60,7 @@ import math
 import os
 import re
 import sys
+from decimal import ROUND_FLOOR, Decimal, localcontext
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
@@ -71,6 +72,7 @@ for _p in (str(ROOT / "scripts"), str(ROOT)):
 from scripts import decision_receipt as dr  # noqa: E402
 from scripts import exit_replay as xr  # noqa: E402
 from scripts import paper_portfolio as pf  # noqa: E402
+from scripts import us_sessions  # noqa: E402
 
 __version__ = "1.0.0"
 UTC = _dt.timezone.utc
@@ -123,11 +125,28 @@ def names_of(receipt: Dict[str, Any]) -> List[Dict[str, Any]]:
         for d in pf.decisions_of(receipt, source):
             r = d.get("original") or {}
             out.append({"session": receipt["session"], "source": source, "symbol": d["symbol"], "decision": d["decision"], "class": receipt.get("class"), "receipt": proof,
-                        "reason": str(d.get("waits_for") or ""), "withdrawn": (receipt.get("withdrawn") or {}).get((source, d["symbol"])), "entry": pf._number(r.get("Entry")), "issued": r.get("Kind") != "PIPELINE", "price": pf._number((cut.get(d["symbol"]) or {}).get("price")), "usd": str(r.get("Ccy") or "USD").strip().upper() == "USD"})
+                        "reason": str(d.get("waits_for") or ""), "withdrawn": (receipt.get("withdrawn") or {}).get((source, d["symbol"])), "entry": pf._number(r.get("Entry")), "issued": r.get("Kind") != "PIPELINE", "price": pf._number((cut.get(d["symbol"]) or {}).get("price")), "usd": str(r.get("Ccy") or "USD").strip().upper() == "USD",
+                        "planned": (cut.get(d["symbol"]) or {}).get("planned")})
     return out
 
 
-def ticket(name: Dict[str, Any], market: pf.Market, equity: Optional[float], rules: Dict[str, Any]) -> Dict[str, Any]:
+def planned_entry(name: Dict[str, Any]) -> float:
+    """The entry that the PLAN gave the name at its cut. A pick's row has it, less a dividend that leaves the price on the session. For a
+    name that waits the plan seals what the same rule gives it: "planned" = {entry, price, amount, ex_days, offset, applied, word}
+    (P1-11 of 81057265 and ruling Q3: "the plan's own ex-dividend adjustment decides; seal it"). It was worked out here from the provider's
+    list of today: a dividend that is classed special afterwards gave a pick 98.98 and the same name in the pipeline 101.00."""
+    if name["issued"] and name["entry"]:
+        return float(name["entry"])
+    said = name.get("planned")
+    if said is None:
+        raise xr.Unresolved("the plan had no price for the name" if name["issued"] and name["decision"] == "BUY" else "the plan sealed no entry of the name")
+    entry = pf._number(said.get("entry")) if isinstance(said, dict) else None
+    if not entry or entry <= 0:
+        raise xr.Unresolved("the plan had no price for the name")
+    return entry
+
+
+def ticket(name: Dict[str, Any], market: pf.Market, equity: Any, rules: Dict[str, Any]) -> Dict[str, Any]:
     """The hypothetical order of one name, the same for a name that was bought and one that was not."""
     from scripts import exit_plan as ep  # noqa: PLC0415 - the live rule itself
     day = _dt.date.fromisoformat(name["session"])
@@ -138,13 +157,7 @@ def ticket(name: Dict[str, Any], market: pf.Market, equity: Optional[float], rul
         raise xr.Unresolved("the equity of the source's own portfolio is not known")
     if here is None or here.events is None:
         raise xr.Unresolved("no prices for the name")
-    entry = name["entry"]
-    if entry is None or not name["issued"]:                                    # a pick's own entry is already less the day's dividend; the entry of a name that waits is the plain price
-        entry = entry or name.get("price")
-        paid = [a for a, kind in here.events["dividends"].get(day, []) if kind == "ordinary" and a is not None]
-        entry = entry and entry - float(sum(paid))
-    if not entry or entry <= 0:
-        raise xr.Unresolved("the plan had no price for the name")
+    entry = planned_entry(name)
     before = [r for r in here.rows if r[0] < day][-(xr.LOOKBACK + 1):]
     was = [d for d in market.sessions if d < day][-1:]
     if len(before) <= xr.LOOKBACK or any(r[3] is None for r in before):
@@ -159,11 +172,13 @@ def ticket(name: Dict[str, Any], market: pf.Market, equity: Optional[float], rul
     level = ep.pick_levels(name["symbol"], entry, known[::-1], market.knobs, wide=ep._state_wide(market.states[was[0]]))
     if not level.get("ok"):
         raise xr.Unresolved("no first stop")
-    limit = round(entry * 1.01, 4)
-    room = equity * TICKET_PCT / 100.0
-    n = int(room // limit)
-    while n >= 1 and n * pf.D(limit) + pf.fee_of(n, rules) > pf.D(room):
-        n -= 1
+    limit = round(entry * 1.01, 4)                                             # the plan's own arithmetic of a zone's upper end
+    with localcontext() as ctx:                                                # P1-5 of 81057265: a tenth of 20,892.01 is 2,089.201, and 19 shares cost exactly that
+        ctx.prec = 60
+        room, price = pf.D(equity) * pf.D(TICKET_PCT) / 100, pf.D(limit)
+        n = int((room / price).to_integral_value(ROUND_FLOOR))
+        while n >= 1 and n * price + pf.fee_of(n, rules) > room:
+            n -= 1
     if n < 1:
         raise xr.Unresolved("one share is larger than the ticket")
     return {"session": name["session"], "source": name["source"], "symbol": name["symbol"], "rank": 1.0, "qty": n, "limit": limit, "stop": float(level["stop"]), "fault": ""}
@@ -171,7 +186,9 @@ def ticket(name: Dict[str, Any], market: pf.Market, equity: Optional[float], rul
 
 def held_return(symbol: str, market: pf.Market, day: _dt.date, fill: Optional[float], shares: int, sessions_n: int, rules: Dict[str, Any]) -> float:
     """The net return of `shares` bought in the session `day` (at its open when `fill` is None) and valued at the close of the
-    n-th session after it: dividends in cash less the tax, a split in shares, both commissions."""
+    n-th session after it: dividends in cash less the tax, a split in whole shares with the part of a share paid at that open, both
+    commissions - as the portfolio does it (P1-1 of 81057265). A position that a split leaves without a whole share has ended there: no
+    later price is read, and nothing is sold. (19 shares at 100, 1 for 25 at 2,500 and a later doubling were held as 0.76 of a share: +99.64 %.)"""
     here = market.names.get(symbol)
     if here is None or here.events is None:
         raise xr.Unresolved("no prices for the name")
@@ -179,21 +196,32 @@ def held_return(symbol: str, market: pf.Market, day: _dt.date, fill: Optional[fl
     if len(after) <= sessions_n:
         raise LookupError("not yet")
     end, at = after[sessions_n], {r[0]: n for n, r in enumerate(here.rows)}
-    if day not in at or end not in at:
-        raise xr.Unresolved("no bar at the entry" if day not in at else "no bar at the end")
-    i, z, held, cash = at[day], at[end], float(shares), 0.0
-    for n in range(i + 1, z + 1):
-        if any(here.rows[n - 1][0] < d < here.rows[n][0] and d not in here.halts for d in market.sessions):
-            raise xr.Unresolved("a session without a bar")
-        e = xr.happened(here.rows[n - 1], here.rows[n], here.events, rules["cancel"])
-        if e.kind and e.day != here.rows[n][0]:                                # as the portfolio reads it: nobody was paid at an open that was not
-            raise xr.Unresolved("an event on a day without trading")
-        cash, held = cash + held * e.cash * rules["keep"], held * e.ratio
-    paid = shares * (xr.traded(here.rows[i][1]) if fill is None else fill) + float(pf.fee_of(shares, rules))
-    return (cash + held * here.rows[z][4] - float(pf.fee_of(held, rules))) / paid - 1.0
+    if day not in at:
+        raise xr.Unresolved("no bar at the entry")
+    with localcontext() as ctx:
+        ctx.prec = 60
+        i, held, cash = at[day], shares, Decimal(0)
+        paid = shares * pf.D(xr.traded(here.rows[i][1]) if fill is None else fill) + pf.fee_of(shares, rules)
+        for n in range(i + 1, len(here.rows)):
+            if here.rows[n][0] > end:
+                break
+            if any(here.rows[n - 1][0] < d < here.rows[n][0] and d not in here.halts for d in market.sessions):
+                raise xr.Unresolved("a session without a bar")
+            e = xr.happened(here.rows[n - 1], here.rows[n], here.events, rules["cancel"])
+            if e.kind and e.day != here.rows[n][0]:                            # as the portfolio reads it: nobody was paid at an open that was not
+                raise xr.Unresolved("an event on a day without trading")
+            cash += held * pf.D(e.cash) * pf.D(rules["keep"])
+            if e.ratio != 1.0:
+                held, part = pf.after_split(held, e.ratio, here.rows[n][1])
+                cash += part
+                if not held:
+                    return float(cash / paid - 1)
+        if end not in at:
+            raise xr.Unresolved("no bar at the end")
+        return float((cash + held * pf.D(here.rows[at[end]][4]) - pf.fee_of(held, rules)) / paid - 1)
 
 
-def outcomes(name: Dict[str, Any], market: pf.Market, equity: Optional[float], through: _dt.date, rules: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
+def outcomes(name: Dict[str, Any], market: pf.Market, equity: Any, through: _dt.date, rules: Dict[str, Any]) -> List[Tuple[str, str, Dict[str, Any]]]:
     """[(event, session, body)] of one name that can be told by `through`: its ticket, its fill, each horizon that has passed,
     its sale by the exit rule."""
     base = {k: name[k] for k in ("decision", "reason", "class", "withdrawn", "receipt")}
@@ -237,12 +265,12 @@ def outcomes(name: Dict[str, Any], market: pf.Market, equity: Optional[float], t
 
 
 # --------------------------------------------------------------------------- both accounts as rows
-def equity_before(book: Dict[str, Any], session: str, capital: float) -> Optional[float]:
+def equity_before(book: Dict[str, Any], session: str, capital: float) -> Any:
     """What the source's own portfolio was worth at the last close before `session`. None: it ended before that, and nobody knows."""
     if book["not_whole_from"] is not None and book["not_whole_from"] < session:
         return None
-    before = [d for d in book["values"] if d < session]
-    return book["values"][max(before)] if before else capital
+    before = [d for d in book["exact"] if d < session]
+    return book["exact"][max(before)] if before else capital
 
 
 def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date) -> Dict[str, Any]:
@@ -279,10 +307,11 @@ def stream_of(r: Dict[str, Any]) -> Tuple[str, ...]:
     return (kind, r["class"], r["source"], r["way"]) + ((r["decision_session"], r["symbol"] or "") if kind == "name" else ())
 
 
-def _missing(r: Dict[str, Any]) -> bool:
-    """A row that says that something could not be told."""
+def _lacks(r: Dict[str, Any]) -> frozenset:
+    """What a row says could not be told: "all" of it, or each measured figure by its name. The share's own return and the index's are two
+    pieces of evidence (P1-9 of 81057265): a row that lacked the index was taken for one that may lose the share's return as well."""
     body = json.loads(r["body"])
-    return r["event"] in ("unresolved", "not_measurable") or any(k in body and body[k] is None for k in ("net", "spy"))
+    return frozenset(({"all"} if r["event"] in ("unresolved", "not_measurable") else set()) | {k for k in ("net", "spy") if k in body and body[k] is None})
 
 
 def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], through: str = "9999", held: Optional[List[Tuple[Any, str]]] = None) -> List[Dict[str, Any]]:
@@ -291,7 +320,7 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
     an earlier run had: a source that does not answer today changes nothing of what was measured."""
     old: Dict[Tuple[str, ...], Dict[int, List[Dict[str, Any]]]] = {}
     for r in written:
-        if r["row_kind"] != "bound":
+        if r["row_kind"] not in ("bound", "evidence"):
             old.setdefault(stream_of(r), {}).setdefault(int(r["revision"]), []).append(r)
     new: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
     for r in now:
@@ -305,9 +334,9 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
         d = pf.differences([same(r) for r in stands], [same(r) for r in new.get(key) or []])
         put = {r["id"] for r in d["add"]}
         if d["restated"] or d["gone"]:
-            lacked = {r["ref"] for r in stands if _missing(r)}
+            lacked = {r["ref"]: _lacks(r) for r in stands}
             why = ("it would end before what stands" if len(stands) < len(whole) else "no row of it came" if key not in new else
-                   "evidence that an earlier run had is missing" if any(_missing(r) and r["ref"] not in lacked for r in new[key]) else "")
+                   "evidence that an earlier run had is missing" if any(_lacks(r) - lacked.get(r["ref"], frozenset()) for r in new[key]) else "")
             if why:
                 if held is not None:
                     held.append((key, why))
@@ -323,9 +352,96 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
     return [dict(r, id=pf.row_id(r["ref"], r["revision"])) for r in out]
 
 
+def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, str]], through: str) -> List[Dict[str, Any]]:
+    """What the ledger writes of streams whose evidence does not come any more as it was measured (ruling Q2 of 81057265): the measurement
+    that stands is kept; its evidence is marked "absent" at once and, still away after WAIT sessions of the exchange, "withdrawn". When it
+    comes again - a stream that is told as it stands, or told again as a revision - it "answers"."""
+    last: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+    for r in written:
+        if r["row_kind"] == "evidence":
+            body = dict(json.loads(r["body"]), event=r["event"])
+            if body["n"] >= last.get(tuple(body["stream"]), {"n": 0})["n"]:
+                last[tuple(body["stream"])] = body
+    now, out = {tuple(k): why for k, why in held}, []
+    for key in [*now, *(k for k in last if k not in now)]:
+        was = last.get(key) or {"event": "answers", "n": 0, "since": through}
+        if key not in now:
+            event = "answers" if was["event"] != "answers" else ""
+        elif was["event"] == "answers":
+            event, was = "absent", dict(was, since=through)
+        else:
+            event = "withdrawn" if was["event"] == "absent" and len(dr.missing_sessions([], _dt.date.fromisoformat(was["since"]), _dt.date.fromisoformat(through))) > WAIT else ""
+        if event:
+            ref = pf.row_id("O1", "evidence", *key, was["n"] + 1)
+            name = key[0] == "name"
+            out.append({"id": pf.row_id(ref, 0), "ref": ref, "revision": 0, "row_kind": "evidence", "decision_session": key[4] if name else through, "session": through, "source": key[2],
+                        "way": key[3], "symbol": key[5] or None if name else None, "event": event, "class": key[1],
+                        "body": _json({"stream": list(key), "why": now.get(key, "it is told as it stands, or as a revision"), "since": was["since"], "n": was["n"] + 1})})
+    return out
+
+
+# --------------------------------------------------------------------------- the market's states
+def read_market(now: _dt.datetime, opener: Callable[..., Any]) -> Dict[str, Any]:
+    """The live exit rule's own reading of the US market (scripts.market_regime), with the figures that each session's state was made of:
+    {"ok", "by_day", "fund_days", "vix_days", "fund_unadjusted", "inputs": {session: {...}}, "rule"} or {"ok": False, "why"}."""
+    from scripts import market_regime as mr  # noqa: PLC0415
+    spy, vix = mr._bars("SPY", opener, now.timestamp()), mr._bars("%5EVIX", opener, now.timestamp())      # one answer for each series: the state and its figures are of the same reading
+    if len(spy) < 51:
+        return {"ok": False, "why": "S&P 500 fund history not read"}
+    if (now.date() - spy[-1][0]).days > 5:                                     # market_regime.read_states()' own test of an old answer
+        return {"ok": False, "why": "the last S&P 500 fund session read is %s" % spy[-1][0].isoformat()}
+    closes, at = [b[4] for b in spy], {b[0]: b[4] / (b[5] or 1.0) for b in vix}
+    got: Dict[str, Any] = {"ok": True, "by_day": mr.states_by_day(spy, vix), "fund_days": [b[0] for b in spy], "vix_days": [b[0] for b in vix], "rule": mr.__version__, "inputs": {}}
+    if isinstance(spy, mr._Bars):
+        got["fund_unadjusted"] = spy.unadjusted
+    for i in range(50, len(spy)):
+        d, seen = spy[i][0], closes[max(0, i - 249): i + 1]
+        got["inputs"][d] = {"fund_close": closes[i], "vix_close": at.get(d), "fund_closes": len(seen), "fund_sha256": dr.digest(_json([repr(v) for v in seen])),
+                            "figures": {k: v if v is None else round(v, 6) for k, v in mr.metrics(closes[: i + 1], at.get(d)).items()}}
+    return got
+
+
+def state_rows(written: Sequence[Dict[str, Any]], read: Dict[str, Any], sessions: Sequence[_dt.date], through: _dt.date, cls: str, read_at: str
+               ) -> Tuple[Dict[_dt.date, Dict[str, Any]], _dt.date, List[Dict[str, Any]], int]:
+    """(the state of each session, how far they reach, the rows that bind those not bound yet, how many bound ones read otherwise today).
+    `sessions`: from the one before the first decision. A session's state is bound once, with the figures and the reading that it was made
+    of, and used as it was bound: an answer that comes without the VIX, or with other closes, moves no stop of a day that was told
+    (P1-10 of 81057265: with the VIX missing the states still read as whole, and a stop stood at 90 in place of 92). A state whose inputs
+    are not whole - the live rule's own test, exit_plan.state_inputs_gap() - is none: the ledger waits for it, as it waits for a price; one
+    that has not come after WAIT sessions is bound as not read, and stays so."""
+    from scripts import exit_plan as ep  # noqa: PLC0415
+    held = {_dt.date.fromisoformat(str(r["session"])): json.loads(r["body"]) for r in written if r["row_kind"] == "bound" and r["event"] == "state"}
+    states: Dict[_dt.date, Dict[str, Any]] = {}
+    rows: List[Dict[str, Any]] = []
+    other, days = 0, [d for d in sessions if d <= through]
+    for n, d in enumerate(days):
+        today = (read["by_day"] or {}).get(d)
+        gap = "no state was read for the session" if today is None else ep.state_inputs_gap(read, read["by_day"], d)
+        if d in held:
+            said = held[d]["state"]
+            other += bool(said is not None and not gap and said != today)
+        elif not gap:
+            said = dict(today)
+        elif len(days) - n <= WAIT:
+            return states, days[n - 1] if n else sessions[0] - _dt.timedelta(days=1), rows, other
+        else:
+            said = None
+        if d not in held:
+            rows.append(_bound(cls, d.isoformat(), "state", {"state": said, "why": "" if said is not None else gap, "inputs": (read.get("inputs") or {}).get(d) if said is not None else None,
+                                                             "read_at": read_at, "from": "Yahoo chart: SPY and ^VIX", "rule": "scripts/market_regime.py %s" % read.get("rule", "")}))
+        if said is not None:
+            states[d] = said
+    return states, through, rows, other
+
+
 # --------------------------------------------------------------------------- what the ledger is bound to
 class Unbound(RuntimeError):
-    """What the ledger was begun with, or a decision that it follows, is not there any more as it was."""
+    """What the ledger was begun with, or a decision that it follows, is not there any more as it was. `session` and `sort`: what the
+    ledger writes of it (stop_rows): "contradiction" - the evidence says something else now; "absent" - it does not answer; "" - nothing."""
+
+    def __init__(self, why: str, session: str = "", sort: str = ""):
+        super().__init__(why)
+        self.session, self.sort = session, sort
 
 
 def settings_of(capital: float, first: str, rule_sha: str) -> Dict[str, Any]:
@@ -340,6 +456,7 @@ def _bound(cls: str, session: str, event: str, body: Dict[str, Any]) -> Dict[str
             "event": event, "class": cls, "body": _json(body)}
 
 
+ENDED = ("contradicted", "withdrawn")                                        # a class with one of these rows is stopped for good
 WITHOUT = {"missing": "no decision of this class was sealed for the session", "conflict": "the seals of the session conflict"}
 
 
@@ -400,6 +517,9 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
         out.append("a row of the ledger follows a decision that is not bound")
     if any(r["symbol"] not in followed for r in written if r["row_kind"] == "name"):
         out.append("a name of the ledger has no bound price source")
+    states = {str(r["session"]) for r in ties if r["event"] == "state"}
+    if any(str(r["session"]) not in states for r in written if r["row_kind"] == "portfolio" and r["event"] == "close"):
+        out.append("a close of the ledger has no bound state of the market")
     return out
 
 
@@ -411,17 +531,46 @@ def check(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], wi
     for wrong in verify(written):
         raise Unbound(wrong)
     today, ties = {r["session"]: r for r in every}, _ties(written)[0]
+    if any(r["event"] in ENDED for r in ties):
+        raise Unbound("this class was stopped for good: %s; only a registered amendment goes on from there" % json.loads(next(r["body"] for r in ties if r["event"] in ENDED))["why"])
     if any(r["event"] == "settings" and r["body"] != _json(settings) for r in ties):
         raise Unbound("the settings are not those that the ledger was begun with")
-    for r in ties:
+    absent: Optional[Unbound] = None
+    for r in sorted(ties, key=lambda r: str(r["session"])):
         day = str(r["session"])
         if r["event"] == "decision":
-            if today.get(day) is None:
-                raise Unbound("a decision that the ledger follows cannot be proven any more")
-            if _json(said_of(today[day])) != r["body"]:
-                raise Unbound("a decision that the ledger follows is another one now")
+            if today.get(day) is None and without.get(day) != "conflict":
+                absent = absent or Unbound("a decision that the ledger follows cannot be proven any more", day, "absent")
+            elif today.get(day) is None or _json(said_of(today[day])) != r["body"]:
+                raise Unbound("a decision that the ledger follows is another one now", day, "contradiction")
         if r["event"] in WITHOUT and (day in today or without.get(day) != r["event"]):
-            raise Unbound("a session that the ledger holds as without a decision has one now, or is without one for another cause")
+            raise Unbound("a session that the ledger holds as without a decision has one now, or is without one for another cause", day, "contradiction")
+    if absent is not None:
+        raise absent
+
+
+def stop_rows(written: Sequence[Dict[str, Any]], stop: Unbound, cls: str, through: str) -> List[Dict[str, Any]]:
+    """What the ledger writes of a stop, under a seal of its own (ruling Q1 of 81057265). A contradiction is written at once and ends the
+    class for good: "an established contradiction stays blocked even if the evidence returns". Evidence that does not answer is marked
+    "absent" at once; when it is still away after WAIT sessions of the exchange it is "withdrawn", and that is for good too. [] for a stop
+    that says nothing of the evidence (other settings, ties that do not hold): those are not written over."""
+    if not stop.sort or verify(written):
+        return []
+    ties = _ties(written)[0]
+    if stop.sort == "contradiction":
+        new = [_bound(cls, through, "contradicted", {"why": str(stop), "decision_session": stop.session})]
+    else:
+        since = [str(r["session"]) for r in ties if r["event"] == "absent"]
+        back = [str(r["session"]) for r in ties if r["event"] == "answers"]
+        open_ = max(since) if since and len(since) > len(back) else None
+        if open_ is None:
+            new = [_bound(cls, through, "absent", {"why": str(stop), "decision_session": stop.session, "n": len(since)})]
+        elif len(dr.missing_sessions([], _dt.date.fromisoformat(open_), _dt.date.fromisoformat(through))) > WAIT:
+            new = [_bound(cls, through, "withdrawn", {"why": "the evidence of a decision has been away since %s" % open_, "decision_session": stop.session})]
+        else:
+            return []
+    new = [r for r in new if r["ref"] not in {x["ref"] for x in ties}]
+    return new + seal(written, new, cls)
 
 
 def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], follow: Sequence[Dict[str, Any]], settings: Dict[str, Any], cls: str,
@@ -450,8 +599,8 @@ def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], fol
 
 
 def read_back(back: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> bool:
-    """Whether each of `rows` is in the table once, with every column as it was written."""
-    keys = [c["name"] for c in SCHEMA if c["name"] != "written_at"]
+    """Whether each of `rows` is in the table once, with every column as it was written, the time of the writing too."""
+    keys = [c["name"] for c in SCHEMA]
     line = lambda r: tuple(None if r.get(k) is None else str(r[k]) for k in keys)  # noqa: E731
     mine = {r["id"] for r in rows}
     return len(mine) == len(rows) and sorted(map(repr, (line(r) for r in back if r["id"] in mine))) == sorted(map(repr, (line(r) for r in rows)))
@@ -461,13 +610,18 @@ def day_of(receipt: Dict[str, Any], source: str) -> str:
     return str(((receipt.get("sources") or {}).get(source) or {}).get("day") or "technical")
 
 
-def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: Sequence[str], missing: Sequence[str]) -> List[str]:
-    """Counts, causes and percentages. No symbol and no amount."""
+def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: Sequence[str], missing: Sequence[str], held: Sequence[Tuple[Any, str]] = ()) -> List[str]:
+    """Counts, causes and percentages. No symbol and no amount. `held`: the streams whose evidence is not there as it was measured: no
+    figure of today is said of them (ruling Q2 of 81057265)."""
+    away = {tuple(k): why for k, why in held}
     out = ["%d decision(s) (%s): %d economic, %d technical; %d session(s) without a receipt; %d with a conflict" % (
         len(receipts), got["class"], sum(1 for r in receipts if r["kind"] == "economic"), sum(1 for r in receipts if r["kind"] != "economic"), len(missing), len(conflicts))]
     out += ["%s: %d day(s) whole, %d technical, %d off" % (source, sum(1 for r in receipts if day_of(r, source) in ("BUY", "NO BUY")), sum(1 for r in receipts if day_of(r, source) == "technical"),
                                                             sum(1 for r in receipts if day_of(r, source) == "OFF")) for source in pf.SOURCES]
     for (source, way), b in got["books"].items():
+        if ("portfolio", got["class"], source, way) in away:
+            out.append("%s, %s: no figure is said today: %s" % (source, way, away[("portfolio", got["class"], source, way)]))
+            continue
         if not b["values"]:
             continue
         done: Dict[str, int] = {}
@@ -481,8 +635,11 @@ def summary(got: Dict[str, Any], receipts: Sequence[Dict[str, Any]], conflicts: 
                                                            " (the pilot has ended)" if b["ended"] else "", ", ".join("%s %d" % kv for kv in sorted(done.items()))))
     seen: Dict[Tuple[str, str, str, str], List[float]] = {}
     count: Dict[Tuple[str, str, str, str], int] = {}
+    unsaid = {k for k in away if k[0] == "name"}
+    if unsaid:
+        out.append("names whose evidence is not there as it was measured, left out of what follows: %d" % len(unsaid))
     for r in got["rows"]:
-        if r["row_kind"] == "name":
+        if r["row_kind"] == "name" and stream_of(r) not in unsaid:
             body = json.loads(r["body"])
             who = (r["class"], r["source"], "not recommended" if body["decision"] != "BUY" else "recommended and withdrawn" if body["withdrawn"] else "recommended")
             if r["event"] in ("filled", "not_filled", "not_measurable"):
@@ -513,9 +670,11 @@ def _dead(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date]) -> 
 def choose(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], need: Sequence[_dt.date]) -> Optional[str]:
     """The ONE source a name is followed on: the first, the deep history before the research tables, that holds every day of `need` (the
     days before its first decision, and that session), a day without trading counting as held. When none does, the first of those that
-    hold the most of them. It looks at nothing after that session. None: no source has a row of the name."""
+    hold the most of them. It looks at nothing after that session. None: no source has a row of the name. A day is held when its bar can
+    be USED - every price, the adjustment and the volume (P1-6 of 81057265: a bar without its adjustment was counted, and the name was
+    bound to a source on which its own entry could not be read)."""
     dead = _dead(raw, halts)
-    holds = {s: len({_dt.date.fromisoformat(str(r["date"])[:10]) for r in raw[s]}.union(dead) & set(need)) for s in xr.SOURCES if raw.get(s)}
+    holds = {s: len({r[0] for r in xr.rows_of(raw[s]) if None not in r}.union(dead) & set(need)) for s in xr.SOURCES if raw.get(s)}
     return max(holds, key=lambda s: holds[s], default=None)
 
 
@@ -573,14 +732,14 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
     try:
         import archive_market_series as ams  # noqa: PLC0415
         import paper_recommendations as pr  # noqa: PLC0415
-        from scripts import exit_plan as ep  # noqa: PLC0415
         begun = _dt.date.fromisoformat(env.get("TFB_PAPER_LEDGER_FROM") or "2027-01-04").isoformat()
         firsts = {"of record": begun, "rehearsal": _dt.date.fromisoformat(env.get("TFB_PAPER_REHEARSAL_FROM") or begun).isoformat()}
         capital = float(env.get("TFB_PAPER_START_SAR") or 80000) / SAR            # the paper book's own start, in dollars
         if not (math.isfinite(capital) and capital > 0):
             raise RuntimeError("TFB_PAPER_START_SAR is not a number above zero")
         tables = pr.Tables(session if session is not None else ams.make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", "US"))
-        select = ("SELECT * EXCEPT (written_at) REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session) "
+        select = ("SELECT * REPLACE (CAST(decision_session AS STRING) AS decision_session, CAST(session AS STRING) AS session, "
+                  "FORMAT_TIMESTAMP('%%Y-%%m-%%dT%%H:%%M:%%E6SZ', written_at) AS written_at) "
                   "FROM `%s.%s.%s`" % (tables.project, tables.dataset, TABLE))
         written = tables.query(select) if tables.present(TABLE) else []         # the ledger first: what it is bound to is held before anything is said
         if len({r["id"] for r in written}) != len(written):
@@ -595,7 +754,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
             row = json.loads(r["row_json"])
             if row.get("receipt_id"):
                 by_day.setdefault(row["session"], []).append(dict(row, written_at=dr._micros(row["written_at"])))
-        cal, last_day, _s, _f = pr._calendar(now)
+        cal, last_day = pr._calendar(now)[0], last_session(now)
         if not by_day and not written:
             _out("no receipt has been recorded yet: nothing to follow")
             return 0
@@ -603,7 +762,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
 
         def read_states() -> Dict[str, Any]:                                   # once a run, and only when a class has something to follow
             if not states:
-                states.update(ep.read_states(now, opener or ams._default_opener))
+                states.update(read_market(now, opener or ams._default_opener))
                 if not states.get("ok"):
                     raise RuntimeError("the market's states were not read")
             return states
@@ -613,13 +772,41 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
             try:
                 follow(cls, firsts[cls], capital, [r for r in written if r["class"] == cls], {d: v for d, v in by_day.items() if d >= firsts[cls]}, tables, select, cal, last_day, reg,
                        read_states, now, env, token, opener)
-            except Unbound as exc:                                            # of this class alone: nothing of it is written, the other one goes on
+            except Unbound as exc:                                            # of this class alone: nothing it follows is told, the other one goes on
                 failed += 1
                 _out("%s: stopped: %s" % (cls, public(exc)))
+                marks = stop_rows([r for r in written if r["class"] == cls], exc, cls, last_day)
+                if marks and _writes(env):
+                    put(tables, select, marks, now, env)
+                    _out("%s: the stop is written: %s" % (cls, ", ".join(r["event"] for r in marks if r["event"] != "ties")))
         return 1 if failed else 0
     except Exception as exc:  # noqa: BLE001
         _out("stopped: " + public(exc))
         return 1
+
+
+def last_session(now: _dt.datetime) -> str:
+    """The last session of the exchange that is over, on a half day from its own close (13:00 in New York)."""
+    d = now.astimezone(us_sessions.NEW_YORK).date()
+    while True:
+        h = us_sessions.hours(d)
+        if h is not None and _dt.datetime(d.year, d.month, d.day, *h[1], tzinfo=us_sessions.NEW_YORK) <= now:
+            return d.isoformat()
+        d -= _dt.timedelta(days=1)
+
+
+def _writes(env: Dict[str, str]) -> bool:
+    return (env.get("TFB_PAPER_LEDGER_WRITE") or "off").strip().lower() == "on"
+
+
+def put(tables: Any, select: str, new: Sequence[Dict[str, Any]], now: _dt.datetime, env: Dict[str, str]) -> int:
+    """Appends the rows in one job and reads them back, every column."""
+    rows = [dict(r, written_at=now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), run_id=env.get("GITHUB_RUN_ID") or None, script_version=__version__) for r in new]
+    if rows:
+        append(tables, rows)
+        if not read_back(tables.query(select), rows):
+            raise RuntimeError("the rows were not read back")
+    return len(rows)
 
 
 def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], by_day: Dict[str, List[Dict[str, Any]]], tables: Any, select: str, cal: Any, last_day: str,
@@ -656,32 +843,37 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
     was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
     source = {s: was.get(s) or choose(raw.get(s) or {}, halts[s], need[s]) for s in names}                # once chosen, a name stays on its source
-    market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), need[s], source[s])] if n},
-                       read_states()["by_day"], dict(reg["rule"]["settings"], state_from=_dt.date.min))
+    market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), need[s], source[s])] if n}, {},
+                       dict(reg["rule"]["settings"], state_from=_dt.date.min))
     through = settled(market, through)
-    _out("%s: prices are whole to %s; the last finished session is %s" % (cls, through, last_day))
+    begin = _dt.date.fromisoformat(receipts[0]["session"])
+    states, stated, state_ties, other = state_rows(written, read_states(), [*[d for d in days if d < begin][-1:], *(d for d in days if d >= begin)], through, cls, now.astimezone(UTC).isoformat())
+    _out("%s: prices are whole to %s, the market's states to %s; the last finished session is %s" % (cls, through, min(stated, through), last_day))
+    if other:
+        _out("%s: %d bound state(s) of the market read otherwise today: each stays as it was bound" % (cls, other))
+    market, through = market._replace(states=states), min(stated, through)
     receipts = [r for r in receipts if r["session"] <= through.isoformat()]
     if not receipts:
         _out("%s: no decision's session has its prices yet" % cls)
         return
     got = compute(receipts, market, capital, through)
-    ties = bind_sources(written, source, begins, cls) + bind(written, every, receipts, settings, cls, without)
+    # a name is bound to its source with the first decision of it that is told, and not before: until then the source may still be filled in (P1-6 of 81057265)
+    ties = bind_sources(written, {s: v for s, v in source.items() if begins[s] <= through.isoformat()}, begins, cls) + bind(written, every, receipts, settings, cls, without) + state_ties
+    away = [r["event"] for r in _ties(written)[0] if r["event"] in ("absent", "answers")]
+    if away.count("absent") > away.count("answers"):                           # the evidence that a run found absent is there again, as it was
+        ties.append(_bound(cls, last_day, "answers", {"why": "every decision that the ledger follows is proven again"}))
     ties += seal(written, ties, cls)
-    for line in summary(got, receipts, conflicts, missing):                    # no figure before the ties were held
-        _out(line)
     held: List[Tuple[Any, str]] = []
-    new = ties + to_append(written, got["rows"], through.isoformat(), held)
+    told = to_append(written, got["rows"], through.isoformat(), held)
+    for line in summary(got, receipts, conflicts, missing, held):              # no figure before the ties were held
+        _out(line)
+    new = ties + told + evidence_rows(written, held, through.isoformat())
     _out("%s: %d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
         cls, len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision"), len(held), ": " + "; ".join(sorted({w for _k, w in held})) if held else ""))
-    if (env.get("TFB_PAPER_LEDGER_WRITE") or "off").strip().lower() != "on":
+    if not _writes(env):
         _out("%s: TFB_PAPER_LEDGER_WRITE is not on: nothing written" % cls)
         return
-    rows = [dict(r, written_at=now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), run_id=env.get("GITHUB_RUN_ID") or None, script_version=__version__) for r in new]
-    if rows:
-        append(tables, rows)
-        if not read_back(tables.query(select), rows):
-            raise RuntimeError("the rows were not read back")
-    _out("%s: appended %d row(s) and read them back" % (cls, len(rows)))
+    _out("%s: appended %d row(s) and read them back" % (cls, put(tables, select, new, now, env)))
 
 
 def append(tables: Any, rows: List[Dict[str, Any]]) -> None:
@@ -694,7 +886,28 @@ def append(tables: Any, rows: List[Dict[str, Any]]) -> None:
         if resp.status_code not in (200, 201, 409):
             raise RuntimeError("create %s: %s" % (TABLE, bq._err(resp)))
     name = "tfb_paper_ledger_" + pf.row_id(*sorted(r["id"] for r in rows))
-    bq._load(tables.session, tables.project, tables.dataset, TABLE, TABLE, tables.location, bq.ndjson(rows), name, SCHEMA, "WRITE_APPEND")
+    for n in range(4):                                                         # a job that failed keeps its name for good: the same rows go in under the next one
+        job = name + ("_r%d" % n if n else "")
+        try:
+            bq._load(tables.session, tables.project, tables.dataset, TABLE, TABLE, tables.location, bq.ndjson(rows), job, SCHEMA, "WRITE_APPEND")
+            return
+        except RuntimeError as exc:
+            if "already exists" not in str(exc).lower():
+                raise
+        end = _ended(tables, job)
+        if end == "done":                                                      # these very rows are in: the read-back says so
+            return
+        if end != "failed":
+            raise RuntimeError("the same rows are being loaded by another run")
+    raise RuntimeError("the load of these rows failed under every name")
+
+
+def _ended(tables: Any, job: str) -> str:
+    """How a load job of this name ended: "done", "failed", or "" while it runs or cannot be read."""
+    from scripts import archive_to_bigquery as bq  # noqa: PLC0415
+    resp = tables.session.get("%s/projects/%s/jobs/%s?location=%s" % (bq.BQ_API, tables.project, job, tables.location), timeout=60)
+    status = ((resp.json() or {}).get("status") or {}) if resp.status_code == 200 else {}
+    return "" if status.get("state") != "DONE" else "failed" if status.get("errorResult") else "done"
 
 
 if __name__ == "__main__":

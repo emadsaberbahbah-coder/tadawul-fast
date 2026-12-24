@@ -34,3 +34,28 @@ Still open before the freeze: the way a dated amendment changes the settings, th
 11. **Each class of evidence is a ledger of its own (P1-7).** A later decision of record changed the sizes of the rehearsal's names, and the counts were of both. A run now follows the decisions of record and the rehearsals one after the other, each with its own receipts, portfolios and equity, its own price source for each name, its own settings, sessions without a decision, ties and counts. What stops one class writes nothing of it and leaves the other as it is; the run then ends with a failure. The rehearsals begin at `TFB_PAPER_REHEARSAL_FROM` (blank: where the decisions of record begin).
 
 Still open from that review: P1-1 to P1-6 and P1-9 to P1-11, the registered way to go on after a stop (an amendment), and what the ruling asked of evidence that stays away (marked at once, "withdrawn" after ten sessions).
+
+## The other findings of the review of 81057265 (24 December)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | A horizon held a part of a share after a split and went on to read prices: 19 shares, 1 for 25, then 2 for 1 were +99.64 %. | `held_return()` settles as the portfolio does (`paper_portfolio.after_split`): whole shares, the part of a share paid at that open; a position without a whole share ends there and reads no later price. |
+| P1-2 | A split on a verified halted session was told a session later, after another name had been bought beside it. | A dividend or a split listed on a day without trading ends the telling on that very day, before any reservation; a halted split inside the 20 sessions of the volume leaves its basis unknown. |
+| P1-3 | A dividend of unknown kind on a position sold at that open permitted a purchase that a special one refuses. | Where a line of the loss makes the stop decide, that purchase cannot be told ("a dividend of unknown kind decides ..."). Refused for another cause, or without such a line, nothing changes. |
+| P1-4 | The feasibility arm ended as unresolved on a name without prices that its own commission ceiling excludes. | The ceiling is asked of the largest ticket that the lines allow, before any evidence of the name, and again of the final quantity. The burden never rises with the shares (a case holds it to 1,199). |
+| P1-5 | A tenth of 20,892.01 was a hair under 2,089.201 and the ticket lost a share; 1 for 3 was 0.3333333333333333. | The equity, the room and the price stay decimals through the sizing (`run()` gives `exact` beside `values`); a split is two whole numbers (`paper_portfolio.parts`). |
+| P1-6 | A name was bound to a source before a decision of it was told, and a bar without its adjustment counted. | A source is bound with the first decision of the name that is told; only a bar whose prices, adjustment and volume can be used counts. |
+| P1-9 | A row that lacked the index was taken for one that may lose the share's return as well. | Each measured figure has evidence of its own (`_lacks`). |
+| P1-10 | With the VIX missing the market's states still read as whole, and a stop stood at 90 in place of 92. | `state_rows()`: each session's state is bound once, with the closes, the figures, a digest of the 250 closes, the time of the reading and the rule's version, and is used as it was bound. A state whose inputs are not whole by the live rule's own test is waited for; after ten sessions it is bound as not read. |
+| P1-11 | A name that waits was priced by the provider's list of today. | The plan's own sealed entry decides (`planned`, written by the daily plan's cut, in a pull request of its own). Without it the name is not measurable, and says so. |
+| P2 | | The read-back compares the time of the writing; a load job that failed for good is followed by the next name, and rows that are in are not put in twice; a half day is over at its own close. |
+
+**Rulings Q1 and Q2.** A contradiction (a decision that is another one now; a session held as without one that has one) is written
+at once as `contradicted` and ends that class of evidence for good. A decision that cannot be proven is marked `absent` at once;
+it goes on when it answers within ten sessions (`answers`), and after ten it is `withdrawn`, for good. Other settings and ties that
+do not hold stop the run and write nothing. A stream of prices that lacks evidence keeps the measurement that stands, is marked
+`absent`, later `withdrawn`, and `answers` when it is told again; while it is away no figure of today is said of it. Going on after
+a stop for good needs a registered amendment (ruling Q4); none is written, and the program has no way past the stop.
+
+Tests: `tests/test_paper_portfolio.py` P13, `tests/test_paper_ledger.py` L10 and L12 to L14. Twenty-five deliberate breaks of the
+new lines are each caught.

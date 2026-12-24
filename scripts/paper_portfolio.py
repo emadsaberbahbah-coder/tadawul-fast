@@ -38,7 +38,8 @@ import math
 import statistics
 import sys
 from pathlib import Path
-from decimal import ROUND_FLOOR, Decimal, localcontext
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +79,23 @@ def D(v: Any) -> Decimal:
     return v if isinstance(v, Decimal) else Decimal(repr(float(v))) if isinstance(v, float) else Decimal(v)
 
 
+def parts(ratio: float) -> Tuple[int, int]:
+    """(new, old) of a split, as the whole numbers that the provider gave: its two numbers reach this program as their quotient. The
+    fraction of the smallest terms with a denominator to a million is that quotient's own - two such fractions are never nearer to each
+    other than a float tells apart - so 1 for 3 is a third and not 0.3333333333333333 (P1-5 of 81057265)."""
+    f = Fraction(ratio).limit_denominator(10 ** 6)
+    if not f or abs(float(f) - ratio) > 1e-12 * ratio:
+        f = Fraction(repr(ratio))
+    return f.numerator, f.denominator
+
+
+def after_split(shares: int, ratio: float, price: Optional[float]) -> Tuple[int, Decimal]:
+    """(the whole shares after a split, what the part of a share is paid at `price`). One rule for the portfolio and for a horizon."""
+    new, old = parts(ratio)
+    whole, left = divmod(shares * new, old)
+    return whole, D(left) * D(xr.traded(price)) / D(old) if left else Decimal(0)
+
+
 def fee_of(shares: Any, rules: Dict[str, Any]) -> Decimal:
     """The broker's tariff for one order: per share with a minimum, and the tax on it."""
     return max(D(rules["fee_min"]), D(rules["fee_per_share"]) * D(shares)) * (1 + D(rules["fee_vat_pct"]) / 100) if shares > 0 else Decimal(0)
@@ -93,6 +111,21 @@ def round_trip_fees(shares: int, rules: Dict[str, Any]) -> Tuple[Decimal, Decima
 
 
 TARIFF = "infeasible under the tariff"
+
+
+def _costly(n: int, o: Dict[str, Any], x: Dict[str, Any]) -> str:
+    """'' when the commissions of `n` shares are under the way's ceiling on both paths of the sale, else why not. ChatGPT's ruling (before F1
+    is frozen): "F1 tests the applicable single-sale and split-sale paths on the final quantity." A position of more than one share can
+    leave in two sales (the first target sells half), and each order pays the minimum by itself. A ticket that no path of the tariff lets
+    under the ceiling is turned away with that word: it says nothing of the name, for or against. The burden never rises with the
+    shares: where the largest ticket is over the ceiling every smaller one is."""
+    if x["cost_pct"] is None:
+        return ""
+    one, most = round_trip_fees(n, x)
+    allowed = D(x["cost_pct"]) * D(n) * D(o["limit"]) / 100
+    if one > allowed:
+        return "the commissions are too large for the ticket: " + TARIFF
+    return "the commissions are too large for the ticket where its sale takes two orders: " + TARIFF if most > allowed else ""
 
 
 def feasibility(capital: Any, limits: Dict[str, Any], rules: Dict[str, Any]) -> Dict[str, Any]:
@@ -166,6 +199,8 @@ def liquid(name: Name, day: _dt.date, sessions: Sequence[_dt.date], rules: Dict[
     at = {r[0]: n for n, r in enumerate(name.rows)}
     if any(d not in at and d not in name.halts for d in before):
         raise xr.Unresolved("a session without a bar")
+    if any(d in name.events["splits"] for d in [*before, day] if d in name.halts):      # P1-2 of 81057265: told on its own date, not at the next trade
+        raise xr.Unresolved("an event on a day without trading")
     out, ratio = [], 1.0
     days = [d for d in [*before, day] if d in at]
     if day not in at and any(d in name.events["splits"] for d in sessions if before[-1] < d <= day):
@@ -286,7 +321,7 @@ def _fits(n: int, o: Dict[str, Any], x: Dict[str, Any], known: Dict[str, Any]) -
 def run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital: float, through: _dt.date,
         rules: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The portfolio of one source from the first order's session to `through`, or to the first thing that cannot be told. {"rows": the
-    ledger, "values": {session: equity}, "cash", "open": positions held, "whole": bool, "not_whole_from": session or None}."""
+    ledger, "values": {session: equity}, "exact": the same as they were calculated, "cash", "open": positions held, "whole": bool, "not_whole_from": session or None}."""
     with localcontext() as ctx:
         ctx.prec = 60
         return _run(source, orders, market, capital, through, rules)
@@ -307,6 +342,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
         mine.setdefault(o["session"], []).append(o)
     out: List[Dict[str, Any]] = []
     values: Dict[str, float] = {}
+    exact: Dict[str, Decimal] = {}                                         # the same, as they were calculated: what a later size is taken of
     start = D(capital)
     cash, held, broken = start, [], None                                   # type: Decimal, List[Position], Optional[str]
     worth, best, over = start, Decimal(0), False                           # at the last close; the highest profit; the pilot has ended
@@ -347,6 +383,10 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 say(s, p.order, "contradiction", why="a bar on a verified day without trading: nothing is traded")
             try:
                 bar = p.bar(s)
+                if bar is None and any(s in p.name.events[k] for k in ("dividends", "splits")):
+                    # P1-2 of 81057265: told on the event's own date and before any reservation; it was told a session later,
+                    # when another name had been bought beside a position that nobody could value
+                    raise xr.Unresolved("an event on a day without trading")
                 e = p._arrive(p.at[s]) if bar else xr.Event()
                 if e.kind and e.day != s:
                     raise xr.Unresolved("an event on a day without trading")
@@ -359,9 +399,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 cash += paid
                 say(s, p.order, "dividend", amount=paid, shares=p.shares)
             if e.ratio != 1.0:
-                exact = D(p.shares) * D(e.ratio)
-                p.shares = int((exact + Decimal("1e-9")).to_integral_value(ROUND_FLOOR))
-                paid = max(Decimal(0), exact - p.shares) * D(bar[1])       # a part of a share is paid in cash, at this open
+                p.shares, paid = after_split(p.shares, e.ratio, bar[1])     # a part of a share is paid in cash, at this open
                 cash += paid
                 say(s, p.order, "split", ratio=e.ratio, shares=p.shares, paid=paid)
                 if not p.shares:                                           # nothing whole is left: the position ends with that payment
@@ -374,6 +412,9 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 say(s, p.order, "stop_cancelled", why=e.kind)
             todays.append((p, bar))
         bare = [p for p in held if p.shares and p.stop is None]            # a stop that this open cancelled protects nothing until the close sets it again (P1-1 of c138a6f8)
+        # P1-3 of 81057265: a dividend of unknown kind on a position that is sold at this open. An ordinary one leaves its stop at the
+        # broker and permits a purchase beside it; a special one cancels the stop and refuses it. Where that decides, nobody can tell.
+        unsure = [p for p in held if p.shares and p.fault and p.plan == "all"] if x["loss_all_pct"] is not None or x["terminate_dd_pct"] is not None else []
         reserved: List[Tuple[Dict[str, Any], int]] = []                    # 3 reservations, before any price of this session
         opens = _opens(s)
         for o in mine.get(s.isoformat(), []):
@@ -390,6 +431,11 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 say(s, o, "turned_away", why=why, recommended=o["qty"])
                 continue
             why = _fits(1, o, x, known)                                    # what the portfolio's own lines refuse asks nothing of the name's evidence (P1-2 of c138a6f8)
+            if not why and x["cost_pct"] is not None:                      # ... and neither does what the tariff refuses of the largest ticket that they allow (P1-4 of 81057265)
+                most = o["qty"]
+                while _fits(most, o, x, known):
+                    most -= 1
+                why = _costly(most, o, x)
             if why:
                 say(s, o, "turned_away", why=why, recommended=o["qty"])
                 continue
@@ -404,20 +450,12 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
             n = min(o["qty"], cap)
             while not why and _fits(n, o, x, known):                       # every line is easier to keep with a share less
                 n -= 1
-            if not why and x["cost_pct"] is not None:
-                # ChatGPT's ruling on the commissions (before F1 is frozen): "F1 tests the applicable single-sale and split-sale paths
-                # on the final quantity." The screen had counted two orders; a position of more than one share can leave in two sales
-                # (the first target sells half), and each order pays the minimum by itself. A ticket that no path of the tariff lets
-                # under the ceiling is turned away with that word: it says nothing of the name, for or against.
-                one, most = round_trip_fees(n, x)
-                most_allowed = D(x["cost_pct"]) * D(n) * D(o["limit"]) / 100
-                if one > most_allowed:
-                    why = "the commissions are too large for the ticket: " + TARIFF
-                elif most > most_allowed:
-                    why = "the commissions are too large for the ticket where its sale takes two orders: " + TARIFF
+            why = why or _costly(n, o, x)
             if why:
                 say(s, o, "turned_away", why=why, recommended=o["qty"])
                 continue
+            if unsure:
+                end(s, o, "a dividend of unknown kind decides whether a position beside it has a working stop", n)
             cost = D(n) * D(o["limit"])
             known["room"] -= cost + fee_of(n, x)
             known["places"] += 1
@@ -495,7 +533,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
         worth = cash + sum((D(p.shares) * D(p.last) for p in held), Decimal(0))
         best = max(best, worth - start)
         over = over or (x["terminate_dd_pct"] is not None and best - (worth - start) >= D(x["terminate_dd_pct"]) * start / 100)
-        values[s.isoformat()] = float(worth)
+        values[s.isoformat()], exact[s.isoformat()] = float(worth), worth
         say(s, {"session": s.isoformat(), "symbol": ""}, "close", cash=cash, equity=worth, capital=start, ended=over, overnight=overnight(held, worth, x),
             positions=[{"symbol": p.order["symbol"], "shares": p.shares, "price": p.last, "stop": p.stop} for p in sorted(held, key=lambda p: p.order["symbol"])])
         if cash < 0:
@@ -506,7 +544,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
             session(s)
     except _End:
         pass
-    return {"source": source, "rows": out, "values": values, "cash": float(cash), "whole": broken is None, "not_whole_from": broken, "ended": over,
+    return {"source": source, "rows": out, "values": values, "exact": exact, "cash": float(cash), "whole": broken is None, "not_whole_from": broken, "ended": over,
             "open": [{"symbol": p.order["symbol"], "shares": p.shares, "last": p.last, "stop": p.stop, "unresolved": p.fault} for p in held if p.shares],
             "script_version": __version__}
 
