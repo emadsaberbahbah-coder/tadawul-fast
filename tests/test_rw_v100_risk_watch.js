@@ -174,7 +174,7 @@ const state = (w) => JSON.parse(w.props.TFB_RISK_WATCH_STATE);
 test('W0 static: compile, version, ES5, ASCII, Yahoo only, no broker or order call', () => {
   new vm.Script(SRC, { filename: '32_Risk_Watch.gs' });
   const code = SRC.split('\n').filter(l => !/^\s*(\/\/|\/?\*)/.test(l)).join('\n');
-  ok(/^ \* Version: 1\.1\.0 \(2026-12-11\)$/m.test(SRC) && /^var RW_VERSION = '1\.1\.0';/m.test(SRC), 'version lockstep');   // moved by 1.1.0
+  ok(/^ \* Version: 1\.1\.1 \(2026-12-19\)$/m.test(SRC) && /^var RW_VERSION = '1\.1\.1';/m.test(SRC), 'version lockstep');   // moved by 1.1.0
   ok(!/\b(let|const)\s|=>|`/.test(code), 'ES5 only');
   ok(/^[\x00-\x7F]*$/.test(SRC) && SRC.indexOf('\r') < 0, 'ASCII and LF');
   eq((code.match(/https?:\/\//g) || []).length, 1, 'one URL literal');
@@ -229,7 +229,7 @@ test('W3 the IBOC morning of 25 Nov: one e-mail before the open, once', () => {
   ok(m.body.indexOf('- IBOC.US: the stop working at the broker, 62.67, is 1.7% under the last close 63.77 - inside one ordinary day\'s range (ATR 1.9%). ' +
     'A plain stop order can be reached in the first seconds of the open (17:30 Riyadh). No pre-market trade yet.') === 0, m.body);
   ok(/Levels: the Exit Plan of 2026-11-25 08:35 Riyadh\. Prices: Yahoo, read 2026-11-25 16:20 Riyadh\./.test(m.body), 'provenance');
-  ok(/places, changes and cancels no order/.test(m.body) && /Not investment advice\. Risk watch 1\.1\.0\.$/.test(m.body), 'footer');
+  ok(/places, changes and cancels no order/.test(m.body) && /Not investment advice\. Risk watch 1\.1\.1\.$/.test(m.body), 'footer');
   ok(m.body.indexOf('GLPI') < 0 && m.body.indexOf('DDI') < 0, 'a stop 8% away and an offer holding are not in it');
   // one chart per US holding and one for the fund, GET, muted
   eq(t.fetches.map(f => f.sym).join(','), 'SPY,IBOC,GLPI,DDI'); ok(t.fetches.every(f => f.host === 'query1.finance.yahoo.com' && f.mute === true && f.method === 'get'));
@@ -504,7 +504,7 @@ test('W14 owner functions; summer time', () => {
   const w10 = world({ TFB_RISK_WATCH_EVERY_MIN: '10' }, {}); ok(/every 10 min/.test(env(SRC, w10, Z(26, 7, 0)).tfbInstallRiskWatchTrigger())); eq(w10.triggers[0].every, 10);
   const w7 = world({ TFB_RISK_WATCH_EVERY_MIN: '7' }, {}); env(SRC, w7, Z(26, 7, 0)).tfbInstallRiskWatchTrigger(); eq(w7.triggers[0].every, 5);   // not a value Apps Script accepts
   const w2 = world({ TFB_RISK_WATCH: 'observe' }, {}); env(SRC, w2, Z(26, 7, 0)).tfbInstallRiskWatchTrigger(); eq(w2.props.TFB_RISK_WATCH, 'observe');
-  ok(/^RISK WATCH v1\.1\.0 \| mode=on \| triggers=1 \| to=owner@example\.com \| phase now=idle \| e-mails today=0 \| alerts today=none \| runs without a price=0 \| runs with a stale price=0 \| mail quota=90$/.test(e.tfbRiskWatchStatus()), e.tfbRiskWatchStatus());
+  ok(/^RISK WATCH v1\.1\.1 \| mode=on \| triggers=1 \| to=owner@example\.com \| phase now=idle \| e-mails today=0 \| alerts today=none \| runs without a price=0 \| runs with a stale price=0 \| mail quota=90$/.test(e.tfbRiskWatchStatus()), e.tfbRiskWatchStatus());
   ok(/^Removed 1 risk-watch trigger/.test(e.tfbRemoveRiskWatchTrigger())); eq(w.triggers.length, 0); ok(/^No risk-watch trigger/.test(e.tfbRemoveRiskWatchTrigger()));
   // a manual run on the holiday morning: the tab is filled, nothing is sent
   w.charts = { SPY: chart({ price: 590, at: Z(25, 21, 0), prev: 588 }), IBOC: chart({ price: 63.56, at: Z(25, 21, 0), prev: 63.77 }), GLPI: chart({ price: 39.01, at: Z(25, 21, 0), prev: 39.0 }) };
@@ -843,6 +843,15 @@ test('W23 mutants of the 1.1.0 guards', () => {
   const i = mutate("var w = RW_STOP_WORDS_.hasOwnProperty(h.stopCheck) ? RW_STOP_WORDS_[h.stopCheck] : null;", "var w = RW_STOP_WORDS_[h.stopCheck] || RW_STOP_WORDS_['NO STOP'];");
   const fine = Object.assign({}, QQA, { word: 'ALIGNED' });
   eq(sent(SRC, ON, [fine], now, preCharts(now)).length, 0); eq(sent(i, ON, [fine], now, preCharts(now)).length, 1, 'mutant i not caught');
+});
+
+// ================================================================== 1.1.1
+test('W24 [STOP-SIDE] the DROP line names the side of the price the stop is on', () => {
+  const e = env(SRC, world(), Z(25, 13, 20));
+  eq(e.rwStopSide_(26.40, 29.33), ' is 10.0% under the price.');
+  eq(e.rwStopSide_(83.88, 81.70), ' is 2.7% above the price: the stop is crossed and the order has probably filled - check the broker.');
+  eq(e.rwStopSide_(50, 50), ' is at the price: check the broker.');
+  ok(!/is -\d/.test(e.rwStopSide_(83.88, 81.70)), 'a negative "under" is never written');
 });
 
 console.log((failed === 0 ? 'PASS ' : 'FAIL ') + passed + '/' + (passed + failed));
