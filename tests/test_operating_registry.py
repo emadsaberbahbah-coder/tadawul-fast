@@ -124,6 +124,15 @@ def test_o1_what_the_reviewer_ruled_on_0_5_0():
     assert pl.F1 == {"positions": REG["feasibility_arm"]["open_positions_most"], "name_pct": arm["a_name"], "exposure_pct": arm["exposure_in_all"], "loss_pct": arm["planned_loss_a_position"],
                      "loss_all_pct": arm["planned_loss_in_all"], "cost_pct": arm["commission_ceiling_of_ticket"], "suspend_dd_pct": arm["suspend_new_entries_at_drawdown"],
                      "terminate_dd_pct": arm["terminate_at_drawdown"]}
+    # ChatGPT's ruling of 24 December: the arm's feasibility under the tariff is a registered assumption, and the code's own figures
+    start = 80000 / 3.75                                                       # the paper book's own start, as its workflow sets it
+    said, told = pf.feasibility(start, pl.F1, pf.RULES), REG["feasibility_arm"]["tariff_feasibility"]
+    assert (told["largest_first_ticket_pct_of_start"], told["three_minimum_orders_bp_of_that_ticket"], told["ceiling_bp"]) == (pl.F1["name_pct"], said["bp_of_the_largest_ticket"], said["ceiling_bp"])
+    assert (told["smallest_ticket_three_orders_pct_of_start"], told["smallest_ticket_two_orders_pct_of_start"]) == (
+        round(said["smallest_ticket_three_orders"] / start * 100, 2), round(said["smallest_ticket_two_orders"] / start * 100, 2))
+    assert told["word"] == said["word"] == pf.TARIFF == "infeasible under the tariff" and told["smallest_ticket_three_orders_pct_of_start"] > told["largest_first_ticket_pct_of_start"]
+    assert "three charged orders" in told["assumptions"] and "no evidence that the selection failed" in told["reading"] and "No line of the arm is relaxed" in told["not_the_answer"]
+    assert "in two, each order paying the minimum by itself" in REG["modes"]["funded_eligibility"]["funding_checks"]["checks"]["cost"]
     assert list(pl.HORIZONS) == REG["O5_counterfactuals"]["horizons_sessions"]["measured"] and list(pl.LONGER) == REG["O5_counterfactuals"]["horizons_sessions"]["longer_diagnostics"]
     assert "stays a BUY on the record" in REG["suspensions"]["recorded_as"] and "Permanent" in REG["feasibility_arm"]["termination"]
     assert "never free for another purchase" in REG["O4_capital"]["paper"]["unresolved"] and {*dr.FILES, *pp.FILES, "scripts/paper_portfolio.py", "scripts/paper_ledger.py"} <= set(REG["parents"])
