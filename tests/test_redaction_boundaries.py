@@ -374,7 +374,8 @@ def _calendar(credentials, captured, respond, split="", venue="", suffix="", cod
     # 2026-10-27: v1.3.2 adds the venue-batch / exchange-code helpers (both
     # gates read '' here = off, the v1.3.1 path).
     return _definitions("core/providers/calendar_provider.py",
-        {"_get_json", "fetch_earnings_map", "_iso", "_parse_date",
+        {"_get_json", "fetch_earnings_map", "fetch_earnings_report", "_earnings_read", "_earnings_answers", "_why_failed",   # v1.5.0
+         "_iso", "_parse_date",
          "_split_404_enabled", "_is_http_404", "_split_state", "_earnings_items_split",
          "_earnings_split_payload", "_log_split_state",
          "_venue_batches_enabled", "_suffix_map_enabled", "_calendar_code",

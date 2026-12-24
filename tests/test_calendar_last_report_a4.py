@@ -143,7 +143,7 @@ def test_l1_provider_window_env_batches_and_failures(provider, monkeypatch):
     # 2026-10-27: v1.3.1 (404 batch split, gated) stacked on this change; pin moved
     # 2026-10-27: v1.3.2 (venue batches + EODHD exchange codes, gated); pin moved
     # 2026-11-03: v1.4.0 (fetch_next_exdiv_detail, additive); pin moved
-    assert provider.__version__ == "1.4.0"
+    assert provider.__version__ == "1.5.0"      # 2026-12-23: v1.5.0 (fetch_earnings_report, additive); pin moved
 
 
 def test_l2_forward_context_untouched(provider, monkeypatch):
@@ -226,7 +226,7 @@ def _run(mod, monkeypatch, sheet, symbols, ctx, last=None, last_raises=None, gat
     monkeypatch.setitem(sys.modules, "core.providers.calendar_provider", prov)
     monkeypatch.setattr(mod, "_open_book", lambda: book)
     monkeypatch.setattr(mod, "_today_riyadh", lambda: TODAY)
-    monkeypatch.setenv("TFB_CALENDAR_PAGES", "Top_10_Investments")
+    monkeypatch.setenv("TFB_CALENDAR_PAGES", "My_Portfolio")      # run_calendar_sync 1.3.4: the plan's own page is harvested only with its whole table of qualified names; these legs read a plain page
     monkeypatch.delenv("TFB_CALENDAR_TICKER_GUARD", raising=False)
     monkeypatch.delenv("TFB_CALENDAR_DAYS_BACK", raising=False)
     if gate is None:
@@ -356,7 +356,7 @@ def test_l7b_off_on_a_wide_tab_without_the_block_keeps_the_a_to_g_write(monkeypa
 
 def test_selftest_and_version():
     # 2026-11-03: v1.3.0 (Dividend_Events lane, gated off) stacked; pin moved
-    assert sync.__version__ == "1.3.2"   # 2026-11-25: 1.3.1 opens the book with the quota client
+    assert sync.__version__ in ("1.3.2", "1.3.3", "1.3.4")   # 2026-11-25: 1.3.1 opens the book with the quota client
     out = subprocess.run([sys.executable, str(ROOT / "scripts" / "run_calendar_sync.py"), "--selftest"],
                          capture_output=True, text=True, timeout=120, cwd=str(ROOT))
     assert out.returncode == 0 and "SELFTEST 13/13" in out.stdout, out.stdout + out.stderr

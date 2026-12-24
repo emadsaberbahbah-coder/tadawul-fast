@@ -40,6 +40,17 @@
 #       INDV.US went ex-dividend the next day but not that it was an 8.13 USD
 #       special, about 22 % of the price). Off: this job writes exactly one
 #       tab, as before.
+# 2026-12-23: the run leaves a record of the page it wrote (plan_publication
+#       1.1.0, run_calendar_sync 1.3.4; ChatGPT's ruling i on PR #1359). After
+#       a run that wrote, "plan_publication.py --producer calendar_sync" reads
+#       Calendar_Events back, holds it against what the run handed over
+#       (PRODUCER_PAGE_PROOF) and writes the private tab _Run_calendar_sync:
+#       the time, the digest of the page, the code and the settings of the
+#       run, and what it harvested from which page. The Daily Plan reads a
+#       name WITHOUT a calendar row as "not on the pages when the calendar
+#       ran" only on that record; without it such a name cannot be judged.
+#       The command never fails this step. TFB_PLAN_PUBLICATION (repository
+#       Variable, 'on' here as in the plan's own workflows) switches it off.
 # =============================================================================
 name: 📅 Calendar Sync
 
@@ -130,6 +141,9 @@ jobs:
           # the module; armed here). Kill: "off" (each independently).
           TFB_CALENDAR_VENUE_BATCHES: "on"
           TFB_CALENDAR_SUFFIX_MAP: "on"
+          # 2026-12-23: plan_publication 1.1.0 - the record of this run's page
+          # (see the header). Kill: the repository Variable, "off".
+          TFB_PLAN_PUBLICATION: ${{ vars.TFB_PLAN_PUBLICATION || 'on' }}
         run: |
           if [[ -z "${EODHD_API_KEY:-}" ]]; then
             echo "::error::EODHD_API_KEY secret not set (add the rotated token in repo Settings → Secrets)."
@@ -142,4 +156,7 @@ jobs:
             MODE="--dry-run"
             echo "Dry-run mode — printing the table, writing nothing (tick write=true to publish)."
           fi
+          export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f "$PRODUCER_PAGE_PROOF"      # what this run writes to its page
           python scripts/run_calendar_sync.py $MODE
+          # plan_publication 1.1.0: the page, the code and the harvest of this run, for the Daily Plan's cut. It never fails this step.
+          if [[ "$MODE" == "--write" ]]; then python scripts/plan_publication.py --producer calendar_sync; fi

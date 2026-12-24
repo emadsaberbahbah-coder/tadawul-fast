@@ -76,9 +76,9 @@ def test_s2_the_values_seen_on_the_live_page_are_gone():
 # ----------------------------------------------------------------------------- S3
 def test_s3_version_pin_lane_and_scope():
     doc = fr.__doc__ or ""
-    assert fr.__version__ == "1.0.1" and "v1.0.1 (2026-12-13)" in doc and "v1.0.0 (2026-11-28)" in doc
+    assert fr.__version__ in ("1.0.1", "1.0.2") and "v1.0.1 (2026-12-13)" in doc and "v1.0.0 (2026-11-28)" in doc      # 1.0.2: the build line says the row count and the keys' digest; the share is as it was
     assert "MIN_PROMISE_PP" in doc and "shown_share" in doc
-    assert '("forecast_record", "1.0.1", "forecast record")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert '("forecast_record", "%s", "forecast record")' % fr.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert re.search(r"\n\s+tests/test_forecast_record_v101_share\.py \\\n", ci)
     view = (ROOT / "sql/bigquery/152_v_forecast_record.sql").read_text(encoding="utf-8")

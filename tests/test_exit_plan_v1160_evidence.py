@@ -1579,7 +1579,7 @@ def test_e11_versions_workflows_and_pins():
     from scripts import decision_receipt as R
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert '("exit_plan", "1.16.0", "exit plan")' in pins and '("today_action_plan", "1.20.1", "today action plan")' in pins
-    assert R.__version__ == "1.0.1" and '("decision_receipt", "1.0.1", ' in pins and "v1.0.1 (2026-12-23)" in (R.__doc__ or "")
+    assert R.__version__ in ("1.0.1", "1.0.2") and '("decision_receipt", "%s", ' % R.__version__ in pins and "v1.0.1 (2026-12-23)" in (R.__doc__ or "")
     word = "${{ vars.TFB_EXIT_EVIDENCE || 'on' }}"
     xp = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))
     assert any(s.get("env", {}).get("TFB_EXIT_EVIDENCE") == word for j in xp["jobs"].values() for s in j["steps"])

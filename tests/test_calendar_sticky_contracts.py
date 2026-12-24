@@ -33,7 +33,11 @@ def table(*rows):
     return [sync.HEADERS] + list(rows)
 
 
-@pytest.mark.parametrize("bad", ["date unknown", "2026-02-31", "2026-10-20junk", "", None, 46200])
+# After ChatGPT's review of 6c6d7cee on PR #1359 (P1-5: "Use one worksheet-date interpretation for adverse evidence"): the cell
+# "2026-10-20junk" was the sixth value of this list. The Daily Plan reads the 20th in it (daily_plan.parse_date finds a day inside a
+# cell's text) and blocks on it; the sync reads a cell of the tab as the plan does now, so that cell is no bad cell any more - it is
+# asserted where that rule is tested (tests/test_calendar_request_outcomes.py, test_zc5_a_cell_of_the_tab_is_read_as_the_plan_reads_it).
+@pytest.mark.parametrize("bad", ["date unknown", "2026-02-31", "", None, 46200])
 def test_bad_earnings_cell_does_not_erase_its_valid_exdiv_or_other_rows(bad):
     prior = sync.parse_prior(table(
         prior_row("BAD.US", bad, "2026-10-20"),

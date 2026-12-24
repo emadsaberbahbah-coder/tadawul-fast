@@ -4,6 +4,22 @@ scripts/forecast_record.py
 ================================================================================
 TFB Forecast Record - what TFB's buy calls delivered against what they promised, copied into the workbook
 --------------------------------------------------------------------------------
+v1.0.2 (2026-12-23)
+  1.0.2: THE PAGE SAYS HOW MANY ROWS IT WAS WRITTEN WITH, AND THE DIGEST OF THEIR KEYS (ChatGPT's review of PR #1359 at
+    fa11e129, P1-3). The Daily Plan reads this table for a rule that decides - the record rule and the profit test.
+    A page from which the rows of one market and horizon had gone told a reader nothing: every remaining row was
+    sound, the names of that market read "not measured", and another name won the seat. The second line now ends
+    "... | N row(s), keys <sha256> | ...": the count of the table's rows and the digest of each row's market,
+    horizon, band, period and calls in the page's order (plan_publication.record_keys). A reader makes both again
+    from the rows it finds (plan_publication.record_state) and holds a page that does not say them, or says other
+    ones, to be no record. The table, its columns, its order and every cell are 1.0.1's. Rollback: git revert.
+    After ChatGPT's review of that correction (5b57d31b, P1-8), still 1.0.2: THE DIGEST BINDS EVERY CELL THAT THE PLAN
+    READS. With the keys and the calls alone in it, a share that rose changed from 55 to 70 on the page left the
+    digest as it was, and a name back after a loss passed its test. table_keys() now takes, of each row, every column
+    of plan_publication.RECORD_COLUMNS as this page writes it: the limits of the thirds, the calls and the days, the
+    day it is scored through, the promise and the result, the shares that rose and beat, the index, the reading and
+    the suffixes. A number and the text that the workbook gives back for it are one word
+    (plan_publication.record_cell: 55.0 and "55"). The line's words and the table are unchanged.
 v1.0.1 (2026-12-13)
   1.0.1: SHARE OF PROMISE IS LEFT BLANK WHERE THE PROMISE IS UNDER 0.10 POINTS (the review of the workbook and
     the outside review R6, 13 Dec 2026). The view divides Delivered % by Promised % whenever the promise is above
@@ -66,8 +82,9 @@ import time
 from typing import Any, Dict, List, Optional, Sequence
 
 from scripts import news_board as nb
+from scripts import plan_publication
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 _SLEEP = time.sleep                                     # the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -150,14 +167,25 @@ def shown_share(row: Dict[str, Any]) -> Any:
     return row.get("share_of_promise")
 
 
+def table_keys(shown: Sequence[Dict[str, Any]]) -> str:
+    """1.0.2 (pure): the digest of the rows that the page holds, in the page's order, as a reader of the page makes it again
+    (plan_publication.record_keys). After ChatGPT's review of PR #1359 at 5b57d31b (P1-8) it binds every cell that the Daily
+    Plan reads of a row - plan_publication.RECORD_COLUMNS, each as this page writes it - not the row's name and calls alone:
+    a share that rose changed from 55 to 70, or a suffix moved to another market, left the first digest as it was."""
+    by_head = {h: (col, kind) for h, col, kind in COLUMNS}
+    return plan_publication.record_keys([[cell_value(shown_share(r) if by_head[h][0] == "share_of_promise" else r.get(by_head[h][0]), by_head[h][1])
+                                          for h in plan_publication.RECORD_COLUMNS] for r in shown])
+
+
 def page_rows(rows: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any]]:
     s = summary(rows)
+    shown = order_rows(rows)[:MAX_ROWS]
     page: List[List[Any]] = [
         ["FORECAST RECORD - what TFB's buy calls delivered against what they promised. A RECORD OF PAST CALLS: not a "
          "decision, not an order, not a promise."],
-        ["Built %s Riyadh | forecast_record %s | %s | %d market(s), calls scored through %s | the Daily Plan reads this "
-         "table for each name's honest forecast (TFB_PLAN_HONEST)" % (stamp, __version__, VIEW, s["markets"],
-                                                                      s["through"] or "-")],
+        ["Built %s Riyadh | forecast_record %s | %s | %d market(s), calls scored through %s | %d row(s), keys %s | the Daily "
+         "Plan reads this table for each name's honest forecast (TFB_PLAN_HONEST)" % (
+             stamp, __version__, VIEW, s["markets"], s["through"] or "-", len(shown), table_keys(shown))],
         ["How to read: Promised % is the page's forecast at the call; Delivered % what the call made to its horizon "
          "(total return); Share Of Promise their ratio, left blank where the promise is under 0.10 points; "
          "Rose % how often it rose; Beat % how often it beat its market's own index over the same "
@@ -170,7 +198,7 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any]]:
         [""],
         list(HEAD),
     ]
-    for r in order_rows(rows)[:MAX_ROWS]:
+    for r in shown:
         page.append([cell_value(shown_share(r) if col == "share_of_promise" else r.get(col), kind)
                      for _, col, kind in COLUMNS])
     page.append([""])

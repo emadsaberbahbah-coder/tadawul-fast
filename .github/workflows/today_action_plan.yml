@@ -1,6 +1,14 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
+# VERSION 1.15.1 (2026-12-23)
+#
+# 1.15.1: the receipt step is given the workbook's id (decision_receipt 1.0.2
+# reads and writes the tab of proved decisions, _Decision_Proved: of each list
+# the first receipt sealed for it and the purchases proved withdrawn, as the
+# store holds them - what the Daily Plan's next cut keeps picks by; ChatGPT's
+# ruling B on PR #1359). No other step changes. Rollback: git revert.
+#
 # VERSION 1.15.0 (2026-12-23)
 #
 # 1.15.0: THE DAY'S DECISION RECEIPT (scripts/decision_receipt.py 1.0.0,
@@ -257,6 +265,9 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          # decision_receipt 1.0.2: the step reads and writes the workbook's tab of proved decisions (_Decision_Proved), which the
+          # Daily Plan's next cut keeps picks by. The same workbook as the step above.
+          DEFAULT_SPREADSHEET_ID: ${{ steps.sheet.outputs.sid }}
           TFB_RECEIPT_WRITE: ${{ vars.TFB_RECEIPT_WRITE || 'off' }}   # the owner's switch: off = built and judged, nothing written
           RECEIPT_SETTINGS: >-
             TFB_BQ_DATASET TFB_BQ_LOCATION TFB_BQ_PROJECT TFB_CALENDAR_ENABLED TFB_CALENDAR_SPLIT_404 TFB_DAILY_PLAN TFB_EXIT_ATR_INIT

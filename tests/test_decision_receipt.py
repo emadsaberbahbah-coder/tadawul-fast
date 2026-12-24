@@ -49,6 +49,15 @@ def grid_of(rows):
 
 TABLES = {t: {"missing": [], "rows": 3, "unnamed": 0, "whole": True} for t in pp.TABLES}
 WHOLE = {"titles": 1, "declared": 2, "header": True, "read": 2, "whole": True}
+CAL_PAGE = [["Symbol", "Next Earnings Date"], ["QQA.US", "2027-02-10"]]       # the calendar as the cut read it, and the record of the run that wrote it
+CAL_RUN = pp.read_producer(pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, dt.datetime(2027, 1, 3, 12, 17, tzinfo=UTC), CAL_PAGE,
+                                              {"harvest": {"at": "2027-01-03 15:16", "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True}}), "calendar_sync")
+EVIDENCE = {"forecast_record": {"mode": "enforce", "profit_test": True, "required": {"primary": True, "rebound_list": True}, "read": True, "whole": True, "why": "", "faults": [],
+                                "built": "2027-01-04T00:28:00Z", "through": "2026-12-31", "sha256": "cd" * 32, "rows": 8, "markets": 1, "applied": {}},
+            "calendar": {"said": True, "rows": 3, "failed": 0, "newest": "2027-01-03 15:16", "page": "Top_10_Investments", "page_sha256": pp.page_sha(CAL_PAGE, "calendar_sync"),
+                         "producer": CAL_RUN, "complete": True, "complete_why": ""},      # 1.0.2: what the rules of the cut rested on - and whose work the calendar page was
+            "retention": {"session": "2026-12-31", "class": "rehearsal", "source": "primary", "receipt_id": None, "sha256": None,      # and which picks it kept, by what:
+                          "why": "the session before left no proved decision", "rights": {}, "names": {}, "dropped": {}, "ledger_differs": []}}      # 4 Jan 2027 follows the session of 31 Dec
 
 
 def record(rows, cut=None, status=None, no_cut=False, **top):
@@ -59,7 +68,8 @@ def record(rows, cut=None, status=None, no_cut=False, **top):
     made = dict({"sources": {"primary": dict(WHOLE), "rebound_list": {"mode": "on", "whole": True, "why": ""}}, "original": pp.original(pp.head_of(grid), mine),
                  "sizing": {"names": copy.deepcopy(names), "quote_max_h": 96, "cash": {"from": "IBKR capture", "sar": 1000.0, "capture_as_of": "2027-01-04T07:00:00Z", "snapshot_day": None}},
                  "state": "cut" if rows else "empty", "at": "2027-01-04T08:20:00Z", "cut_at": "2027-01-04 11:20", "render": "2027-01-04 10:50", "quality": "VERIFIED",
-                 "commit": "c0ffee", "settings": {"TFB_PLAN_PICKS": "3"}, "files": pp.files(ROOT), "render_at": "2027-01-04 10:50:07", "tables": TABLES}, **(cut or {}))
+                 "commit": "c0ffee", "settings": {"TFB_PLAN_PICKS": "3"}, "files": pp.files(ROOT), "render_at": "2027-01-04 10:50:07", "tables": TABLES,
+                 "evidence": copy.deepcopy(EVIDENCE)}, **(cut or {}))
     chain, kept = [], []                                                     # the day's earlier empty cuts, each with the looks up to its own
     for e in [*top.get("earlier", []), *([top["stood"]] if top.get("stood") else [])]:
         chain = [*chain, *e["looks"]]
@@ -334,6 +344,11 @@ def listed(env=None, at=AT_CUT - dt.timedelta(hours=1), page=REB_PAGE, **change)
     return dict({"mode": "on", "whole": True, "why": "", "read": 1, "page_sha256": pp.page_sha(REB_PAGE, "rebound_watch"), "producer": dict(said_, **change)})
 
 
+def ofr(cut=None):
+    """A cut of a day of record: what it kept, it kept by a decision of record (a rehearsal's proved decision gives such a day nothing)."""
+    return dict({"evidence": dict(EVIDENCE, retention=dict(EVIDENCE["retention"], **{"class": "of record"}))}, **(cut or {}))
+
+
 def bound(rows=None, cut=None, reb=None, **kw):
     """A run whose producers have left their records."""
     rows = [row(), row("QQP.US", "PIPELINE", "")] if rows is None else rows
@@ -345,8 +360,9 @@ ENV = {"RECEIPT_SETTINGS": "TFB_TAP_A", "TFB_TAP_A": "1"}
 
 def test_d3_a_receipt_is_a_rehearsal_until_the_registry_binds_everything(tmp_path):
     assert receipt()["class"] == "rehearsal" and "the operating registry is not frozen" in receipt()["rehearsal_because"]
-    got = R.build(bound(), DAY1, NOW, ENV, frozen_root(tmp_path))
+    got = R.build(bound(cut=ofr()), DAY1, NOW, ENV, frozen_root(tmp_path))
     assert got["holdings_faults"] == [] and got["faults"] == []
+    assert "another class of decision" in R.build(bound(), DAY1, NOW, ENV, frozen_root(tmp_path))["faults"][0]      # a day of record that kept by a rehearsal's word
     assert (got["class"], got["rehearsal_because"], got["kind"], got["registry"]["version"]) == ("of record", [], "economic", "1.0.0") and "parents" not in got["registry"]
     good = json.loads((tmp_path / R.REGISTRY).read_text())["parents"]
     for change, why in ((dict(status="draft"), "not frozen"), (dict(parents={k: v for k, v in good.items() if k != "scripts/exit_plan.py"}), "every file"),
@@ -363,13 +379,13 @@ def test_d3_under_the_registry_each_producer_is_held_to_its_code_and_settings(tm
     root, rows = frozen_root(tmp_path), [row(), row("QQP.US", "PIPELINE", "")]
     for cut, why in (({"settings": {"TFB_PLAN_PICKS": "4"}}, "other settings"), ({"settings": {"TFB_PLAN_PICKS": "3", "TFB_PLAN_NEW": "1"}}, "other settings"),
                      ({"files": dict(pp.files(ROOT), **{"scripts/daily_plan.py": "1" * 64})}, "other code")):
-        got = R.build(bound(pub=publication(rows, cut=cut)), DAY1, NOW, ENV, root)
+        got = R.build(bound(pub=publication(rows, cut=ofr(cut))), DAY1, NOW, ENV, root)
         assert got["kind"] == "technical" and got["class"] == "of record" and len(got["faults"]) == 1 and why in got["faults"][0]
     later = [dict(x) for x in record(rows)["looks"]] + [{"at": "2027-01-04T12:40:00Z", "tables_fault": "", "settings_sha256": SAME, "files_sha256": "0" * 64}]
-    assert "other code" in R.build(bound(pub=publication(rows, looks=later)), DAY1, NOW, ENV, root)["faults"][0]
-    good = bound()
+    assert "other code" in R.build(bound(pub=publication(rows, looks=later, cut=ofr())), DAY1, NOW, ENV, root)["faults"][0]
+    good = bound(cut=ofr())
     assert R.build(good, DAY1, NOW, ENV, root)["kind"] == "economic"
-    got = R.build(bound(reb=listed({"TFB_REBOUND_A": "2"})), DAY1, NOW, ENV, root)
+    got = R.build(bound(reb=listed({"TFB_REBOUND_A": "2"}), cut=ofr()), DAY1, NOW, ENV, root)
     assert (got["sources"]["primary"]["day"], got["sources"]["rebound_list"]["day"]) == ("BUY", "technical") and "other settings" in got["faults"][0]
     got = R.build(dict(good, producers=dict(good["producers"], exit_plan=[])), DAY1, NOW, dict(ENV, TFB_TAP_A="2"), root)
     assert got["kind"] == "economic" and len(got["holdings_faults"]) == 2                          # the holdings' producers are no evidence of a pick
@@ -437,9 +453,9 @@ def test_d3_a_source_that_has_decided_no_name_stays_so():
 
 def test_d3_every_candidate_was_judged_at_the_cut():
     """ChatGPT P1-3 of 7353ffd9: a price of tomorrow turned one name away, and the next one was a clean BUY of record."""
-    ok = {"price": 49.0, "quote_at": "2027-01-04T08:00:00Z"}
+    ok = {"price": 49.0, "quote_at": "2027-01-04T08:00:00Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     for source, other in (("primary", "rebound_list"), ("rebound_list", "primary")):
-        for x, fine in ((ok, True), (dict(ok, quote_at="2027-01-05T07:00:00Z"), False), (dict(ok, quote_at=None), False), (dict(ok, quote_at="2026-12-20T07:00:00Z"), False), ({"price": None, "quote_at": None}, True)):
+        for x, fine in ((ok, True), (dict(ok, quote_at="2027-01-05T07:00:00Z"), False), (dict(ok, quote_at=None), False), (dict(ok, quote_at="2026-12-20T07:00:00Z"), False), ({"price": None, "quote_at": None, "earn": "UNKNOWN", "earn_needed": False}, True)):      # a name without a price was turned away before its report was asked about
             two = [row(), GONE[1]]
             got = receipt(run(two, pub=publication(two, cut={"sources": {"primary": dict(WHOLE), "rebound_list": dict(listed(), read=0)}, "considered": {source: {"QQZ.US": x}, other: {"QQA.US": ok}}})))
             assert (got["sources"][source]["day"] != "technical") is fine and got["sources"][other]["day"] != "technical", (source, x)
@@ -929,7 +945,9 @@ def test_d7_the_log_and_the_switch(tmp_path, capsys):
     s = Store()
     assert R.main(["--input", str(f)], now=NOW, store=s, env={"TFB_RECEIPT_WRITE": "on"}) == 0 and len(s.seals()) == 2
     assert R.main(["--input", str(tmp_path / "none.json")], now=NOW, store=Store(), env={"TFB_RECEIPT_WRITE": "on"}) == 0
-    assert R.main(["--input", str(f)], now=NOW, store=Store(cut=(1, "before")), env={"TFB_RECEIPT_WRITE": "on"}) == 1
+    assert R.main(["--input", str(f)], now=NOW, store=Store(cut=(2, "before")), env={"TFB_RECEIPT_WRITE": "on"}) == 1      # the store fails as the receipt is written
+    lost = Store(cut=(1, "before"))                                           # 1.0.2: it fails as the session before is read - that day's proof is not known,
+    assert R.main(["--input", str(f)], now=NOW, store=lost, env={"TFB_RECEIPT_WRITE": "on"}) == 0 and [r["kind"] for r in lost.seals()] == ["rehearsal-technical"]      # and the receipt is technical
     s = Store()
     assert R.main(["--input", str(f)], now=OPENS, store=s, env={"TFB_RECEIPT_WRITE": "on"}) == 0 and s.data == []
     said = capsys.readouterr().out
@@ -1048,7 +1066,7 @@ def test_d8_the_step_has_every_setting_of_the_four_workflows_with_its_own_expres
 
 def test_d8_pins_and_ci():
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert R.__version__ == "1.0.1" and '("decision_receipt", "1.0.1", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.0.0", ' in pins and '("daily_plan", "1.37.0", ' in pins
+    assert R.__version__ == "1.0.2" and '("decision_receipt", "1.0.2", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.1.0", ' in pins and '("daily_plan", "1.38.0", ' in pins
     assert "tests/test_decision_receipt.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
@@ -1213,7 +1231,7 @@ SECOND = "SECOND SOURCE - the rebound list of 2027-01-03, place 1"
 
 def test_d3_a_name_of_an_unused_list_spoils_no_purchase():
     """ChatGPT P1-1 of 3f265a87, its first case: a calm market, and a name of the list that nobody asked for with a later time."""
-    ok, odd = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z"}, {"price": 30.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T08:20:01Z"}
+    ok, odd = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}, {"price": 30.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T08:20:01Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     rows = [row(), GONE[1]]
     for asked, want in ((False, ("BUY", "NO BUY")), (True, ("BUY", "technical"))):
         list_ = dict(listed(), read=0) if asked else {"mode": "on", "whole": True, "why": "", "said": "the market's state does not buy the list"}
@@ -1265,7 +1283,7 @@ def test_d3_a_name_that_has_left_is_not_judged_again():
 @pytest.mark.parametrize("damage", [{"Stop": "48.5", "Zone Low": "48.5"}, {"Rank": "0"}, {"Rank": ""}, {"Qty": "0"}])
 def test_d3_an_invalid_ticket_of_the_main_list_holds_the_seats_it_took(damage):
     """ChatGPT P1 of ca4998b9: the main list's day was technical for its ticket, and the rebound list, bought from with the seats left, was judged as if nothing were wrong."""
-    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z"}
+    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     calm = {"mode": "on", "whole": True, "why": "", "said": "the market's state does not buy the list"}
     cut = lambda list_: {"sources": {"primary": dict(WHOLE), "rebound_list": list_}, "considered": {"primary": {"QQA.US": ok}, "rebound_list": {"QQF.US": ok}}}  # noqa: E731
     day = lambda rows, list_: {k: v["day"] for k, v in receipt(run(rows, pub=publication(rows, cut=cut(list_))))["sources"].items()}  # noqa: E731

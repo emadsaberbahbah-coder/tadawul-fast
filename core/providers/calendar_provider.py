@@ -2,9 +2,263 @@
 # core/providers/calendar_provider.py
 """
 ================================================================================
-Calendar Provider — v1.4.0 (NEXT DIVIDEND DETAIL: AMOUNT, CURRENCY, PAY DATE)
+Calendar Provider — v1.5.0 (HOW EACH EARNINGS REQUEST WENT)
 ================================================================================
 NEW module (owner greenlight 2026-07-05; Forward-Looking Layer plan, Phase F1).
+
+v1.5.0 (2026-12-23) — a request that failed is not an empty answer.
+WHY: ChatGPT's review of PR #1359 at fa11e129 (P1-2). fetch_earnings_map
+returns {} for a timeout, for an HTTP error, for an answer that is an error
+object and for an honest "nothing is scheduled" alike, so the calendar tab
+could not tell a name without a report in sight from a name nobody had been
+answered about, and the Daily Plan cleared both.
+WHAT: fetch_earnings_report(symbols, days_ahead) -> (dates, asked). dates is
+fetch_earnings_map's own answer, value for value. asked[SYMBOL] = {"outcome",
+"why"} for every symbol given: "answered" (its code was in a request that
+came back as an earnings list, with or without a date for it), "failed" (the
+request raised, timed out, or its answer was no earnings list), "rejected"
+(the provider answered 404 for that one code), "not covered" (it has no code
+at the provider, or its market is the Saudi one, which the provider does not
+cover) or "not asked" (no key, the run's request limit). An answer that is a dict
+without an "earnings" list, or anything that is no list, is no answer: the
+batch is logged as failed where it used to read as empty. fetch_earnings_map
+is that function's first value. fetch_event_context_report(symbols) (+ the
+_sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
+name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
+and every other function are v1.4.0.
+After the review of 61ac5169 (P1-2, P1-3), still 1.5.0, in _earnings_read:
+ONE COLLECTION OF AN OBJECT'S IDENTITIES (local_ids) for every decision about
+identity - whether it names itself, whether it is identified, whose its
+report is - so that an entry named by the sole key of its box inherits
+nothing. A DAY IN A NAME'S LIST: the mark begins at the name field itself, so
+a day beside the code in a list makes the answer malformed, and such a day is
+no name (it does not put the code in doubt).
+After the review of eb40a90f (P1-2, P1-3, P2-1), still 1.5.0, all in
+_earnings_read: THE SOLE KEY OF A BOX NAMES ITS ENTRY (named, the resolver) -
+a key over nothing but reports is handed to the resolver apart, as a label,
+and where the entry's names establish no security without it the label is
+its name too (the last step had left such an entry with no code at all, and
+its near day was nobody's). A DAY IN A LIST IS A DAY (examine, a_day): the
+mark that a calendar day stands in an object of a name's box is set by the
+one traversal, also inside the object's lists; the search of its own
+(dated) is gone. EVERY FIELD THAT ENDS IN "NAME" IS DESCRIPTION (describes).
+After the review of a23f06d2 (P1-2, P1-3), still 1.5.0, all in _earnings_read:
+A DAY IN A NAME'S BOX IS A REPORT WITHOUT A REPORT DATE (examine, dated): what
+stands in a name's box stays quiet only while it is identity - an object there
+that gives a calendar day in a field of its own ({"code": QQA, "date": its
+fiscal day}) is a report that says no day of announcement, and the answer is
+malformed. WHAT A SECURITY IS CALLED AND WHERE IT TRADES NAMES NOTHING (named,
+describes): "name": "JD.com" and "exchange": "U.S" have a foreign code's shape
+and were taken for a second security. A KEY OVER NOTHING BUT REPORTS IS THEIR
+LABEL (named, reports_only): it was added to the names of the box, and the
+entry around a child's report became "of two codes".
+After the review of ac0eff29 (P1-1, P1-2), still 1.5.0: A SECURITY'S KEY NAMES
+THE OBJECTS OF A LIST UNDER IT (_earnings_read's examine): the key's identity
+passes through lists, so that a fiscal-only object in a list under "QQA.US"
+is a report of QQA without a date, as it is directly under the key. A BOXED
+NAME IS READ BY THE ROLES OF ITS FIELDS (named): a list's values are names;
+of an object, a key that is a security's code, what its identifier fields
+(code, symbol, ticker) hold, and of every other field only a whole code - an
+exchange's "US" or a company's name is description, whatever other security
+is asked beside it; a report inside the box is no part of the name.
+After the review of 6c6d7cee (my own A, B, C before it; its P1-1 to P1-3),
+still 1.5.0: ONE RESOLVER FOR WHOSE A REPORT IS. Everything that names a
+report goes, as it was given, to the one reading of names (_earnings_read):
+its own names; EVERY code key above it (B: not the innermost and the
+outermost alone); and - when none of its own names is a code - what it
+INHERITS, the names of the object it stands inside: a report, a named object,
+THE ANSWER ITSELF (P1-2: {"code": "QQA.US", "earnings": [{"report_date":
+...}]}). A child whose name is there and is no code (null, "", "-", "#N/A",
+its parent's own ticker) is its parent's - field presence does not decide; a
+parent that names two securities hands both down, and its unnamed child is
+nobody's; a child that names a code is its own. A NAME IN A LIST OR AN OBJECT
+(C) is no name (malformed), and what the box holds is read with the other
+names: one requested security keeps the report's day, a second code or a
+text that is no code leaves it nobody's. AN IDENTIFIED OBJECT INSIDE A REPORT
+DATE (P1-3) - named, or under a security's code - is no value of that date,
+and without a report date of its own it is a report of its issuer that has
+no date: that issuer is malformed too, and its fiscal "date" dates nobody.
+THE EXAMINATION'S MARKS ARE NO TEXT (A): what examine() keeps with a report
+stood under two text keys that a JSON answer can carry - a field of that
+name hid a near report date behind its own values; they are objects now.
+AN ALIAS IS EXCLUDED BY THE SECURITY IT NAMES (P1-1; fetch_earnings_report):
+QQA-IS.US, asked beside the listing QQA.IS, is the security of the listing's
+untranslated code QQA.IS.US - by the normalized identity of every request of
+the run, not by its spelling.
+After the review of d816c215 (P1-1 to P1-4), still 1.5.0: ONE BOUNDED
+EXAMINATION (_earnings_read's examine) takes the place of the three searches
+that read the same evidence differently - the reviewer's recommendation. It
+finds every report outside the entries of the earnings list and keeps with
+each: the identities around it (the names it gives itself, the codes above
+it, and - for one that has neither - the security of the report or named
+object that it stands inside), the days that are its own (a report inside a
+report date keeps its own identity and takes its day with it), and whether a
+bound cut the examination short - one account for the whole of it: six
+containers deep from the answer or from an entry, 5,000 elements of one list
+or object, 20,000 containers. The list's place and what stands beside it are
+examined together; a field that was given twice is opened. A REQUESTED CODE
+IS NO ALIAS (fetch_earnings_report): the untranslated code of a listing
+(QQA.IS.US for QQA.IS) is not read as the listing's own in its answer when
+the page's own QQA.IS.US is asked in the same run.
+After the review of 013bbe3c (P1-1 to P1-4), still 1.5.0: AN EXACT REQUESTED
+TICKER IS A NAME, AND A PLACEHOLDER IS LITERAL (_earnings_read). A text that
+is the exact ticker of a requested code names that code's security - NA beside
+the code QQA.US, with NA.US asked, is a second security and no missing value.
+A placeholder is known by a sign that no ticker holds ("#N/A", "N/A", "-");
+NA, NAN and N-A are tickers' shapes. A REPORT BESIDE THE LIST IS READ TOO: an
+empty earnings list, or one with a far date, does not answer for a report
+under another key of the answer or inside one of its entries - each is opened
+in turn. THE SEARCH IS BOUNDED AND SAYS WHEN IT WAS: by depth, by the elements
+of one list or object and by the nodes it looks at; an answer that could not
+be looked through is malformed, with or without its list - silence clears
+nothing. THE ENCLOSING KEY IS A NAME: the code that a report stands under is
+read with the names the report gives itself ({"QQA.US": {"ticker": null}} is
+QQA's; a readable name of another security beside it leaves the entry
+nobody's). THE PAGE THAT WRITES ".US" IS TAKEN AT ITS WORD (_explicit_us,
+_calendar_code): QQA.IS.US is a US class share and is asked as written - the
+repair into the Istanbul or Lisbon listing is for a ".US" that the normalizer
+introduced (QQA.IS). The two share a normalized code and are two requests.
+After the review of d8e850a2 (P1-1, P1-2, P1-3, P1-5), still 1.5.0: WHOSE AN
+ENTRY IS, IS TOLD BY ITS READABLE CODE FIRST (_earnings_read). Beside a code
+that can be read, two kinds of second name are missing values and no more: an
+explicit placeholder ("-", "#N/A") and the code's OWN ticker without its venue
+(QQA beside QQA.US) - and the own ticker is told before any weaker likeness
+(QQA is also how QQAB.US begins: it does not make the entry two codes'). Any
+other text that is no code leaves the entry nobody's. A NAME THAT IS A MARKER
+IS READ: when every identity that can be read in the entry is ONE requested
+security the entry is its own - malformed, and its day is kept; identities
+that conflict give the day to nobody. A REPORT IN THE WRONG PLACE IS READ: an
+object that gives a report date and is no entry of the earnings list - in the
+list's place, under a key (its name, when it gives itself none), in a list
+within the list, or as the answer itself - makes the answer malformed, not an
+ordinary failure, and its day blocks. A BARE CLASS SPELLING IS A US CLASS
+SHARE (_us_class): QQA-C and QQA-L are asked as QQA-C.US and QQA-L.US, the
+code of the page's own QQA-C.US, before any venue translation - QQA.L, with
+the page's dot, is still the London listing. THE FALLBACK IS ASKED ONLY UNDER
+A TICKER THAT IS THE SYMBOL'S OWN (_fallback_is_its_own): QQA.L.US strips to
+QQA.L, the London listing's ticker; under a ticker that this calendar would
+ask about by another request code the fallback's word establishes nothing,
+and it is not asked. Two spellings that share a source are one security.
+After the review of b3b9da28 (P1-1 to P1-3, P2), still 1.5.0: A FIELD THAT IS
+A MARKER WAS SAID, AND IS NO ORDINARY FAILURE (_earnings_read). The earnings
+list given twice or under "Earnings" is no report for the request (malformed:
+what was known does not clear on), and every entry that its values hold is
+still read - a near report blocks. A report date given twice keeps each day
+that is a date. A NAME that is a marker leaves the entry nobody's, for the
+whole request: the doubt is not resolved by the field beside it. A second name
+that is no code and points to no OTHER requested security ("-", "#N/A", the
+code's own ticker) is a missing value, as a null is: the entry is its code's,
+malformed, and its day is read; one that is cut from another requested code
+names two. "A requested code" is one of THIS request (P2). EVERY SYMBOL OF ONE
+REQUEST HAS ITS ANSWER (fetch_earnings_report): QQA and QQA.US, QQA.B and
+QQA.B.US, QQV.L and QQV.LSE are one request; the symbols after the first had
+no word of the provider's and were answered by the fallback alone.
+request_code(symbol) is that request's code, for the calendar's run.
+After the review of 28a1adda (P1-3, P1-4, P2), still 1.5.0: A CODE THAT IS A
+REQUESTED ONE WITH SOMETHING AMISS IS NOBODY'S (_earnings_read): the requested
+code with its end left off ("QQA.B", "QQA.B.U" beside QQA.B.US - the class
+letter is not a venue), one that goes on after it, one with more than one class
+sign or with nothing between two signs ("QQA..B.US", "QQA---B.US"), and the
+requested code's letters with its signs set otherwise ("QQAB.US"). Its entry is
+no report (malformed). The answer is another request's only for a whole code
+of ANOTHER ticker or venue. A FIELD GIVEN TWICE IS A MARKER THAT IS NO VALUE
+(_get_json): a tuple, which no JSON value decodes to - two "earnings" fields
+of one object each no longer make a list of two entries. A field that the
+reader reads, written in another case beside it or alone ("EARNINGS",
+"Report_Date"), stands in that field's place as such a marker too. ONE ENTRY
+UNDER BOTH SPELLINGS OF A REQUESTED CLASS, both asked, is that security's and
+is given to each (P2).
+After the review of 49f8b279 (P1-1, P1-3), still 1.5.0: ONE CLOCK - a caller
+hands its own day in (fetch_event_context_report(symbols, today),
+fetch_earnings_report(today=), both Yahoo readers) and every reading of the
+report is counted from it: the request's window, which days are ahead, which
+supplier names the earlier one. The provider's own day (UTC) is the day
+before the calendar's (Riyadh) for three hours of every night. THE PRIMARY'S
+OWN DAYS ARE SAID APART (asked[SYMBOL]["own"]): whether an answer replaces
+what was known is the caller's to decide on the primary's own word and days.
+AN ISSUER THAT CANNOT BE TOLD IS NO STRANGER: "QQA", "QQA.", "-", "#N/A" name
+no security - an entry under such a text is nobody's (malformed). Only a
+whole code - a ticker and its venue - of a security that was not asked makes
+the answer another request's. A FIELD GIVEN TWICE WITH TWO VALUES in one
+object of an earnings answer is taken as neither (_get_json): the order of
+the fields decided between a clearance and a block.
+After the review of ab5c4d2e (P1-1, P1-4, P1-5), still 1.5.0: EVERY report
+after a name's first is handed on - there is no bound (a calendar is read
+over two midnights, and runs fail on successive days). THE FALLBACK DOES NOT
+ANSWER A READING THAT WAS NO REPORT: where the primary's own reading of a
+name is "malformed", a date that Yahoo gives stays on the row - it blocks
+when it is near - and the name stays malformed. AN ENTRY THAT NAMES TWO
+SECURITIES IS NO REPORT: its own code beside a stranger's, or two strangers,
+is "malformed" like two codes of the request; only an entry whose every name
+is ONE code that was not asked makes the answer another request's.
+After the review of 91494745 (P1-1 to P1-4; ruling 8), still 1.5.0: EVERY
+UPCOMING DAY IS HANDED ON, NOT THE EARLIEST ALONE. With reports on the 9th
+and the 12th the answer was "the 9th"; a calendar that is read a day later
+then knows of no report at all. _earnings_read() gives every upcoming day
+of a code (`more`), both Yahoo readers give every day of their reading
+(_Reading.days, _Day.days), _yahoo_calendar_fill() unites the suppliers'
+days, and asked[SYMBOL]["then"] names every report after the first.
+THE REPORT'S DAY IS report_date AND NOTHING ELSE: the provider's "date" is
+the end of the fiscal period - it stood in for an announcement, and a period
+that ends on 31 December cleared a name. An entry without a report_date has
+no report date. "MALFORMED" IS NOT "FAILED": an answer that could not be had
+(HTTP 503, a timeout, no list, another request's answer) leaves what was
+known yesterday standing for its time; a report that was read and is none
+(a day that is no date or is missing, a name field that is no name, an
+entry that is nobody's, a Yahoo value that is no date) does not - it may be
+a nearer report. AN ENTRY WITH A DAMAGED NAME BESIDE A READABLE ONE keeps
+its day for that one code (it must still block); readable names of two
+codes stay unresolved.
+After the review of da2b4d5e (P1-5, P1-6, P2), still 1.5.0: A DAY THAT HAS
+PASSED IS LEFT OUT BEFORE THE EARLIEST IS CHOSEN (_yf_calendar_dates: 7 and
+12 Nov read on 10 Nov give the 12th - the 7th was taken, thrown away as
+past, and the history's 24 Dec cleared). AN ADVERSE DATE THAT WAS OBTAINED
+IS KEPT, WHOEVER GAVE IT (_yahoo_calendar_fill with a report): Yahoo, asked
+about a name because its ex-dividend date was missing, names an earlier
+report than the primary did - the earlier one stands, and the row says
+whose it is. A VALUE THAT IS NO DATE IS NO DATE (_whole_date, both Yahoo
+readers): "2026-12-24x" was read by its first ten letters. A reading that
+holds such a value raises _YahooNotADate with what could be read beside it:
+that stays on the row - a near report still blocks - and the name's request
+is "failed", so nothing is cleared on it. A FIELD THAT IS THERE IS READ
+(_earnings_read): a null or empty code, symbol or ticker is no name and is
+not skipped; the report's day is "report_date" whenever the entry has that
+field - a false or a null there is no date, and the entry's "date" (the
+provider's period end) is not read in its place.
+After the review of a66133c9 (P1-6, P1-7), still 1.5.0: AN ANSWER IS ITS
+REQUEST'S OWN BY EVERY NAME IT GIVES. The symbols it echoes, when it echoes
+any, are a text of this request's codes - a list, a null or an empty text in
+that place fails the request. Every name of an entry (code, symbol, ticker)
+is a text and all of them are ONE code of the request; an entry that says
+one code in one field and another in the next is the report of neither. A
+report date is one whole date ("2026-12-24x" is none). TWO READINGS OF THE
+FALLBACK THAT DISAGREE GIVE THE EARLIER DAY (_yahoo_calendar_one): a report
+that may be near must still block. And a date that the fallback gave says
+whose it is and what the primary request did: asked[SYMBOL] = {"outcome":
+"answered", "supplier": "yahoo", "primary": {...}, "why": "by the Yahoo
+fallback, the primary request failed: HTTP 503"}.
+After ChatGPT's review of that correction (5b57d31b; P1-4, P1-5): EACH REQUEST
+ANSWERS FOR ITS OWN CODES ALONE, AND AN ANSWER IS WHOLE OR IT HAS FAILED.
+With the 404 split on, a three-code request that answered 404 was split; the
+first half reported a name's earnings in two days, the second half answered
+503, and the error of the second half threw the first half's answer away -
+the calendar then kept an older, distant date for that name. And an HTTP 200
+that carried an error beside an empty list, a list that held null, and an
+entry whose date was "31 November" all read as "answered, nothing scheduled".
+_earnings_answers() makes the requests of the NEXT report: a half that
+answers keeps its answers whatever the other half does. _earnings_read()
+reads one answer: it is the request's own and whole only when it is an
+earnings list without an error beside it, the symbols it echoes (EODHD
+echoes the request's) are the request's, and every entry is an object with
+a code of this request and a report date that is a date. Else the codes it
+cannot speak for are "failed" - every code of the request, or the one code
+whose entry was damaged - while any date that could be read is kept, so a
+report that is near still blocks; an entry of a code that was not asked is
+given to nobody. A list that is honestly empty is an answer, as it was.
+Functions added: _earnings_read, _earnings_answers, _why_failed,
+fetch_earnings_report, fetch_event_context_report,
+fetch_event_context_report_sync. Removed: 0 (fetch_last_earnings_map and its
+_earnings_items_split are main's, byte for byte). Rollback: git revert.
 
 v1.4.0 (2026-11-03) — the next declared dividend's AMOUNT, not only its date.
 WHY (3 Nov 2026): Calendar_Events, written 2 Nov 16:28 Riyadh, read
@@ -260,7 +514,7 @@ try:  # v1.1.0 (Fix F2): optional — fallback no-ops when absent
 except Exception:  # pragma: no cover - environment dependent
     _yf = None  # type: ignore
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 PROVIDER_NAME = "calendar"
 
 logger = logging.getLogger("core.providers.calendar_provider")
@@ -277,6 +531,9 @@ __all__ = [
     "fetch_ipos_sync",
     "fetch_last_earnings_map",
     "fetch_last_earnings_sync",
+    "fetch_earnings_report",
+    "fetch_event_context_report",
+    "fetch_event_context_report_sync",
     "fetch_next_exdiv_detail",
     "fetch_next_exdiv_detail_sync",
 ]
@@ -355,6 +612,7 @@ def _today() -> _dt.date:
     return _dt.datetime.now(_dt.timezone.utc).date()
 
 
+
 def _iso(d: _dt.date) -> str:
     return d.strftime("%Y-%m-%d")
 
@@ -367,6 +625,23 @@ def _parse_date(raw: Any) -> Optional[_dt.date]:
         return _dt.datetime.strptime(s, "%Y-%m-%d").date()
     except Exception:
         return None
+
+
+def _us_class(symbol: str) -> str:
+    """P1-5 of ChatGPT's review of d8e850a2: a share class written with a dash
+    and NO venue - QQA-C, QQA-L - is a US class share by the pages' own
+    convention (a venue stands after a dot), and is asked as that spelling
+    with its venue: QQA-C.US, the code of the page's QQA-C.US itself. The
+    shared normalizer turns a one-letter class into a dot first and then
+    reads QQA.L as a London listing and QQA.C as no US listing at all: QQA-C
+    and QQA-C.US were two securities under one Yahoo ticker, and QQA-L was
+    asked about in London. A class of several letters already gets .US there;
+    a symbol with a dot is the page's own word for its venue and is left as
+    it is. PURE."""
+    head, dash, cls = symbol.partition("-")
+    if dash and "." not in symbol and head.isalnum() and len(cls) == 1 and cls.isalpha():
+        return symbol + ".US"
+    return symbol
 
 
 def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
@@ -382,7 +657,7 @@ def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
             ksa.append(sym)
             continue
         try:
-            code = (_to_eodhd(sym) or "").strip().upper()
+            code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
         except Exception:
             code = ""
         if code:
@@ -398,7 +673,27 @@ async def _get_json(client: httpx.AsyncClient, path: str,
     p.setdefault("fmt", "json")
     r = await client.get(f"{_base_url()}{path}", params=p)
     r.raise_for_status()
-    return r.json()
+    if path != "/calendar/earnings":
+        return r.json()
+
+    # After ChatGPT's review of 49f8b279 (additional hardening): an object of an earnings answer that gives ONE field twice with
+    # two values says two things, and a decoder that keeps the last of them lets the order of the fields decide - 12 Nov then
+    # 24 Dec cleared, 24 Dec then 12 Nov blocked. Neither value is taken: the field holds a marker which no reader of a code,
+    # of a date or of a list accepts - an entry with it is no report (malformed), an answer whose list is given twice is no
+    # earnings list (failed: what was known stands). A field that is given twice with the same value is one.
+    def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, v in pairs:
+            # P1-4 of 28a1adda: the marker is a TUPLE - no JSON value decodes to one, so nothing can take it for a value of the
+            # provider's. (A list did: two "earnings" fields with one object each became a list of two entries, a whole answer.)
+            # And a field that the reader reads, written in another case ("Earnings", "Report_Date"), is neither taken for the
+            # field nor passed over beside it: it stands in the field's place as a marker too - {"earnings": [], "EARNINGS":
+            # [an entry]} is no whole, empty answer.
+            if k != k.lower() and k.lower() in ("earnings", "symbols", "code", "symbol", "ticker", "report_date"):
+                k, v = k.lower(), ("named otherwise", v)
+            out[k] = ("given twice", out[k], v) if (k in out and out[k] != v) else v
+        return out
+    return r.json(object_pairs_hook=once)
 
 
 def _client() -> httpx.AsyncClient:
@@ -408,6 +703,592 @@ def _client() -> httpx.AsyncClient:
         limits=httpx.Limits(max_keepalive_connections=8, max_connections=16),
         headers={"User-Agent": f"TFB-calendar-provider/{__version__}"},
     )
+
+
+# ----------------------------------------------------------------------------- #
+# v1.5.0 - what an earnings answer is, and how a request that gave none went
+# ----------------------------------------------------------------------------- #
+def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
+                   also: Optional[Dict[str, str]] = None,
+                   more: Optional[Dict[str, List[str]]] = None) -> Dict[str, Tuple[str, str, str]]:
+    """v1.5.0, after ChatGPT's review of 5b57d31b (P1-4, P1-5): what ONE decoded
+    /calendar/earnings answer says of each code of the request it answers -
+    {code: (outcome, why, earliest upcoming date or '')}. PURE.
+    The answer is the request's own and whole only when it is an earnings list
+    (bare, or under "earnings") without an error beside it, when the symbols
+    it echoes - if it echoes any - are the request's, and when every entry is
+    an object with a code of this request and a report date that is a date.
+    Then a code with an entry is answered with its date, and a code without
+    one is answered: nothing is scheduled in the window.
+    Anything else fails, and no failure is an empty answer: an answer that is
+    no list, carries an error, echoes other symbols, or holds an entry that is
+    no object, names no code or names a code that was not asked, fails every
+    code of the request; an entry whose date is no date fails its own code. A
+    date that could be read for a code of this request is kept whatever
+    failed - a report that is near must still block - and an entry of a code
+    that was not asked is given to nobody.
+    also: {untranslated code: the code that was asked for it} (v1.3.2).
+    After ChatGPT's review of 91494745 (P1-1 to P1-4):
+    more, when a dict is handed in, takes {code: every upcoming day read for
+    it, earliest first}: the earliest is the date of the answer, and the days
+    after it are not thrown away - the earliest may have passed by the time
+    the calendar is read.
+    The report's day is the entry's "report_date" and nothing else: the
+    provider's "date" is the END OF THE FISCAL PERIOD, and an entry without a
+    report_date has no report date.
+    An outcome is "failed" when the answer could not be had or is not this
+    request's (no list, an error beside it, another request's symbols, an
+    entry of a code that was not asked), and "malformed" when the answer was
+    read and holds something that is no report: an entry whose own day is no
+    date or is missing, or whose name fields are damaged beside a readable
+    one (its code), or an entry that cannot be given to one code - no
+    readable name, names of two codes (every code of the request: whose
+    report it is, is not known). A transport outage leaves
+    what was known yesterday standing for its time; an unreadable report
+    does not - it may be a nearer one.
+    An entry with a damaged name field beside readable ones still gives its
+    day to the ONE code that the readable names give: that code's report is
+    malformed, the answer has failed for the others, and a day that was read
+    for an issuer who is not in doubt must still block. Readable names of two
+    codes stay unresolved."""
+    asked = {c: c for c in batch}
+    for raw, cal in (also or {}).items():
+        if cal in asked:
+            asked.setdefault(raw, cal)
+    # a share class is one code whether its ticker is written BRK-B or BRK.B: an entry under the other spelling is that code's own, when
+    # no second code of the request reads the same way
+    def loose(code: str) -> str:
+        head, dot, venue = code.upper().rpartition(".")
+        return (head.replace("-", ".") + dot + venue) if dot else code.upper().replace("-", ".")
+    spelled: Dict[str, List[str]] = {}
+    for c in batch:
+        spelled.setdefault(loose(c), []).append(c)
+    # a whole code names a security: a ticker (letters, digits, one class sign inside) and, after the last dot, its venue (letters)
+    # P1-3 of 28a1adda: ... and no more than ONE class sign, with letters or digits on both sides of it ("QQA..B.US" and
+    # "QQA---B.US" are no codes). And a text that is a requested code with its END LEFT OFF - "QQA.B" or "QQA-B" or "QQA" beside
+    # a requested QQA.B.US - names no other security, however whole it looks: the class letter is not a venue. Nor does a text
+    # that goes on where a requested code ends, or one that has a requested code's letters and digits with the signs set otherwise
+    # ("QQAB.US" beside QQA.B.US): whose it is, is not known.
+    # P2 of b3b9da28: "a requested code" is a code of THIS request, and an untranslated code that stands for one of them - not a
+    # translated alias of another batch (a QQV.L that is asked elsewhere changed what QQA.US's own request said).
+    plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    here = list(batch) + [raw for raw, cal in (also or {}).items() if cal in asked]
+    exact: Dict[str, set] = {}                     # the exact ticker of each requested code (its code without the venue) -> the securities it names
+    for c in here:
+        head = c.upper().replace("-", ".").rpartition(".")[0]
+        if head:
+            exact.setdefault(head, set()).add(loose(asked.get(c, c)))
+
+    def kin(code: str) -> List[str]:
+        """The requested codes that the text is cut from, goes on after, or has the letters and digits of."""
+        flat, tight, out = code.replace("-", "."), [ch for ch in code if ch in plain], []
+        for c in here:
+            mine = c.upper().replace("-", ".")
+            if mine != flat and (mine.startswith(flat) or flat.startswith(mine)):
+                out.append(c)                       # one is the other with its end left off: "QQA.B", "QQA.B.U" beside QQA.B.US
+            elif loose(c) != loose(code) and tight and [ch for ch in c.upper() if ch in plain] == tight:
+                out.append(c)                       # the same letters and digits, the signs set otherwise: "QQAB.US" beside QQA.B.US
+        return out
+
+    def shaped(code: str) -> bool:
+        head, dot, venue = code.rpartition(".")
+        parts = head.replace("-", ".").split(".")
+        if not (bool(dot) and 1 <= len(venue) <= 8 and all(ch in plain[:26] for ch in venue) and 1 <= len(head) <= 14):
+            return False
+        if not (1 <= len(parts) <= 2 and all(part and all(ch in plain for ch in part) for part in parts)):
+            return False
+        return not kin(code)
+
+    # P1-1, P1-2 of b3b9da28: a field that was given twice with two values, or under its name in another case, stands in the
+    # answer as a marker (a tuple: _get_json). What it holds was SAID, and is contradicted or misnamed: it is no report
+    # (malformed - what was known does not clear on), and an adverse day that can still be read inside it is kept.
+    def within(value: Any) -> List[Any]:
+        """Every value that a marker holds, markers inside it opened; a value that is none, by itself."""
+        if not isinstance(value, tuple):
+            return [value]
+        return [x for part in value[1:] for x in within(part)]
+
+    # ONE BOUNDED EXAMINATION (the reviewer's recommendation on d816c215: "one bounded traversal that keeps the enclosing
+    # identities, report dates, contradictions and examination status together"). Every report that the answer holds outside
+    # the entries of its earnings list - in the list's place, beside the list, in a list within it, inside an entry, inside
+    # a report date - is found by examine(), which keeps with each report the identities around it and the days that are
+    # its own, and says whether a bound cut it short.
+    #   A REPORT is an object that gives a report date (P1-3 of d8e850a2: "an identifiable report object in the wrong
+    #   container" makes the answer malformed, and is read like an entry: its day blocks).
+    #   ITS IDENTITIES are handed, all of them and as they were given, to the ONE RESOLVER below - the reading of an entry's
+    #   names, which says: one requested security, nobody's, two securities', or a stranger's (the reviewer's recommendation
+    #   on 6c6d7cee: "a shared identity resolver that returns a unique security, an absent identity or a conflict. Use that
+    #   same result for inheritance, marked names, boxed names and enclosing keys"). They are:
+    #     - the names it gives itself (code, symbol, ticker; a name in a marker or in a box opened by the resolver);
+    #     - EVERY key above it that is a security's code (P1-3 of 013bbe3c; B of my own review of 6c6d7cee);
+    #     - and, when none of its own names is a code, what it INHERITS: the names of the object that it stands inside - of
+    #       a report, of a named object, of the answer itself (P1-4 of d816c215; P1-2 of 6c6d7cee). "Field presence alone
+    #       cannot decide inheritance": a child with "ticker": null, "", "-", "#N/A" or its parent's own ticker is its
+    #       parent's, by the placeholder and own-ticker rules of the resolver. "Only a uniquely resolved parent can pass its
+    #       identity down": a parent that names two securities hands both names down, and its unnamed child is nobody's.
+    #       "An explicitly identified child can still establish its own identity": one whose own name is a code inherits
+    #       nothing.
+    #   ITS DAYS are what its report date holds - opened when that is a marker, a list or an object - except what
+    #   belongs to a report INSIDE that box: "a nested object containing its own security and report date must retain
+    #   its identity" (P1-3 of d816c215). And an IDENTIFIED OBJECT inside a report date - one that gives a name, or stands
+    #   under a security's code - is no value of that date, with or without a report date of its own; without one it is a
+    #   report of its issuer THAT HAS NO DATE (P1-3 of 6c6d7cee: "the object identifies QQA inside a report-date field and
+    #   supplies no valid report date for it. QQA must also be malformed" - its fiscal "date" dates nobody's report).
+    #   THE BOUNDS (ruling 2, "apply them consistently across the entire examination, including nested reports and boxed
+    #   values"): six containers deep from where an examination starts - the answer, or an entry of its list - 5,000
+    #   elements of one list or object, and 20,000 containers in all. Where a bound stopped it, the answer was not read
+    #   whole, and clears nothing.
+    # (My own review of 6c6d7cee: the marks below were TEXTS, "\x00key" and "\x00days" - keys that a JSON answer can carry. An
+    # entry with such a field was taken for one that the examination had found, and the field's values for its days: a near
+    # report date was hidden by a field of the answer, and the answer still read as answered. They are objects: no JSON text
+    # produces them, and a field of that name in an answer is an unknown field like any other.)
+    KEY, DAYS, LENT = object(), object(), object()   # in what examine() found: all its identities; its own days. LENT: an entry named by the answer around it
+    NAMES = ("code", "symbol", "ticker")
+    looked = [0]                                   # the containers that the examination has entered
+    unsearched = [False]                           # ... and whether a bound stopped it
+
+    def is_code(text: Any) -> bool:
+        code = text.strip().upper() if isinstance(text, str) else ""
+        return bool(code) and (code in asked or len(spelled.get(loose(code), [])) == 1 or shaped(code))
+
+    # A NAME IN A BOX (C of my own review of 6c6d7cee, agreed: "malformed, with all readable identities considered together.
+    # Preserve an adverse day for exactly one established security"): a name field that holds a list or an object is no
+    # name - and what the box holds was said. What it holds is read with the other names, each value by its role (below):
+    # when all that is read names ONE requested security, the report is that security's, malformed, and its day is kept
+    # for blocking ({"code": ["QQA.US"], "report_date": near} was nobody's: the day was lost, and the next honest empty
+    # answer cleared the name); a second security in the box leaves it nobody's - as beside a name that stands plain.
+    # BY ITS ROLE (P1-2 of ac0eff29, ruling 4: "Preserve the structural role of values when reading a boxed name. Recognize
+    # explicit identifier fields and security keys. Keep exchange and descriptive metadata separate. Stop borrowing
+    # identifiers when entering a separately identified report. Continue to mark the enclosing boxed name malformed."):
+    #   - a marker or a LIST in a name field: each of its values, in the role of the field - they are names;
+    #   - an OBJECT: a KEY that is a security's code names that security; what its identifier fields (code, symbol, ticker)
+    #     hold are names; and of every other field - "value", "exchange", "name" - only a text that is a WHOLE CODE is
+    #     taken. An exchange's "US", a company's name, a ticker without its venue under such a field are description: they
+    #     neither name the report nor put it in doubt - whatever other security is asked beside it ("adding an unrelated
+    #     security to a batch cannot remove QQA's known report": "US" is how USB.US begins, and the ticker of US.US);
+    #   - a REPORT inside the box (an object that gives a report date) is no part of the name: it has its own identity and
+    #     its own day, and the examination finds it for itself.
+    # P1-3 of a23f06d2 ("the resolver still confuses descriptive fields and report boundaries"), both made HERE, in the
+    # one reader of a box, and nowhere else:
+    #   A. "PRESERVE EXPLICIT DESCRIPTIVE ROLES, particularly company name and exchange." A field that says what the
+    #      security is CALLED or WHERE it trades (DESCRIBES, by the letters of its key in any case: "name", "companyName",
+    #      "exchange", "Exchange_Code") gives no identity, whatever its text looks like. "JD.com" beside the code JD.US
+    #      and the exchange "U.S" have the shape of another country's security: they were taken for a second code, the
+    #      report was nobody's, its day was lost, and the next honest empty answer cleared the name. Nothing under such
+    #      a field is read as a name. Every OTHER field keeps the rule of a23f06d2: a text that is a whole code is taken,
+    #      asked or not ("neither requested nor unrequested conflicting text establishes a clean identity").
+    #   B. "GIVE A KEY BELONGING EXCLUSIVELY TO AN INDEPENDENTLY IDENTIFIED CHILD REPORT TO THAT CHILD." A security's key
+    #      that stands over nothing but report(s) - a report, a list of them, an object that holds nothing else - is the
+    #      label of those reports, which the examination gives them (keys); it is no name of the box. It was added to the
+    #      parent's names before the value was seen to be a report: {"value": QQA, "QQB.US": {its own report}} made QQA's
+    #      entry "of two codes", and QQA's near day was lost. A key over anything else - an object with content of its
+    #      own, a plain value, an empty list - names its security for the box, as before, and a second security there is
+    #      still refused ("continue refusing genuine identity conflicts within the same report").
+    DESCRIBES = ("name", "description", "exchange", "exchangecode", "market", "venue", "mic", "country", "currency", "type", "sector", "industry")
+
+    def describes(key: Any) -> bool:
+        """Whether a field says what a security is called or where it trades: its role is description (A). Every field
+        whose key ends in "name" is one (P2-1 of eb40a90f: issuerName, displayName, legalName, as companyName was) -
+        the identifier fields (code, symbol, ticker) are no such key, and stay under the rule of conflict."""
+        letters = "".join(ch for ch in key.lower() if "a" <= ch <= "z") if isinstance(key, str) else ""
+        return letters in DESCRIBES or letters.endswith("name")
+
+    def reports_only(value: Any, depth: int = 0) -> bool:
+        """Whether a value is a report, or holds nothing but reports - in a list, a marker or an object (B)."""
+        if isinstance(value, dict):
+            return "report_date" in value or (0 < len(value) <= 5000 and depth < 6 and all(reports_only(x, depth + 1) for x in value.values()))
+        if isinstance(value, (list, tuple)):
+            parts = value[1:] if isinstance(value, tuple) else value
+            return 0 < len(parts) <= 5000 and depth < 6 and all(reports_only(x, depth + 1) for x in parts)
+        return False
+
+    # P1-2 of eb40a90f - B took the parent's SOLE identity: {"code": {"QQA.US": {a report of QQA}}, "report_date": near} named
+    # no code at all once its key was the child's alone, and the near day was nobody's. "Retain the sole consistent
+    # security key for adverse evidence when the enclosing name has no independently established conflicting identity.
+    # Preserve the separation of an independently identified child where the parent already has its own established
+    # identity ... a two-stage resolution within the existing resolver. Determine the enclosing identity and the child
+    # identities before deciding which keys contribute to each." named() hands such keys to the caller apart (labels),
+    # and the ONE resolver decides: first what the report's names establish without them; then, only where they
+    # establish no security at all, the labels are its names too.
+    def named(value: Any, depth: int = 0, name: bool = True, labels: Optional[List[Any]] = None) -> List[Any]:
+        """Every value that a name field holds by its role (name: the role is a name's - else only a whole code is taken).
+        labels: takes the keys that stand over nothing but report(s) - the labels of those reports, no names here.
+        A calendar day inside a name's list or object is no name (P1-3 of 61ac5169: "cannot supply an issuer identity" -
+        ["QQA.US", "2026-09-30"] was of a code and a text that is none, and the entry's near day was nobody's)."""
+        if not isinstance(value, (tuple, list, dict)):
+            if depth and a_day(value):
+                return []
+            return [value] if (name or is_code(value)) else []
+        if depth > 6 or len(value) > (5001 if isinstance(value, tuple) else 5000):
+            unsearched[0] = True                   # the same bounds, the same account
+            return []
+        if isinstance(value, dict):
+            if "report_date" in value:
+                return []                          # a report of its own
+            out: List[Any] = []
+            for k, part in value.items():
+                if describes(k):
+                    continue                       # what it is called, where it trades: description (A)
+                if is_code(k):
+                    if not reports_only(part):
+                        out.append(k)              # a security's code as a key ...
+                    elif labels is not None:
+                        labels.append(k)           # ... unless it stands over nothing but report(s) (B): their label
+                out += named(part, depth + 1, k in NAMES, labels)
+            return out
+        return [x for part in (value[1:] if isinstance(value, tuple) else value) for x in named(part, depth + 1, name, labels)]
+
+    def in_box(value: Any) -> bool:
+        """Whether a name field stands in a list or an object (also inside a marker)."""
+        return isinstance(value, (list, dict)) or (isinstance(value, tuple) and any(in_box(x) for x in value[1:]))
+
+    def names_of(value: Any) -> List[Any]:
+        """The names that an object gives itself, each as it was given."""
+        return [value[k] for k in NAMES if k in value] if isinstance(value, dict) else []
+
+    def local_ids(given: List[Any]) -> List[Any]:
+        """The identities that names establish, as every decision about identity takes them (P1-2 of 61ac5169: "Extract
+        the local identity collection, including the sole-label fallback, into one helper. Use it consistently in
+        says_a_code(), identified() and the final resolver. Establish the local identities before borrowing an enclosing
+        identity"): each name by its role (named) - and, where those establish no security at all, the labels of the
+        reports in their boxes too. The last step had the fallback in the resolver alone: an entry named by its sole key
+        still BORROWED the name of the answer around it, and an object in another's report date that was named so lent
+        its fiscal day to that report."""
+        labels: List[Any] = []
+        told = [x for g in given for x in named(g, 0, True, labels)]      # (a name in a marker, a list or an object: every value that it holds)
+        if labels and not any(is_code(x) for x in told):
+            told += list(dict.fromkeys(labels))
+        return told
+
+    def says_a_code(value: Any) -> bool:
+        """Whether one of an object's own names is a security's code: it is identified by itself, and inherits nothing."""
+        return any(is_code(x) for x in local_ids(names_of(value)))
+
+    def identified(value: Any) -> bool:
+        """Whether an object gives a name that is a text - plain, in a marker or in a box. An error's own words ({"code": 429,
+        "message": ...}) give none: they name nothing and date nothing."""
+        return any(isinstance(x, str) and x.strip() for x in local_ids(names_of(value)))
+
+    def a_day(text: Any) -> bool:
+        """Whether a text is a calendar day: 2026-09-30, also with a time after it."""
+        t = text.strip() if isinstance(text, str) else ""
+        return (len(t) >= 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:10])
+                and (len(t) == 10 or t[10] in "T ") and _parse_date(t[:10]) is not None)
+
+    def lent(value: Dict[str, Any], around: List[Any]) -> List[Any]:
+        """All the identities of an object: its own names - and before them, when none of those is a code, the ones around it."""
+        return names_of(value) if says_a_code(value) else list(around) + names_of(value)
+
+    def examine(value: Any, under: Any = None, depth: int = 0, keys: Tuple[str, ...] = (), around: Tuple[Any, ...] = (),
+                box: Optional[List[Any]] = None, told: bool = False, quiet: bool = False, seen: Optional[List[bool]] = None) -> List[Any]:
+        """Every report that a value holds, each with all its identities (KEY) and its own days (DAYS).
+        under: the key that the value stands under; keys: the keys above it that are a security's code; around: the names
+        that it inherits - those of the object it stands inside; box: when the value is (part of) a report date, the list
+        that takes the values found in it - the days of the report whose date it is; told: it stands under a security's
+        code - directly, or through lists (P1-1 of ac0eff29: "keep the enclosing security identity through lists until the
+        relevant object is examined"); quiet: it stands inside a NAME's box, where only a report is found - what else
+        stands there is the name's, and is read by its role (named); seen: the mark of the nearest object above it inside
+        a name's box - set where a calendar day stands in that object, directly or inside its lists (P1-3 of eb40a90f:
+        "carry the indication that a calendar day was encountered through the existing bounded traversal, including scalar
+        values inside lists")."""
+        if not isinstance(value, (tuple, list, dict)):
+            if box is not None:
+                box.append(value)
+            if seen is not None and a_day(value):
+                seen[0] = True
+            return []
+        looked[0] += 1
+        if depth > 6 or looked[0] > 20000:
+            unsearched[0] = True
+            return []
+        if len(value) > (5001 if isinstance(value, tuple) else 5000):
+            unsearched[0] = True
+        parts = list(value.items())[:5000] if isinstance(value, dict) else [(None, x) for x in (value[1:5001] if isinstance(value, tuple) else value[:5000])]
+        out: List[Any] = []
+        mine_ = tuple(lent(value, list(around))) if isinstance(value, dict) else tuple(around)      # what it is named by, and hands down
+        every = list(mine_) + list(dict.fromkeys(keys))
+        if isinstance(value, dict) and "report_date" in value:
+            report: Dict[Any, Any] = dict(value)
+            report[KEY] = every if (every or not isinstance(under, str)) else [under]      # one that nothing names stands for the key it is under
+            mine: List[Any] = []                   # the days of this report: what its report date holds, and no other report's
+            report[DAYS] = mine
+            out.append(report)
+            for k, part in parts:
+                if k == "report_date":
+                    out += examine(part, k, depth + 1, keys, mine_, mine)
+                elif isinstance(part, (tuple, list, dict)):
+                    in_name = [False] if k in NAMES else None      # (P1-3 of 61ac5169: the mark begins at the name field itself)
+                    out += examine(part, k, depth + 1, keys + ((k,) if is_code(k) else ()), mine_, None, is_code(k), k in NAMES, in_name)
+                    if in_name is not None and in_name[0]:
+                        out.append({KEY: every, DAYS: [None]})      # a calendar day in the report's own name: malformed, and its day is still read
+            if not mine:
+                mine.append(None)                  # a report date that holds no value of its own
+            return out
+        if isinstance(value, dict) and depth and not quiet and (told or identified(value)):
+            if box is not None:
+                box.append(None)
+            box = None
+            dateless: Dict[Any, Any] = dict(value)
+            dateless[KEY], dateless[DAYS] = every, [None]
+            out.append(dateless)
+        # P1-2 of a23f06d2 ("a fiscal-only report disappears inside a name field"): quiet had hidden EVERY object of a name's
+        # box that gave no report date - also {"code": QQA, "date": "2026-09-30"}, under the answer's own "symbol": a report
+        # of QQA that says its fiscal day and no day of announcement. "Ordinary identity metadata may remain quiet. A
+        # separately identifiable report carrying a fiscal date without an announcement date must still make the answer
+        # malformed": in a name's box, an object in which a calendar day stands is such a report - whoever names it. The
+        # day dates nobody. I cannot tell a fiscal day from another one: every day there counts. P1-3 of eb40a90f: the day
+        # was looked for in the object's own fields alone, and "date": ["2026-09-30"] hid it again - "a list changes
+        # whether the distant report obtains replacement authority". The mark is set by this one traversal, in the
+        # object's fields and in the lists under them, as deep as it goes (seen).
+        mark = [False] if (quiet and isinstance(value, dict) and depth) else seen
+        for k, part in parts:
+            hush = quiet or (isinstance(value, dict) and k in NAMES)      # a name's box: of what stands in it only a report is found
+            if k is not None and is_code(k):
+                # under a security's code: what stands there is that security's - an object, or the objects of a list (and of
+                # a list within it). Inside a report date it is no value of the date; a day or a list of days there dates
+                # nobody, and leaves that security with a report that has no date.
+                if box is not None:
+                    box.append(None)
+                    if not isinstance(part, dict) and not hush:
+                        out.append({KEY: list(mine_) + list(dict.fromkeys(keys + (k,))), DAYS: [None]})
+                out += examine(part, k, depth + 1, keys + (k,), mine_, None, True, hush, mark)
+                continue
+            # P1-3 of 61ac5169: "Start the date indication at the outer name container, including a list without an intervening
+            # object." "symbol": ["QQA.US", "2026-09-30"] put the day in no object of the box, and nothing was marked. A name
+            # field of an object that is itself in no name's box begins a mark of its own, and a day found under it - in no
+            # object between - makes that object's answer malformed: a report without a report date, of whom the object names.
+            in_name = [False] if (isinstance(value, dict) and k in NAMES and not quiet and isinstance(part, (tuple, list, dict))) else None
+            out += examine(part, under if k is None else k, depth + 1, keys, mine_, box, told and k is None, hush, mark if in_name is None else in_name)
+            if in_name is not None and in_name[0]:
+                out.append({KEY: every, DAYS: [None]})
+        if mark is not seen and mark[0]:           # an object of a name's box in which a day stands: a report without a report date
+            if box is not None:
+                box.append(None)
+            marked: Dict[Any, Any] = dict(value)
+            marked[KEY], marked[DAYS] = every, [None]
+            out.append(marked)
+        return out
+    astray = "the answer holds a report that is no entry of its earnings list"
+    days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
+    own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
+    whole = ""                                     # what is wrong with the answer as a whole
+    entry = ""                                     # ... because of an entry that cannot be given to one code
+    items = payload.get("earnings") if isinstance(payload, dict) else payload
+    # P1-2 of 6c6d7cee (A): "the answer itself names the security" - {"code": "QQA.US", "earnings": [{"report_date": near}]}.
+    # "The ordinary-list path disconnects the entries from the identity of their enclosing object": the names of the answer
+    # are what an entry of its list inherits when none of the entry's own names is a code. Such an entry is no entry as the
+    # supplier writes one - it is malformed - and its day is its security's, and is kept.
+    root = names_of(payload)
+    twice = ""                                     # what is wrong with the answer because a field of it is a marker
+    examined = False                               # whether the whole answer has been examined already
+    if isinstance(items, tuple):
+        # P1-1 of b3b9da28: the list was given twice, or under "Earnings" - a detected contradiction is no ordinary failure of the
+        # request (a date that was known before must not clear on it). Every entry that any of its values holds is still read:
+        # a report that is near blocks.
+        twice = "the answer gives its earnings list twice or under another name"
+        items = [x for part in within(items) for x in (part if isinstance(part, list) else [part] if isinstance(part, dict) else [])]
+    elif not isinstance(items, list):
+        # NO list where the list should stand - one report in its place, the reports under their codes, a list under a key,
+        # the answer itself a report: the whole answer is examined, the list's place and everything beside it (P1-2 of
+        # d816c215: a single report in the list's place did not excuse the search beside it). An object in the list's place
+        # that names a code and gives no date is no report either: malformed. An object that names nothing and dates nothing
+        # - an error's words - is no list, as before.
+        found = examine(payload) if isinstance(payload, dict) else []      # (an object in the list's place that names a code and gives no date: found by it, as a report without a date)
+        examined = True
+        if found:
+            twice = astray
+            items = found
+    too_much = "the answer is too deep or too long to be read whole"
+    if not isinstance(items, list):
+        # ("a finite scan may refuse an answer at its limit. Silence cannot clear": an answer without its list that could not
+        # be looked through is no ordinary failure either - what was known does not clear on it)
+        return {c: (("malformed", too_much, "") if unsearched[0] else ("failed", "not an earnings list", "")) for c in batch}
+    if isinstance(payload, dict) and not examined:
+        # ... and beside a list that IS there: an empty list, or one with a far date, and the near report under another key of
+        # the answer. The list does not answer for what the answer holds beside it.
+        beside = examine({k: v for k, v in payload.items() if k != "earnings"})
+        if beside:
+            twice = twice or astray
+            items = list(items) + beside
+    if isinstance(payload, dict):
+        if any(payload.get(k) for k in payload if str(k).lower() in ("error", "errors", "message")):   # an error object's own words
+            whole = "the answer carries an error"
+        # P1-7 of a66133c9: the symbols that an answer echoes, when it echoes any, are a text that names this request's codes and no
+        # other - a list, a null or another word in that place is not this request's answer
+        if "symbols" in payload:
+            echo = payload["symbols"]
+            if isinstance(echo, tuple):
+                twice = twice or "the answer names its symbols twice or under another name"
+            elif not isinstance(echo, str) or not echo.strip() or (
+                    {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
+                whole = whole or "the answer is of another request"
+    # The entries of the list. An ordinary entry - an object with a name or a report date, and nothing in it to open - is read
+    # as it stands: an honest answer is not examined at all, whatever its length. Anything else is examined from itself: an
+    # entry that holds a list, an object or a marker (a report inside it; a report date in a box; a field given twice), and an
+    # element that is no entry (a list in the list, an object around the report).
+    flat: List[Any] = []
+
+    def by_the_answer(one: Dict[Any, Any]) -> Dict[Any, Any]:
+        """An entry none of whose own names is a code, in an answer that gives names itself: it has the answer's."""
+        if not root or says_a_code(one):
+            return one
+        one = dict(one)
+        one[KEY], one[LENT] = lent(one, root), True
+        return one
+    for it in items:
+        if isinstance(it, dict) and DAYS in it:
+            flat.append(it)                        # found by the examination above
+            continue
+        entry_like = isinstance(it, dict) and ("report_date" in it or any(k in it for k in NAMES))
+        if entry_like and not any(isinstance(v, (tuple, list, dict)) for v in it.values()):
+            flat.append(by_the_answer(it))
+            continue
+        found = examine(it, None, 0, (), tuple(root))
+        if entry_like:
+            if "report_date" in it and found:
+                first, found = found[0], found[1:]  # the entry itself, with the days of its own report date
+                if root and not says_a_code(it):
+                    first[LENT] = True
+            else:
+                first = by_the_answer(it)
+            flat.append(first)
+        elif not found:
+            flat.append(it)
+        if found:
+            twice = twice or astray
+            flat.extend(found)
+    items = flat
+    for it in items:
+        # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
+        # that says QQB in one field and QQA in another is the report of neither
+        # (P2 of da2b4d5e: a name field that is THERE and holds a null, an empty text or anything that is no text is no name - it is not skipped)
+        # (all the identities of what the examination found are with it; an ordinary entry has the names it gives itself)
+        given = (list(it[KEY]) if KEY in it else names_of(it)) if isinstance(it, dict) else []
+        # P1-2 of b3b9da28, refined by P1-2 of d8e850a2: a name that was given twice, or under its field's name in another case
+        # ("Ticker"), is no name that can be relied on - and what it holds was said. Every value of it is read with the other
+        # names: when all that can be read name ONE requested security, the entry is that security's - malformed, and its day
+        # is kept for blocking; when they conflict, it is nobody's, and the doubt is the whole request's.
+        marked = any(isinstance(g, tuple) for g in given)
+        told = local_ids(given)                     # (P1-2 of eb40a90f and of 61ac5169: the one collection, with the sole label of a box's reports)
+        names = [n for n in told if isinstance(n, str) and n.strip()]
+        if not names:
+            entry = entry or "the answer holds an entry that names no code"
+            continue
+        damaged = len(names) != len(told) or any(in_box(g) for g in given)   # P1-3 of 91494745: a name field beside the readable one(s) is null, empty or no text - or stands in a box
+        if damaged:
+            whole = whole or "the answer holds an entry with a name that is no name"
+        found: set = set()                          # whose the entry is, by each name that is a code: a requested code, or (None, another security's)
+        texts: List[str] = []                       # the names that are no code
+        for n in names:
+            code = n.strip().upper()
+            one = asked.get(code)
+            if one is None and len(spelled.get(loose(code), [])) == 1:
+                one = spelled[loose(code)][0]
+            if one is not None:
+                found.add(one)
+            elif shaped(code):
+                found.add((None, loose(code)))      # a code that was not asked: by its own spelling
+            else:
+                texts.append(code)                  # P1-3 of 49f8b279: "QQA", "QQA.", "-", "#N/A" name no security at all
+        whose = {loose(x) if isinstance(x, str) else x[1] for x in found}
+        mines = sorted(x for x in found if isinstance(x, str))
+        if not found:
+            # A text that is no code cannot show that the report is ANOTHER issuer's, and nothing else of the entry says whose
+            # it is. The entry is nobody's: it is no report (malformed), and what was known before it does not clear on. Only a
+            # whole code of a security that was not asked - a ticker and its venue - is a stranger's.
+            entry = entry or "the answer holds an entry whose issuer cannot be told"
+            continue
+        # Ruling 1 on d8e850a2, and its P1-1: of the names that are no code, two kinds say nothing against the entry's readable
+        # code and are MISSING VALUES, as a null is - an explicit placeholder ("-", "#N/A"), and the code's OWN TICKER without
+        # its venue (QQA beside QQA.US; QQA-B beside QQA.B.US). The own ticker is told FIRST: that QQA is also the beginning of
+        # another requested code, QQAB.US, does not overrule that it is this code's very ticker. Any other text may name
+        # another security: where it is cut from another requested code, the entry names two; else its issuer cannot be told.
+        # P1-1 of 013bbe3c (ruling 3): "resolve exact requested tickers first". A text that is the exact ticker of a requested
+        # code names THAT code's security - NA beside the code QQA.US, with NA.US asked, is a second security and no missing
+        # value. A placeholder is recognized literally, by a sign that no ticker holds ("#N/A", "N/A", "-"): NA, NAN and N-A
+        # are tickers' own shapes, and such a text that is no requested ticker is other text.
+        tickers = {(x if isinstance(x, str) else x[1]).upper().replace("-", ".").rpartition(".")[0] for x in found}
+        named_ = {sec for t in texts for sec in exact.get(t.replace("-", "."), ())}      # the securities whose exact ticker a text is
+        odd = [t for t in texts if t.replace("-", ".") not in exact and t.replace("-", ".") not in tickers and not (
+            not any(ch in plain for ch in t)
+            or (any(ch not in plain + ".-" for ch in t) and "".join(ch for ch in t if ch in plain) in ("NA", "NAN", "NULL", "NONE", "NIL")))]
+        leans = named_ | {loose(asked.get(c, c)) for t in odd for c in kin(t)}      # the requested securities that a text names, is cut from or has the letters of
+        if len(whose) != 1 or (leans - whose):
+            # P1-5 of ab5c4d2e: an entry that names TWO securities is the report of neither - whether both are codes of this request
+            # or one of them is a stranger. It is no report (malformed), not another request's answer: what was known before it does
+            # not clear on. Only an entry whose every name is ONE code that was not asked is unambiguously a stranger's.
+            # (P1-2 of b3b9da28: and so is an entry whose second name is a text cut from ANOTHER requested code - "QQB" beside
+            # the code QQA.US, with QQB.US asked.)
+            entry = entry or "the answer holds an entry whose names are of two codes"
+            continue
+        if odd:
+            entry = entry or "the answer holds an entry whose issuer cannot be told"
+            continue
+        # (P2 of 28a1adda: the two spellings of ONE share class, both asked and both named by one entry, are one security - its
+        # report is given to each of them, and is not thrown away as a contradiction.)
+        if not mines:
+            # (... also with a missing value beside it - a null, a blank, "-", "#N/A": the same either way)
+            whole = whole or "the answer holds a code that was not asked"      # its issuer is known, and is not this request's: the answer is not this request's own
+            continue
+        # P1-2 of b3b9da28: "explicit missing-value placeholders" are missing values. A second name that is a placeholder or the
+        # code's own ticker is a name that is no name, as a null or an empty one is: the issuer is not in doubt, the report is
+        # this code's, it is malformed, and ITS DAY IS READ. (It was given to nobody: the day was lost, and the next whole,
+        # empty answer let the name be bought before its report.) So is a name that was marked, when all names agree.
+        borrowed = isinstance(it, dict) and LENT in it      # (P1-2 of 6c6d7cee, A: named by the answer around it, not by itself)
+        if damaged or texts or marked or borrowed:  # its issuer is not in doubt: the report is this code's, it is malformed, and its day is still read (it must block)
+            amiss = ("the answer holds an entry with a name that is %s" % ("given twice or under another name" if marked else "no name")
+                     if (damaged or texts or marked) else "the answer names an entry of its list outside the entry")
+            whole = whole or amiss
+            for mine in mines:
+                own.setdefault(mine, amiss)
+        # P1-2 of 91494745 (ruling 8): the report's day is "report_date". The provider's "date" is the fiscal period's end and is
+        # never read in its place; an entry without the field has no report date.
+        raw_date = it.get("report_date") if "report_date" in it else None
+        said = []                                   # every day that the entry's report date says: one - or, of a date that was given twice, each that is a date
+        # (a report date that stands in a list or an object is no report date - and a day that can be read in it is kept, as in a
+        # marker: "preserve unambiguously readable adverse dates for blocking". Its values were taken by the one examination)
+        boxed = isinstance(raw_date, (list, dict))
+        for one in (it[DAYS] if DAYS in it else [None] if boxed else within(raw_date)):
+            t = one.strip() if isinstance(one, str) else ""                 # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
+            d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
+            said.append(d)
+        if isinstance(raw_date, tuple) or boxed or None in said:
+            # (P1-1 of b3b9da28: a date that was given twice, or under "Report_Date", is no report date - and each day that can be
+            # read in it is still kept for the code: the issuer is not in doubt, and the nearer of two days must block.)
+            for mine in mines:
+                own.setdefault(mine, "its report date is given twice or under another name" if isinstance(raw_date, tuple) else
+                               "its report date is not a date" if "report_date" in it else "it has no report date")
+        for d in said:
+            if d is None or d < today:
+                continue
+            for mine in mines:
+                if _iso(d) not in days.setdefault(mine, []):
+                    days[mine].append(_iso(d))
+    if unsearched[0]:
+        twice = twice or too_much
+    for c in days:
+        days[c].sort()
+    if more is not None:
+        more.update({c: list(v) for c, v in days.items()})
+    first = {c: v[0] for c, v in days.items() if v}   # the EARLIEST upcoming
+    return {c: (("malformed", twice or entry or own[c], first.get(c, "")) if (twice or entry or c in own)      # the stricter word first: an unreadable report beside a failure is still one
+                else ("failed", whole, first.get(c, "")) if whole
+                else ("answered", "", first.get(c, ""))) for c in batch}
+
+
+def _why_failed(exc: BaseException) -> str:
+    """A request's failure in words that hold no address, key or payload:
+    its HTTP status, 'timeout', 'not an earnings list', else the error's
+    class name. PURE."""
+    code = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(code, int):
+        return "HTTP %d" % code
+    name = type(exc).__name__
+    if "timeout" in name.lower():
+        return "timeout"
+    if isinstance(exc, ValueError):
+        return "not an earnings list"
+    return name
 
 
 # ----------------------------------------------------------------------------- #
@@ -428,6 +1309,52 @@ def _is_http_404(exc: BaseException) -> bool:
 def _split_state() -> Dict[str, Any]:
     return {"calls": 0, "rejected": [], "capped": 0, "split": 0,
             "cap": _env_int("TFB_CALENDAR_SPLIT_MAX_CALLS", 200, lo=1, hi=1000)}
+
+
+async def _earnings_answers(client: httpx.AsyncClient, base: Dict[str, Any],
+                            batch: List[str], state: Optional[Dict[str, Any]], today: _dt.date,
+                            also: Optional[Dict[str, str]] = None,
+                            more: Optional[Dict[str, List[str]]] = None
+                            ) -> Dict[str, Tuple[str, str, str]]:
+    """v1.5.0 (P1-4 of 5b57d31b): what the provider says of each code of
+    `batch` - {code: (outcome, why, date or '')} - by one request, or, with
+    the 404 split on (`state`), by the requests of its halves. EACH REQUEST
+    ANSWERS FOR ITS OWN CODES ALONE: a half that answers keeps its answers
+    when the other half fails, and a half that fails fails no code but its
+    own. An HTTP 404 on more than one code splits the batch in halves (EODHD
+    answers 404 for the WHOLE request when it does not know one code); a
+    single code that answers 404 is rejected. The budget is checked BEFORE
+    every request (Codex P2 on PR #853): past state['cap'] no further request
+    is made, and its codes are not asked."""
+    if state is not None:
+        if state["calls"] >= state["cap"]:
+            state["capped"] += len(batch)
+            return {c: ("not asked", "the run's request limit was reached", "") for c in batch}
+        state["calls"] += 1
+    params = dict(base)
+    params["symbols"] = ",".join(batch)
+    try:
+        payload = await _get_json(client, "/calendar/earnings", params)
+    except Exception as e:
+        if state is not None and _is_http_404(e):
+            if len(batch) == 1:
+                state["rejected"].append(batch[0])
+                return {batch[0]: ("rejected", "the provider does not know its code", "")}
+            state["split"] += 1
+            mid = len(batch) // 2
+            out = await _earnings_answers(client, base, batch[:mid], state, today, also, more)
+            out.update(await _earnings_answers(client, base, batch[mid:], state, today, also, more))
+            return out
+        logger.error("[calendar_provider v%s] earnings batch failed "
+                     "(%d syms): %s", __version__, len(batch),
+                     safe_error_text(e, secret_values=(_api_key(),)))
+        return {c: ("failed", _why_failed(e), "") for c in batch}
+    got = _earnings_read(payload, batch, today, also, more)
+    bad = sorted({why for outcome, why, _d in got.values() if outcome in ("failed", "malformed")})
+    if bad:
+        logger.error("[calendar_provider v%s] earnings answer not whole for %d of %d code(s): %s",
+                     __version__, sum(1 for o, _w, _d in got.values() if o in ("failed", "malformed")), len(batch), "; ".join(bad))
+    return got
 
 
 async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
@@ -460,7 +1387,7 @@ async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
         right = await _earnings_items_split(client, base, batch[mid:], state)
         return left + right
     items = payload.get("earnings") if isinstance(payload, dict) else payload
-    return list(items or [])
+    return list(items) if isinstance(items, list) else []      # (a field that was given twice is a marker, not a list: _get_json)
 
 
 async def _earnings_split_payload(client: httpx.AsyncClient, base: Dict[str, Any],
@@ -500,7 +1427,15 @@ def _suffix_map_enabled() -> bool:
     return _env_str("TFB_CALENDAR_SUFFIX_MAP").lower() in ("on", "1", "true", "yes")
 
 
-def _calendar_code(code: str) -> str:
+def _explicit_us(symbol: Any) -> bool:
+    """Whether a symbol of the pages says ".US" itself (P1-4 of ChatGPT's
+    review of 013bbe3c): QQA.IS.US is a US class share by the page's own
+    word, QQA.IS a listing in Istanbul to which the shared normalizer appends
+    its default ".US". PURE."""
+    return str(symbol or "").strip().upper().endswith(".US")
+
+
+def _calendar_code(code: str, explicit_us: bool = False) -> str:
     """The code EODHD's earnings calendar knows for a to_eodhd_symbol code.
     Evidence (calendar_sync run 40498374271, 27 Oct): EODHD rejected every
     '.L' and '.KL' code and the 'X.IS.US' / 'X.LS.US' codes the shared
@@ -508,10 +1443,13 @@ def _calendar_code(code: str) -> str:
     suffixes, so it appends the default '.US'). EODHD's exchange codes for
     those venues: LSE (exchanges API), KLSE, IS, LS. Anything else comes back
     unchanged - '.T', '.SI' and 'IG.MI' were rejected too, but their EODHD
-    codes are not established here. PURE."""
+    codes are not established here. PURE.
+    explicit_us (P1-4 of 013bbe3c): the page itself wrote ".US" - the code is
+    a US class share's and is not repaired into the foreign listing; the
+    repair is for a ".US" that the normalizer introduced."""
     venue_code = {"L": "LSE", "KL": "KLSE"}
     parts = code.split(".")
-    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US":
+    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US" and not explicit_us:
         return parts[0] + "." + parts[1]
     if len(parts) == 2 and parts[0] and parts[1] in venue_code:
         return parts[0] + "." + venue_code[parts[1]]
@@ -530,7 +1468,7 @@ def _earnings_codes(code_map: Dict[str, str]
     alias: Dict[str, str] = {}
     counts: Dict[str, int] = {}
     for code, orig in code_map.items():
-        cal = _calendar_code(code)
+        cal = _calendar_code(code, str(orig or "").strip().upper().endswith(".US"))      # (P1-4 of 013bbe3c: _explicit_us, said here)
         if cal != code:
             alias.setdefault(code, orig)
             rule = code.split(".", 1)[1] + "->" + cal.split(".", 1)[1]
@@ -569,70 +1507,155 @@ def _earnings_batches(codes: List[str], chunk: int) -> List[List[str]]:
 # ----------------------------------------------------------------------------- #
 # Earnings calendar (batched: chunks of symbols per request)
 # ----------------------------------------------------------------------------- #
-async def fetch_earnings_map(symbols: List[str],
-                             days_ahead: Optional[int] = None) -> Dict[str, str]:
-    """{ORIGINAL_SYMBOL: 'YYYY-MM-DD' next earnings date}. Empty when disabled,
-    on any error, or for symbols with nothing scheduled in the window."""
+async def fetch_earnings_report(symbols: List[str],
+                                days_ahead: Optional[int] = None,
+                                today: Optional[_dt.date] = None
+                                ) -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
+    """v1.5.0: (dates, asked). dates: {ORIGINAL_SYMBOL: 'YYYY-MM-DD' next
+    earnings date} - empty when disabled, on any error, or for symbols with
+    nothing scheduled in the window. asked: {ORIGINAL_SYMBOL: {"outcome":
+    "answered" | "failed" | "malformed" | "rejected" | "not covered" | "not asked", "why": words}} for every
+    symbol given, so a failure can never read as an empty answer. "not
+    covered": the provider has no code for the symbol, or no coverage of its
+    market - no run can answer for it. A symbol may carry a date AND a failed
+    or malformed outcome: its answer was damaged and a date could still be
+    read from it - the date must block, the answer clears nothing. A symbol
+    with more than one upcoming report also has "then": every day after
+    its date, earliest first (P1-1 of 91494745, P1-1 of ab5c4d2e)."""
+    syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
+    asked: Dict[str, Dict[str, str]] = {}
+
+    def rest(outcome: str, why: str) -> None:
+        for s in syms:
+            asked.setdefault(s, {"outcome": outcome, "why": why})
+
     if not is_enabled():
-        return {}
+        rest("not asked", "the provider is switched off or has no key")
+        return {}, asked
     try:
         code_map, ksa = _split_symbols(symbols)
         if ksa:
             logger.debug("[calendar_provider v%s] KSA symbols skipped "
                          "(EODHD has no Saudi coverage): %s",
                          __version__, ",".join(sorted(ksa)))
+            for s in ksa:
+                asked[s] = {"outcome": "not covered", "why": "the provider does not cover the Saudi market"}
         if not code_map:
-            return {}
-        today = _today()
+            rest("not covered", "it has no code at the provider")
+            return {}, asked
+        today = today or _today()              # ONE CLOCK: the caller's day when it hands one in (fetch_event_context_report)
         horizon = _iso(today + _dt.timedelta(
             days=days_ahead or _env_int("TFB_CALENDAR_DAYS_AHEAD", 45, hi=365)))
         chunk = _env_int("TFB_CALENDAR_EARNINGS_CHUNK", 50, lo=1, hi=200)
+        # P1-3 of ChatGPT's review of b3b9da28: SEVERAL symbols of the pages may be one request - QQA and QQA.US, QQA.B and
+        # QQA.B.US, QQV.L and QQV.LSE under the suffix map. The maps below keep ONE original for a request's code (the first that
+        # was harvested); the others had no word of the provider's at all, read as "not covered", and were answered by the
+        # fallback alone - the order of the harvest decided whether a name was bought before its report. Every symbol that the
+        # same request is made for is bound to that request's answer: its outcome, its date and the days after it.
+        first_code = {orig: code for code, orig in code_map.items()}
+        for s in syms:
+            if s not in first_code and s not in ksa:
+                for code, orig in _split_symbols([s])[0].items():
+                    if orig == s:                        # its own code - the one another symbol of the pages was asked under
+                        first_code[s] = code
         code_map, alias, translated = _earnings_codes(code_map)   # v1.3.2 (off: unchanged)
+        shares: Dict[str, List[str]] = {}                # the request's code -> every symbol that it is asked for, as they were given
+        for s in syms:
+            if s in first_code:
+                # P1-4 of 013bbe3c: a symbol that says ".US" itself (QQA.IS.US) and one to which the normalizer appends it
+                # (QQA.IS) share a normalized code and are two requests under the suffix map - each is asked under its own
+                mine = _calendar_code(first_code[s], str(s or "").strip().upper().endswith(".US")) if _suffix_map_enabled() else first_code[s]
+                if mine not in code_map:
+                    code_map[mine] = s
+                    if mine != first_code[s]:
+                        alias.setdefault(first_code[s], s)
+                shares.setdefault(mine, []).append(s)
         codes = sorted(code_map)
         out: Dict[str, str] = {}
+        every: Dict[str, List[str]] = {}                 # v1.5.0 (P1-1 of 91494745): symbol -> every upcoming day that was read for it
+        how: Dict[str, Tuple[str, str]] = {}             # v1.5.0: request code -> (outcome, why)
         split_on = _split_404_enabled()                  # v1.3.1
         state = _split_state() if split_on else {}
         if split_on and translated:                      # v1.3.2: named in the WARNING line
             state["translated"] = translated
+        # (P1-1 of d816c215: ... unless that code is itself asked in this run - QQA.IS.US, which the page wrote, beside the
+        # listing QQA.IS: "an untranslated alias that is itself a distinct requested security cannot establish replacement
+        # authority for another security". In the listing's answer it is a code that names another security.)
+        # (P1-1 of 6c6d7cee: "the exclusion checks literal request codes. Elsewhere the calendar correctly treats dash and dot
+        # as equivalent class spellings" - QQA-IS.US, asked beside the listing QQA.IS, is the security that the listing's
+        # untranslated code QQA.IS.US names. "Exclude untranslated aliases by the normalized security identity of every request
+        # made in the run, before separating venue batches.")
+        def _security(c: str) -> str:
+            head, dot, venue = c.upper().rpartition(".")
+            return (head.replace("-", ".") + dot + venue) if dot else c.upper().replace("-", ".")
+        requested = {_security(c) for c in code_map}
+        also = {raw: _calendar_code(raw) for raw in alias if _security(raw) not in requested}   # v1.3.2: an answer may name the untranslated code
         async with _client() as client:
             for batch in _earnings_batches(codes, chunk):    # v1.3.2 (off: the v1.3.1 slices)
-                try:
-                    if split_on:                         # v1.3.1: a 404 batch is split
-                        payload = await _earnings_split_payload(
-                            client, {"from": _iso(today), "to": horizon}, batch, state)
-                    else:
-                        payload = await _get_json(client, "/calendar/earnings", {
-                            "from": _iso(today), "to": horizon,
-                            "symbols": ",".join(batch),
-                        })
-                except Exception as e:
-                    logger.error("[calendar_provider v%s] earnings batch failed "
-                                 "(%d syms): %s", __version__, len(batch),
-                                 safe_error_text(e, secret_values=(_api_key(),)))
-                    continue
-                items = payload.get("earnings") if isinstance(payload, dict) else payload
-                for it in items or []:
-                    if not isinstance(it, dict):
-                        continue
-                    code = str(it.get("code") or it.get("symbol") or "").strip().upper()
-                    d = _parse_date(it.get("report_date") or it.get("date"))
-                    orig = code_map.get(code) or alias.get(code)   # v1.3.2: alias {} when off
-                    if not orig or d is None or d < today:
-                        continue
-                    prev = _parse_date(out.get(orig))
-                    if prev is None or d < prev:      # keep the EARLIEST upcoming
-                        out[orig] = _iso(d)
+                # v1.5.0 (P1-4, P1-5 of 5b57d31b): each request answers for its own codes alone, and an
+                # answer is read whole or it has failed (_earnings_answers, _earnings_read)
+                seen: Dict[str, List[str]] = {}
+                got = await _earnings_answers(client, {"from": _iso(today), "to": horizon}, batch,
+                                              state if split_on else None, today, also, seen)
+                for code in batch:
+                    outcome, why, date = got.get(code, ("not asked", "no request held its code", ""))
+                    how[code] = (outcome, why)
+                    orig = code_map.get(code)
+                    if orig and date:                     # the EARLIEST upcoming, also of an answer that failed: it must still block
+                        prev = _parse_date(out.get(orig))
+                        if prev is None or _parse_date(date) < prev:
+                            out[orig] = date
+                    if orig:                              # P1-1 of 91494745: and the days after it
+                        every[orig] = sorted(set(every.get(orig, [])) | set(seen.get(code, [])) | ({date} if date else set()))
         if split_on:
             _log_split_state("earnings", state)
-        return out
+        for code, orig in code_map.items():
+            outcome, why = how.get(code, ("not asked", "no request held its code"))
+            later = [d for d in every.get(orig, []) if d > out.get(orig, "")] if out.get(orig) else []
+            for s in [orig] + [x for x in shares.get(code, []) if x != orig]:      # (P1-3 of b3b9da28: every symbol of this request)
+                asked[s] = {"outcome": outcome, "why": why}
+                if out.get(orig):
+                    out[s] = out[orig]
+                if later:                                 # EVERY report after the first (P1-1 of ab5c4d2e): a calendar is read over two midnights, and runs fail on successive days
+                    asked[s]["then"] = list(later)
+        rest("not covered", "it has no code at the provider")
+        return out, asked
     except Exception as e:  # blanket: a calendar hiccup must never propagate
         logger.error("[calendar_provider v%s] fetch_earnings_map failed: %s",
                      __version__, safe_error_text(e, secret_values=(_api_key(),)))
-        return {}
+        why = _why_failed(e)
+        return {}, {s: {"outcome": "failed", "why": why} for s in syms}
 
 
-# ----------------------------------------------------------------------------- #
-# v1.3.0 - the most recent PAST earnings report (batched like the forward map)
+def request_code(symbol: str) -> str:
+    """The code under which the earnings calendar is asked about a symbol of
+    the pages - '' for one that it is not asked about (no symbol; a Saudi
+    name keeps its own code). QQA and QQA.US, QQA.B and QQA.B.US, and - under
+    the suffix map - QQV.L and QQV.LSE are ONE request (P1-3 of ChatGPT's
+    review of b3b9da28): the calendar's run holds what it knows by this code,
+    so that the order of the harvest decides nothing. PURE but for the
+    suffix map's switch."""
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return ""
+    try:
+        code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
+    except Exception:
+        code = ""
+    if not code:
+        return ""
+    return _calendar_code(code, _explicit_us(sym)) if (_suffix_map_enabled() and not _is_ksa(sym)) else code
+
+
+async def fetch_earnings_map(symbols: List[str],
+                             days_ahead: Optional[int] = None) -> Dict[str, str]:
+    """{ORIGINAL_SYMBOL: 'YYYY-MM-DD' next earnings date}. Empty when disabled,
+    on any error, or for symbols with nothing scheduled in the window.
+    v1.5.0: fetch_earnings_report's dates - how the requests went is its
+    second value."""
+    return (await fetch_earnings_report(symbols, days_ahead))[0]
+
+
 # ----------------------------------------------------------------------------- #
 def _num(raw: Any) -> Optional[float]:
     """Finite float or None (bools, blanks and text are not numbers)."""
@@ -689,7 +1712,7 @@ async def fetch_last_earnings_map(symbols: List[str],
                                  safe_error_text(e, secret_values=(_api_key(),)))
                     continue
                 items = payload.get("earnings") if isinstance(payload, dict) else payload
-                for it in items or []:
+                for it in (items if isinstance(items, list) else []):      # (a field that was given twice is a marker, not a list: _get_json)
                     if not isinstance(it, dict):
                         continue
                     code = str(it.get("code") or it.get("symbol") or "").strip().upper()
@@ -928,11 +1951,112 @@ def _yahoo_symbol_for_cal(symbol: str) -> str:
     return s
 
 
-def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date]]:
+def _fallback_is_its_own(symbol: str) -> bool:
+    """P1-5 of ChatGPT's review of d8e850a2 ("an ambiguous mapping must
+    establish no clearance"): the fallback is asked about a symbol only under
+    a ticker that is ITS OWN - one that, read as a page's spelling, this
+    calendar asks about by the very same request code. QQA.L.US, a US class
+    share, strips to QQA.L: to Yahoo, and to this calendar, the London
+    listing; QQA.C.US strips to QQA.C, QQA.TO.US to the Toronto one. Under
+    such a ticker the fallback's word is another listing's, or nobody's, and
+    it is not asked. So two spellings that share a fallback ticker are one
+    request, and one security: what is known of a report under one of them
+    is not forgotten under the other. A symbol that has no request code is
+    asked as before. PURE."""
+    try:
+        mine = request_code(symbol)
+        return (not mine) or request_code(_yahoo_symbol_for_cal(symbol)) == mine
+    except Exception:  # noqa: BLE001 - a mapping that cannot be told is not its own
+        return False
+
+
+class _YahooNotADate(ValueError):
+    """v1.5.0 (P1-6 of ChatGPT's review of da2b4d5e): a Yahoo reading held a
+    value that is no date. It carries what could be read beside it (earn,
+    exdiv): a report that is near must still block - but a reading with
+    such a value in it is no answer, and clears nothing."""
+
+    def __init__(self, earn: Optional[_dt.date] = None, exdiv: Optional[_dt.date] = None, days: Any = ()):
+        super().__init__("a value of the Yahoo reading is not a date")
+        self.earn, self.exdiv, self.days = earn, exdiv, tuple(days)
+
+
+class _Reading(tuple):
+    """(next_earnings, next_exdiv) as _yf_calendar_dates always gave it - with
+    .days: EVERY earnings day of the reading that is not past, earliest first
+    (P1-1 of 91494745: the first may have passed when the calendar is read)."""
+
+    def __new__(cls, earn: Optional[_dt.date], exdiv: Optional[_dt.date], days: Any = ()) -> "_Reading":
+        self = super().__new__(cls, (earn, exdiv))
+        self.days = tuple(days)
+        return self
+
+
+class _Day(_dt.date):
+    """The earliest future earnings day as _yf_earnings_dates_future always
+    gave it - with .days: every future day of the reading, earliest first."""
+
+    def __new__(cls, day: _dt.date, days: Any = ()) -> "_Day":
+        self = super().__new__(cls, day.year, day.month, day.day)
+        self.days = tuple(days)
+        return self
+
+
+def _days_of(value: Any) -> List[_dt.date]:
+    """Every day that a Yahoo reading gave: its .days, or - of a plain date,
+    as an older reader or a test gives one - that one day."""
+    days = getattr(value, "days", None)
+    return list(days) if days is not None else ([value] if isinstance(value, _dt.date) else [])
+
+
+def _whole_date(v: Any) -> Tuple[Optional[_dt.date], bool]:
+    """(the day, True) when the WHOLE value is one day - a date, a time, or a
+    text that is exactly YYYY-MM-DD or one ISO time; (None, True) for a
+    value that is not there (None, an empty text, a time that is not one:
+    pandas' NaT); (None, False) for anything else: "2026-12-24x" is no
+    date, and its first ten letters are not read as one. PURE."""
+    if v is None:
+        return None, True
+    if isinstance(v, _dt.datetime):
+        try:
+            return (v.date(), True) if v == v else (None, True)     # NaT is not equal to itself
+        except Exception:
+            return None, True
+    if isinstance(v, _dt.date):
+        return v, True
+    if not isinstance(v, str):
+        try:                                   # a time of another library's own kind says its day itself
+            d = v.date() if callable(getattr(v, "date", None)) else None
+        except Exception:
+            d = None
+        if isinstance(d, _dt.date):
+            return d, True
+        if type(v).__name__ != "datetime64":   # numpy's time has no day of its own to give: its text is one ISO time
+            return None, False
+        v = str(v)
+    t = v.strip()
+    if not t:
+        return None, True
+    try:
+        if len(t) == 10:
+            return (_dt.date.fromisoformat(t), True) if (t[4] == "-" == t[7] and (t[:4] + t[5:7] + t[8:]).isdigit()) else (None, False)
+        return (_dt.datetime.fromisoformat(t).date(), True) if (len(t) >= 16 and t[4] == "-" == t[7] and t[10] in " T") else (None, False)
+    except ValueError:
+        return None, False
+
+
+def _yf_calendar_dates(ysym: str, today: Optional[_dt.date] = None) -> Tuple[Optional[_dt.date], Optional[_dt.date]]:
     """SYNC worker (runs in a thread): (next_earnings, next_exdiv) from
     yfinance Ticker(...).calendar. Tolerates the dict shape (yfinance
     >=0.2.28: {'Earnings Date': [date, ...], 'Ex-Dividend Date': date})
-    and degrades to (None, None) on anything else. Never raises."""
+    and degrades to (None, None) on anything else.
+    v1.5.0, after ChatGPT's review of da2b4d5e. P1-5: of several earnings
+    days the EARLIEST THAT IS NOT PAST is the next report - a day that has
+    passed is left out before the earliest is chosen (7 and 12 Nov read on
+    10 Nov: the 12th), and only when none is ahead is the earliest of all
+    given, as it was. P1-6: every value is read whole (_whole_date); when
+    one of them is no date the reading raises _YahooNotADate with what
+    could be read beside it."""
     try:
         cal = _yf.Ticker(ysym).calendar  # type: ignore[union-attr]
     except Exception as e:
@@ -944,24 +2068,23 @@ def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date
     if not isinstance(cal, dict) or not cal:
         return None, None
 
-    def _coerce(v: Any) -> Optional[_dt.date]:
-        if isinstance(v, _dt.datetime):
-            return v.date()
-        if isinstance(v, _dt.date):
-            return v
-        return _parse_date(v)
-
-    earn: Optional[_dt.date] = None
+    today, bad = today or _today(), False
+    days: List[_dt.date] = []
     raw_e = cal.get("Earnings Date")
     for item in (raw_e if isinstance(raw_e, (list, tuple)) else [raw_e]):
-        d = _coerce(item)
-        if d is not None and (earn is None or d < earn):
-            earn = d
-    exdiv = _coerce(cal.get("Ex-Dividend Date"))
-    return earn, exdiv
+        d, ok = _whole_date(item)
+        bad = bad or not ok
+        if d is not None:
+            days.append(d)
+    ahead = sorted({d for d in days if d >= today})
+    earn: Optional[_dt.date] = ahead[0] if ahead else min(days) if days else None
+    exdiv, ok = _whole_date(cal.get("Ex-Dividend Date"))
+    if bad or not ok:
+        raise _YahooNotADate(earn, exdiv, ahead)
+    return _Reading(earn, exdiv, ahead)
 
 
-def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
+def _yf_earnings_dates_future(ysym: str, today: Optional[_dt.date] = None) -> Optional[_dt.date]:
     """v1.2.0 (F2b) SYNC worker: earliest FUTURE date from yfinance's
     get_earnings_dates — the endpoint that KEEPS WORKING from datacenter
     IPs where Ticker.calendar rate-limits (Render shell proof 2026-07-14:
@@ -972,15 +2095,18 @@ def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
     idx = getattr(df, "index", None)
     if idx is None:
         return None
-    today = _today()
-    best: Optional[_dt.date] = None
+    today = today or _today()
+    ahead: set = set()
+    bad = False
     for x in idx:
-        try:
-            d = x.date() if hasattr(x, "date") else _parse_date(str(x)[:10])
-        except Exception:
-            d = _parse_date(str(x)[:10])
-        if d is not None and d >= today and (best is None or d < best):
-            best = d
+        d, ok = _whole_date(x)                 # v1.5.0 (P1-6 of da2b4d5e): the whole value, not its first ten letters
+        bad = bad or not ok
+        if d is not None and d >= today:
+            ahead.add(d)
+    days = sorted(ahead)
+    best: Optional[_dt.date] = _Day(days[0], days) if days else None
+    if bad:
+        raise _YahooNotADate(best, None, days)
     return best
 
 
@@ -988,20 +2114,36 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
                               today: _dt.date,
                               out_earn: Dict[str, str],
                               out_exdiv: Dict[str, str],
-                              throttled: List[int]) -> None:
+                              throttled: List[int],
+                              not_dates: Optional[set] = None,
+                              out_days: Optional[Dict[str, List[str]]] = None) -> None:
     """One symbol through the thread-pooled yfinance call, bounded by the
-    shared semaphore and the module timeout. Only FUTURE dates land."""
+    shared semaphore and the module timeout. Only FUTURE dates land.
+    not_dates (v1.5.0, P1-6 of da2b4d5e): takes the symbol when one of its
+    readings held a value that is no date - what could be read beside it
+    still lands (a near report blocks), and the caller says that the
+    reading is no answer.
+    out_days (P1-1 of 91494745): takes every future earnings day that either
+    reading gave for the symbol, earliest first. The date that lands is the
+    earliest of them all - of two readings that disagree, the earlier day."""
     async with sem:
         ysym = _yahoo_symbol_for_cal(orig)
         tmo = float(_env_int("TFB_CALENDAR_TIMEOUT_SEC", 12, lo=2, hi=120))
         earn: Optional[_dt.date] = None
         exdiv: Optional[_dt.date] = None
+        seen: set = set()                      # every day that either reading gave
         # Tier 1 (v1.2.0 F2b): get_earnings_dates — survives datacenter
         # throttling that kills Ticker.calendar. Earnings only.
         try:
             earn = await asyncio.wait_for(
-                asyncio.to_thread(_yf_earnings_dates_future, ysym),
+                asyncio.to_thread(_yf_earnings_dates_future, ysym, today),
                 timeout=tmo)
+            seen.update(_days_of(earn))
+        except _YahooNotADate as bad:
+            earn = bad.earn
+            seen.update(bad.days or _days_of(earn))
+            if not_dates is not None:
+                not_dates.add(orig)
         except Exception as e:
             if "ratelimit" in type(e).__name__.lower():
                 throttled[0] += 1
@@ -1010,26 +2152,56 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
         # Tier 2: Ticker.calendar — ex-div (its only source) + earnings
         # backup. Throttles here are classified too, never silently eaten.
         try:
-            c_earn, exdiv = await asyncio.wait_for(
-                asyncio.to_thread(_yf_calendar_dates, ysym), timeout=tmo)
-            if earn is None:
+            try:
+                got = await asyncio.wait_for(
+                    asyncio.to_thread(_yf_calendar_dates, ysym, today), timeout=tmo)
+                c_earn, exdiv = got
+                seen.update(_days_of(got) if getattr(got, "days", None) is not None else _days_of(c_earn))
+            except _YahooNotADate as bad:
+                c_earn, exdiv = bad.earn, bad.exdiv
+                seen.update(bad.days or _days_of(c_earn))
+                if not_dates is not None:
+                    not_dates.add(orig)
+            # v1.5.0 (P1-6 of a66133c9): when the two readings name different days ahead, the EARLIER one stands - a report that may
+            # be near must still block; the later one is never taken in its place
+            if c_earn is not None and c_earn >= today and (earn is None or earn < today or c_earn < earn):
+                earn = c_earn
+            elif earn is None:
                 earn = c_earn
         except Exception as e:
             if "ratelimit" in type(e).__name__.lower():
                 throttled[0] += 1
             logger.debug("[calendar_provider] yahoo calendar %s: %s", orig,
                          safe_error_text(e))
+        ahead = sorted(d for d in seen if isinstance(d, _dt.date) and d >= today)
+        if ahead:
+            earn = ahead[0]                    # the earliest of every day that was read (P1-1 of 91494745)
         if earn is not None and earn >= today:
             out_earn[orig] = _iso(earn)
+            if out_days is not None:
+                out_days[orig] = [_iso(d) for d in (ahead or [earn])]
         if exdiv is not None and exdiv >= today:
             out_exdiv[orig] = _iso(exdiv)
 
 
 async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
-                               today: _dt.date) -> Tuple[int, int]:
+                               today: _dt.date,
+                               report: Optional[Dict[str, Any]] = None) -> Tuple[int, int]:
     """Fill-only pass over `base` for symbols missing either event date.
     Earnings and ex-dividend fill independently. EODHD values are never
-    overwritten. Returns (earnings_filled, exdiv_filled). Never raises."""
+    overwritten. Returns (earnings_filled, exdiv_filled). Never raises.
+    report (v1.5.0, after ChatGPT's review of da2b4d5e): a caller that says
+    how each request went hands a dict in, and gets {"earlier": {symbol: the
+    primary's date that an EARLIER Yahoo date took the place of}, "not_dates":
+    the symbols whose Yahoo reading held a value that is no date}. For such a
+    caller an adverse date is never dropped (P1-5): Yahoo was asked about a
+    name because its ex-dividend date was missing, and names an earlier
+    report than the primary did - the earlier one stands.
+    After the review of 91494745 (P1-1): report["primary"], when the caller
+    hands it in, is {symbol: every upcoming day the primary gave}; the fill
+    then leaves in report["days"] {symbol: every upcoming day that EITHER
+    supplier gave, earliest first} - the date of the name is the first, and
+    the ones after it are kept beside it."""
     try:
         if not _yahoo_fallback_enabled():
             return 0, 0
@@ -1041,6 +2213,11 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
         missing = [s for s, d in base.items()
                    if (d.get("next_earnings_date") is None
                        or d.get("next_ex_div_date") is None)]
+        strange = [s for s in missing if not _fallback_is_its_own(s)]
+        if strange:                            # P1-5 of d8e850a2: a ticker that is another listing's establishes nothing
+            missing = [s for s in missing if s not in strange]
+            logger.info("[calendar_provider v%s] yahoo fallback not asked about %d symbol(s) "
+                        "whose ticker there is another listing's", __version__, len(strange))
         if not missing:
             return 0, 0
         sem = asyncio.Semaphore(_env_int("TFB_CALENDAR_CONCURRENCY", 4,
@@ -1048,15 +2225,26 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
         f_earn: Dict[str, str] = {}
         f_exdiv: Dict[str, str] = {}
         _throttled = [0]
+        not_dates: set = set()
+        f_days: Dict[str, List[str]] = {}
         await asyncio.gather(*[
-            _yahoo_calendar_one(sem, s, today, f_earn, f_exdiv, _throttled)
+            _yahoo_calendar_one(sem, s, today, f_earn, f_exdiv, _throttled, not_dates, f_days)
             for s in missing
         ])
         n_e = n_d = 0
+        earlier: Dict[str, str] = {}
         for s, d in f_earn.items():
             if base.get(s, {}).get("next_earnings_date") is None:
                 base[s]["next_earnings_date"] = d
                 n_e += 1
+            elif report is not None and d < str(base[s]["next_earnings_date"]):      # P1-5 of da2b4d5e: both are YYYY-MM-DD - the earlier day
+                earlier[s] = str(base[s]["next_earnings_date"])
+                base[s]["next_earnings_date"] = d
+        if report is not None:
+            primary = report.get("primary") if isinstance(report.get("primary"), dict) else {}
+            days = {s: sorted(set(primary.get(s) or []) | set(f_days.get(s) or []) | ({str(d["next_earnings_date"])} if d.get("next_earnings_date") else set()))
+                    for s, d in base.items()}
+            report.update(earlier=earlier, not_dates=set(not_dates), days={s: v for s, v in days.items() if v})
         for s, d in f_exdiv.items():
             if base.get(s, {}).get("next_ex_div_date") is None:
                 base[s]["next_ex_div_date"] = d
@@ -1114,6 +2302,95 @@ async def fetch_event_context(symbols: List[str]) -> Dict[str, Dict[str, Optiona
         return base
 
 
+async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.date] = None
+                                     ) -> Tuple[Dict[str, Dict[str, Optional[str]]], Dict[str, Any]]:
+    """v1.5.0: (fetch_event_context's own answer, {"earnings": {SYMBOL:
+    {"outcome", "why"}}}) - the same requests, with how each symbol's earnings
+    request went (fetch_earnings_report). A name whose date the Yahoo fallback
+    gave is answered by it; one no request answered and the fallback did not
+    fill stays as its request left it. today: the caller's own day - every
+    reading of the report is counted from it (ONE CLOCK); the provider's own
+    day (UTC) when it is not given."""
+    syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
+    base: Dict[str, Dict[str, Optional[str]]] = {
+        s: {"next_earnings_date": None, "next_ex_div_date": None} for s in syms
+    }
+    asked: Dict[str, Dict[str, str]] = {
+        s: {"outcome": "not asked", "why": "the calendar is switched off"} for s in syms}
+    if not syms or not _flag_enabled():
+        return base, {"earnings": asked}
+    if not is_enabled():
+        logger.info("[calendar_provider v%s] EODHD key missing — "
+                    "Yahoo-only degraded mode", __version__)
+    try:
+        ksa = sorted(s for s in syms if _is_ksa(s))
+        if ksa:
+            logger.info("[calendar_provider v%s] EODHD has no Saudi coverage "
+                        "for: %s — trying the v1.1.0 Yahoo fallback",
+                        __version__, ",".join(ksa))
+        # ONE CLOCK (found with the model after the review of ab5c4d2e): the provider's own day is UTC, its caller's - the calendar's
+        # sync, and the plan after it - is Riyadh. Between midnight and 03:00 Riyadh the two differ, and "the fallback names an
+        # earlier report", "the primary names none", "this is the name's first date" were each decided on a day that the caller
+        # did not share: a date that had passed for the caller still stood first here, and the word that was given for it went to
+        # the date after it - another supplier's, or a failed answer's. A caller that hands its day in has every reading of this
+        # report - the request's window, both suppliers' days, who answered - counted from that one day.
+        day = today or _today()
+        (earn, said), exdiv = await asyncio.gather(
+            fetch_earnings_report(syms, today=day), fetch_next_exdiv_map(syms)
+        )
+        for s in syms:
+            if s in said:
+                asked[s] = dict(said[s])
+        for s, d in earn.items():
+            if s in base:
+                base[s]["next_earnings_date"] = d
+        for s, d in exdiv.items():
+            if s in base:
+                base[s]["next_ex_div_date"] = d
+        blank = {s for s in syms if base[s]["next_earnings_date"] is None}
+        primary_days = {s: [base[s]["next_earnings_date"], *(asked.get(s, {}).get("then") or [])] for s in syms if base[s]["next_earnings_date"]}
+        filled: Dict[str, Any] = {"primary": primary_days}
+        await _yahoo_calendar_fill(base, day, filled)
+        earlier, not_dates = filled.get("earlier") or {}, filled.get("not_dates") or set()
+        for s in syms:
+            first = {k: v for k, v in (asked.get(s) or {}).items() if k != "then"}      # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
+            how = "the primary request %s%s" % (first.get("outcome") or "not said", (": " + str(first["why"])) if first.get("why") else "")
+            if s in not_dates:
+                # P1-6 of da2b4d5e: the Yahoo reading held a value that is no date. What could be read of it stays on the row - a
+                # report that is near still blocks - and the reading is no answer: it clears nothing. That holds too where the
+                # primary request had answered: what the value stood for - an earlier report, perhaps - is not known.
+                # P1-4 of 91494745: and it is "malformed", not "failed" - a report that could not be read is no outage, and a
+                # distant date that was known yesterday does not clear the name either.
+                asked[s] = {"outcome": "malformed", "supplier": "yahoo", "primary": first,
+                            "why": "the Yahoo fallback's answer holds a value that is not a date, %s" % how}
+            elif str(first.get("outcome") or "") == "malformed" and ((s in blank and base[s]["next_earnings_date"] is not None) or s in earlier):
+                # P1-4 of ab5c4d2e: the primary's reading of this name's report was no report. A date of the fallback does not turn
+                # that into an answer: the date stays on the row - it blocks when it is near - and the name stays malformed. No date
+                # clears it until the provider's own request answers for the name (run_calendar_sync holds that from run to run).
+                asked[s] = {"outcome": "malformed", "supplier": "yahoo", "primary": first,
+                            "why": "%s, and a date of the Yahoo fallback does not answer it" % (str(first.get("why") or "").strip() or "the primary request's answer was no report")}
+            elif s in blank and base[s]["next_earnings_date"] is not None:
+                asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first, "why": "by the Yahoo fallback, %s" % how}
+            elif s in earlier:                                      # P1-5 of da2b4d5e: an adverse date that was obtained is kept, whoever gave it
+                asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first,
+                            "why": "by the Yahoo fallback, which names an earlier report than the primary request's (%s)" % earlier[s]}
+            # P1-1 of 91494745: the reports after the name's first, from either supplier - the first may have passed when the calendar is read
+            every = (filled.get("days") or {}).get(s) or primary_days.get(s) or []
+            later = [d for d in every if base[s]["next_earnings_date"] and d > base[s]["next_earnings_date"]]
+            asked[s] = dict({k: v for k, v in asked[s].items() if k != "then"}, **({"then": later} if later else {}))
+            # P1-1 of 49f8b279: the days that the PRIMARY's own answer named for the name, apart from the fallback's. Whether an
+            # answer replaces what was known is decided on these and on the primary's own word alone - never on which supplier
+            # happens to name the earliest date of the run (run_calendar_sync._replaces). A name without "own" has none.
+            if primary_days.get(s):
+                asked[s]["own"] = list(primary_days[s])
+        return base, {"earnings": asked}
+    except Exception as e:
+        logger.error("[calendar_provider v%s] fetch_event_context failed: %s",
+                     __version__, safe_error_text(e, secret_values=(_api_key(),)))
+        why = _why_failed(e)
+        return base, {"earnings": {s: {"outcome": "failed", "why": why} for s in syms}}
+
+
 # ----------------------------------------------------------------------------- #
 # Sync wrappers (for worker/CLI callers outside an event loop)
 # ----------------------------------------------------------------------------- #
@@ -1130,6 +2407,11 @@ def _run_sync(coro: Any) -> Any:
 
 def fetch_event_context_sync(symbols: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
     return _run_sync(fetch_event_context(symbols))
+
+
+def fetch_event_context_report_sync(symbols: List[str], today: Optional[_dt.date] = None
+                                    ) -> Tuple[Dict[str, Dict[str, Optional[str]]], Dict[str, Any]]:
+    return _run_sync(fetch_event_context_report(symbols, today))
 
 
 def fetch_ipos_sync(days_ahead: int = 30) -> List[Dict[str, Any]]:

@@ -1,4 +1,5 @@
 """scripts/plan_publication.py 1.0.0 and daily_plan 1.37.0 [PUBLICATION]: one record of what a publication of the plan was made of.
+(1.1.0 and 1.38.0, what the rules of a cut rested on: tests/test_selection_evidence.py.)
 Invented symbols only."""
 from __future__ import annotations
 
@@ -19,12 +20,20 @@ QUAL = [qrow(1, "QQA.US", "Technology", 34.7, ""), qrow(2, "QQB.US", "Energy", 2
 MORE = [c for c in pp.TABLES["Global_Markets"] if c not in (*SRC[0], "Last Updated (UTC)")]
 ROWS = [SRC[0] + ["Last Updated (UTC)"] + MORE, ["QQA.US", "QQA", "USD", "Technology", "51.82", "", "2026-11-10 07:00:00"], ["QQB.US", "QQB", "USD", "Energy", "25.00", "", ""]]
 LEADERS = [ROWS[0], ["ZQZ.US", "ZQZ", "USD", "Energy", "9.00", "", "2026-11-10 07:00:00"]]
+CAL_HEAD = CAL[0] + ["Updated At (Riyadh)", "Source"]                      # 1.1.0: the calendar says whether its provider answered
+ANSWERED = "eodhd via calendar_provider v1.5.0 [earnings: answered at 2026-11-09 15:16]"      # run_calendar_sync 1.3.4: each row says how and when its own request went
+NO_DATE = "eodhd via calendar_provider v1.5.0 [events unknown:earnings/ex-div] [earnings: answered at 2026-11-09 15:16]"      # asked, and nothing is scheduled
 
 
 def tabs(qual=QUAL, **over):
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
-    return book(Top_10_Investments=Sheet(board(qual=qual)), Calendar_Events=Sheet([CAL[0], ["QQA.US", "2026-12-24", 44, "", ""]]),
-                _Portfolio_CostBasis=Sheet([list(pp.TABLES["_Portfolio_CostBasis"])]), **over)
+    asked = [[q[1], "", "", "", "", "", NO_DATE] for q in qual if q[1] != "QQA.US"]      # 1.38.0: a name the calendar was never asked about is not bought
+    cal = [CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED], *asked]
+    if "Calendar_Events" not in over:                                      # 1.38.0: and a calendar page counts as the one its run wrote (the run's own record of it)
+        over.setdefault(pp.producer_tab("calendar_sync"), Sheet(pp.producer_record(
+            "calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=18, minutes=43), cal,
+            {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True}})))
+    return book(**dict({"Top_10_Investments": Sheet(board(qual=qual)), "Calendar_Events": Sheet(cal), "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}, **over))
 
 
 def run(b, now=NOW, on="on", monkeypatch=None):
@@ -99,7 +108,7 @@ def test_b4_a_day_cut_before_the_record_existed_keeps_none(monkeypatch):
 
 def test_b5_a_fault_changes_nothing(monkeypatch, capsys):
     plain, b = tabs(), tabs()
-    run(plain, on="", monkeypatch=monkeypatch)
+    run(plain, monkeypatch=monkeypatch)                                       # 1.38.0: with the record on, a name is also held to its evidence - the plan to compare with is that one
     monkeypatch.setattr(pp, "cells", lambda _r: (_ for _ in ()).throw(RuntimeError("x")))
     assert run(b, monkeypatch=monkeypatch) == 0 and "publication record not written: RuntimeError" in capsys.readouterr().out
     assert b.tabs["_Daily_Plan"].values == plain.tabs["_Daily_Plan"].values and b.tabs["Daily_Plan"].values == plain.tabs["Daily_Plan"].values
@@ -121,7 +130,7 @@ def test_b7_no_secret_and_no_address_among_the_settings(name, kept):
 
 
 def test_b8_pins_and_ci():
-    assert pp.__version__ == "1.0.0" and dp.__version__ == "1.37.0" and "[PUBLICATION]" in dp.__doc__
+    assert pp.__version__ == "1.1.0" and dp.__version__ == "1.38.0" and "[PUBLICATION]" in dp.__doc__
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_plan_publication.py" in ci and re.search(r"TFB_PLAN_PUBLICATION: .*'on'", (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
 
@@ -371,7 +380,8 @@ def test_b16_a_record_is_of_a_page_that_its_run_wrote(monkeypatch, tmp_path):
     write()                                                                  # a proof that cannot be left costs the page nothing
     for name, (page_, rng) in pp.PAGES.items():
         wf = (ROOT / ".github/workflows" / (name + ".yml")).read_text(encoding="utf-8")
-        assert 'export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f' in wf and wf.index("export PRODUCER_PAGE_PROOF") < wf.index("python scripts/%s.py" % name)
+        script = {"calendar_sync": "run_calendar_sync"}.get(name, name)        # 1.1.0: the calendar's producer is scripts/run_calendar_sync.py
+        assert 'export PRODUCER_PAGE_PROOF="$RUNNER_TEMP/producer_page.json"; rm -f' in wf and wf.index("export PRODUCER_PAGE_PROOF") < wf.index("python scripts/%s.py" % script)
 
 
 def test_b16_a_producer_leaves_its_settings_and_its_code(monkeypatch, capsys, tmp_path):
@@ -403,7 +413,12 @@ def test_b17_a_purchase_of_the_rebound_list_alone_is_a_plan(monkeypatch):
     monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
 
     def cut(**more):
-        b = book(Top_10_Investments=Sheet(board(qual=[])), Global_Markets=Sheet(MORE), **more)
+        # 1.38.0 (P1-1 of fa11e129): a list whose tables were not whole makes no pick, so the tables of this cut are whole
+        head = list(MORE[0]) + [c for c in pp.TABLES["Global_Markets"] if c not in MORE[0]]
+        whole = {"Global_Markets": Sheet([head] + [list(r) + [""] * (len(head) - len(r)) for r in MORE[1:]]), "Market_Leaders": Sheet(LEADERS),
+                 "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Calendar_Events": Sheet([CAL_HEAD, ["ZQZ.US", "", "", "", "", "", NO_DATE]]),
+                 "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}
+        b = book(Top_10_Investments=Sheet(board(qual=[])), **dict(whole, **more))
         assert dp.run_once(False, book=b, now=NOW, regime=FALLING)[0] == 0
         return b, [r for r in b.tabs["_Daily_Plan"].values[1:] if r[4] == "PICK"]
     made = pp.producer_record("rebound_watch", {"TFB_A": "1"}, ROOT, NOW - dt.timedelta(hours=1), page())
@@ -496,7 +511,8 @@ def test_b16_the_columns_of_the_record_are_those_the_readers_take():
     import inspect
     names = lambda f: set(re.findall(r'col\.get\("([^"]+)"\)', inspect.getsource(f).replace("\\u2192", "\u2192")))  # noqa: E731
     assert names(dp.read_sources) == set(pp.TABLES["Global_Markets"]) == set(pp.TABLES["Market_Leaders"]) and names(dp.read_rebound) == set(pp.REBOUND_COLUMNS)
-    assert names(dp.read_calendar) == set(pp.TABLES["Calendar_Events"]) | set(pp.TABLES["Dividend_Events"]) and names(dp.read_qualified) == set(pp.BOARD_COLUMNS)
+    assert names(dp.read_calendar) | names(dp.read_earnings) == set(pp.TABLES["Calendar_Events"]) | set(pp.TABLES["Dividend_Events"]) and names(dp.read_qualified) == set(pp.BOARD_COLUMNS)
+    assert names(dp.read_record) == set(pp.RECORD_COLUMNS)                    # 1.1.0
     assert names(dp.read_ledger_lots) == set(pp.TABLES["_Portfolio_CostBasis"])
 
 

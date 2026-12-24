@@ -119,7 +119,7 @@ def run_main(monkeypatch, calendar, page=None):
     provider.fetch_event_context_sync = fetch
     monkeypatch.setitem(sys.modules, "core.providers.calendar_provider", provider)
     monkeypatch.setattr(sync, "_open_book", lambda: Book())
-    monkeypatch.setenv("TFB_CALENDAR_PAGES", "Top_10_Investments")
+    monkeypatch.setenv("TFB_CALENDAR_PAGES", "My_Portfolio")      # run_calendar_sync 1.3.4: the plan's own page is harvested only with its whole table of qualified names; these legs read a plain page
     return sync.main(["--write"]), calls
 
 

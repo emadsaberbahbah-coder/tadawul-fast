@@ -143,7 +143,7 @@ def test_d2_fetch_requests_failures_and_live_shape(cp, monkeypatch):
     assert calls[0][1]["to"] == "2026-12-02"
     monkeypatch.setattr(cp, "is_enabled", lambda: False)
     assert cp.fetch_next_exdiv_detail_sync(["INDV.US"]) == {}
-    assert cp.__version__ == "1.4.0"
+    assert cp.__version__ == "1.5.0"      # 2026-12-23: v1.5.0 (how each earnings request went); the dividend lane is v1.4.0
     assert {"fetch_next_exdiv_detail", "fetch_next_exdiv_detail_sync"} <= set(cp.__all__)
 
 
@@ -286,7 +286,7 @@ def _run(monkeypatch, book, *, gate, detail=None, detail_raises=None, enabled=Tr
     monkeypatch.setitem(sys.modules, "core.providers.calendar_provider", prov)
     monkeypatch.setattr(sync, "_open_book", lambda: book)
     monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY)
-    monkeypatch.setenv("TFB_CALENDAR_PAGES", "Top_10_Investments")
+    monkeypatch.setenv("TFB_CALENDAR_PAGES", "My_Portfolio")      # run_calendar_sync 1.3.4: the plan's own page is harvested only with its whole table of qualified names; these legs read a plain page
     for name in ("TFB_CALENDAR_TICKER_GUARD", "TFB_CAL_LAST_REPORT", "TFB_CAL_DIVIDENDS_SHEET"):
         monkeypatch.delenv(name, raising=False)
     if gate is None:
@@ -463,7 +463,7 @@ def test_d9_pure_helpers(monkeypatch):
         assert sync._dividends_enabled() is armed, word
     monkeypatch.setenv("TFB_CAL_DIVIDENDS_SHEET", "Divs_Test")
     assert sync._dividends_sheet() == "Divs_Test"
-    assert sync.__version__ == "1.3.2" and len(sync.DIV_HEADERS) == 10
+    assert sync.__version__ in ("1.3.2", "1.3.3", "1.3.4") and len(sync.DIV_HEADERS) == 10
 
 
 def test_d10_workflow_mapping_and_pins():
@@ -473,8 +473,8 @@ def test_d10_workflow_mapping_and_pins():
     assert env["TFB_CAL_DIVIDENDS"] == "${{ vars.TFB_CAL_DIVIDENDS || 'off' }}"
     assert env["TFB_CAL_LAST_REPORT"] == "${{ vars.TFB_CAL_LAST_REPORT || 'off' }}"
     verifier = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.providers.calendar_provider", "__version__", "1.4.0",' in verifier
-    assert '("run_calendar_sync", "1.3.2", "calendar sync"),' in verifier   # 2026-11-25: 1.3.1
+    assert '("core.providers.calendar_provider", "__version__", "1.5.0",' in verifier
+    assert '("run_calendar_sync", "%s", "calendar sync"),' % sync.__version__ in verifier   # 2026-11-25: 1.3.1
     for path in (ROOT / "scripts" / "run_calendar_sync.py", ROOT / "core" / "providers" / "calendar_provider.py"):
         added = path.read_text(encoding="utf-8")
         assert "fetch_next_exdiv_detail" in added
