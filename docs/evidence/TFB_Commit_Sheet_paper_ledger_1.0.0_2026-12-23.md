@@ -63,3 +63,19 @@ new lines are each caught.
 ## After the automatic review of 4eeb1055 (24 December)
 
 A name that no source has one price of was told "not measurable" and bound to no source, because there is none. `verify()` asked a source of every name, so the class would have stopped on its second run and on every run after it, also when the prices had come - and any name of the list, bought or passed over, could do it. It now asks a source of every name that something was measured of. Such a name stops nothing; when its history is stored later it is bound to its source then, and told again as a revision. Cases L15; the case was reproduced before the change.
+
+## After the review of 1724b16a (24 December; HOLD: 12 of the reviewer's 15 cases failed)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | Two rehearsals that contradict each other stopped the decisions of record for good. | The classes are taken apart before any seal is looked at (`receipts_of`). |
+| P1-1 | The proof of one source was away, the other's was there: a contradiction, for good. | `against()` tells a proof that does not answer (absent) from another receipt, one more, or another withdrawal (a contradiction). |
+| P1-1 | A technical receipt could be replaced by another one. | Its name, which is made of all that it says, is bound with the decision. |
+| P1-1 | A receipt that was read before its prices were stored could go again without a word. | Every finished decision is bound the same evening, whatever the prices do. |
+| P1-2 | A proof that came back after its ten sessions was accepted when no run had looked in between. | The deadline is held first (`check`, `shut_streams`). The same for a stream of prices: withdrawn is for good, and nothing more is told of it. |
+| P1-2 | A history that was cut off marked nothing, or let an absent stream answer, dated by its own last day. | Prices that reach less far than what stands are missing evidence. A mark carries how far the evidence had reached and is dated by the last session that is over. |
+| P1-3 | A history without its adjustment, or of the days after the decision alone, was bound for good and shut out the whole one that came later. | `choose()` needs a usable bar in the window; a source is bound with the first thing that is measured (`measured`). |
+| P1-3 | A name whose prices came while the index's were still missing was held for lost evidence. | `_lost()` asks what an earlier run HAD. The share's result is told, and the missing index beside it. |
+| P1-4 | A state that was changed in the table from weak to calm passed. | The id of every row is made of all that it says (`_id`); `verify()` makes it again before anything is calculated or written. The seal covers the marks of the evidence too. |
+
+The reviewer's suite stands byte for byte in `tests/test_paper_review_1724b16a.py`: all 15 pass. Own cases L14 and L15. Twenty-nine deliberate breaks of the new lines are each caught; what no case could tell apart was taken out.

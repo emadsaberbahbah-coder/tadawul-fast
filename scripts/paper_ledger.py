@@ -39,16 +39,21 @@ THE PRICES: the stored daily tables by the replay's own rules (exit_replay): one
 a source shows it, dividends and splits only where the prices confirm them.
 
 BOUND BEFORE ANYTHING IS SAID (ChatGPT, the review of 81057265, P1-8): the ledger holds what it was begun with and what it follows -
-its settings, the decision of each session, the session that had none or whose seals conflict, the price source of each name, the
-market's state of each session with what it was read from (state_rows) - and one row a run that seals those ties (their number, the digest of their ids, the seal before it). check() holds the table to them BEFORE the
-first return, the first figure and the first row of a class: the ties are complete by themselves (verify(): every seal in its chain, the
-last one of exactly the ties that are there; settings for every class that has a row; a decision for every order and name; a source
+its settings, the decision of each finished session with the name of every receipt of it, a technical one too, whether its prices are stored
+yet or not; the session that had none or whose seals conflict; the price source of each name, with the first thing that is measured of it; the
+market's state of each session with what it was read from (state_rows) - and one row a run that seals those ties and the marks of the
+evidence (their number, the digest of their ids, the seal before it). EVERY ROW'S ID IS MADE OF ALL THAT THE ROW SAYS (_id), so the seal is one
+of contents. check() holds the table to them BEFORE the
+first return, the first figure and the first row of a class: the ties are complete by themselves (verify(): every row says what it was
+written with, every seal in its chain, the last one of exactly the ties and marks that are there; settings for every class that has a row; a decision for every order and name; a source
 for every name), the settings are the ones it was begun with, each decision can still be proven and is the same, and a session that
 was bound as without a decision still has none. Else the run stops (Unbound) and nothing of the class is told: a decision that appears for
 a session afterwards is never bought, and a tie that was taken away is not made again. What the evidence did is written (stop_rows): a
-contradiction ends the class for good; a decision that cannot be proven is marked absent, and after WAIT sessions withdrawn, for good
-too. A stream of prices that lacks evidence it had keeps what stands and is marked the same way (evidence_rows); no figure is said of
-it while it is away. After a stop for good only a registered amendment goes on, and none exists.
+contradiction - another receipt, one more, another withdrawal (against()) - ends the class for good; a proof that does not answer is
+marked absent, and after WAIT sessions withdrawn, for good too, also when it comes back on that very day. A stream of prices that lacks
+evidence it had, or whose prices reach less far than what stands, keeps what stands and is marked the same way (evidence_rows,
+shut_streams), by the last session that is over; no figure is said of it while it is away, and nothing is told of it any more once it is
+withdrawn. After a stop for good only a registered amendment goes on, and none exists.
 
 WHERE: tfb_archive.paper_ledger, private. The public log says counts, causes and percentages of the paper portfolios; no symbol,
 no amount. SWITCH: TFB_PAPER_LEDGER_WRITE is off | on (repository Variable, the owner's; off here and in the workflow).
@@ -102,15 +107,19 @@ CLASSES = ("of record", "rehearsal")
 
 
 def receipts_of(rows_by_day: Dict[str, Sequence[Dict[str, Any]]], cls: Optional[str] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """(the decision of each session, of record where there is one and else the rehearsal, oldest first, each with its withdrawals; the
-    sessions whose seals conflict). With `cls`, the decisions of that class alone: a session may have none of it."""
+    """(the decision of each session, of record where there is one and else the rehearsal, oldest first, each with its withdrawals and the
+    name of its technical receipt; the sessions whose seals conflict). With `cls`, the decisions of that class alone: a session may have
+    none of it. THE CLASSES ARE TAKEN APART BEFORE ANY SEAL IS LOOKED AT (P1-1 of ChatGPT's review of 1724b16a: two rehearsals that
+    contradict each other made the session a conflict of the decisions of record too, and stopped them for good)."""
     out, conflict = [], []
     for day in sorted(rows_by_day):
         try:
             for trial in ((False, True) if cls is None else (cls == "rehearsal",)):
-                doc = dr.decision_of(rows_by_day[day], day, trial)
+                mine = [r for r in rows_by_day[day] if str(r.get("kind") or "").startswith(dr.REHEARSAL) is trial]
+                doc = dr.decision_of(mine, day, trial)
                 if doc:
-                    out.append(dict(doc, withdrawn=dr.withdrawals_of(rows_by_day[day], day, trial)))
+                    kind = (dr.REHEARSAL if trial else "") + "technical"
+                    out.append(dict(doc, withdrawn=dr.withdrawals_of(mine, day, trial), technical=dr.seal_of(mine, kind)["receipt_id"] if kind in dr.sealed(mine, day) else None))
                     break
         except dr.Conflict:
             conflict.append(day)
@@ -317,10 +326,33 @@ def _lacks(r: Dict[str, Any]) -> frozenset:
     return frozenset(({"all"} if r["event"] in ("unresolved", "not_measurable") else set()) | {k for k in ("net", "spy") if k in body and body[k] is None})
 
 
-def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], through: str = "9999", held: Optional[List[Tuple[Any, str]]] = None) -> List[Dict[str, Any]]:
-    """The rows to append. What was written of a session after `through` is left alone: this run has not looked at it. A stream is not told
-    again, and is put into `held` with the cause, when the new telling would end before the one that stands, or would lack evidence that
-    an earlier run had: a source that does not answer today changes nothing of what was measured."""
+def _lost(stands: Sequence[Dict[str, Any]], new: Sequence[Dict[str, Any]]) -> bool:
+    """Does the new telling of a stream lack evidence that an earlier run HAD? A figure that a standing row holds and the row in its place does
+    not; or the whole of it, where something was measured. A row that no earlier run told takes nothing away, and neither does one whose
+    predecessor had nothing either (P1-3 of 1724b16a: a name whose prices arrived while the index's were still not there was held
+    for evidence that was lost - "Preserve its measurable result and identify the missing benchmark separately")."""
+    at = {r["ref"]: _lacks(r) for r in stands}
+    none = frozenset({"all"}) if all("all" in v for v in at.values()) else frozenset()
+    for r in new:
+        lack = _lacks(r)
+        had = at.get(r["ref"], none if "all" in lack else frozenset({"all"}))
+        if "all" not in had and lack - had:
+            return True
+    return False
+
+
+def _id(r: Dict[str, Any]) -> str:
+    """The name of a stored row: made of everything that it says (P1-4 of 1724b16a: "Bind the canonical contents of each stored decision, state and
+    settings record to its identity, and verify them before calculation or writing" - a state that was changed from weak to calm in the
+    table passed, and the stops of a day that was told moved with it)."""
+    return pf.row_id(_json({k["name"]: None if r.get(k["name"]) is None else str(r[k["name"]]) for k in SCHEMA if k["name"] not in ("id", "written_at", "run_id", "script_version")}))
+
+
+def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], through: str = "9999", held: Optional[List[Tuple[Any, str]]] = None,
+              shut: Optional[Dict[Tuple[str, ...], str]] = None) -> List[Dict[str, Any]]:
+    """The rows to append. A stream is not told again, and is put into `held` with the cause, when the prices of this run do not reach what
+    stands of it (`through`: a shorter history), when the new telling would lack evidence that an earlier run had, or when it is one of
+    `shut` (shut_streams()): a source that does not answer today changes nothing of what was measured."""
     old: Dict[Tuple[str, ...], Dict[int, List[Dict[str, Any]]]] = {}
     for r in written:
         if r["row_kind"] not in ("bound", "evidence"):
@@ -332,18 +364,17 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
     out: List[Dict[str, Any]] = []
     for key in [*new, *(k for k in old if k not in new)]:
         told, at = old.get(key) or {}, max(old.get(key) or [0])
-        whole = [r for r in told.get(at) or [] if r["row_kind"] != "revision"]
-        stands = [r for r in whole if r["session"] <= through]
+        stands = [r for r in told.get(at) or [] if r["row_kind"] != "revision"]
+        why = (shut or {}).get(key) or ("the evidence of this run ends before what stands" if any(str(r["session"]) > through for r in stands) else "")
         d = pf.differences([same(r) for r in stands], [same(r) for r in new.get(key) or []])
+        if not why and (d["restated"] or d["gone"]):
+            why = "no row of it came" if key not in new else "evidence that an earlier run had is missing" if _lost(stands, new[key]) else ""
+        if why:
+            if held is not None:
+                held.append((key, why))
+            continue
         put = {r["id"] for r in d["add"]}
         if d["restated"] or d["gone"]:
-            lacked = {r["ref"]: _lacks(r) for r in stands}
-            why = ("it would end before what stands" if len(stands) < len(whole) else "no row of it came" if key not in new else
-                   "evidence that an earlier run had is missing" if any(_lacks(r) - lacked.get(r["ref"], frozenset()) for r in new[key]) else "")
-            if why:
-                if held is not None:
-                    held.append((key, why))
-                continue
             at += 1
             put = {r["ref"] for r in new.get(key) or []}
             one = (d["restated"] + d["gone"])[0]
@@ -352,34 +383,66 @@ def to_append(written: Sequence[Dict[str, Any]], now: Sequence[Dict[str, Any]], 
                             event="told again", ref=pf.row_id("revision", *key), revision=at, body=_json({"kind": key[0], "from": at - 1, "first_changed": changed,
                                                                                                          "other_figures": len(d["restated"]), "no_longer": len(d["gone"])})))
         out += [dict(r, revision=at) for r in new.get(key) or [] if r["ref"] in put]
-    return [dict(r, id=pf.row_id(r["ref"], r["revision"])) for r in out]
+    return [dict(r, id=_id(r)) for r in out]
 
 
-def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, str]], through: str) -> List[Dict[str, Any]]:
-    """What the ledger writes of streams whose evidence does not come any more as it was measured (ruling Q2 of 81057265): the measurement
-    that stands is kept; its evidence is marked "absent" at once and, still away after WAIT sessions of the exchange, "withdrawn". When it
-    comes again - a stream that is told as it stands, or told again as a revision - it "answers"."""
+def _sessions(since: str, until: str) -> int:
+    """How many sessions of the exchange there are from `since` to `until`, both included."""
+    return len(dr.missing_sessions([], _dt.date.fromisoformat(since), _dt.date.fromisoformat(until)))
+
+
+def _marks(written: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, ...], Dict[str, Any]]:
+    """The last word on the evidence of each stream that has one: {"stream", "why", "since", "reached", "n", "event"}."""
     last: Dict[Tuple[str, ...], Dict[str, Any]] = {}
     for r in written:
         if r["row_kind"] == "evidence":
             body = dict(json.loads(r["body"]), event=r["event"])
             if body["n"] >= last.get(tuple(body["stream"]), {"n": 0})["n"]:
                 last[tuple(body["stream"])] = body
-    now, out = {tuple(k): why for k, why in held}, []
+    return last
+
+
+def shut_streams(written: Sequence[Dict[str, Any]], last_day: str, through: str) -> Dict[Tuple[str, ...], str]:
+    """{stream: why} of the streams that this run may not tell, whatever comes (P1-2 of 1724b16a): one whose evidence was away for more than WAIT
+    sessions of the exchange by `last_day`, the last one that is over - it is withdrawn, for good, before anything of it is accepted
+    again; and one that is absent while the prices of this run reach less far (`through`) than what was measured: "A shorter history
+    cannot demonstrate restoration"."""
+    out = {}
+    for key, was in _marks(written).items():
+        if was["event"] == "withdrawn" or (was["event"] == "absent" and _sessions(was["since"], last_day) > WAIT):
+            out[key] = "its evidence has been away for more than %d sessions: it is withdrawn, and what was measured stands" % WAIT
+        elif was["event"] == "absent" and through < was["reached"]:
+            out[key] = "the evidence of this run ends before what stands"
+    return out
+
+
+def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, str]], last_day: str, through: Optional[str] = None) -> List[Dict[str, Any]]:
+    """What the ledger writes of streams whose evidence does not come any more as it was measured (ruling Q2 of 81057265): the measurement
+    that stands is kept; its evidence is marked "absent" at once and, still away after WAIT sessions of the exchange, "withdrawn", for good.
+    When it comes again within them - the stream is told as it stands, or told again as a revision - it "answers". Each is dated by the
+    last session that is over (`last_day`), never by how far the prices of the run happen to reach (`through`; P1-2 of 1724b16a: a history
+    that was cut off at 6 November dated its own absence, and six answers, 6 November)."""
+    far: Dict[Tuple[str, ...], str] = {}
+    for r in written:
+        if r["row_kind"] not in ("bound", "evidence"):
+            far[stream_of(r)] = max(far.get(stream_of(r), ""), str(r["session"]))
+    last, now, out = _marks(written), {tuple(k): why for k, why in held}, []
     for key in [*now, *(k for k in last if k not in now)]:
-        was = last.get(key) or {"event": "answers", "n": 0, "since": through}
-        if key not in now:
-            event = "answers" if was["event"] != "answers" else ""
-        elif was["event"] == "answers":
-            event, was = "absent", dict(was, since=through)
+        was = last.get(key) or {"event": "answers", "n": 0, "since": last_day, "reached": ""}
+        reached = max(was["reached"], far.get(key, ""), through or last_day)
+        if was["event"] == "absent" and _sessions(was["since"], last_day) > WAIT:
+            event = "withdrawn"
+        elif key not in now:
+            event = "answers" if was["event"] == "absent" else ""
         else:
-            event = "withdrawn" if was["event"] == "absent" and len(dr.missing_sessions([], _dt.date.fromisoformat(was["since"]), _dt.date.fromisoformat(through))) > WAIT else ""
+            event, was = ("absent", dict(was, since=last_day)) if was["event"] == "answers" else ("", was)
         if event:
             ref = pf.row_id("O1", "evidence", *key, was["n"] + 1)
             name = key[0] == "name"
-            out.append({"id": pf.row_id(ref, 0), "ref": ref, "revision": 0, "row_kind": "evidence", "decision_session": key[4] if name else through, "session": through, "source": key[2],
-                        "way": key[3], "symbol": key[5] or None if name else None, "event": event, "class": key[1],
-                        "body": _json({"stream": list(key), "why": now.get(key, "it is told as it stands, or as a revision"), "since": was["since"], "n": was["n"] + 1})})
+            row = {"ref": ref, "revision": 0, "row_kind": "evidence", "decision_session": key[4] if name else last_day, "session": last_day, "source": key[2],
+                   "way": key[3], "symbol": key[5] or None if name else None, "event": event, "class": key[1],
+                   "body": _json({"stream": list(key), "why": now.get(key, "it is told as it stands, or as a revision"), "since": was["since"], "reached": reached, "n": was["n"] + 1})}
+            out.append(dict(row, id=_id(row)))
     return out
 
 
@@ -454,9 +517,9 @@ def settings_of(capital: float, first: str, rule_sha: str) -> Dict[str, Any]:
 
 
 def _bound(cls: str, session: str, event: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    ref = pf.row_id("O1", "bound", cls, session, event)
-    return {"id": pf.row_id(ref, 0), "ref": ref, "revision": 0, "row_kind": "bound", "decision_session": session, "session": session, "source": None, "way": None, "symbol": None,
-            "event": event, "class": cls, "body": _json(body)}
+    row = {"ref": pf.row_id("O1", "bound", cls, session, event), "revision": 0, "row_kind": "bound", "decision_session": session, "session": session, "source": None, "way": None, "symbol": None,
+           "event": event, "class": cls, "body": _json(body)}
+    return dict(row, id=_id(row))
 
 
 ENDED = ("contradicted", "withdrawn")                                        # a class with one of these rows is stopped for good
@@ -464,15 +527,36 @@ WITHOUT = {"missing": "no decision of this class was sealed for the session", "c
 
 
 def said_of(r: Dict[str, Any]) -> Dict[str, Any]:
-    """What a bound decision holds of its receipt."""
-    return {"class": r.get("class"), "kind": r["kind"], "receipts": {s: p["receipt_id"] for s, p in (r.get("parts") or {}).items()}, "days": {s: day_of(r, s) for s in pf.SOURCES},
-            "withdrawn": sorted([*k, v] for k, v in (r.get("withdrawn") or {}).items())}
+    """What a bound decision holds of its receipts: the name of each - of a technical one too (P1-1 of 1724b16a: "Bind completed decisions,
+    including technical identities"), which is made of all that the receipt says."""
+    return {"class": r.get("class"), "kind": r["kind"], "receipts": dict({s: p["receipt_id"] for s, p in (r.get("parts") or {}).items()}, **({"technical": r["technical"]} if r.get("technical") else {})),
+            "days": {s: day_of(r, s) for s in pf.SOURCES}, "withdrawn": sorted([*k, v] for k, v in (r.get("withdrawn") or {}).items())}
+
+
+def against(bound: Dict[str, Any], today: Optional[Dict[str, Any]]) -> str:
+    """What the receipts of today (said_of(), or None) say against a decision as it was bound: "" - nothing; "absent" - a proof that it had
+    does not answer, and nothing says otherwise; "contradiction" - another receipt, one more, or another withdrawal stands in its place
+    (P1-1 of 1724b16a: "Distinguish missing proof from contradictory proof" - the proof of one source was away, the other's was there,
+    and the class was stopped for good)."""
+    if today is None:
+        return "absent"
+    had, have = bound["receipts"], today["receipts"]
+    if any(had.get(s) != name for s, name in have.items()) or any(w not in bound["withdrawn"] for w in today["withdrawn"]):
+        return "contradiction"
+    if set(had) - set(have) or len(today["withdrawn"]) < len(bound["withdrawn"]):
+        return "absent"
+    return "" if today == bound else "contradiction"
 
 
 def _ties(written: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """(the rows that bind, the seals of them), each seal with its body read."""
+    """(the rows that bind, the seals of them), each seal with its body read. The seals count the marks of the evidence too (_under_seal)."""
     bound = [r for r in written if r["row_kind"] == "bound"]
     return [r for r in bound if r["event"] != "ties"], sorted((dict(r, said=json.loads(r["body"])) for r in bound if r["event"] == "ties"), key=lambda r: r["said"].get("n", -1))
+
+
+def _under_seal(written: Sequence[Dict[str, Any]]) -> List[str]:
+    """The names of the rows that a seal stands for: every tie, and every mark that a stream's evidence went, came or was withdrawn."""
+    return [r["id"] for r in written if r["row_kind"] == "evidence" or (r["row_kind"] == "bound" and r["event"] != "ties")]
 
 
 def _sealed(ids: Sequence[str]) -> Dict[str, Any]:
@@ -485,11 +569,11 @@ def seal(written: Sequence[Dict[str, Any]], new: Sequence[Dict[str, Any]], cls: 
     last seal whether a tie was taken away."""
     if not new:
         return []
-    ties, seals = _ties(written)
-    said = dict(_sealed([r["id"] for r in [*ties, *new]]), previous=seals[-1]["id"] if seals else None)
-    ref = pf.row_id("O1", "bound", "ties", cls, said["n"], said["sha256"])
-    return [{"id": pf.row_id(ref, 0), "ref": ref, "revision": 0, "row_kind": "bound", "decision_session": new[-1]["decision_session"], "session": new[-1]["session"], "source": None, "way": None,
-             "symbol": None, "event": "ties", "class": cls, "body": _json(said)}]
+    seals = _ties(written)[1]
+    said = dict(_sealed(_under_seal([*written, *new])), previous=seals[-1]["id"] if seals else None)
+    row = {"ref": pf.row_id("O1", "bound", "ties", cls, said["n"], said["sha256"]), "revision": 0, "row_kind": "bound", "decision_session": new[-1]["decision_session"], "session": new[-1]["session"],
+           "source": None, "way": None, "symbol": None, "event": "ties", "class": cls, "body": _json(said)}
+    return [dict(row, id=_id(row))]
 
 
 def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
@@ -497,9 +581,10 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
     nothing but the table's own rows, so anyone who reads the table can run it. The seals are one chain, the last one seals exactly the
     ties that are there; the class has its settings, once; every order and every name has the decision of its session; every name that
     something was measured of has its price source. A name that no source has a price of is told "not measurable" and is bound to none:
-    when its history is stored later it is bound then, and told again as a revision (the automatic review of 4eeb1055)."""
+    when its history is stored later it is bound then, and told again as a revision (the automatic review of 4eeb1055). First of all each
+    row's name has to be the one that its contents give (_id): a seal of names is then a seal of what the rows say."""
     ties, seals = _ties(written)
-    out: List[str] = []
+    out: List[str] = ["a row of the ledger does not say what it was written with"] if any(r["id"] != _id(r) for r in written) else []
     if any(r["row_kind"] != "bound" for r in written) and not ties:
         out.append("the ledger holds rows and nothing that binds them")
     if ties and not seals:
@@ -508,7 +593,7 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
         if x["said"].get("previous") != (seals[n - 1]["id"] if n else None) or (n and x["said"].get("n", 0) <= seals[n - 1]["said"].get("n", 0)):
             out.append("the seals of the ledger's ties are not one chain")
             break
-    if seals and {k: seals[-1]["said"].get(k) for k in ("n", "sha256")} != _sealed([r["id"] for r in ties]):
+    if seals and {k: seals[-1]["said"].get(k) for k in ("n", "sha256")} != _sealed(_under_seal(written)):
         out.append("the ledger's ties are not those that it sealed last")
     if len({r["class"] for r in written}) > 1:
         out.append("rows of more than one class were given: each class is verified by itself")
@@ -527,11 +612,19 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
     return out
 
 
-def check(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], without: Dict[str, str], settings: Dict[str, Any]) -> None:
+def _away_since(ties: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """The session since which the proof of a decision has been away, or None: marked "absent" and not "answers" since."""
+    since, back = ([str(r["session"]) for r in ties if r["event"] == what] for what in ("absent", "answers"))
+    return max(since) if len(since) > len(back) else None
+
+
+def check(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], without: Dict[str, str], settings: Dict[str, Any], last_day: str) -> None:
     """Raises Unbound unless the ties of a class are complete and what they bind is still there as it was: its settings, each decision,
     and each session that was bound as having none. `written`: the rows of that class; `every`: its decisions that can be proven today;
-    `without`: the sessions that have none today, with their kind. Called before the first return, figure and row of the class: with
-    nothing wrong it says nothing. The settings are held first: a ledger that was begun on other ones says that, whatever else differs."""
+    `without`: the sessions that have none today, with their kind; `last_day`: the last session that is over. Called before the first return,
+    figure and row of the class: with nothing wrong it says nothing. The settings are held first: a ledger that was begun on other ones
+    says that, whatever else differs. A proof that comes back after its WAIT sessions is not accepted, whether a run looked in between or
+    not (P1-2 of 1724b16a: "Apply the elapsed exchange-session deadline before accepting restoration")."""
     for wrong in verify(written):
         raise Unbound(wrong)
     today, ties = {r["session"]: r for r in every}, _ties(written)[0]
@@ -543,14 +636,18 @@ def check(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], wi
     for r in sorted(ties, key=lambda r: str(r["session"])):
         day = str(r["session"])
         if r["event"] == "decision":
-            if today.get(day) is None and without.get(day) != "conflict":
-                absent = absent or Unbound("a decision that the ledger follows cannot be proven any more", day, "absent")
-            elif today.get(day) is None or _json(said_of(today[day])) != r["body"]:
-                raise Unbound("a decision that the ledger follows is another one now", day, "contradiction")
+            sort = "contradiction" if day not in today and without.get(day) == "conflict" else against(json.loads(r["body"]), said_of(today[day]) if day in today else None)
+            if sort == "contradiction":
+                raise Unbound("a decision that the ledger follows is another one now", day, sort)
+            if sort:
+                absent = absent or Unbound("a decision that the ledger follows cannot be proven any more", day, sort)
         if r["event"] in WITHOUT and (day in today or without.get(day) != r["event"]):
             raise Unbound("a session that the ledger holds as without a decision has one now, or is without one for another cause", day, "contradiction")
     if absent is not None:
         raise absent
+    away = _away_since(ties)
+    if away is not None and _sessions(away, last_day) > WAIT:
+        raise Unbound("the proof of a decision came back after more than %d sessions" % WAIT, away, "absent")
 
 
 def stop_rows(written: Sequence[Dict[str, Any]], stop: Unbound, cls: str, through: str) -> List[Dict[str, Any]]:
@@ -564,12 +661,10 @@ def stop_rows(written: Sequence[Dict[str, Any]], stop: Unbound, cls: str, throug
     if stop.sort == "contradiction":
         new = [_bound(cls, through, "contradicted", {"why": str(stop), "decision_session": stop.session})]
     else:
-        since = [str(r["session"]) for r in ties if r["event"] == "absent"]
-        back = [str(r["session"]) for r in ties if r["event"] == "answers"]
-        open_ = max(since) if since and len(since) > len(back) else None
+        open_ = _away_since(ties)
         if open_ is None:
-            new = [_bound(cls, through, "absent", {"why": str(stop), "decision_session": stop.session, "n": len(since)})]
-        elif len(dr.missing_sessions([], _dt.date.fromisoformat(open_), _dt.date.fromisoformat(through))) > WAIT:
+            new = [_bound(cls, through, "absent", {"why": str(stop), "decision_session": stop.session, "n": sum(1 for r in ties if r["event"] == "absent")})]
+        elif _sessions(open_, through) > WAIT:
             new = [_bound(cls, through, "withdrawn", {"why": "the evidence of a decision has been away since %s" % open_, "decision_session": stop.session})]
         else:
             return []
@@ -579,7 +674,9 @@ def stop_rows(written: Sequence[Dict[str, Any]], stop: Unbound, cls: str, throug
 
 def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], follow: Sequence[Dict[str, Any]], settings: Dict[str, Any], cls: str,
          without: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
-    """The rows that bind the ledger to its settings and to the receipt of each session in `follow`, where they are not there yet. `every`
+    """The rows that bind the ledger to its settings and to the receipt of each session in `follow`, where they are not there yet: every finished
+    session's, whether its prices are stored yet or not (P1-1 of 1724b16a: "Bind completed decisions ... independently of price readiness" -
+    a receipt that was read on the evening of its session, before the prices came, could go again without a word). `every`
     is all that can be proven today. A decision that was bound and cannot be proven any more, or is another one, raises Unbound: it is
     never taken for a purchase again and nothing after it is written. Prices may be told again; a decision may not.
     `without` ({session: "missing" | "conflict"}): each finished session that has no decision is bound as that, once: a receipt that
@@ -593,10 +690,9 @@ def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], fol
             raise Unbound("the settings are not those that the ledger was begun with")
         if r["event"] == "decision":
             now = today.get(str(r["session"]))
-            if now is None:
-                raise Unbound("a decision that the ledger follows cannot be proven any more")
-            if _json(said(now)) != r["body"]:
-                raise Unbound("a decision that the ledger follows is another one now")
+            sort = against(json.loads(r["body"]), None if now is None else said(now))
+            if sort:
+                raise Unbound("a decision that the ledger follows cannot be proven any more" if sort == "absent" else "a decision that the ledger follows is another one now")
     rows = [start, *(_bound(r.get("class") or "rehearsal", r["session"], "decision", said(r)) for r in follow),
             *(_bound(cls, day, kind, {"why": WITHOUT[kind]}) for day, kind in sorted((without or {}).items()))]
     return [r for r in rows if r["ref"] not in have]
@@ -676,9 +772,12 @@ def choose(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], ne
     days before its first decision, and that session), a day without trading counting as held. When none does, the first of those that
     hold the most of them. It looks at nothing after that session. None: no source has a row of the name. A day is held when its bar can
     be USED - every price, the adjustment and the volume (P1-6 of 81057265: a bar without its adjustment was counted, and the name was
-    bound to a source on which its own entry could not be read)."""
-    dead = _dead(raw, halts)
-    holds = {s: len({r[0] for r in xr.rows_of(raw[s]) if None not in r}.union(dead) & set(need)) for s in xr.SOURCES if raw.get(s)}
+    bound to a source on which its own entry could not be read). None too when no source has a usable bar on any of those days
+    (P1-3 of 1724b16a: "Require usable observations within the permitted source-selection window before binding" - a history of bars without
+    their adjustment, or of the days after the decision alone, was taken for good and shut out the whole one that came later)."""
+    dead, days = _dead(raw, halts), set(need)
+    good = {s: {r[0] for r in xr.rows_of(raw[s]) if None not in r} & days for s in xr.SOURCES if raw.get(s)}
+    holds = {s: len(g | (dead & days)) for s, g in good.items() if g}
     return max(holds, key=lambda s: holds[s], default=None)
 
 
@@ -686,7 +785,7 @@ def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], 
     """The evidence of one name from one source: `bound`, the one that the ledger chose for it at its first decision, else choose(). A name
     whose bound source holds nothing of it any more has no prices: it never moves to the prices of another. A bar with a volume on a day
     without trading stays, so that the contradiction is told."""
-    best = bound or choose(raw, halts, need)
+    best = bound or choose(raw, halts, need) or next((s for s in xr.SOURCES if raw.get(s)), None)      # none can be used: the first there is, for the cause that is told
     if best is None or not raw.get(best):
         return None
     volume = {_dt.date.fromisoformat(str(r["date"])[:10]): pf._number(r.get("volume")) for r in raw[best]}
@@ -700,9 +799,16 @@ def bind_sources(written: Sequence[Dict[str, Any]], chosen: Dict[str, Optional[s
     out = []
     for s in sorted(chosen):
         if chosen[s] and s not in have:
-            ref = pf.row_id("O1", "bound", "source", cls, s)
-            out.append(dict(_bound(cls, begins[s], "source", {"source": chosen[s]}), symbol=s, ref=ref, id=pf.row_id(ref, 0)))
+            row = dict(_bound(cls, begins[s], "source", {"source": chosen[s]}), symbol=s, ref=pf.row_id("O1", "bound", "source", cls, s))
+            out.append(dict(row, id=_id(row)))
     return out
+
+
+def measured(rows: Sequence[Dict[str, Any]]) -> set:
+    """The names that something was measured of in this telling: their source is bound with it. One that could not be measured is bound to
+    none (ruling Q3 on message 60): it is told again, as a revision, when a usable history of it arrives - from whichever source. A
+    place that a portfolio reserved or refused is no measurement: the order's own fill, or that it had none, is."""
+    return {r["symbol"] for r in rows if r.get("symbol") and "all" not in _lacks(r) and (r["row_kind"] == "name" or r["event"] in ("bought", "not_filled"))}
 
 
 def settled(market: pf.Market, last_day: _dt.date) -> _dt.date:
@@ -827,7 +933,7 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     conflicts = [d for d in conflicts if d <= last_day]
     missing = dr.missing_sessions([r["session"] for r in receipts] + conflicts, _dt.date.fromisoformat(first), through) if first <= last_day else []
     without = dict({d: "missing" for d in missing}, **{d: "conflict" for d in conflicts})
-    check(written, every, without, settings)                                  # before the first return, the first figure and the first row
+    check(written, every, without, settings, last_day)                        # before the first return, the first figure and the first row
     if not receipts:
         _out("%s: no decision of a finished session since %s; %d session(s) without one" % (cls, first, len(missing)))
         return
@@ -859,19 +965,17 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     receipts = [r for r in receipts if r["session"] <= through.isoformat()]
     if not receipts:
         _out("%s: no decision's session has its prices yet" % cls)
-        return
     got = compute(receipts, market, capital, through)
-    # a name is bound to its source with the first decision of it that is told, and not before: until then the source may still be filled in (P1-6 of 81057265)
-    ties = bind_sources(written, {s: v for s, v in source.items() if begins[s] <= through.isoformat()}, begins, cls) + bind(written, every, receipts, settings, cls, without) + state_ties
-    away = [r["event"] for r in _ties(written)[0] if r["event"] in ("absent", "answers")]
-    if away.count("absent") > away.count("answers"):                           # the evidence that a run found absent is there again, as it was
+    # a name is bound to its source with the first thing that is measured of it, and not before: until then the source may still be filled in (P1-6 of 81057265)
+    ties = bind_sources(written, {s: v for s, v in source.items() if s in measured(got["rows"]) | ({SPY} if receipts else set())}, begins, cls) + bind(written, every, every, settings, cls, without) + state_ties
+    if _away_since(_ties(written)[0]) is not None:                             # the evidence that a run found absent is there again, as it was, and in time (check())
         ties.append(_bound(cls, last_day, "answers", {"why": "every decision that the ledger follows is proven again"}))
-    ties += seal(written, ties, cls)
     held: List[Tuple[Any, str]] = []
-    told = to_append(written, got["rows"], through.isoformat(), held)
-    for line in summary(got, receipts, conflicts, missing, held):              # no figure before the ties were held
+    told = to_append(written, got["rows"], through.isoformat(), held, shut_streams(written, last_day, through.isoformat()))
+    marks = evidence_rows(written, held, last_day, through.isoformat())
+    for line in summary(got, receipts, conflicts, missing, held) if receipts else ():      # no figure before the ties were held
         _out(line)
-    new = ties + told + evidence_rows(written, held, through.isoformat())
+    new = [*ties, *told, *marks, *seal(written, [*ties, *marks], cls)]
     _out("%s: %d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
         cls, len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision"), len(held), ": " + "; ".join(sorted({w for _k, w in held})) if held else ""))
     if not _writes(env):

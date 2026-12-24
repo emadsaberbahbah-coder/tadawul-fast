@@ -1,4 +1,10 @@
-# operating registry O1 0.8.0 (draft) - after the reviews of 0.5.0 to 0.7.0
+# operating registry O1 0.9.0 (draft) - after the reviews of 0.5.0 to 0.8.0
+
+**0.9.0 (24 Dec 2026), after the ruling on message 60:**
+- `O2_evidence ... receipt.producers` and `until_the_seal`: the calendar's run has a name of its own and a record for every run, an unchanged page included; the calendar is read again up to the first economic seal.
+- `O2_evidence.of_the_paper_ledger`: a finished decision is bound before its prices are there, with its technical receipt; a source is bound with the first measurement and needs a usable bar in its window; a name that could not be measured is bound to none; ids are made of contents.
+- `O5_counterfactuals.when_evidence_stops_answering`: missing is no contradiction; the ten sessions are over before anything that came back is accepted; a shorter history shows no restoration.
+- `ruled_by_the_reviewer_on_0_8_0`: six rulings, the currency codes and the universe among them.
 
 **0.8.0 (24 Dec 2026):**
 - `O2_evidence.of_the_paper_ledger`: what the ledger is bound to once (settings, decisions, one price source a name, the market's state of each session), and what it waits for.

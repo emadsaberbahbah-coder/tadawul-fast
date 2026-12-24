@@ -145,7 +145,7 @@ def test_o1_what_the_reviewer_ruled_on_0_7_0():
     from scripts import paper_ledger as pl
     from scripts import paper_portfolio as pf
     from scripts import plan_publication as pp
-    assert REG["version"] == "0.8.0" and len(REG["ruled_by_the_reviewer_on_0_7_0"]) == 5
+    assert REG["version"] == "0.9.0" and len(REG["ruled_by_the_reviewer_on_0_7_0"]) == 5 and len(REG["ruled_by_the_reviewer_on_0_8_0"]) == 6
     O5, ledger = REG["O5_counterfactuals"], REG["O2_evidence"]["of_the_paper_ledger"]
     assert len(ledger["bound_once"]) == 4 and "ten sessions" in ledger["waited_for"] and pl.WAIT == 10 and pl.ENDED == ("contradicted", "withdrawn")
     assert set(O5["when_evidence_stops_answering"]) == {"a_price_or_an_event", "a_decision", "a_contradiction", "other_settings_or_broken_ties", "never_mixed"}
