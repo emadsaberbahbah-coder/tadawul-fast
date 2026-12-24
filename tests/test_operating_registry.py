@@ -31,7 +31,7 @@ def test_o1_what_the_reviewer_changed_on_0_1_0():
     assert REG["O5_counterfactuals"]["horizons_sessions"] == {"measured": [1, 5, 20, 60], "longer_diagnostics": [90, 180, 365]}
     run = REG["O3_execution"]
     assert "pays for no purchase at that open" in run["reservations"] and run["conventions"]["slippage_on_stops_pct"] == {"primary": 0.2, "sensitivities": [0.0, 0.5]}
-    assert "stays as it is" in run["arm_A"] and len(run["conventions"]) == 16
+    assert "stays as it is" in run["arm_A"] and len(run["conventions"]) == 19
     assert set(REG["O2_evidence"]["two_kinds_of_no_buy"]) == {"economic", "technical", "both"} and "can only be smaller" in REG["O4_capital"]["authorized_quantity"]
     said = REG["O1_decision_identity"]["a_decision"]
     assert all(word in said for word in ("BUY", "HOLD", "NO BUY", "SELL HALF", "RAISE STOP", "VERIFY")) and "US-listed equities" in REG["scope"]["securities"]
@@ -136,6 +136,28 @@ def test_o1_what_the_reviewer_ruled_on_0_5_0():
     assert list(pl.HORIZONS) == REG["O5_counterfactuals"]["horizons_sessions"]["measured"] and list(pl.LONGER) == REG["O5_counterfactuals"]["horizons_sessions"]["longer_diagnostics"]
     assert "stays a BUY on the record" in REG["suspensions"]["recorded_as"] and "Permanent" in REG["feasibility_arm"]["termination"]
     assert "never free for another purchase" in REG["O4_capital"]["paper"]["unresolved"] and {*dr.FILES, *pp.FILES, "scripts/paper_portfolio.py", "scripts/paper_ledger.py"} <= set(REG["parents"])
+
+
+def test_o1_what_the_reviewer_ruled_on_0_7_0():
+    """ChatGPT, 24 Dec 2026, on the paper ledger 81057265 and the calendar: what the ledger is bound to, what stops it for good, what an amendment
+    says, the sealed entry, three risks told apart, and the calendar's run among the producers."""
+    from scripts import exit_plan as ep
+    from scripts import paper_ledger as pl
+    from scripts import paper_portfolio as pf
+    from scripts import plan_publication as pp
+    assert REG["version"] == "0.8.0" and len(REG["ruled_by_the_reviewer_on_0_7_0"]) == 5
+    O5, ledger = REG["O5_counterfactuals"], REG["O2_evidence"]["of_the_paper_ledger"]
+    assert len(ledger["bound_once"]) == 4 and "ten sessions" in ledger["waited_for"] and pl.WAIT == 10 and pl.ENDED == ("contradicted", "withdrawn")
+    assert set(O5["when_evidence_stops_answering"]) == {"a_price_or_an_event", "a_decision", "a_contradiction", "other_settings_or_broken_ties", "never_mixed"}
+    said = O5["an_amendment"]
+    assert len(said["it_says"]) == 5 and "None exists" in said["today"]
+    assert "sealed in the record of the cut" in O5["hypothetical_ticket"] and "never worked out again" in O5["hypothetical_ticket"]
+    risks = REG["O4_capital"]["three_risks_told_apart"]
+    assert set(risks) == {"planned_stop_risk", "shock_state_floor", "gap_exposure", "in_a_report"} and "15 %" in risks["shock_state_floor"] and ep.knobs()["state_floor_pct"] == 15.0
+    assert "not the most that can be lost" in risks["shock_state_floor"] and pf.GAPS_PCT == (5, 10, 20)
+    assert {f for x in pp.PRODUCERS.values() for f in x} <= set(REG["parents"]) and "calendar_sync" in REG["settings_note"]
+    text = (ROOT / "scripts" / "paper_ledger.py").read_text(encoding="utf-8")
+    assert "only a registered amendment goes on from there" in text
 
 
 def test_o1_a_draft_binds_nothing_and_a_freeze_binds_every_parent():
