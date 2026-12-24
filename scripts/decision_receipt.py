@@ -1,0 +1,1064 @@
+#!/usr/bin/env python3
+"""The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
+
+v1.0.1 (2026-12-23) - A HOLDING THE EXIT PLAN DID NOT READ HAS NO LEVEL TO HOLD THE BROKER'S STOP AGAINST. exit_plan 1.16.0 gives
+such a row CHECK and the ledger's stop of record; the action plan marks the holding (exit_not_read). Protection then counts its stop
+with those that could not be read (UNKNOWN), and no longer reports a raise pending against a figure that is not today's. A share
+without any stop stays a BLOCK. The holding's lot in the receipt carries the mark.
+A HOLDING THE STATE RULE HOLDS IS HELD AGAINST THAT RULE'S FLOOR. On such a row the exit plan keeps the first stop above the price and
+says "the state rule does not sell it while the close stays above <floor>"; it reads a broker's stop at the floor as ALIGNED. The
+receipt compared that stop with the first stop and reported STOP_RAISE_PENDING where nothing is to be raised. No other word changes.
+
+v1.0.0 (2026-12-23) - WHY: config/operating_registry_v1.json (O1) lets the system's choices be judged from 4 Jan 2027 on
+what was decided before each session: the picks, the names passed over with their reason, the holdings' instructions, the
+days without a purchase and the days on which the evidence failed. The action plan's own archive keeps every run; none of
+them says which one was the day's decision, on which settings and which code.
+
+WHAT: the last step of the action plan's workflow. scripts/today_action_plan.py leaves its run as a file on the runner
+(TFB_RECEIPT_OUT); this script turns it into one receipt:
+  who decided       each source by itself: primary (the plan's own list) and rebound_list, with every name of the cut. "original"
+                    is the row as it was first cut, "ledger_row" and "status_now" are what the ledger says now. OPEN = BUY. WAIT
+                    (the price is over the zone) = WAIT: conditional, no order. EXECUTED = bought already, no new purchase.
+                    INVALIDATED and the names passed over = NO BUY. Any other status is evidence that is not whole.
+                    The holdings with the exit plan's instruction; only a sale lowers what remains
+  on what           the plan's own publication record (scripts/plan_publication.py): the ledger's rows must be those of the first
+                    cut but for their status, the main page's table must have been whole, and each pick must have been a whole
+                    ticket sized on a price with a time of its own before the cut. The broker's capture with its digest, the news gate
+  with what         the commit, the SHA-256 of each file in FILES, and the settings of SETTINGS_FROM as this run has them
+  how ready         six words a day, each PASS, BLOCK or UNKNOWN with its reason; READY only when each is PASS. An
+                    indicator: it decides nothing. The broker is compared both ways. Protection passes only with a confirmed stop at
+                    the exit plan's level on exactly the shares held: more is a BLOCK like less, and what cannot be read is
+                    UNKNOWN. A missing broker reading is UNKNOWN and does not make the day technical
+  kind              each source has a day of its own: BUY, NO BUY, technical (its evidence was not whole: no observation of it) or OFF.
+                    economic: every source in force was whole; a verified page whose table counts no name is a NO BUY. technical:
+                    one was not; the receipt names it, and the day of a source that was whole still is what it is
+  class             "of record" when the registry is frozen, names every file of the decision, meets the files here and holds the
+                    settings; then a cut by other code or other settings is a fault. Else a rehearsal. A rehearsal is stored under kinds of its
+                    own: it never takes the seal of a decision of record, and decision_of() never gives one for the other
+Taken from WINDOW_H hours before the open to the open, by the clock of the store, on a session of scripts/us_sessions.py.
+
+ONE DECISION A SESSION FOR EACH SOURCE, in appended rows of one session, one receipt and one whole digest. Each source is sealed by the
+first receipt on which its own evidence was whole, whatever the other one did; what fails or recovers there changes nothing here:
+  body   the receipt. It is read back whole before anything else
+  seal   names the body. Its job has one fixed name a session and kind, which BigQuery takes once. A name that is taken is looked
+         up: done - that seal stands; failed for good - the next name; running or not known - this run stops and waits
+  proof  the job that read the seal back and when that job had ENDED (a query's own clock stands still at its start). Only a seal that
+         was read back before the open, and not earlier than the window, counts. A run that was cut short before the proof is
+         completed by the next one, if it still is before the open
+A body without a counted seal is nothing. A receipt on which a source failed is sealed as technical once; that source's day stays technical
+until a later receipt is sealed for it. Two seals of one kind on different receipts are a conflict: no decision is read from such a
+session (Conflict). A session without any seal is a technical day (missing_sessions).
+AFTER THE SEAL the decision stays as it is. A purchase that the plan itself withdraws before the open (INVALIDATED, at a later look of
+the same chain) gets a row of its own, "withdrawal", tied to that source's seal and with a proof like it: withdrawals_of(). Read back after the open it does not count: the order was
+working. What happens later - a stop, a fill - is written elsewhere (scripts/paper_ledger.py), tied to the receipt.
+
+WHERE: tfb_archive.decision_receipts, private, append-only. The public log says counts
+and words only: no symbol, no amount, no setting's value.
+SWITCH: TFB_RECEIPT_WRITE is off | on (repository Variable, the owner's; off here and in the workflow). Off: the receipt is
+built and judged, nothing is written. It places, changes and cancels no order and changes no page. ROLLBACK: the Variable.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import plan_publication, us_sessions  # noqa: E402
+
+__version__ = "1.0.1"
+FORMAT = "1"
+UTC = _dt.timezone.utc
+RIYADH = _dt.timezone(_dt.timedelta(hours=3))
+TABLE = "decision_receipts"
+SCHEMA = [{"name": "session", "type": "DATE", "mode": "REQUIRED"}, {"name": "row_kind", "type": "STRING", "mode": "REQUIRED"},
+          {"name": "receipt_id", "type": "STRING", "mode": "REQUIRED"}, {"name": "kind", "type": "STRING", "mode": "REQUIRED"},
+          {"name": "written_at", "type": "TIMESTAMP", "mode": "REQUIRED"}, {"name": "sha256", "type": "STRING", "mode": "REQUIRED"},
+          {"name": "body", "type": "STRING"}, {"name": "run_id", "type": "STRING"}, {"name": "script_version", "type": "STRING"}]
+WINDOW_H = plan_publication.WINDOW_H
+SOURCES = ("primary", "rebound_list")
+WHOLE_DAYS = ("BUY", "NO BUY")                                                          # a day of a source on whole evidence
+PRODUCER_MAX_H = {"exit_plan": 3.0, "rebound_watch": 120.0}                             # how old the run that made a page may be when it is read
+PRODUCERS = ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan")
+QUOTE_MAX_H = 96.0                                                                      # no older price sizes a pick, whatever the plan allows
+CAPTURE_MAX_H = 30.0                                                                    # an older capture is no reading of the broker
+_SYMBOL = re.compile(r"^[A-Z0-9][A-Z0-9.\-]*\.[A-Z]{1,6}$")
+REHEARSAL = "rehearsal-"                                                                # the names of a rehearsal's own kinds
+KINDS = tuple(ns + k for ns in ("", REHEARSAL) for k in (*SOURCES, "technical"))
+PAGE_MAX_H = {"Exit_Plan": 3.0, "Daily_Plan": 3.0}                                    # a page older than this is not today's evidence
+SEAL_TRIES = 3
+SETTINGS_FROM = ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan")     # workflows; the step's env copies them (a test)
+FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/rebound_watch.py", "scripts/today_action_plan.py",
+         "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", "scripts/decision_receipt.py",
+         "scripts/plan_publication.py",
+         ".github/workflows/daily_plan.yml", ".github/workflows/exit_plan.yml", ".github/workflows/rebound_watch.yml",
+         ".github/workflows/today_action_plan.yml")
+REGISTRY = "config/operating_registry_v1.json"
+SALES = ("SELL", "SELL HALF", "TAKE PROFIT")                                              # what lowers a holding
+STATUS = {"OPEN": "BUY", "WAIT": "WAIT", "EXECUTED": "EXECUTED", "INVALIDATED": "NO BUY"}
+RECOMMENDED = ("Entry", "Zone Low", "Zone High", "Qty", "Stop", "TP1", "TP2", "Rank", "Score", "ROI 12M %")
+_ID = re.compile(r"^[A-Za-z0-9_\-]+$")
+_REBOUND = re.compile(r"(?:^|· )\s*SECOND SOURCE\b")
+
+
+def _out(msg: str) -> None:
+    print("[decision-receipt] %s" % msg, flush=True)
+
+
+def _plain(v: Any) -> Any:
+    """A value as JSON holds it. A number that is not finite is text, so it can never be read as a number."""
+    if isinstance(v, dict):
+        return {str(k): _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if isinstance(v, (set, frozenset)):
+        return sorted((_plain(x) for x in v), key=str)
+    if isinstance(v, float) and not math.isfinite(v):
+        return str(v)
+    return v if v is None or isinstance(v, (str, int, float, bool)) else v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+
+def canonical(v: Any) -> str:
+    return json.dumps(_plain(v), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def session_open(day: _dt.date) -> Optional[_dt.datetime]:
+    """The open of `day` in UTC; None on a closed day and outside the calendar's table: a day it does not know is no session here."""
+    if not us_sessions.TABLE_FROM <= day.isoformat() <= us_sessions.TABLE_TO:
+        return None
+    h = us_sessions.hours(day)
+    if h is None:
+        return None
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+    return _dt.datetime(day.year, day.month, day.day, h[0][0], h[0][1], tzinfo=ZoneInfo("America/New_York")).astimezone(UTC)
+
+
+def due(now: _dt.datetime) -> Tuple[Optional[_dt.date], str]:
+    """(the session a receipt can be taken for now, why not)."""
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+    day = now.astimezone(ZoneInfo("America/New_York")).date()
+    opens = session_open(day)
+    if opens is None:
+        return None, "no US session today" if day.isoformat() <= us_sessions.TABLE_TO else "the session calendar ends before today"
+    if now >= opens:
+        return None, "the session has begun"
+    if now < opens - _dt.timedelta(hours=WINDOW_H):
+        return None, "more than %g hours before the open" % WINDOW_H
+    return day, ""
+
+
+# --------------------------------------------------------------------------- the receipt (pure)
+def source_of(labels: Any) -> str:
+    return "rebound_list" if _REBOUND.search(str(labels or "")) else "primary"
+
+
+def settings(env: Dict[str, str]) -> Dict[str, str]:
+    """The settings the step was given: every TFB_ name of the step, as the workflow resolved it."""
+    names = [n for n in (env.get("RECEIPT_SETTINGS") or "").split() if n.startswith("TFB_")]
+    return {n: env.get(n, "") for n in sorted(names)}
+
+
+def file_digests(root: Path = ROOT) -> Dict[str, Optional[str]]:
+    return {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in FILES}
+
+
+def registry_stamp(root: Path = ROOT) -> Dict[str, Any]:
+    p = root / REGISTRY
+    if not p.is_file():
+        return {"read": False}
+    raw = p.read_bytes()
+    reg = json.loads(raw.decode("utf-8"))
+    return {"read": True, "id": reg.get("id"), "version": reg.get("version"), "status": reg.get("status"),
+            "sha256": hashlib.sha256(raw).hexdigest(), "parents": reg.get("parents") or {}, "settings": reg.get("settings") or {}}
+
+
+def registry_fault(reg: Dict[str, Any], root: Path = ROOT) -> List[str]:
+    """What keeps a decision from being one of record under O1: the registry is frozen, names every file the decision comes from with
+    its digest, those are the files here, and it holds the settings. Empty: nothing. It is judged without any evidence of the day,
+    so a day whose evidence fails is a technical day of record and not a rehearsal."""
+    out = [] if reg.get("read") and reg.get("status") == "frozen" else ["the operating registry is not frozen"]
+    parents = reg.get("parents") or {}
+    short = [f for f in sorted({*FILES, *plan_publication.FILES}) if not parents.get(f)] + [f for f, sha in parents.items() if not sha]
+    if short:
+        out.append("the registry does not name every file of the decision")
+    elif any(sha != (hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None) for f, sha in parents.items()):
+        out.append("a parent of the registry is not the frozen one")
+    if not all((reg.get("settings") or {}).get(p) for p in PRODUCERS):
+        out.append("the registry does not hold the settings of every producer")
+    return out
+
+
+def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+    """What is wrong with the tickets, the prices, the calls and the highs that the names of each source were judged on: ({source: at the cut}, {source: at
+    the last look}). Each is held to the moment it was used, and a fault of one source's name says nothing of the other source (P1-1 of
+    3f265a87). A rebound list that the market did not ask for was not judged."""
+    made, status = record.get("cut") or {}, record.get("status") or {}
+    at, end, sizing = _when_iso(made.get("at")), _when_iso(status.get("used_at") or status.get("at")) or now, made.get("sizing") or {}
+    asked = bool(((made.get("sources") or {}).get("rebound_list") or {}).get("page_sha256"))
+    oldest = _dt.timedelta(hours=min(QUOTE_MAX_H, sizing["quote_max_h"]) if _is_num(sizing.get("quote_max_h")) and sizing["quote_max_h"] > 0 else QUOTE_MAX_H)
+    first: Dict[str, List[str]] = {s: [] for s in SOURCES}
+    last: Dict[str, List[str]] = {s: [] for s in SOURCES}
+    ended = {m.get("row") for m in record.get("transitions") or [] if m.get("to") in ("INVALIDATED", "EXECUTED") and m.get("at") != status.get("at")}      # not judged again
+    for n, row in enumerate(plan_publication.originals(made)):
+        pick, sym = row.get("Kind") == "PICK", row.get("Symbol") or ""
+        source = source_of(row.get("Labels")) if pick else "primary"
+        x, y = (sizing.get("names") or {}).get(sym) or {}, (status.get("names") or {}).get(sym) or {}
+        t = _when_iso(x.get("quote_at"))
+        if pick and (ticket_fault(row) or not re.fullmatch(r"[1-9]\d*", str(row.get("Rank") or ""))):      # P1-7 of 3809db5c: whatever became of it
+            first[source].append("a pick's ticket was not whole at the cut: %s" % (ticket_fault(row) or "no rank"))
+        if pick and (not _is_num(x.get("price")) or x["price"] <= 0 or t is None):
+            first[source].append("a pick was sized on a price that has no value or no time")
+        elif pick and at is not None and (t > at or at - t > oldest):
+            first[source].append("a pick was sized on a price of a later time than the cut, or too old for it")
+        if at is not None and (_when_iso(x.get("row_at")) or at) > at:
+            first[source].append("a call or a high that the cut was made on is of a later time than the cut")
+        if pick and n not in ended and any((_when_iso(y.get(c)) or end) > end for c in ("quote_at", "row_at")):
+            last[source].append("a price or a call of the last look is of a later time than the look")
+    for source, part in (made.get("considered") or {}).items():                # taken or turned away: each name was judged by its price (P1-3 of 7353ffd9)
+        if source not in first or (source == "rebound_list" and not asked):
+            continue
+        times = [_when_iso(x.get("quote_at")) for x in part.values() if x.get("price") is not None]
+        if any(t is None or at is None or t > at or at - t > oldest for t in times):
+            first[source].append("a candidate was judged on a price without a time, of a later time than the cut, or too old for it")
+        if at is not None and any((_when_iso(x.get("row_at")) or at) > at for x in part.values()):
+            first[source].append("a call or a high that the cut was made on is of a later time than the cut")
+    return first, last
+
+
+def cut_faults(record: Dict[str, Any], reg: Dict[str, Any], now: _dt.datetime) -> List[str]:
+    """What is not known, or not possible, of the settings, the code, the tables, the render and the cash that the day was cut and looked at
+    on: a fault of both sources. The names are names_faults()."""
+    made, out = record.get("cut") or {}, []
+    files_, said, frozen = made.get("files") or {}, made.get("settings") or {}, reg.get("status") == "frozen"
+    looks = record.get("looks") or []
+    looks = looks[max([n for n, x in enumerate(looks) if x.get("made")], default=0):]      # of this cut; an earlier empty one is judged by settled() alone (P1-3 of d493f427)
+    if not made.get("commit") or not said or set(files_) != set(plan_publication.FILES) or None in files_.values():
+        out.append("the settings or the code of the cut are not known")
+    elif not looks or any(x.get("settings_sha256") != plan_publication._sha(said) for x in looks):
+        out.append("a look of the day used other settings than the cut")
+    if frozen and files_:
+        if any((reg.get("parents") or {}).get(f) != sha for f, sha in files_.items()) or any(x.get("files_sha256") != plan_publication._sha(files_) for x in looks):
+            out.append("the day was cut or looked at by other code than the registry's")
+        if said != ((reg.get("settings") or {}).get("daily_plan") or {}):
+            out.append("the day was cut with other settings than the registry's")
+    at, sizing = _when_iso(made.get("at")), made.get("sizing") or {}
+    cash = sizing.get("cash") or {}
+    render = _riyadh(made.get("render"), made.get("render_at"))
+    changed = {m.get("at") for m in record.get("transitions") or []}          # what the plan says of a row now was given by the last look, or by one that changed it
+    damaged = [plan_publication.tables_fault(made.get("tables")), *(x.get("tables_fault", "not said") for n, x in enumerate(looks) if x.get("made") or x.get("at") in changed or n == len(looks) - 1)]
+    out += [w for w in damaged[:1] if w] or ["a look that the day's status rests on: %s" % w for w in damaged if w][:1]
+    if at is not None and (render is None or render > at or render.astimezone(RIYADH).date() != at.astimezone(RIYADH).date()):
+        out.append("the main page's render has no time of that day before the cut")
+    if made.get("state") == "cut" or ((made.get("sources") or {}).get("rebound_list") or {}).get("read"):      # bought or turned away: both were sized on it
+        source, seen = str(cash.get("from") or ""), _when_iso(cash.get("capture_as_of"))
+        day = str(cash.get("snapshot_day") or "")
+        if not source or not _is_num(cash.get("sar")):
+            out.append("the cash of the cut is not known")
+        elif source.startswith("IBKR") and (seen is None or (at is not None and (seen > at or at - seen > _dt.timedelta(hours=96)))):
+            out.append("the cash of the cut is from a capture without a time before it")
+        elif source.startswith("snapshot") and (not re.fullmatch(r"\d{4}-\d\d-\d\d", day) or (at is not None and day > at.astimezone(RIYADH).date().isoformat())):
+            out.append("the cash of the cut is from a snapshot without a day before it")
+    return out
+
+
+def _riyadh(minute: Any, second: Any = None) -> Optional[_dt.datetime]:
+    """The time of a render: to the second as the page gives it, else the end of its minute; None when the two are not one time."""
+    try:
+        t = _dt.datetime.strptime(str(minute), "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH)
+        if len(str(second or "")) <= 16:
+            return t + _dt.timedelta(seconds=59) if not second or str(second) == str(minute) else None
+        s = _dt.datetime.strptime(str(second), "%Y-%m-%d %H:%M:%S").replace(tzinfo=RIYADH)
+        return s if s.replace(second=0) == t else None
+    except ValueError:
+        return None
+
+
+def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
+    """What keeps the evidence of each source from being whole: {"primary": [...], "rebound_list": [...]}; a source that is switched off
+    is not in it. A fault of the plan's record or of the cut is a fault of both."""
+    both: List[str] = []
+    if not run:
+        return {s: ["the action plan left no run"] for s in SOURCES}
+    at = _when_iso(run.get("at"))
+    if at is None or at > now or now - at > _dt.timedelta(hours=1):
+        both.append("the run of the action plan is not of this hour")
+    record = plan_publication.read(run.get("publication") or [])
+    looked = _when_iso(((record or {}).get("status") or {}).get("at"))
+    if at is not None and (at >= session_open(day) or (looked is not None and at < looked)):      # the plan's look, this run, the store: one after the other, before the open
+        both.append("the run of the action plan began after the open, or before the plan's last look")
+    if "_Daily_Plan" in ((run.get("d") or {}).get("missing") or []):          # the other pages are no evidence of a purchase
+        both.append("not read: _Daily_Plan")
+    return record_faults(record, run.get("ledger_grid") or [], day, now, reg or {}, both)
+
+
+def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any]) -> Dict[str, str]:
+    """{source: when} of the sources that have decided NO BUY for the day: an empty cut that stood in the window and passed, for that source,
+    every rule that a receipt holds a cut to, at its own last look and still at the opening of the window. One that failed any of them decides nothing (P1-2 of 7353ffd9)."""
+    out: Dict[str, str] = {}
+    all_ = canonical(record.get("looks") or [])[:-1]
+    for e in [*(record.get("earlier") or []), *([record["stood"]] if record.get("stood") else [])]:
+        made, status = e.get("cut") or {}, e.get("status") or {}
+        then, header = _when_iso(status.get("at")), (made.get("original") or {}).get("header") or []
+        if made.get("state") != "empty" or then is None or not e.get("looks") or not all_.startswith(canonical(e["looks"])[:-1]):
+            continue                                                          # its looks are the first of this day's looks, or it is of another day's line
+        then = max(then, window_of(day.isoformat())[0])                        # it had to be good evidence when the window opened, not only when it was made
+        old = dict(record, cut=made, status=status, looks=e.get("looks"), transitions=[], earlier=[], stood=None, broken="")
+        for source, why in record_faults(old, [header], day, then, reg, []).items():
+            if not why:
+                out.setdefault(source, str(made.get("at")))
+    return out
+
+
+def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]], day: _dt.date, now: _dt.datetime, reg: Dict[str, Any], both: List[str]
+                  ) -> Dict[str, List[str]]:
+    """What the plan's own record says against each source; `both` begins with what the run itself has against both."""
+    wrong = plan_publication.matches(record, grid, day.isoformat())
+    made = (record or {}).get("cut") or {}
+    own: Dict[str, List[str]] = {"primary": [], "rebound_list": []}
+    if wrong:
+        both.append(wrong)
+    elif made.get("quality") != "VERIFIED" or not str(made.get("render") or "").strip():
+        both.append("the source page was not verified at the cut, or its render is not known")
+    else:
+        disorder = order_fault(record, session_open(day))
+        if disorder:
+            both.append(disorder)
+        for what, at_ in (("cut", made.get("at")), ("status", (record.get("status") or {}).get("at"))):
+            t = _when_iso(at_)
+            if t is None or t > now or t >= session_open(day):
+                both.append("the time of the %s is missing or in the future" % what)
+            elif what == "status" and now - t > _dt.timedelta(hours=PAGE_MAX_H["Daily_Plan"]):
+                both.append("the plan was last looked at more than %g hours ago" % PAGE_MAX_H["Daily_Plan"])
+        later = cut_faults(record, reg or {}, now)                           # of this cut; a source that has decided on an earlier one is not touched
+        whole = plan_publication.source_faults(record)
+        own = {s: [w] if w else [] for s, w in whole.items()}
+        list_ = (made.get("sources") or {}).get("rebound_list") or {}
+        if "rebound_list" in own and list_.get("page_sha256"):               # its page was read at the cut: made by whom, when and with what?
+            own["rebound_list"] += producer_fault("rebound_watch", list_.get("producer"), list_["page_sha256"], _when_iso(made.get("at")), reg or {})
+        first, last = names_faults(record, now)
+        for source in own:
+            own[source] += first.get(source, [])
+        if own["primary"] and list_.get("read") and list_.get("page_sha256") and "rebound_list" in own:
+            own["rebound_list"].append("it was bought from with the seats that the primary list left, and that list's evidence was not whole")
+        for source in own:
+            own[source] += last.get(source, [])
+        done = settled(record, day, reg)
+        own = {s: [] if s in done else [*later, *v] for s, v in own.items()}
+        moved: Dict[int, List[str]] = {}
+        for m in record.get("transitions") or []:
+            wrong = transition_fault(m)
+            if wrong:
+                moved.setdefault(m.get("row"), []).append(wrong)
+        seen: Dict[Tuple[str, str], int] = {}
+        for n, (first, r) in enumerate(zip(plan_publication.originals(made), plan_publication.by_name(grid, day.isoformat()))):      # the verified rows alone (P1-4)
+            pick, sym, source = first["Kind"] == "PICK", first["Symbol"], source_of(first["Labels"]) if first["Kind"] == "PICK" else "primary"
+            seen[(source, sym)] = seen.get((source, sym), 0) + 1
+            if source in done:
+                continue                                                      # that source has decided: no name
+            say = own.setdefault(source, []).append
+            for w in moved.get(n, []):
+                say(w)
+            if first["Kind"] not in ("PICK", "PIPELINE") or not _SYMBOL.match(sym):
+                both.append("a row of the plan has no name or no kind")
+            elif pick:
+                status = r["Status"].upper()
+                if status not in STATUS:
+                    say("a pick has no verdict (%s)" % (status if status == "CHECK" else "its status is not known"))
+        if any(n > 1 for n in seen.values()):
+            both.append("a source decided one name twice")
+    return {s: sorted({*both, *v}) for s, v in own.items()}
+
+
+def order_fault(record: Dict[str, Any], opens: _dt.datetime) -> str:
+    """'' when the record's moments follow each other to the second and lie before the open: each look after the one before it, each look's
+    prices used after the look before it and not after its own end, the cut inside the look that made it and before the prices of that
+    look, each change at a look and on that look's prices (P1-5 of 4e3a0559 and of da0d4ce1)."""
+    status, looks = record.get("status") or {}, record.get("looks") or []
+    at, used = [_when_iso(x.get("at")) for x in looks], [_when_iso(x.get("used_at") or x.get("at")) for x in looks]
+    cut, by = _when_iso((record.get("cut") or {}).get("at")), [n for n, x in enumerate(looks) if x.get("made")]
+    moves = [(_when_iso(m.get("at")), _when_iso(m.get("used_at") or m.get("at"))) for m in record.get("transitions") or []]
+    last = (_when_iso(status.get("at")), _when_iso(status.get("used_at") or status.get("at")))
+    if not looks or not by or None in [*at, *used, cut, *last, *(t for m in moves for t in m)]:
+        return "a moment of the day's record is missing"
+    before = [None, *at[:-1]]
+    if (any(u > a or (b is not None and u < b) for a, u, b in zip(at, used, before)) or not cut <= used[by[-1]] or (before[by[-1]] is not None and cut < before[by[-1]])
+            or [m[0] for m in moves] != sorted(m[0] for m in moves) or any(m not in list(zip(at, used))[by[-1]:] for m in moves) or last != (at[-1], used[-1])):
+        return "the moments of the day's record do not follow each other"
+    if at[-1] >= opens:
+        return "the day's record goes on after the open"
+    return ""
+
+
+def transition_fault(m: Dict[str, Any]) -> str:
+    """Was a status given on what was known at that look? A price of a later time makes the change invalid for good: a clean price at a
+    later look does not repair what the first one decided (P1-4 of def76202)."""
+    used, seen = _when_iso(m.get("used_at") or m.get("at")), _when_iso(m.get("quote_at"))
+    if used is None:
+        return "a change of a status has no time"
+    why = str(m.get("why") or "")
+    if why.startswith("withdrawn after the cut:") and "since its report of" not in why and _when_iso(m.get("row_at")) is None:      # it rests on the row: the call, the risk or the high (P1-2 of 3f265a87)
+        return "a pick was withdrawn on a call or a high without a time"
+    if (_when_iso(m.get("row_at")) or used) > used:                           # what the withdrawal rule reads: the call, the high (P1-1 of d493f427)
+        return "a status was given on a call or a high of a later time than its look"
+    if m.get("price") is None:
+        return "a status was given without a price" if str(m.get("to") or "").upper() in ("OPEN", "WAIT") else ""
+    return "a status was given on a price without a time" if seen is None else "a status was given on a price of a later time than its look" if seen > used else ""
+
+
+def producer_fault(name: str, said: Optional[Dict[str, Any]], page: str, read_at: Optional[_dt.datetime], reg: Dict[str, Any]) -> List[str]:
+    """Is the page that was read the one this producer's record speaks of, made before it was read and not long before, by every file it
+    needs? Under a frozen registry also: with the registry's settings and code?"""
+    if said is None:
+        return ["the run of %s that made its page is not known" % name]
+    at, files_ = _when_iso(said.get("at")), said.get("files") or {}
+    if not page or said.get("page_sha256") != page:
+        return ["the page of %s is not the one that its record speaks of" % name]
+    if at is None or read_at is None or at > read_at or read_at - at > _dt.timedelta(hours=PRODUCER_MAX_H[name]):
+        return ["the page of %s was made later than it was read, or too long before" % name]
+    if set(files_) != set(plan_publication.PRODUCERS[name]) or None in files_.values() or not said.get("settings"):
+        return ["the settings or the code of %s are not known" % name]
+    if reg.get("status") == "frozen" and (said["settings"] != (reg.get("settings") or {}).get(name) or any((reg.get("parents") or {}).get(f) != sha for f, sha in files_.items())):
+        return ["%s ran with other settings or code than the registry's" % name]
+    return []
+
+
+def ticket_fault(row: Dict[str, Any]) -> str:
+    """The plan's own test of a ticket, and a whole number of shares."""
+    from scripts import daily_plan as dp  # noqa: PLC0415 - one rule
+    if not re.fullmatch(r"[1-9]\d*(?:\.0+)?", str(row.get("Qty") or "")):      # as it is written: 21.000000001 is not 21
+        return "not a whole number of shares"
+    qty = dp.num(row.get("Qty"))
+    return dp.ticket_fault(qty, dp.num(row.get("Zone Low")), dp.num(row.get("Zone High")), dp.num(row.get("Stop")))
+
+
+def _when_iso(v: Any) -> Optional[_dt.datetime]:
+    try:
+        t = _dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.astimezone(UTC) if t.tzinfo else None
+
+
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def closed_since(a: _dt.datetime, b: _dt.datetime) -> bool:
+    """Did a US session close in (a, b]? By the exchange's own table."""
+    d = a.astimezone(us_sessions.NEW_YORK).date()
+    while d <= b.astimezone(us_sessions.NEW_YORK).date():
+        h = us_sessions.hours(d)
+        if h and a < _dt.datetime(d.year, d.month, d.day, *h[1], tzinfo=us_sessions.NEW_YORK) <= b:
+            return True
+        d += _dt.timedelta(days=1)
+    return False
+
+
+def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _dt.date, sources: Dict[str, Dict[str, Any]], securities: Dict[str, Dict[str, Any]],
+              exits: Sequence[str] = ()) -> Dict[str, Dict[str, str]]:
+    """Five of the six words; the sixth (the decision recorded) is the seal's own. PASS, BLOCK or UNKNOWN, each with its reason. A defect
+    that is certain is said even beside something that could not be read. sources: the decisions as this receipt has them - they alone
+    authorize a purchase. exits: what is wrong with the exit plan's evidence."""
+    say = lambda word, why: {"word": word, "why": why}  # noqa: E731
+    d = (run or {}).get("d") or {}
+    broker, ages = d.get("broker") or {}, d.get("ages") or {}
+    wrong = sorted({w for v in fault.values() for w in v})
+    out = {"evidence": say("BLOCK", "; ".join(wrong)) if wrong else say("PASS", "whole and of today")}
+    cap = (run or {}).get("capture") or {}
+    seen, at = _when_iso(cap.get("as_of")), _when_iso((run or {}).get("at"))
+    why = ("no reading of the broker" if not run or not broker else str(broker.get("why") or "the capture was not used") if not broker.get("used") or not cap.get("ok") else
+           "the capture has no digest" if not cap.get("sha256") else "the capture has no time before this run, or is too old"
+           if seen is None or at is None or seen > at or at - seen > _dt.timedelta(hours=CAPTURE_MAX_H) else "")
+    if why:
+        out["broker"], out["protection"] = say("UNKNOWN", why), say("UNKNOWN", "the broker's stops were not read")
+        return _rest(out, d, day, say)
+    ours = {k: v["qty"] for k, v in securities.items() if k.upper().endswith(".US")}
+    theirs = {k: float(v) for k, v in (cap.get("positions") or {}).items() if _is_num(v) and v}
+    off = [k for k in {*ours, *theirs} if ours.get(k, 0.0) is None or not abs(ours.get(k, 0.0) - theirs.get(k, 0.0)) <= 1e-6]
+    defects, unread = [], len(cap.get("unread") or [])
+    if off:
+        defects.append("%d name(s) with other shares here than at the broker" % len(off))
+    loose = [k for part in ("stops", "limits", "stops_unsure") for k, v in (cap.get(part) or {}).items() if v and k not in theirs]
+    if loose:
+        defects.append("%d working sale(s) of a name that is not held" % len(loose))
+    ticket = {x["symbol"]: x["original"] for s in sources.values() if s["day"] in WHOLE_DAYS for x in s["decisions"] if x["decision"] == "BUY" and x.get("original")}
+    unsettled = {x["symbol"] for s in sources.values() if s["day"] == "technical" for x in s["decisions"] if x["decision"] == "BUY"}
+    over = closed_since(seen, at)                                             # a day order of a session that has closed since is not known to work
+    for k, orders in (cap.get("buys") or {}).items():                        # a purchase at the broker is the plan's own: name, shares and price
+        if not orders:
+            continue
+        good = [x for x in orders if len(x) >= 2 and _is_num(x[0]) and x[0] > 0 and _is_num(x[1]) and x[1] > 0]
+        known = sum(float(x[1]) for x in orders if len(x) >= 2 and _is_num(x[1]) and x[1] > 0)      # shares count whether their price was read or not
+        gone = float((cap.get("day_buys") or {}).get(k) or 0.0) if over else 0.0
+        torn = len(good) < len(orders) or gone > 0                           # what can be read of it still counts
+        unread += torn
+        r = ticket.get(k)
+        num = lambda c: float(str(r[c]).replace(",", ""))  # noqa: E731
+        if r is None and k in unsettled:
+            unread += not torn                                               # its source is technical: whether it stands is not known
+        elif r is None or ticket_fault(r):
+            defects.append("a working purchase that no open ticket of today's plan authorizes")
+        elif known - gone > num("Qty") or (not torn and known != num("Qty")) or \
+                any(not num("Zone Low") <= float(x[0]) <= num("Zone High") for x in good):
+            defects.append("a working purchase of other shares or another price than the plan's")
+    for k, orders in (cap.get("limits") or {}).items():                       # all of them together can sell no more than is held
+        if k in theirs:
+            good = [x for x in orders or [] if len(x) >= 2 and _is_num(x[0]) and _is_num(x[1]) and x[1] > 0]
+            unread += len(good) < len(orders or [])
+            if sum(float(x[1]) for x in orders or [] if len(x) >= 2 and _is_num(x[1]) and x[1] > 0) > theirs[k] + 1e-6:
+                defects.append("working sales of more shares than are held")
+    more = "; %d order(s) could not be read or are to be verified" % unread if unread else ""
+    out["broker"] = (say("BLOCK", "; ".join(sorted(set(defects))) + more) if defects else say("UNKNOWN", more[2:]) if unread else
+                     say("PASS", "positions, purchases and sales agree with the broker's, both ways"))
+    old, unsure, bad, blind = ages.get("Exit_Plan"), 0, [], 0
+    for k, q in theirs.items():
+        orders = (cap.get("stops") or {}).get(k) or []
+        unsure += bool((cap.get("stops_unsure") or {}).get(k))
+        good = [x for x in orders if len(x) >= 2 and _is_num(x[0]) and x[0] > 0 and _is_num(x[1]) and x[1] > 0]
+        torn = len(good) < len(orders) or bool((cap.get("stops_unsure") or {}).get(k)) or bool(cap.get("unread"))
+        sec = securities.get(k) or {}
+        cover, level = sum(float(x[1]) for x in good), sec.get("level") if "level" in sec else sec.get("stop")
+        if (securities.get(k) or {}).get("not_read"):                        # 1.0.1: the exit plan gave no action on it - its stop is the ledger's record, not today's level
+            level = None
+        shares = sum(float(x[1]) for x in orders if len(x) >= 2 and _is_num(x[1]) and x[1] > 0)      # of every confirmed stop, its price read or not (P1-3 of da0d4ce1)
+        if shares - 1e-6 > q or q < 0:
+            bad.append("STOPS_ON_MORE_SHARES_THAN_HELD")
+        elif cover + 1e-6 < q and not torn:
+            bad.append("SHARES_WITHOUT_A_STOP")
+        if good and _is_num(level) and min(float(x[0]) for x in good) < level - 0.005:
+            bad.append("STOP_RAISE_PENDING")
+        blind += torn and not unsure or (bool(good) and not _is_num(level))
+    if bad:
+        out["protection"] = say("BLOCK", "; ".join("%s: %d position(s)" % (w, bad.count(w)) for w in sorted(set(bad))) + (
+            "; %d stop(s) could not be read or confirmed" % (blind + unsure) if blind + unsure else ""))
+    elif exits:
+        out["protection"] = say("UNKNOWN", "; ".join(exits))
+    elif not _is_num(old) or old > PAGE_MAX_H["Exit_Plan"]:
+        out["protection"] = say("UNKNOWN", "the exit plan is old or has no time")
+    elif blind or unsure:
+        out["protection"] = say("UNKNOWN", "%d stop(s) could not be read or confirmed" % (blind + unsure))
+    else:
+        out["protection"] = say("PASS", "a confirmed stop at the exit plan's level on exactly the shares of every position")
+    return _rest(out, d, day, say)
+
+
+STATE_PAUSE = re.compile(r"the state rule does not sell it while the close stays above ([0-9][0-9,]*(?:\.[0-9]+)?)")     # the action plan's own pattern (a test)
+
+
+def _level(h: Dict[str, Any]) -> Any:
+    """1.0.1: the level a broker's stop on this holding is held against - its stop, or on a row the exit plan's state rule holds, that
+    rule's floor (read from the row's Why, as the action plan reads it)."""
+    m = STATE_PAUSE.search(str(h.get("why") or ""))
+    try:
+        return float(m.group(1).replace(",", "")) if m else h.get("stop")
+    except ValueError:
+        return h.get("stop")
+
+
+def securities_of(d: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The holdings, once a security whatever its lots (P1-8 of 1df5c93c: two lots of one name sold twelve shares of ten): the shares in
+    all, the highest stop of record, and the shares that the instruction touches as the final decision page gives them. Shares that are
+    not known leave the quantity unknown."""
+    out: Dict[str, Dict[str, Any]] = {}
+    final = {str(r.get("symbol")): r for r in d.get("final") or []}
+    for h in d.get("holdings") or []:
+        x = out.setdefault(str(h.get("symbol") or ""), {"lots": [], "qty": 0.0, "stop": None, "level": None, "not_read": False})
+        x["lots"].append(h)
+        x["not_read"] = bool(x["not_read"] or h.get("exit_not_read"))         # 1.0.1: one lot the exit plan did not read leaves the security's level unknown
+        x["qty"] = None if x["qty"] is None or not _is_num(h.get("qty")) else x["qty"] + h["qty"]
+        x["stop"] = max(v for v in (x["stop"], h.get("stop")) if _is_num(v)) if any(_is_num(v) for v in (x["stop"], h.get("stop"))) else None
+        x["level"] = max(v for v in (x["level"], _level(h)) if _is_num(v)) if any(_is_num(v) for v in (x["level"], _level(h))) else None
+    for sym, x in out.items():
+        f = final.get(sym) or {}
+        touched: Any = f.get("qty") if f.get("decision") in SALES else 0      # the page's own figure for the whole position: one allocation, two readers
+        known = _is_num(touched) and _is_num(x["qty"]) and 0 <= touched <= x["qty"]
+        x.update(decision=f.get("decision"), do=f.get("do"), order=f.get("order"), touched=touched if known else None, left=x["qty"] - touched if known else None)
+    return out
+
+
+def _rest(out: Dict[str, Dict[str, str]], d: Dict[str, Any], day: _dt.date, say: Callable[[str, str], Dict[str, str]]) -> Dict[str, Dict[str, str]]:
+    out["calendar"] = say("PASS", "a session of the table, half day" if us_sessions.hours(day)[1] == us_sessions.HALF_CLOSE else
+                          "a session of the table")
+    out["funding"] = say("BLOCK", "new purchases are on paper") if d.get("paper") else say("UNKNOWN", "no reviewed funding check exists")
+    return out
+
+
+HOLDING = ("symbol", "action", "why", "qty", "stop", "target", "last", "broker_stop", "broker_cover", "broker_qty", "at_broker",
+           "broker_unread", "broker_unsure", "review_reason", "closed_at_broker", "open_sells", "exit_not_read")
+
+
+def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: Dict[str, str], root: Path = ROOT) -> Dict[str, Any]:
+    """The receipt of `day`. Nothing in it is computed anew: rows and words are the plan's and the exit plan's own."""
+    reg = registry_stamp(root)
+    fault = faults(run, day, now, reg)
+    d = (run or {}).get("d") or {}
+    final = {str(r.get("symbol")): r for r in d.get("final") or []}
+    picks = {str(p.get("symbol")): p for p in d.get("picks") or []}
+    reads = {str(a.get("symbol")): a for a in d.get("agree") or []}
+    record = plan_publication.read((run or {}).get("publication") or []) or {}
+    made = record.get("cut") or {}
+    rows, first = plan_publication.by_name((run or {}).get("ledger_grid") or [], day.isoformat()), plan_publication.originals(made)
+    sources: Dict[str, Dict[str, Any]] = {s: {"decisions": []} for s in SOURCES}
+    done = settled(record, day, reg) if record else {}
+    for n, r in enumerate(rows):
+        sym, pick, status = r.get("Symbol") or "", r.get("Kind") == "PICK", (r.get("Status") or "").upper()
+        source = source_of(r.get("Labels")) if pick else "primary"
+        if source in done:                                                    # its decision of the day was made on an earlier whole cut: no name
+            sources[source]["cut_after_its_no_buy"] = sources[source].get("cut_after_its_no_buy", 0) + 1
+            continue
+        was = first[n] if n < len(first) and first[n].get("Symbol") == sym and not fault.get(source) else None
+        sources[source]["decisions"].append({
+            "row": n, "symbol": sym, "decision": STATUS.get(status, "NOT KNOWN") if pick else "NO BUY",
+            "original": was, "recommended": {k: was.get(k) for k in RECOMMENDED} if pick and was else None,
+            "status_now": status, "waits_for": str(r.get("Waiting For") or r.get("Status Reason") or ""),
+            "ledger_row": r, "pages": reads.get(sym) if pick or sym in reads else None,
+            "said_on_the_page": (final.get(sym) or {}).get("do"),
+            "working_orders": (picks.get(sym) or {}).get("placed") if pick else None})
+    for name, s in sources.items():
+        s["bought"] = sum(1 for x in s["decisions"] if x["decision"] == "BUY")
+        s["faults"] = fault.get(name, [])
+        s["day"] = "OFF" if name not in fault else "technical" if fault[name] else "BUY" if s["bought"] else "NO BUY"
+    held = securities_of(d)
+    holdings = [{"symbol": sym, "lots": [{k: h.get(k) for k in HOLDING if k in h} for h in x["lots"]], "qty": x["qty"], "stop": x["stop"], "decision": x["decision"],
+                 "quantity_touched": x["touched"], "quantity_remaining": x["left"], "said_on_the_page": x["do"], "order": x["order"]} for sym, x in held.items()]
+    mine, wrong = file_digests(root), sorted({w for v in fault.values() for w in v})
+    because, here = registry_fault(reg, root), settings(env)
+    late = producer_fault("exit_plan", plan_publication.read_producer(((run or {}).get("producers") or {}).get("exit_plan") or [], "exit_plan"),
+                                                                                (run or {}).get("exit_page_sha256") or "", _when_iso((run or {}).get("at")), reg)
+    if "Exit_Plan" in (d.get("missing") or []):
+        late.append("not read: Exit_Plan")
+    if reg.get("status") == "frozen" and any(here.get(k) != v for k, v in ((reg.get("settings") or {}).get("today_action_plan") or {}).items()):
+        late.append("today_action_plan ran with other settings than the registry's")
+    producers = {p: plan_publication.read_producer(((run or {}).get("producers") or {}).get(p) or [], p) for p in ("exit_plan", "rebound_watch")}
+    reg = {k: v for k, v in reg.items() if k not in ("parents", "settings")}
+    cap = (run or {}).get("capture") or {}
+    return {"format": FORMAT, "session": day.isoformat(), "opens": session_open(day).isoformat(), "built_at": now.isoformat(),
+            "kind": "technical" if wrong else "economic", "faults": wrong, "class": "rehearsal" if because else "of record", "rehearsal_because": because,
+            "sources": sources, "holdings": holdings, "holdings_faults": late, "readiness": readiness(run, fault, day, sources, held, late),
+            "evidence": {"publication": record or None, "producers": producers, "run_at": (run or {}).get("at"), "ages_h": d.get("ages"), "stale": d.get("stale"), "not_read": d.get("missing"),
+                         "broker_capture": {k: cap.get(k) for k in ("ok", "reason", "name", "as_of", "sha256", "positions", "stops", "limits", "buys", "day_buys", "stops_unsure", "unread")},
+                         "news_gate": {k: (d.get("news") or {}).get(k) for k in ("read", "verdict", "at", "age_h", "fault", "companies")}},
+            "mode": "paper" if d.get("paper") else "unknown", "registry": reg,
+            "code": {"commit": env.get("GITHUB_SHA") or None, "files": mine}, "settings_now": here,
+            "settings_changed_since_the_cut": sorted(n for n, v in (made.get("settings") or {}).items() if n in here and here[n] != v),
+            "code_changed_since_the_cut": sorted(f for f, sha in (made.get("files") or {}).items() if f in mine and mine[f] != sha),
+            "script_version": __version__}
+
+
+class Conflict(RuntimeError):
+    """Two seals of one kind on different receipts: the session has no decision until a person has looked."""
+
+
+class Pending(RuntimeError):
+    """A job of this name is running, or its end is not known: nothing more is written now."""
+
+
+class Store:
+    """decision_receipts in BigQuery. add() is one load job with a name of its own: BigQuery takes a job name once."""
+
+    def __init__(self, session: Any, project: str, dataset: str, location: str):
+        if not all(_ID.match(x or "") for x in (project, dataset, location)):
+            raise RuntimeError("the BigQuery project, dataset or location is missing or malformed")
+        self.http, self.project, self.dataset, self.location = session, project, dataset, location
+
+    def ensure(self) -> None:
+        from scripts import archive_to_bigquery as bq  # noqa: PLC0415
+        base = "%s/projects/%s/datasets/%s/tables" % (bq.BQ_API, self.project, self.dataset)
+        resp = self.http.get("%s/%s" % (base, TABLE), timeout=60)
+        if resp.status_code == 200:
+            return
+        if resp.status_code != 404:
+            raise RuntimeError("table %s: %s" % (TABLE, bq._err(resp)))
+        resp = self.http.post(base, timeout=60, json={
+            "tableReference": {"projectId": self.project, "datasetId": self.dataset, "tableId": TABLE}, "schema": {"fields": SCHEMA},
+            "description": "The day's decision, written before the US open and never changed (scripts/decision_receipt.py). "
+                           "A body counts only with a seal that was read back before the open (proof)."})
+        if resp.status_code not in (200, 201, 409):
+            raise RuntimeError("create %s: %s" % (TABLE, bq._err(resp)))
+
+    def add(self, row: Dict[str, Any], job_id: str) -> bool:
+        """True when the row went in, False when the job's name is taken."""
+        from scripts import archive_to_bigquery as bq  # noqa: PLC0415
+        try:
+            bq._load(self.http, self.project, self.dataset, TABLE, TABLE, self.location, bq.ndjson([row]), job_id, SCHEMA, "WRITE_APPEND")
+        except RuntimeError as exc:
+            if "already exists" in str(exc).lower():
+                return False
+            raise
+        return True
+
+    def job(self, job_id: str) -> str:
+        """done | failed | running | unknown: what became of the job of that name."""
+        from scripts import archive_to_bigquery as bq  # noqa: PLC0415
+        resp = self.http.get("%s/projects/%s/jobs/%s?location=%s" % (bq.BQ_API, self.project, job_id, self.location), timeout=60)
+        status = ((resp.json() or {}).get("status") or {}) if resp.status_code == 200 else {}
+        if status.get("state") == "DONE":
+            return "failed" if status.get("errorResult") else "done"
+        return "running" if status.get("state") in ("PENDING", "RUNNING") else "unknown"
+
+    def sql(self, day: str) -> str:
+        cols = [c["name"] for c in SCHEMA]
+        inner = {"session": "CAST(session AS STRING) AS session", "written_at": "UNIX_MICROS(written_at) AS written_at"}
+        return ("SELECT TO_JSON_STRING(STRUCT(%s)) AS row_json FROM (SELECT 1 AS one) LEFT JOIN "
+                "(SELECT %s FROM `%s.%s.%s` WHERE session = DATE '%s') ON TRUE" % (
+                    ", ".join(cols), ", ".join(inner.get(c, c) for c in cols), self.project, self.dataset, TABLE, _dt.date.fromisoformat(day).isoformat()))
+
+    def rows(self, day: str) -> Tuple[List[Dict[str, Any]], _dt.datetime, str]:
+        """(the session's rows, when BigQuery had finished reading them, the job that read them). A query's own clock stands still at
+        its start, so the time is the end of the completed job; a read that is not whole, or whose end is not known, raises."""
+        from scripts import archive_to_bigquery as bq  # noqa: PLC0415
+        resp = self.http.post("%s/projects/%s/queries" % (bq.BQ_API, self.project), timeout=90, json={
+            "query": self.sql(day), "useLegacySql": False, "location": self.location, "timeoutMs": 60000, "useQueryCache": False})
+        got = resp.json() or {} if resp.status_code == 200 else {}
+        found = got.get("rows") or []
+        if got.get("jobComplete") is not True or got.get("errors") or got.get("pageToken") or not found or \
+                len(found) != int(got.get("totalRows") or 0):
+            raise RuntimeError("the receipts of the session were not read whole: %s" % bq._err(resp))
+        rows = [json.loads(r["f"][0]["v"]) for r in found]
+        ref = got.get("jobReference") or {}
+        name = ref.get("jobId") or ""
+        done = self.http.get("%s/projects/%s/jobs/%s?location=%s" % (bq.BQ_API, self.project, name, ref.get("location") or self.location), timeout=60) if name else None
+        said = done.json() or {} if done is not None and done.status_code == 200 else {}
+        status, end = said.get("status") or {}, (said.get("statistics") or {}).get("endTime")
+        if status.get("state") != "DONE" or status.get("errorResult") or not str(end or "").isdigit():
+            raise RuntimeError("the end of the reading job is not known")
+        return [dict(r, written_at=_micros(r["written_at"])) for r in rows if r.get("receipt_id")], _micros(int(end) * 1000), name
+
+
+def _micros(v: Any) -> _dt.datetime:
+    return _dt.datetime(1970, 1, 1, tzinfo=UTC) + _dt.timedelta(microseconds=int(v))
+
+
+def window_of(day: str) -> Tuple[_dt.datetime, _dt.datetime]:
+    opens = session_open(_dt.date.fromisoformat(day))
+    if opens is None:
+        raise ValueError("no session of the calendar")
+    return opens - _dt.timedelta(hours=WINDOW_H), opens
+
+
+def row_kind_of(receipt: Dict[str, Any]) -> str:
+    """The kind a receipt is stored under. A rehearsal has kinds of its own: it never takes the seal of a decision of record (P1-5)."""
+    return ("" if receipt.get("class") == "of record" else REHEARSAL) + receipt["kind"]
+
+
+def _bodies(rows: Sequence[Dict[str, Any]], day: str) -> Dict[Tuple[str, str], Tuple[Dict[str, Any], _dt.datetime]]:
+    """(receipt id, digest) -> (the document, when it was written) of each body that is whole and says what its row says."""
+    out = {}
+    for r in rows:
+        if r["row_kind"] == "body" and r["session"] == day and digest(r.get("body") or "") == r["sha256"] and r["receipt_id"] == receipt_id(day, r["sha256"]):
+            doc = json.loads(r["body"])
+            if doc.get("session") == day and row_kind_of(doc) == r["kind"]:
+                out[(r["receipt_id"], r["sha256"])] = (doc, r["written_at"])
+    return out
+
+
+def speaks_for(doc: Dict[str, Any], kind: str) -> bool:
+    """May this document be sealed as `kind`? A source's kind: that source's own day was whole. technical: one in force was not."""
+    ns = REHEARSAL if kind.startswith(REHEARSAL) else ""
+    if (doc.get("class") == "of record") is bool(ns):
+        return False
+    what = kind[len(ns):]
+    return doc.get("kind") == "technical" if what == "technical" else ((doc.get("sources") or {}).get(what) or {}).get("day") in WHOLE_DAYS
+
+
+def receipt_id(day: str, sha: str) -> str:
+    return "%s-%s" % (day, sha[:32])
+
+
+def seal_of(rows: Sequence[Dict[str, Any]], kind: str) -> Optional[Dict[str, Any]]:
+    """The seal of one kind, proved or not. Two of them on different receipts: Conflict."""
+    seals = [r for r in rows if r["row_kind"] == "seal" and r["kind"] == kind]
+    if len({(r["receipt_id"], r["sha256"]) for r in seals}) > 1:
+        raise Conflict("two %s seals for one session" % kind)
+    return seals[0] if seals else None
+
+
+def _read_at(row: Dict[str, Any], day: str) -> Optional[_dt.datetime]:
+    """When the reading job of a proof had ended, if that is inside the window and the proof names the job; else None."""
+    start, opens = window_of(day)
+    try:
+        said = json.loads(row.get("body") or "{}")
+        seen = _when_iso(said.get("read_at"))
+    except (ValueError, AttributeError):
+        return None
+    return seen if seen is not None and said.get("job") and start <= seen < opens and seen <= row["written_at"] else None
+
+
+def sealed(rows: Sequence[Dict[str, Any]], day: str) -> Dict[str, Dict[str, Any]]:
+    """kind -> the document whose seal counts. Body, seal and proof name one session, one kind, one receipt and one whole digest,
+    they come in that order, and the job that read the seal back had ended inside the window."""
+    start, _opens = window_of(day)
+    bodies, out = _bodies(rows, day), {}
+    for kind in KINDS:
+        s = seal_of(rows, kind)
+        found = bodies.get((s["receipt_id"], s["sha256"])) if s is not None and s["session"] == day else None
+        if found is None or not speaks_for(found[0], kind) or not start <= found[1] <= s["written_at"]:
+            continue
+        for r in rows:
+            if r["row_kind"] == "proof" and (r["session"], r["kind"], r["receipt_id"], r["sha256"]) == (day, kind, s["receipt_id"], s["sha256"]):
+                seen = _read_at(r, day)
+                if seen is not None and s["written_at"] <= seen:
+                    out[kind] = found[0]
+    return out
+
+
+def decision_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False) -> Optional[Dict[str, Any]]:
+    """The one decision of a session, each source from the first receipt that was sealed for it; a source without one has a technical day.
+    None: a session without any seal that counts. "parts" names, for each source, its receipt and the evidence of that receipt. Of
+    record unless a rehearsal is asked for by name: one is never given for the other. Raises Conflict when two seals of one kind
+    name different receipts."""
+    ns = REHEARSAL if rehearsal else ""
+    got = {k[len(ns):]: v for k, v in sealed(rows, day).items() if k.startswith(REHEARSAL) is rehearsal}
+    if not got:
+        return None
+    base = next(got[k] for k in (*SOURCES, "technical") if k in got)
+    sources, parts = {}, {}
+    for s in SOURCES:
+        doc = got.get(s)
+        if doc is not None:
+            sources[s] = doc["sources"][s]
+            parts[s] = {"receipt_id": seal_of(rows, ns + s)["receipt_id"], "built_at": doc["built_at"], "evidence": doc["evidence"]}
+            continue
+        said = (got.get("technical") or base)["sources"].get(s) or {}
+        sources[s] = {"decisions": [], "bought": 0, "day": "OFF"} if said.get("day") == "OFF" else {
+            "decisions": said.get("decisions") or [] if said.get("day") == "technical" else [], "bought": 0, "day": "technical", "faults": said.get("faults") or ["no seal of it counts"]}
+    return dict(base, sources=sources, parts=parts, kind="technical" if any(x["day"] == "technical" for x in sources.values()) else "economic",
+                faults=sorted({f for x in sources.values() if x["day"] == "technical" for f in x["faults"]}))
+
+
+def withdrawals_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False) -> Dict[Tuple[str, str], str]:
+    """{(source, symbol): when} of the purchases of the session's decision that were withdrawn before the open: the plan's own
+    INVALIDATED, written after that source's seal and read back before the open. The decision itself stays as it is, and what becomes
+    of the other source changes nothing of it."""
+    out: Dict[Tuple[str, str], str] = {}
+    have = sealed(rows, day)
+    for source in SOURCES:
+        kind = (REHEARSAL if rehearsal else "") + source
+        if kind not in have:
+            continue
+        seal = seal_of(rows, kind)
+        for r in rows:
+            if (r["row_kind"], r["session"], r["kind"], r["receipt_id"]) == ("withdrawal", day, kind, seal["receipt_id"]) and r["written_at"] >= seal["written_at"] \
+                    and digest(r.get("body") or "") == r["sha256"]:
+                said = json.loads(r["body"])
+                seen = [t for p in rows if (p["row_kind"], p["session"], p["kind"], p["receipt_id"], p["sha256"]) == ("withdrawal_proof", day, kind, seal["receipt_id"], r["sha256"])
+                        for t in [_read_at(p, day)] if t is not None and t >= r["written_at"]]
+                if seen and said.get("receipt_id") == seal["receipt_id"] and said.get("source") == source:
+                    key = (source, said["symbol"])
+                    out[key] = min(out.get(key, "9999"), min(seen).isoformat())
+    return out
+
+
+def missing_sessions(have: Sequence[str], first: _dt.date, last: _dt.date) -> List[str]:
+    """The sessions from `first` to `last` without a sealed receipt: technical days, never filled in afterwards."""
+    days = [first + _dt.timedelta(days=i) for i in range((last - first).days + 1)]
+    return [x.isoformat() for x in days if session_open(x) is not None and x.isoformat() not in set(have)]
+
+
+def _put(store: Any, row: Dict[str, Any], name: str) -> None:
+    """One row under a job name that is used once. A taken name: its job is done - the row is there; it failed for good - the
+    next name; it runs or is not known - Pending."""
+    for n in range(1, SEAL_TRIES + 1):
+        if store.add(row, "%s_%d" % (name, n)):
+            return
+        what = store.job("%s_%d" % (name, n))
+        if what == "done":
+            return
+        if what != "failed":
+            raise Pending("a job of this name is %s" % what)
+    raise RuntimeError("every job of this name has failed")
+
+
+def record(store: Any, receipt: Dict[str, Any], run_id: str) -> str:
+    """Body, read back; a seal for each source that is whole and has none yet (else the technical one), read back; proofs, read back.
+    Returns the word of what happened; raises when a step is not known to have worked. A seal that an earlier run left without its
+    proof is proved here, whoever's it is. Of a source that is sealed already only the purchases that the plan has withdrawn since are added."""
+    day, ns = receipt["session"], "" if receipt.get("class") == "of record" else REHEARSAL
+    start, opens = window_of(day)
+    base = "tfb_receipt_%%s_%s" % day.replace("-", "")
+    rows, now, _job = store.rows(day)
+    if now >= opens:
+        return "too late: nothing written"
+    if now < start:
+        return "too early: nothing written"
+    said = (receipt.get("evidence") or {})
+    moments = [said.get("run_at"), receipt.get("built_at"), ((said.get("publication") or {}).get("status") or {}).get("at"), (said.get("broker_capture") or {}).get("as_of")]
+    if any(m and (_when_iso(m) or opens) > now for m in moments):             # the plan's look, the capture, the run and the receipt all came before the store's own clock
+        return "nothing written: a moment of the day's evidence is of a later time than the store's clock"
+    got = sealed(rows, day)
+    want = [ns + s for s in SOURCES if speaks_for(receipt, ns + s) and ns + s not in got]
+    if any(receipt["sources"][s]["day"] == "technical" and ns + s not in got for s in SOURCES) and ns + "technical" not in got:
+        want.append(ns + "technical")
+    left = [k for k in KINDS if k.startswith(REHEARSAL) is bool(ns) and k not in got and k not in want and seal_of(rows, k) is not None]
+    if not want and not left:
+        return "already sealed: %s" % withdraw(store, receipt, rows, now, run_id)
+    body = canonical(receipt)
+    sha = digest(body)
+    row = {"session": day, "run_id": run_id or None, "script_version": __version__}
+    new = [k for k in want if seal_of(rows, k) is None]
+    if new:
+        mine = dict(row, receipt_id=receipt_id(day, sha), sha256=sha)
+        _put(store, dict(mine, kind=row_kind_of(receipt), row_kind="body", written_at=_stamp(now), body=body), base % "body" + "_%s_%s" % (row_kind_of(receipt), sha[:32]))
+        rows, now, _job = store.rows(day)
+        if canonical((_bodies(rows, day).get((mine["receipt_id"], sha)) or ({},))[0]) != body:
+            raise RuntimeError("the receipt was not read back whole; it is not sealed")
+        if now >= opens:
+            return "too late: the body has no seal and does not count"
+        for k in new:
+            _put(store, dict(mine, kind=k, row_kind="seal", written_at=_stamp(now), body=None), base % "seal" + "_" + k)
+        rows, now, _job = store.rows(day)
+        if any(seal_of(rows, k) is None for k in new):
+            raise RuntimeError("a seal was not read back")
+    if now >= opens:
+        return "too late: the seal was not read back before the open and does not count"
+    seals = {k: seal_of(rows, k) for k in want + left}
+    if any((s["receipt_id"], s["sha256"]) not in _bodies(rows, day) for s in seals.values()):
+        raise RuntimeError("a seal names a body that is not there or not whole")
+    for k, s in seals.items():
+        _put(store, dict(row, kind=k, receipt_id=s["receipt_id"], sha256=s["sha256"], row_kind="proof", written_at=_stamp(now),
+                         body=canonical({"read_at": _stamp(now), "job": _job})), base % "proof" + "_%s_%s" % (k, digest(_stamp(now) + (run_id or ""))[:12]))
+    rows, now, _job = store.rows(day)
+    if not set(seals) <= set(sealed(rows, day)):
+        raise RuntimeError("a proof was not read back")
+    word = "sealed" if all(s["sha256"] == sha for s in seals.values()) else "sealed: a receipt of an earlier run is the decision"
+    since = withdraw(store, receipt, rows, now, run_id) if now < opens else NOTHING
+    return word if since == NOTHING else "%s; %s" % (word, since)
+
+
+def _stamp(t: _dt.datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+NOTHING = "nothing written"
+
+
+def withdrawn_since(decided: Dict[str, Any], later: Dict[str, Any], source: str, by: _dt.datetime) -> List[str]:
+    """PURE: the purchases of `source` in the sealed receipt that the plan took back afterwards, by its own chain: the later record is of the
+    same cut, begins with every look of the sealed one and goes on from there, and the last thing it says of that row is
+    INVALIDATED, at a look after the sealed one. An earlier snapshot that arrives late says nothing (P1-1 of def76202). by: the clock of
+    the store: a look or a price after it, or after the open, proves nothing before it (P1-5 of 7353ffd9)."""
+    a, b = [((x.get("evidence") or {}).get("publication") or {}) for x in (decided, later)]
+    if (later["sources"].get(source) or {}).get("day") not in WHOLE_DAYS or not a.get("cut") or canonical(a["cut"]) != canonical(b.get("cut")):
+        return []
+    looks, more = a.get("looks") or [], b.get("looks") or []
+    if len(more) <= len(looks) or canonical(more[: len(looks)]) != canonical(looks):
+        return []
+    moves, then = b.get("transitions") or [], a.get("transitions") or []
+    end, last_look, opens = _when_iso((a.get("status") or {}).get("at")), _when_iso((b.get("status") or {}).get("at")), session_open(_dt.date.fromisoformat(decided["session"]))
+    if canonical(moves[: len(then)]) != canonical(then) or end is None or last_look is None or not end < last_look <= by or last_look >= opens:
+        return []
+    if order_fault(b, opens):
+        return []
+    now_said, out = {x["row"]: x for x in later["sources"][source]["decisions"]}, []
+    for x in decided["sources"][source]["decisions"]:
+        y = now_said.get(x["row"]) or {}
+        mine = [(n, m) for n, m in enumerate(moves) if m.get("row") == x["row"]]
+        if not mine or any(m.get("symbol") != x["symbol"] for _n, m in mine) or any(p[1].get("to") != q[1].get("from") for p, q in zip(mine, mine[1:])):
+            continue                                                         # not one unbroken line of that row and that name
+        n, last = mine[-1]
+        at, seen = _when_iso(last.get("at")), _when_iso(last.get("quote_at"))
+        if (x["decision"] == "BUY" and x.get("original") and y.get("symbol") == x["symbol"] and y.get("original") == x["original"] and y.get("status_now") == last.get("to") == "INVALIDATED" and not transition_fault(last)
+                and n >= len(then) and at is not None and end < at <= last_look and (last.get("price") is None or seen is not None and seen <= at)):
+            out.append(x["symbol"])
+    return out
+
+
+def withdrawal_evidence(later: Dict[str, Any], sym: str) -> Dict[str, Any]:
+    """What a withdrawal rests on, kept with it: the last change of that name, the look it was made at and the digest of the whole record."""
+    pub = ((later.get("evidence") or {}).get("publication")) or {}
+    return {"publication_sha256": digest(canonical(pub)), "look": (pub.get("looks") or [None])[-1],
+            "transitions": [m for m in pub.get("transitions") or [] if m.get("symbol") == sym]}
+
+
+def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], now: _dt.datetime, run_id: str) -> str:
+    """The purchases of each source's sealed decision that the plan withdrew since: one row each, read back, and a proof with the time of
+    that reading. Only a run whose own evidence of that source is whole can say so. A withdrawal whose proof is missing is completed."""
+    day, ns = receipt["session"], "" if receipt.get("class") == "of record" else REHEARSAL
+    _start, opens = window_of(day)
+    name = "tfb_receipt_%%s_%s_%%s" % day.replace("-", "")
+    done, n, have = withdrawals_of(rows, day, bool(ns)), 0, sealed(rows, day)
+    for source in SOURCES:
+        kind = ns + source
+        for sym in withdrawn_since(have[kind], receipt, source, now) if kind in have else []:
+            if (source, sym) in done:
+                continue
+            seal = seal_of(rows, kind)
+            row = {"session": day, "kind": kind, "run_id": run_id or None, "script_version": __version__, "receipt_id": seal["receipt_id"]}
+            body = canonical({"receipt_id": seal["receipt_id"], "source": source, "symbol": sym, "event": "withdrawn by the plan before the open", "evidence": withdrawal_evidence(receipt, sym)})
+            sha = digest(body)
+            _put(store, dict(row, sha256=sha, row_kind="withdrawal", written_at=_stamp(now), body=body), name % ("withdrawal", kind + "_" + sha[:32]))
+            rows, now, job = store.rows(day)
+            if now >= opens:
+                return "too late: a withdrawal was not read back before the open and does not count"
+            if not any(r["row_kind"] == "withdrawal" and r["sha256"] == sha for r in rows):
+                raise RuntimeError("a withdrawal was not read back")
+            _put(store, dict(row, sha256=sha, row_kind="withdrawal_proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": job})),
+                 name % ("withdrawal_proof", kind + "_" + digest(_stamp(now) + sha + (run_id or ""))[:16]))
+            n += 1
+    if n:
+        rows, now, _job = store.rows(day)
+        if len(withdrawals_of(rows, day, bool(ns))) != len(done) + n:
+            raise RuntimeError("a withdrawal's proof was not read back")
+    return "%d purchase(s) withdrawn since" % n if n else NOTHING
+
+
+def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = None, store: Any = None,
+         env: Optional[Dict[str, str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="The day's decision, written once before the US open")
+    ap.add_argument("--input", required=True, help="the file today_action_plan.py left (TFB_RECEIPT_OUT)")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    env, now = dict(os.environ) if env is None else env, now or _dt.datetime.now(UTC)
+    day, why = due(now)
+    if day is None:
+        _out("no receipt now: %s" % why)
+        return 0
+    run = None
+    try:
+        run = json.loads(Path(a.input).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _out("the action plan's run was not read: %s" % type(exc).__name__)
+    receipt = build(run if isinstance(run, dict) else None, day, now, env)
+    _out("%s receipt for %s: %s" % (receipt["kind"], day, "; ".join(
+        "%s %d name(s), %d to buy" % (n, len(s["decisions"]), s["bought"]) for n, s in sorted(receipt["sources"].items()))))
+    _out("%d holding(s); %d setting(s); registry %s %s" % (len(receipt["holdings"]), len(receipt["settings_now"]),
+                                                            receipt["registry"].get("version") or "not read", receipt["registry"].get("status") or ""))
+    for name, s in sorted(receipt["sources"].items()):
+        for f in s["faults"]:
+            _out("fault (%s): %s" % (name, f))
+    for f in receipt["holdings_faults"]:
+        _out("fault (holdings): %s" % f)
+    _out("class: %s%s" % (receipt["class"], " - " + "; ".join(receipt["rehearsal_because"]) if receipt["rehearsal_because"] else ""))
+    _out("ready: %s" % ", ".join("%s %s" % (k, v["word"]) for k, v in receipt["readiness"].items()))
+    if (env.get("TFB_RECEIPT_WRITE") or "off").strip().lower() != "on":
+        _out("TFB_RECEIPT_WRITE is not on: nothing written")
+        return 0
+    try:
+        if store is None:                                                             # pragma: no cover - needs a real key
+            from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
+            store = Store(make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", ""))
+            store.ensure()
+        word = record(store, receipt, env.get("GITHUB_RUN_ID", ""))
+    except Exception as exc:  # noqa: BLE001 - the page is written; a receipt that is not sealed does not count
+        _out("NOT RECORDED: %s" % type(exc).__name__)
+        print("::warning::Decision receipt: not recorded (%s)" % type(exc).__name__, flush=True)
+        return 1
+    _out(word)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

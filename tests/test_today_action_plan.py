@@ -30,7 +30,7 @@ EXIT = [["EXIT PLAN - stop and target per holding, reviewed after every close"],
         ["SUPN.US", "Supernus", "95", "27.49", "29.45", "", "+7.1%", "31", "2.9", "0.6", "24.25", "24.25", "30.73",
          "TAKE PROFIT", "first target reached", "23.00"],
         ["5023.SR", "Sukuk", "10", "", "", "", "", "", "", "", "", "", "", "NO RULE", "fixed income", ""],
-        [], ["PICKS"], ["Symbol", "Entry", "Plan stop"]]
+        [], ["TODAY'S PLAN PICKS - per-stock levels (0)"], ["Symbol", "Entry", "Plan stop"]]
 HDR = ["Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kind", "Rank", "Symbol", "Name", "Market", "Sector",
        "Ccy", "Entry", "Zone Low", "Zone High", "Qty", "Alloc SAR", "Stop", "TP1", "TP2", "Risk SAR", "Score", "ROI 12M %",
        "Labels", "Waiting For", "Status", "Status Reason", "Last Price", "Status At (Riyadh)"]
@@ -374,7 +374,7 @@ def test_t4_workflow_manifest_and_single_write():
     assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'"
     step = [s for s in job["steps"] if "today_action_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_TODAY_PLAN"] == "${{ vars.TFB_TODAY_PLAN || 'on' }}" and "--dry-run" in step["run"]
-    assert step["env"]["TFB_TAP_HIDE_TABS"] == "${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log' }}"
+    assert step["env"]["TFB_TAP_HIDE_TABS"] == "${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication' }}"
     src = (ROOT / "scripts/today_action_plan.py").read_text(encoding="utf-8")
     read_by = src + (ROOT / "scripts/plan_archive.py").read_text(encoding="utf-8")   # 1.4.0: the archive reads its own
     for name in re.findall(r"(TFB_T[A-Z_]+): \$\{\{", raw):
@@ -662,8 +662,8 @@ V2 = [["TOP 10 INVESTMENTS — DECISION v2", "", "EXECUTABLE", "run 1 · cockpit
       ["4", "NMM.US · Navios", "", "", "FAST-TRACK (day 2)", "88.00 USD", "—", "—", "research"],
       [], ["next table"]]
 NEWS = [["Run At (Riyadh)", "Run ID", "Verdict", "Drivers"],
-        ["2026-11-11 04:34", "1", "GO", ""],
-        ["2026-11-12 03:32", "2", "NO_NEW_ENTRY", "macro: war_escalation/hormuz grade 1, 17 sources"]]
+        ["2026-11-11 04:34:00", "1", "GO", ""],
+        ["2026-11-12 03:32:00", "2", "NO_NEW_ENTRY", "macro: war_escalation/hormuz grade 1, 17 sources"]]
 CASH = [["Date", "Time", "Type", "Amount SAR", "Balance SAR", "Delta vs Prev", "Note"],
         ["2026-11-10", "", "SNAPSHOT (broker read)", "33,125.00", "", "", ""],
         ["2026-11-12", "", "CALCULATED SNAPSHOT", "-15,578.18", "17,546.82", "-15,578.18", "deduction"]]
@@ -787,7 +787,7 @@ def test_t8_funding_news_age_optional_reads_and_off(monkeypatch, capsys):
     assert [page[cc + 2 + i][:2] for i in (0, 1)] == [["NMM.US", "NOT FUNDED"], ["EFC.US", "WAIT"]]   # section C says what A says
     assert page[2][0].startswith("3 step(s) on holdings · 0 new buy(s) open") and "· NOT FUNDED: NMM.US · NEWS GATE: NO NEW ENTRY" in page[2][0]
     assert any(r[0] == "NMM.US" and r[1] == "OPEN, not funded today" and r[8] == "ALIGNED: no page sizes it." for r in page)
-    fresh_go = aligned_book(_News_Gate=Sheet(NEWS + [["2026-11-12 08:00", "3", "GO", ""]]))   # the latest verdict is GO
+    fresh_go = aligned_book(_News_Gate=Sheet(NEWS + [["2026-11-12 08:00:00", "3", "GO", ""]]))   # the latest verdict is GO
     assert tap.run_once(False, book=fresh_go, now=NOW, capture=plan_capture()) == 0
     gp = fresh_go.tabs["Today_Action_Plan"].values
     assert not any(r[1] == "NEWS" for r in gp) and "NEWS GATE" not in gp[2][0] and any(r[0] == "GO" and r[2] == "2026-11-12 08:00 Riyadh · no driver recorded" for r in gp)
@@ -955,7 +955,7 @@ def test_t9_stop_states_fallbacks_and_a_stop_the_broker_already_carries(capsys):
     assert tap.run_once(False, book=b4, now=NOW, capture=tight) == 0
     p4 = b4.tabs["Today_Action_Plan"].values
     assert any(c[1] == "NMM.US" and c[2].endswith("Cash does not cover it: it needs 7,911 SAR and 1,875 SAR is left.") for c in cards(p4))
-    assert tiles_of(p4)["BUYS TODAY"] == ("1 of 1", "no open buy · 1 placed · 1 not funded")
+    assert tiles_of(p4)["BUYS TODAY"] == ("1 of 1", "no open buy of the plan · 1 other name(s) with a purchase order at IBKR · 1 placed · 1 not funded")
     assert tiles_of(p4)["CASH AFTER THE BUYS"][0] == "0 SAR"                                # the order stands at the broker
     assert tap.apply_capture([], tap.read_plan([], dt.date(2026, 11, 12)), ib_capture(cash=5000.0, settled=4000.0), 30)["cash"] == pytest.approx((4000.0 - 500 - 2109.6) * 3.75)   # no pick: every buy order is held back
 
@@ -1844,7 +1844,7 @@ def test_t17_control_status_and_order_status_per_stock():
     x = fin["DDI.US"]
     assert x["decision"] == "HOLD" and x["control"] == "VERIFY: plan quantity 240 differs from broker quantity 239"
     assert x["do"].startswith("Verify DDI.US at IBKR before acting")
-    assert x["order"] == "stop 14.24 working on 240 share(s), below the plan's 14.80"
+    assert x["order"] == "stop 14.24 working on 240 share(s), 1 more than the 239 held at IBKR, below the plan's 14.80"      # 1.20.1: counted in the broker's shares
     assert (fin["GLPI.US"]["control"], fin["GLPI.US"]["order"]) == ("OK", "stop 35.74 working on 79 share(s)")
     assert (fin["5023.SR"]["control"], fin["5023.SR"]["order"]) == ("n/a", "")       # no exit rule: nothing checked
     assert (fin["EFC.US"]["control"], fin["EFC.US"]["order"]) == ("n/a", "")         # a pick that waits: no order asked

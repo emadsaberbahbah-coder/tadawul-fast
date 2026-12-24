@@ -1,6 +1,13 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
+# VERSION 1.15.0 (2026-12-23)
+#
+# 1.15.0: THE DAY'S DECISION RECEIPT (scripts/decision_receipt.py 1.0.0,
+# today_action_plan 1.20.0). A last step writes the session's decision once,
+# before the US open, to a private table - when the owner's Variable
+# TFB_RECEIPT_WRITE is on (off here). Observe only. Rollback: the Variable.
+#
 # VERSION 1.14.1 (2026-12-11)
 #
 # 1.14.1: THIS PAGE JUDGES A STOP WITH THE EXIT PLAN'S OWN SESSION LIMIT
@@ -193,7 +200,7 @@ jobs:
           TFB_TAP_STALE_EVIDENCE_H: ${{ vars.TFB_TAP_STALE_EVIDENCE_H || '18' }}
           TFB_TAP_STOP_TOL_PCT: ${{ vars.TFB_TAP_STOP_TOL_PCT || '1' }}
           TFB_TAP_PIPELINE: ${{ vars.TFB_TAP_PIPELINE || '5' }}
-          TFB_TAP_HIDE_TABS: ${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log' }}
+          TFB_TAP_HIDE_TABS: ${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication' }}
           TFB_TAP_RETRIES: ${{ vars.TFB_TAP_RETRIES || '3' }}
           TFB_TAP_ALIGN: ${{ vars.TFB_TAP_ALIGN || 'on' }}
           TFB_TAP_HOLD_ALIGN: ${{ vars.TFB_TAP_HOLD_ALIGN || 'on' }}
@@ -231,6 +238,7 @@ jobs:
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}
           TFB_TAP_STYLE: ${{ (github.event_name == 'workflow_dispatch' && inputs.plain) && 'off' || vars.TFB_TAP_STYLE || 'on' }}
           TFB_TAP_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.preview || 'false' }}
+          TFB_RECEIPT_OUT: ${{ runner.temp }}/decision_receipt_input.json   # 1.20.0: this run, for the next step; stays on the runner
           EVENT_NAME: ${{ github.event_name }}
           IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -239,3 +247,246 @@ jobs:
             ARGS+=(--dry-run)
           fi
           python scripts/today_action_plan.py "${ARGS[@]}"
+
+      # decision_receipt.py 1.0.0: the day's decision, written once before the US open (observe only; private table).
+      # Its env is every TFB_ setting of the four workflows that decide, with their own expressions
+      # (tests/test_decision_receipt.py holds them together). A fault here is a warning: the page is already written.
+      - name: 🧾 The day's decision receipt
+        if: always() && !(github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.preview))
+        continue-on-error: true
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RECEIPT_WRITE: ${{ vars.TFB_RECEIPT_WRITE || 'off' }}   # the owner's switch: off = built and judged, nothing written
+          RECEIPT_SETTINGS: >-
+            TFB_BQ_DATASET TFB_BQ_LOCATION TFB_BQ_PROJECT TFB_CALENDAR_ENABLED TFB_CALENDAR_SPLIT_404 TFB_DAILY_PLAN TFB_EXIT_ATR_INIT
+            TFB_EXIT_BASIS_SNAP TFB_EXIT_BE_PCT TFB_EXIT_BROKER_FLOOR TFB_EXIT_CAPTURE_LOTS TFB_EXIT_CAPTURE_LOT_DAYS TFB_EXIT_DIV_NET
+            TFB_EXIT_DIV_WARN_DAYS TFB_EXIT_EARN_WARN_DAYS TFB_EXIT_EVIDENCE TFB_EXIT_FC_REL_MIN TFB_EXIT_IBKR_MAX_AGE_H TFB_EXIT_IBKR_SESSION_MAX_AGE_H
+            TFB_EXIT_LOT_CARRY TFB_EXIT_MAIL TFB_EXIT_MARKET_TURN TFB_EXIT_MARKET_TURN_LABELS TFB_EXIT_MAX_PCT TFB_EXIT_MIN_PCT TFB_EXIT_NEWS_ASOF
+            TFB_EXIT_NEWS_DAYS TFB_EXIT_OFFERS TFB_EXIT_PLAN TFB_EXIT_SJ_SECTOR TFB_EXIT_SR_MAX_PCT TFB_EXIT_STATE TFB_EXIT_STATE_FLOOR_PCT
+            TFB_EXIT_STATE_FROM TFB_EXIT_STOP_CHECK TFB_EXIT_STOP_CHECK_TOL_PCT TFB_EXIT_STOP_JUDGMENT TFB_EXIT_TAB_ORDERS TFB_EXIT_TIME_SESSIONS
+            TFB_EXIT_TRAIL_ATR TFB_EXIT_TRAIL_TIGHT_ATR TFB_EXIT_WHT_PCT TFB_EXIT_WIDE_ATR_INIT TFB_EXIT_WIDE_MAX_PCT TFB_EXIT_WIDE_MIN_PCT
+            TFB_EXIT_WIDE_TRAIL_ATR TFB_IBKR_CAPTURE TFB_OPERATING_MODE TFB_PLAN_CASH_FLOOR_PCT TFB_PLAN_CASH_SOURCE TFB_PLAN_CHOICE TFB_PLAN_CONFIRM
+            TFB_PLAN_CONFIRM_SESSIONS TFB_PLAN_COOLDOWN_DAYS TFB_PLAN_COST TFB_PLAN_COST_MAX_PCT TFB_PLAN_CUT_FROM_H TFB_PLAN_DAY_ORDER
+            TFB_PLAN_DIV_TAX TFB_PLAN_DIV_TAX_DAYS TFB_PLAN_DIV_TAX_MIN_PCT TFB_PLAN_EARN_DAYS TFB_PLAN_EVIDENCE TFB_PLAN_EV_RISK_MAX
+            TFB_PLAN_EV_RISK_MAX_CALM TFB_PLAN_EV_UPSIDE_MIN TFB_PLAN_EXDIV_DAYS TFB_PLAN_EXDIV_PCT TFB_PLAN_EXDIV_SHIFT TFB_PLAN_FEE_MIN_USD
+            TFB_PLAN_FEE_PER_SHARE_USD TFB_PLAN_FEE_VAT_PCT TFB_PLAN_FILL_NOTE TFB_PLAN_FILL_WINS TFB_PLAN_FUNDABLE_CCY TFB_PLAN_GROUP_CAP
+            TFB_PLAN_GROUP_MAP TFB_PLAN_GROUP_MAX_PCT TFB_PLAN_GROUP_STRENGTH TFB_PLAN_HELD_TARGET_MAX_H TFB_PLAN_HONEST TFB_PLAN_IBKR_MAX_AGE_H
+            TFB_PLAN_IBKR_WAIT_UNTIL_H TFB_PLAN_KEEP_RANK TFB_PLAN_KEEP_SIZE TFB_PLAN_LIVE_PRICE TFB_PLAN_LOSS_DD_PCT TFB_PLAN_LOSS_LIMIT
+            TFB_PLAN_LOSS_MAX_AGE_DAYS TFB_PLAN_LOSS_WINDOW_DAYS TFB_PLAN_LOSS_WINDOW_PCT TFB_PLAN_LOT_AT_COST TFB_PLAN_MAX_WEIGHT_PCT
+            TFB_PLAN_MIN_TICKET_SAR TFB_PLAN_NAV_SCOPE TFB_PLAN_PICKS TFB_PLAN_PUBLICATION TFB_PLAN_QUOTE_FUTURE_MIN TFB_PLAN_QUOTE_MAX_AGE_H TFB_PLAN_QUOTE_TIME
+            TFB_PLAN_RANKER TFB_PLAN_RANKER_CCY TFB_PLAN_READY TFB_PLAN_REBOUND TFB_PLAN_REBOUND_BAD_CALLS TFB_PLAN_REBOUND_EARN_CLEAR_D
+            TFB_PLAN_REBOUND_MAX_AGE_D TFB_PLAN_REBOUND_NEED_EARN TFB_PLAN_REBOUND_PICKS TFB_PLAN_REBOUND_RISK_MAX TFB_PLAN_REBOUND_SIZE_PCT
+            TFB_PLAN_REBOUND_TOP TFB_PLAN_REENTRY TFB_PLAN_REENTRY_BASIS TFB_PLAN_REENTRY_BEAT_MIN TFB_PLAN_REENTRY_LOSSES TFB_PLAN_REENTRY_MARGIN
+            TFB_PLAN_REENTRY_MIN_CALLS TFB_PLAN_REENTRY_ROSE_MIN TFB_PLAN_REENTRY_TEST TFB_PLAN_REGIME TFB_PLAN_REGIME_BLOCK TFB_PLAN_REGIME_CCY
+            TFB_PLAN_REGIME_WATCH TFB_PLAN_REVOKE TFB_PLAN_REVOKE_CALLS TFB_PLAN_REVOKE_REPORT TFB_PLAN_RISK_PCT_NAV TFB_PLAN_ROI_CAP
+            TFB_PLAN_ROI_CAP_PCT TFB_PLAN_SEAT_WAIT TFB_PLAN_SECTOR_DAY_MAX TFB_PLAN_SECTOR_HELD_MAX TFB_PLAN_SECTOR_WATCH TFB_PLAN_STABLE
+            TFB_PLAN_STABLE_ENTER TFB_PLAN_STABLE_EXIT TFB_PLAN_STATE TFB_PLAN_STATE_DEEP_PCT TFB_PLAN_STATE_DEEP_RISE_PCT TFB_PLAN_STATE_HALF_PCT
+            TFB_PLAN_STATE_SHOCK_PICKS TFB_PLAN_STATE_UNREAD TFB_PLAN_STOP_MATCH TFB_PLAN_STOP_PCT TFB_PLAN_TICKET TFB_PLAN_TRIAL
+            TFB_PLAN_UNVERIFIED_AFTER_H TFB_PLAN_US_LISTING TFB_PLAN_WHT_PCT TFB_REBOUND_BUY TFB_REBOUND_EARN_CLEAR_D TFB_REBOUND_EARN_DAYS
+            TFB_REBOUND_EARN_DROP_D TFB_REBOUND_EARN_DROP_PCT TFB_REBOUND_EARN_UNKNOWN TFB_REBOUND_FALL_MAX TFB_REBOUND_FALL_MIN TFB_REBOUND_LIST
+            TFB_REBOUND_MAX_AGE_H TFB_REBOUND_MIN_MCAP_B TFB_REBOUND_MIN_UPSIDE TFB_REBOUND_PER_SECTOR TFB_REBOUND_STOP_PCT TFB_REBOUND_TICKET_SAR
+            TFB_REBOUND_WATCH TFB_SHEETS_READ_RETRY TFB_TAP_AGREE TFB_TAP_ALIGN TFB_TAP_BQ TFB_TAP_BQ_TABLE TFB_TAP_BUY_CAPTURE_MARKET_H
+            TFB_TAP_CLOSED_MARKET TFB_TAP_DAY_ORDER TFB_TAP_EXIT_SET TFB_TAP_FINAL TFB_TAP_HIDE_TABS TFB_TAP_HOLD_ALIGN TFB_TAP_IBKR_MAX_AGE_H
+            TFB_TAP_KEEP_DECISION TFB_TAP_LATE_COPY TFB_TAP_NEWS_MAX_H TFB_TAP_OFFERS TFB_TAP_ORDER_SIZE TFB_TAP_OWNER_HOLD
+            TFB_TAP_OWNER_HOLD_MAX_DAYS TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT TFB_TAP_PIPELINE TFB_TAP_PRECUT TFB_TAP_RETRIES TFB_TAP_SOLD_AT_BROKER
+            TFB_TAP_STALE_EVIDENCE_H TFB_TAP_STALE_H TFB_TAP_STOP_TOL_PCT TFB_TAP_STOP_UNDER TFB_TAP_STOP_WORD TFB_TAP_TICKET TFB_TODAY_PLAN
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: ${{ vars.TFB_BQ_LOCATION || 'US' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_CALENDAR_ENABLED: '1'
+          TFB_CALENDAR_SPLIT_404: 'on'
+          TFB_DAILY_PLAN: ${{ vars.TFB_DAILY_PLAN || 'on' }}
+          TFB_EXIT_ATR_INIT: ${{ vars.TFB_EXIT_ATR_INIT || '3' }}
+          TFB_EXIT_BASIS_SNAP: ${{ vars.TFB_EXIT_BASIS_SNAP || 'on' }}
+          TFB_EXIT_BE_PCT: ${{ vars.TFB_EXIT_BE_PCT || '0.3' }}
+          TFB_EXIT_BROKER_FLOOR: ${{ vars.TFB_EXIT_BROKER_FLOOR || 'on' }}
+          TFB_EXIT_CAPTURE_LOTS: ${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}
+          TFB_EXIT_CAPTURE_LOT_DAYS: ${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}
+          TFB_EXIT_DIV_NET: ${{ vars.TFB_EXIT_DIV_NET || 'on' }}
+          TFB_EXIT_DIV_WARN_DAYS: ${{ vars.TFB_EXIT_DIV_WARN_DAYS || '10' }}
+          TFB_EXIT_EARN_WARN_DAYS: ${{ vars.TFB_EXIT_EARN_WARN_DAYS || '5' }}
+          TFB_EXIT_FC_REL_MIN: ${{ vars.TFB_EXIT_FC_REL_MIN || '70' }}
+          TFB_EXIT_IBKR_MAX_AGE_H: ${{ vars.TFB_EXIT_IBKR_MAX_AGE_H || '30' }}
+          TFB_EXIT_IBKR_SESSION_MAX_AGE_H: ${{ vars.TFB_EXIT_IBKR_SESSION_MAX_AGE_H || '2.5' }}
+          TFB_EXIT_LOT_CARRY: ${{ vars.TFB_EXIT_LOT_CARRY || 'on' }}
+          TFB_EXIT_MAIL: ${{ vars.TFB_EXIT_MAIL || '1' }}
+          TFB_EXIT_MARKET_TURN: ${{ vars.TFB_EXIT_MARKET_TURN || 'observe' }}
+          TFB_EXIT_MARKET_TURN_LABELS: ${{ vars.TFB_EXIT_MARKET_TURN_LABELS || vars.TFB_PLAN_REGIME_BLOCK || 'weak,stress,drawdown,crash_day' }}
+          TFB_EXIT_MAX_PCT: ${{ vars.TFB_EXIT_MAX_PCT || '12' }}
+          TFB_EXIT_MIN_PCT: ${{ vars.TFB_EXIT_MIN_PCT || '8' }}
+          TFB_EXIT_NEWS_ASOF: ${{ vars.TFB_EXIT_NEWS_ASOF || 'on' }}
+          TFB_EXIT_NEWS_DAYS: ${{ vars.TFB_EXIT_NEWS_DAYS || '3' }}
+          TFB_EXIT_OFFERS: ${{ vars.TFB_EXIT_OFFERS || 'on' }}
+          TFB_EXIT_PLAN: ${{ vars.TFB_EXIT_PLAN || 'on' }}
+          TFB_EXIT_SJ_SECTOR: ${{ vars.TFB_EXIT_SJ_SECTOR || 'observe' }}
+          TFB_EXIT_SR_MAX_PCT: ${{ vars.TFB_EXIT_SR_MAX_PCT || '8' }}
+          TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
+          TFB_EXIT_STATE_FLOOR_PCT: ${{ vars.TFB_EXIT_STATE_FLOOR_PCT || '15' }}
+          TFB_EXIT_STATE_FROM: ${{ vars.TFB_EXIT_STATE_FROM || '2026-12-07' }}
+          TFB_EXIT_EVIDENCE: ${{ vars.TFB_EXIT_EVIDENCE || 'on' }}
+          TFB_EXIT_STOP_CHECK: ${{ vars.TFB_EXIT_STOP_CHECK || 'on' }}
+          TFB_EXIT_STOP_CHECK_TOL_PCT: ${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}
+          TFB_EXIT_STOP_JUDGMENT: ${{ vars.TFB_EXIT_STOP_JUDGMENT || 'observe' }}
+          TFB_EXIT_TAB_ORDERS: ${{ vars.TFB_EXIT_TAB_ORDERS || 'capture' }}
+          TFB_EXIT_TIME_SESSIONS: ${{ vars.TFB_EXIT_TIME_SESSIONS || '45' }}
+          TFB_EXIT_TRAIL_ATR: ${{ vars.TFB_EXIT_TRAIL_ATR || '3' }}
+          TFB_EXIT_TRAIL_TIGHT_ATR: ${{ vars.TFB_EXIT_TRAIL_TIGHT_ATR || '2' }}
+          TFB_EXIT_WHT_PCT: ${{ vars.TFB_EXIT_WHT_PCT || '30' }}
+          TFB_EXIT_WIDE_ATR_INIT: ${{ vars.TFB_EXIT_WIDE_ATR_INIT || '4' }}
+          TFB_EXIT_WIDE_MAX_PCT: ${{ vars.TFB_EXIT_WIDE_MAX_PCT || '15' }}
+          TFB_EXIT_WIDE_MIN_PCT: ${{ vars.TFB_EXIT_WIDE_MIN_PCT || '10' }}
+          TFB_EXIT_WIDE_TRAIL_ATR: ${{ vars.TFB_EXIT_WIDE_TRAIL_ATR || '4' }}
+          TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
+          TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}
+          TFB_PLAN_CASH_FLOOR_PCT: ${{ vars.TFB_PLAN_CASH_FLOOR_PCT || '10' }}
+          TFB_PLAN_CASH_SOURCE: ${{ vars.TFB_PLAN_CASH_SOURCE || 'ibkr' }}
+          TFB_PLAN_CHOICE: ${{ vars.TFB_PLAN_CHOICE || 'observe' }}
+          TFB_PLAN_CONFIRM: ${{ vars.TFB_PLAN_CONFIRM || 'observe' }}
+          TFB_PLAN_CONFIRM_SESSIONS: ${{ vars.TFB_PLAN_CONFIRM_SESSIONS || '2' }}
+          TFB_PLAN_COOLDOWN_DAYS: ${{ vars.TFB_PLAN_COOLDOWN_DAYS || '10' }}
+          TFB_PLAN_COST: ${{ vars.TFB_PLAN_COST || 'observe' }}
+          TFB_PLAN_COST_MAX_PCT: ${{ vars.TFB_PLAN_COST_MAX_PCT || '0.35' }}
+          TFB_PLAN_CUT_FROM_H: ${{ vars.TFB_PLAN_CUT_FROM_H || '7' }}
+          TFB_PLAN_DAY_ORDER: ${{ vars.TFB_PLAN_DAY_ORDER || 'on' }}
+          TFB_PLAN_DIV_TAX: ${{ vars.TFB_PLAN_DIV_TAX || 'on' }}
+          TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
+          TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
+          TFB_PLAN_EARN_DAYS: ${{ vars.TFB_PLAN_EARN_DAYS || '7' }}
+          TFB_PLAN_EVIDENCE: ${{ vars.TFB_PLAN_EVIDENCE || 'on' }}
+          TFB_PLAN_EV_RISK_MAX: ${{ vars.TFB_PLAN_EV_RISK_MAX || '30' }}
+          TFB_PLAN_EV_RISK_MAX_CALM: ${{ vars.TFB_PLAN_EV_RISK_MAX_CALM || '40' }}
+          TFB_PLAN_EV_UPSIDE_MIN: ${{ vars.TFB_PLAN_EV_UPSIDE_MIN || '30' }}
+          TFB_PLAN_EXDIV_DAYS: ${{ vars.TFB_PLAN_EXDIV_DAYS || '3' }}
+          TFB_PLAN_EXDIV_PCT: ${{ vars.TFB_PLAN_EXDIV_PCT || '2.0' }}
+          TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}
+          TFB_PLAN_FEE_MIN_USD: ${{ vars.TFB_PLAN_FEE_MIN_USD || '1.99' }}
+          TFB_PLAN_FEE_PER_SHARE_USD: ${{ vars.TFB_PLAN_FEE_PER_SHARE_USD || '0.0199' }}
+          TFB_PLAN_FEE_VAT_PCT: ${{ vars.TFB_PLAN_FEE_VAT_PCT || '15' }}
+          TFB_PLAN_FILL_NOTE: ${{ vars.TFB_PLAN_FILL_NOTE || 'on' }}
+          TFB_PLAN_FILL_WINS: ${{ vars.TFB_PLAN_FILL_WINS || 'on' }}
+          TFB_PLAN_FUNDABLE_CCY: ${{ vars.TFB_PLAN_FUNDABLE_CCY || 'USD,SAR' }}
+          TFB_PLAN_GROUP_CAP: ${{ vars.TFB_PLAN_GROUP_CAP || 'observe' }}
+          TFB_PLAN_GROUP_MAP: ${{ vars.TFB_PLAN_GROUP_MAP || '' }}
+          TFB_PLAN_GROUP_MAX_PCT: ${{ vars.TFB_PLAN_GROUP_MAX_PCT || '30' }}
+          TFB_PLAN_GROUP_STRENGTH: ${{ vars.TFB_PLAN_GROUP_STRENGTH || 'observe' }}
+          TFB_PLAN_HELD_TARGET_MAX_H: ${{ vars.TFB_PLAN_HELD_TARGET_MAX_H || '48' }}
+          TFB_PLAN_HONEST: ${{ vars.TFB_PLAN_HONEST || 'enforce' }}
+          TFB_PLAN_IBKR_MAX_AGE_H: ${{ vars.TFB_PLAN_IBKR_MAX_AGE_H || '30' }}
+          TFB_PLAN_IBKR_WAIT_UNTIL_H: ${{ vars.TFB_PLAN_IBKR_WAIT_UNTIL_H || '11' }}
+          TFB_PLAN_KEEP_RANK: ${{ vars.TFB_PLAN_KEEP_RANK || '8' }}
+          TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'on' }}
+          TFB_PLAN_LIVE_PRICE: ${{ vars.TFB_PLAN_LIVE_PRICE || 'on' }}
+          TFB_PLAN_LOSS_DD_PCT: ${{ vars.TFB_PLAN_LOSS_DD_PCT || '10' }}
+          TFB_PLAN_LOSS_LIMIT: ${{ vars.TFB_PLAN_LOSS_LIMIT || 'observe' }}
+          TFB_PLAN_LOSS_MAX_AGE_DAYS: ${{ vars.TFB_PLAN_LOSS_MAX_AGE_DAYS || '6' }}
+          TFB_PLAN_LOSS_WINDOW_DAYS: ${{ vars.TFB_PLAN_LOSS_WINDOW_DAYS || '30' }}
+          TFB_PLAN_LOSS_WINDOW_PCT: ${{ vars.TFB_PLAN_LOSS_WINDOW_PCT || '4' }}
+          TFB_PLAN_LOT_AT_COST: ${{ vars.TFB_PLAN_LOT_AT_COST || 'observe' }}
+          TFB_PLAN_MAX_WEIGHT_PCT: ${{ vars.TFB_PLAN_MAX_WEIGHT_PCT || '15' }}
+          TFB_PLAN_MIN_TICKET_SAR: ${{ vars.TFB_PLAN_MIN_TICKET_SAR || '2000' }}
+          TFB_PLAN_NAV_SCOPE: ${{ vars.TFB_PLAN_NAV_SCOPE || 'fundable' }}
+          TFB_PLAN_PICKS: ${{ vars.TFB_PLAN_PICKS || '3' }}
+          TFB_PLAN_PUBLICATION: ${{ vars.TFB_PLAN_PUBLICATION || 'on' }}
+          TFB_PLAN_QUOTE_FUTURE_MIN: ${{ vars.TFB_PLAN_QUOTE_FUTURE_MIN || '5' }}
+          TFB_PLAN_QUOTE_MAX_AGE_H: ${{ vars.TFB_PLAN_QUOTE_MAX_AGE_H || '96' }}
+          TFB_PLAN_QUOTE_TIME: ${{ vars.TFB_PLAN_QUOTE_TIME || 'required' }}
+          TFB_PLAN_RANKER: ${{ vars.TFB_PLAN_RANKER || 'upside' }}
+          TFB_PLAN_RANKER_CCY: ${{ vars.TFB_PLAN_RANKER_CCY || 'USD' }}
+          TFB_PLAN_READY: ${{ vars.TFB_PLAN_READY || 'observe' }}
+          TFB_PLAN_REBOUND: ${{ vars.TFB_PLAN_REBOUND || 'on' }}
+          TFB_PLAN_REBOUND_BAD_CALLS: ${{ vars.TFB_PLAN_REBOUND_BAD_CALLS || 'STRONG_SELL,AVOID' }}
+          TFB_PLAN_REBOUND_EARN_CLEAR_D: ${{ vars.TFB_PLAN_REBOUND_EARN_CLEAR_D || '60' }}
+          TFB_PLAN_REBOUND_MAX_AGE_D: ${{ vars.TFB_PLAN_REBOUND_MAX_AGE_D || '4' }}
+          TFB_PLAN_REBOUND_NEED_EARN: ${{ vars.TFB_PLAN_REBOUND_NEED_EARN || 'on' }}
+          TFB_PLAN_REBOUND_PICKS: ${{ vars.TFB_PLAN_REBOUND_PICKS || '1' }}
+          TFB_PLAN_REBOUND_RISK_MAX: ${{ vars.TFB_PLAN_REBOUND_RISK_MAX || '70' }}
+          TFB_PLAN_REBOUND_SIZE_PCT: ${{ vars.TFB_PLAN_REBOUND_SIZE_PCT || '50' }}
+          TFB_PLAN_REBOUND_TOP: ${{ vars.TFB_PLAN_REBOUND_TOP || '5' }}
+          TFB_PLAN_REENTRY: ${{ vars.TFB_PLAN_REENTRY || 'observe' }}
+          TFB_PLAN_REENTRY_BASIS: ${{ vars.TFB_PLAN_REENTRY_BASIS || 'profit' }}
+          TFB_PLAN_REENTRY_BEAT_MIN: ${{ vars.TFB_PLAN_REENTRY_BEAT_MIN || '50' }}
+          TFB_PLAN_REENTRY_LOSSES: ${{ vars.TFB_PLAN_REENTRY_LOSSES || '2' }}
+          TFB_PLAN_REENTRY_MARGIN: ${{ vars.TFB_PLAN_REENTRY_MARGIN || '5' }}
+          TFB_PLAN_REENTRY_MIN_CALLS: ${{ vars.TFB_PLAN_REENTRY_MIN_CALLS || '20' }}
+          TFB_PLAN_REENTRY_ROSE_MIN: ${{ vars.TFB_PLAN_REENTRY_ROSE_MIN || '55' }}
+          TFB_PLAN_REENTRY_TEST: ${{ vars.TFB_PLAN_REENTRY_TEST || 'observe' }}
+          TFB_PLAN_REGIME: ${{ vars.TFB_PLAN_REGIME || 'enforce' }}
+          TFB_PLAN_REGIME_BLOCK: ${{ vars.TFB_PLAN_REGIME_BLOCK || 'weak,stress,drawdown,crash_day' }}
+          TFB_PLAN_REGIME_CCY: ${{ vars.TFB_PLAN_REGIME_CCY || 'USD' }}
+          TFB_PLAN_REGIME_WATCH: ${{ vars.TFB_PLAN_REGIME_WATCH || 'weak,stress' }}
+          TFB_PLAN_REVOKE: ${{ vars.TFB_PLAN_REVOKE || 'on' }}
+          TFB_PLAN_REVOKE_CALLS: ${{ vars.TFB_PLAN_REVOKE_CALLS || 'STRONG_SELL,AVOID' }}
+          TFB_PLAN_REVOKE_REPORT: ${{ vars.TFB_PLAN_REVOKE_REPORT || 'on' }}
+          TFB_PLAN_RISK_PCT_NAV: ${{ vars.TFB_PLAN_RISK_PCT_NAV || '1.0' }}
+          TFB_PLAN_ROI_CAP: ${{ vars.TFB_PLAN_ROI_CAP || 'on' }}
+          TFB_PLAN_ROI_CAP_PCT: ${{ vars.TFB_PLAN_ROI_CAP_PCT || '34' }}
+          TFB_PLAN_SEAT_WAIT: ${{ vars.TFB_PLAN_SEAT_WAIT || 'observe' }}
+          TFB_PLAN_SECTOR_DAY_MAX: ${{ vars.TFB_PLAN_SECTOR_DAY_MAX || '1' }}
+          TFB_PLAN_SECTOR_HELD_MAX: ${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '2' }}
+          TFB_PLAN_SECTOR_WATCH: ${{ vars.TFB_PLAN_SECTOR_WATCH || 'observe' }}
+          TFB_PLAN_STABLE: ${{ vars.TFB_PLAN_STABLE || 'prefer' }}
+          TFB_PLAN_STABLE_ENTER: ${{ vars.TFB_PLAN_STABLE_ENTER || '72' }}
+          TFB_PLAN_STABLE_EXIT: ${{ vars.TFB_PLAN_STABLE_EXIT || '67' }}
+          TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
+          TFB_PLAN_STATE_DEEP_PCT: ${{ vars.TFB_PLAN_STATE_DEEP_PCT || '20' }}
+          TFB_PLAN_STATE_DEEP_RISE_PCT: ${{ vars.TFB_PLAN_STATE_DEEP_RISE_PCT || '50' }}
+          TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}
+          TFB_PLAN_STATE_SHOCK_PICKS: ${{ vars.TFB_PLAN_STATE_SHOCK_PICKS || '1' }}
+          TFB_PLAN_STATE_UNREAD: ${{ vars.TFB_PLAN_STATE_UNREAD || 'cautious' }}
+          TFB_PLAN_STOP_MATCH: ${{ vars.TFB_PLAN_STOP_MATCH || 'on' }}
+          TFB_PLAN_STOP_PCT: ${{ vars.TFB_PLAN_STOP_PCT || '8' }}
+          TFB_PLAN_TICKET: ${{ vars.TFB_PLAN_TICKET || 'on' }}
+          TFB_PLAN_TRIAL: ${{ vars.TFB_PLAN_TRIAL || 'observe' }}
+          TFB_PLAN_UNVERIFIED_AFTER_H: ${{ vars.TFB_PLAN_UNVERIFIED_AFTER_H || '15' }}
+          TFB_PLAN_US_LISTING: ${{ vars.TFB_PLAN_US_LISTING || 'on' }}
+          TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}
+          TFB_REBOUND_BUY: ${{ vars.TFB_REBOUND_BUY || '3' }}
+          TFB_REBOUND_EARN_CLEAR_D: ${{ vars.TFB_REBOUND_EARN_CLEAR_D || '60' }}
+          TFB_REBOUND_EARN_DAYS: ${{ vars.TFB_REBOUND_EARN_DAYS || '7' }}
+          TFB_REBOUND_EARN_DROP_D: ${{ vars.TFB_REBOUND_EARN_DROP_D || '20' }}
+          TFB_REBOUND_EARN_DROP_PCT: ${{ vars.TFB_REBOUND_EARN_DROP_PCT || '10' }}
+          TFB_REBOUND_EARN_UNKNOWN: ${{ vars.TFB_REBOUND_EARN_UNKNOWN || 'out' }}
+          TFB_REBOUND_FALL_MAX: ${{ vars.TFB_REBOUND_FALL_MAX || '50' }}
+          TFB_REBOUND_FALL_MIN: ${{ vars.TFB_REBOUND_FALL_MIN || '20' }}
+          TFB_REBOUND_LIST: ${{ vars.TFB_REBOUND_LIST || '20' }}
+          TFB_REBOUND_MAX_AGE_H: ${{ vars.TFB_REBOUND_MAX_AGE_H || '36' }}
+          TFB_REBOUND_MIN_MCAP_B: ${{ vars.TFB_REBOUND_MIN_MCAP_B || '2' }}
+          TFB_REBOUND_MIN_UPSIDE: ${{ vars.TFB_REBOUND_MIN_UPSIDE || '25' }}
+          TFB_REBOUND_PER_SECTOR: ${{ vars.TFB_REBOUND_PER_SECTOR || '2' }}
+          TFB_REBOUND_STOP_PCT: ${{ vars.TFB_REBOUND_STOP_PCT || '8' }}
+          TFB_REBOUND_TICKET_SAR: ${{ vars.TFB_REBOUND_TICKET_SAR || '8000' }}
+          TFB_REBOUND_WATCH: ${{ vars.TFB_REBOUND_WATCH || 'on' }}
+          TFB_SHEETS_READ_RETRY: ${{ vars.TFB_SHEETS_READ_RETRY || 'on' }}
+          TFB_TAP_AGREE: ${{ vars.TFB_TAP_AGREE || 'on' }}
+          TFB_TAP_ALIGN: ${{ vars.TFB_TAP_ALIGN || 'on' }}
+          TFB_TAP_BQ: ${{ vars.TFB_TAP_BQ || 'on' }}
+          TFB_TAP_BQ_TABLE: ${{ vars.TFB_TAP_BQ_TABLE || 'today_action_plan' }}
+          TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}
+          TFB_TAP_CLOSED_MARKET: ${{ vars.TFB_TAP_CLOSED_MARKET || 'on' }}
+          TFB_TAP_DAY_ORDER: ${{ vars.TFB_TAP_DAY_ORDER || 'on' }}
+          TFB_TAP_EXIT_SET: ${{ vars.TFB_TAP_EXIT_SET || 'on' }}
+          TFB_TAP_FINAL: ${{ vars.TFB_TAP_FINAL || 'on' }}
+          TFB_TAP_HIDE_TABS: ${{ vars.TFB_TAP_HIDE_TABS || '_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication' }}
+          TFB_TAP_HOLD_ALIGN: ${{ vars.TFB_TAP_HOLD_ALIGN || 'on' }}
+          TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
+          TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
+          TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
+          TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
+          TFB_TAP_OFFERS: ${{ vars.TFB_TAP_OFFERS || 'on' }}
+          TFB_TAP_ORDER_SIZE: ${{ vars.TFB_TAP_ORDER_SIZE || 'on' }}
+          TFB_TAP_OWNER_HOLD: ${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}
+          TFB_TAP_OWNER_HOLD_MAX_DAYS: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_DAYS || '14' }}
+          TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}
+          TFB_TAP_PIPELINE: ${{ vars.TFB_TAP_PIPELINE || '5' }}
+          TFB_TAP_PRECUT: ${{ vars.TFB_TAP_PRECUT || 'on' }}
+          TFB_TAP_RETRIES: ${{ vars.TFB_TAP_RETRIES || '3' }}
+          TFB_TAP_SOLD_AT_BROKER: ${{ vars.TFB_TAP_SOLD_AT_BROKER || 'on' }}
+          TFB_TAP_STALE_EVIDENCE_H: ${{ vars.TFB_TAP_STALE_EVIDENCE_H || '18' }}
+          TFB_TAP_STALE_H: ${{ vars.TFB_TAP_STALE_H || '3' }}
+          TFB_TAP_STOP_TOL_PCT: ${{ vars.TFB_TAP_STOP_TOL_PCT || '1' }}
+          TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
+          TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}
+          TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}
+          TFB_TODAY_PLAN: ${{ vars.TFB_TODAY_PLAN || 'on' }}
+        run: python scripts/decision_receipt.py --input "$RUNNER_TEMP/decision_receipt_input.json"

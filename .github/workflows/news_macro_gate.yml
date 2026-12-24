@@ -84,7 +84,7 @@ on:
   workflow_dispatch:
     inputs:
       write:
-        description: "Write the _News_Gate / _News_Items / _Econ_Events tabs? (default: dry run)"
+        description: "Write the _News_Gate / _News_Gate_Names / _News_Items / _Econ_Events tabs? (default: dry run)"
         required: false
         default: false
         type: boolean

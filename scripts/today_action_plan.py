@@ -4,6 +4,48 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.1 (2026-12-23)
+  1.20.1: [NOT-READ] A ROW THE EXIT PLAN COULD NOT CALCULATE IS VERIFIED, NOT ACTED ON. exit_plan 1.16.0 gives CHECK and
+    a Why sentence "NOT READ - <what> - <what follows>" when the bars, the last close, the market state its rule needs or
+    the ledger's own history of the lot could not be relied on; the row then carries the ledger's stop of record, or no
+    stop, and nothing of a calculation. Such a holding reads HOLD - Verify with what was not read, and gets one step: no
+    stop is placed, raised or added on it (exit_not_read, row_fault). The sentence is found wherever it stands in the
+    Why, so a row that another note opens is verified too. With it the page says what the broker's capture shows of the
+    shares and their stops when they do not match (cover_words) - in the shares IBKR holds, not the workbook's, and only of
+    a capture that confirms an order now by the Exit Plan's own rule (exit_plan.broker_evidence): on a capture too old for
+    an open session it says that which orders work is not known. The order column counts the same way on every row: in
+    the shares IBKR holds when they are not the workbook's, and "not known" on such a capture. The holding carries
+    exit_not_read for the day's receipt.
+    No other decision, page or archive row changes. Rollback: git revert.
+v1.20.0 (2026-12-23)
+  1.20.0: [RECEIPT] THIS RUN, FOR THE DAY'S DECISION RECEIPT. With TFB_RECEIPT_OUT set to a path (the workflow), a live run
+    leaves there, on the runner, what it read and decided: its own data and today's rows of the plan's ledger, word for
+    word. scripts/decision_receipt.py reads it in the next step. It is written after the page; a fault is said and changes
+    nothing. A dry run and a preview leave nothing. No decision, page or archive row changes. Rollback: git revert.
+v1.19.3 (2026-12-23)
+  1.19.3: THE EXIT PLAN PAGE IS READ WHOLE OR NOTHING IS SOLD ON IT (ChatGPT, 23 Dec 2026, on invented rows; no such page is known: the Exit Plan
+    writes one row a security and counts them in its title). [TWO-ROWS] Each row was held against the broker's whole position, so two
+    rows of five shares and five at the broker read OK and asked for the sale of five and of two. Every row of a security that stands
+    on more than one now reads VERIFY, however its symbol is written. [WHOLE-TABLE] The reader stopped at the first blank row and at a
+    symbol with a space, and did not see the rows after it. It now reads to the next section's own heading, and when the title, the
+    header, the rows or that heading are not as the Exit Plan writes them, each once and in their order, the page says INCOMPLETE and every holding on it reads VERIFY. Both hold on a fresh page and
+    on an old one; no order is given for a part. [STOP-READ] A half sale, a raised stop, a review or a hold whose Stop cell is
+    not one whole price above zero read OK, without a price or with another one; it reads VERIFY. So does a half sale whose price is at or
+    under the stop for the shares that remain, and a sale on a holding under a cash offer whose sale is the owner's manual decision. A page that is whole reads as before. Rollback: git revert.
+v1.19.2 (2026-12-23)
+  1.19.2: [NEWS-WORD] WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO (joint review with ChatGPT, 23 Dec 2026). A gate row dated
+    after this run counted as just written, a GO older than the limit was shown as GO, a latest row without a verdict let an
+    earlier GO stand, and a BLOCK on one company (an 8-K of a bankruptcy, a default, a delisting or false accounts, or a
+    graded event) stayed in the gate's own tab. Now the latest row alone counts: with a verdict, a real time that is not
+    after this run, and inside TFB_TAP_NEWS_MAX_H; else the tile says NOT CURRENT. What the gate knows about a company comes
+    whole from _News_Gate_Names (news_macro_gate 1.16.0), by the run's id, its time and the digest in the gate's row, never from
+    the shortened cell. A GO speaks of a company only when its SEC filings were read and two news sources had an article about it;
+    a search without a match is said apart from one that failed. The tile reads GO when every company looked at and every open
+    pick is so covered, GO, PART READ when some are, GO, MACRO ONLY when none is or the record is missing; the BLOCKs that are known stand
+    beside it. A purchase working at IBKR without an open pick gets a step of its own when there is a BLOCK on it, and counts among the companies the tile speaks of. Both tabs are read
+    to their last row. A paper pick names each of these among the checks that fail; an order that is working and a ticket that waits
+    for verification keep their own instruction, with a BLOCK after it and the rest among the reasons, in the paper mode and outside it. Words only: the gate stays observe-only and no decision, order or size changes.
+    Rollback: git revert.
 v1.19.1 (2026-12-23)
   1.19.1: [US-CALENDAR] THE EXCHANGE'S CLOSED DAYS AND HALF DAYS (ChatGPT's E3, 23 Dec 2026). The two readers of a US session's
     close and trading time take a day's hours from consistency_check.session_hours (scripts/us_sessions.py): no close and no
@@ -642,7 +684,7 @@ SAFETY
 ENV
     DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_TODAY_PLAN,
     TFB_TAP_STALE_H (3), TFB_TAP_STOP_TOL_PCT (1), TFB_TAP_PIPELINE (5),
-    TFB_TAP_HIDE_TABS (_Daily_Plan,_Exit_Plan,_Evidence_Log; "none" = hide none),
+    TFB_TAP_HIDE_TABS (_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication; "none" = hide none),
     TFB_TAP_RETRIES (3; tries after a Sheets quota answer, 0 = none),
     TFB_TAP_STYLE (on | off = plain grid), TFB_TAP_PREVIEW (false | true = write the preview tab),
     TFB_TAP_STALE_EVIDENCE_H (18), TFB_TAP_ALIGN (on | off), TFB_TAP_HOLD_ALIGN (on | off; 1.5.0), TFB_TAP_NEWS_MAX_H (24),
@@ -659,14 +701,16 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import math
+import json
 import os
 import re
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.1"
+__version__ = "1.20.1"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -674,7 +718,7 @@ RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TAB = "Today_Action_Plan"
 PREVIEW_TAB = "Today_Action_Plan_Preview"                    # written instead of TAB when TFB_TAP_PREVIEW is true
 WIDTH = 10
-DEFAULT_HIDE = "_Daily_Plan,_Exit_Plan,_Evidence_Log"
+DEFAULT_HIDE = "_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication"
 URGENCY = {"SELL": 0, "TAKE PROFIT": 1, "RAISE STOP": 2, "REVIEW": 3, "CHECK": 4}
 _TAB_RE = re.compile(r"^[A-Za-z0-9_ ]{1,60}$")
 _TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})")
@@ -790,20 +834,78 @@ def page_time(values: Sequence[Sequence[Any]], now: _dt.datetime, rows: int = 3)
 # ----------------------------------------------------------------------------- #
 # Readers (pure)
 # ----------------------------------------------------------------------------- #
+_HOLDINGS_END = re.compile(r"TODAY'S PLAN PICKS - per-stock levels \(\d+\)$")     # exit_plan.page_rows(): the heading after the table, on every page
+EXIT_ACTIONS = ("SELL", "TAKE PROFIT", "RAISE STOP", "REVIEW", "CHECK", "HOLD", "NO RULE")      # exit_plan.ORDER
+KEEPS_A_STOP = ("TAKE PROFIT", "RAISE STOP", "REVIEW", "HOLD")                # what is asked for keeps shares under the plan's stop
+
+
+def holdings_rows(values: Sequence[Sequence[Any]], header: int) -> Tuple[List[Sequence[Any]], bool]:
+    """1.19.3 [WHOLE-TABLE] (pure): (the filled rows of the HOLDINGS section, whether its end was found): down to the next section's own heading,
+    alone in its row and with that section's header under it.
+    Nothing else ends it - no blank row, no symbol with a space, no row of one cell (ChatGPT P1s, 23 Dec: the rows after each of them
+    were not seen, and a sale was asked for as if the page had been read whole)."""
+    out: List[Sequence[Any]] = []
+    rows = list(values)
+    for n, r in enumerate(rows[header + 1:], header + 1):
+        if _HOLDINGS_END.match(text(cell(r, 0))) and not any(text(c) for c in list(r)[1:]):
+            under = [text(c) for c in rows[n + 1]] if n + 1 < len(rows) else []
+            if under[:3] == ["Symbol", "Entry", "Plan stop"]:
+                return out, True
+        if any(text(c) for c in r):
+            out.append(r)
+    return out, False
+
+
+def holdings_fault(values: Sequence[Sequence[Any]]) -> str:
+    """1.19.3 [WHOLE-TABLE] (pure): "" when the HOLDINGS table is whole: one title that counts its rows, the header right under it with no column
+    twice, that many rows, each with a symbol and an action, and the next section's heading; else what is wrong with it."""
+    need = ("Symbol", "Qty", "Stop", "Action", "Why")
+    h, col = find_table(values, need)
+    if h is None:
+        return "its HOLDINGS table was not found"
+    said = [(n, int(m.group(1))) for n, r in enumerate(values) for m in [re.match(r"HOLDINGS \((\d+)\)$", text(cell(r, 0)))] if m]
+    if len(said) != 1:
+        return "it has %s HOLDINGS title that counts its rows" % ("no" if not said else "more than one")
+    if said[0][0] != h - 1:
+        return "its HOLDINGS title does not stand over the header"
+    names = [text(c) for c in list(values)[h] if text(c)]
+    if len(names) != len(set(names)):
+        return "a column of its HOLDINGS table stands twice"
+    if find_table(values, need, h + 1)[0] is not None:
+        return "it has more than one HOLDINGS table"
+    rows, ended = holdings_rows(values, h)
+    if not ended:
+        return "the end of its HOLDINGS table was not found"
+    if sum(1 for r in values if _HOLDINGS_END.match(text(cell(r, 0)))) != 1:
+        return "the heading after its HOLDINGS table stands twice"
+    syms = [text(cell(r, col.get("Symbol"))).upper() for r in rows]
+    if any(not x or x == "SYMBOL" for x in syms):
+        return "a row of its HOLDINGS table has no symbol"
+    if any(not text(cell(r, col.get("Action"))) for r in rows):
+        return "a row of its HOLDINGS table has no action"
+    if any(text(cell(r, col.get("Action"))).upper() not in EXIT_ACTIONS for r in rows):
+        return "a row of its HOLDINGS table has an action that the Exit Plan does not give"
+    if len(rows) != said[0][1]:
+        return "its HOLDINGS table counts %d holding(s) and lists %d" % (said[0][1], len(rows))
+    return ""
+
+
 def read_holdings(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
     """The HOLDINGS table of the Exit_Plan page."""
     h, col = find_table(values, ("Symbol", "Qty", "Stop", "Action", "Why"))
     out: List[Dict[str, Any]] = []
     if h is None:
         return out
-    for r in list(values)[h + 1:]:
+    fault = holdings_fault(values)
+    rows, ended = holdings_rows(values, h)
+    for r in rows:
         sym = text(cell(r, col.get("Symbol"))).upper()
-        if not sym or " " in sym:
-            break
-        out.append({"symbol": sym, "name": text(cell(r, col.get("Name"))), "qty": num(cell(r, col.get("Qty"))),
+        if not sym or sym == "SYMBOL" or (not ended and not text(cell(r, col.get("Action")))):
+            continue                                                # holdings_fault() has seen it, and no holding is sold on such a page
+        out.append({"symbol": sym, "table_fault": fault, "name": text(cell(r, col.get("Name"))), "qty": num(cell(r, col.get("Qty"))),
                     "entry": num(cell(r, col.get("Entry"))),
                     "last": num(cell(r, col.get("Live"))) or num(cell(r, col.get("Last close"))),
-                    "pl_pct": text(cell(r, col.get("P/L %"))), "stop": num(cell(r, col.get("Stop"))),
+                    "pl_pct": text(cell(r, col.get("P/L %"))), "stop": price_cell(cell(r, col.get("Stop"))),
                     "was": num(cell(r, col.get("Was"))), "target": num(cell(r, col.get("Target"))),
                     "action": text(cell(r, col.get("Action"))).upper(), "why": text(cell(r, col.get("Why"))),
                     "broker_stop": num(cell(r, col.get("Broker stop"))),
@@ -816,6 +918,8 @@ def read_holdings(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
 def exit_set_on() -> bool:
     """1.16.0 [EXIT-SET]: a pick's first target is the Exit Plan's, the TP1 is called a forecast (off = 1.15.0)."""
     return _env("TFB_TAP_EXIT_SET", "on").lower() not in ("off", "0", "false", "no")
+
+
 
 
 def pick_exit_set(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
@@ -1014,6 +1118,7 @@ def read_consistency(values: Sequence[Sequence[Any]]) -> List[Dict[str, str]]:
 # ----------------------------------------------------------------------------- #
 PEG = 3.75
 NEWS_TAB, CASH_TAB = "_News_Gate", "_Cash_Snapshot"
+NEWS_NAMES_TAB = "_News_Gate_Names"                              # 1.19.2 [NEWS-WORD]: news_macro_gate 1.16.0
 T10_TAB, V2_TAB = "Top_10_Investments", "Top_10_Investments_v2"
 HR_TAB, HR_RANGE = "Holding_Read", "A1:L60"                                        # 1.8.0
 OFFER_READ = "PINNED BY AN OFFER"
@@ -1070,7 +1175,7 @@ def closed_market_ok(h: Dict[str, Any], broker: Dict[str, Any], ev: Optional[Dic
         return False
     if custody_differs(h, True) or not qty or not stop or cover is None or bs is None:
         return False
-    if broker.get("unread") or h.get("offer") or h.get("owner") or unsure_text(h):
+    if broker.get("unread") or h.get("offer") or h.get("owner") or h.get("rows_of_it") or h.get("table_fault") or unsure_text(h):
         return False
     # the price must be known and above the plan's stop AND every trigger at the broker: the tolerance between the two
     # stops says they are one stop, never that a price between them is above it (ChatGPT P1 on 7cd84c60)
@@ -1082,6 +1187,82 @@ def closed_market_ok(h: Dict[str, Any], broker: Dict[str, Any], ev: Optional[Dic
         return False
     return (own_stop_word(h, ev, tol_pct) == "ALIGNED"
             and (h.get("stop_seen") or h.get("stop_own") or "ALIGNED") == "ALIGNED")          # the word the page shows
+
+
+_PRICE_CELL = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def price_cell(v: Any) -> Optional[float]:
+    """1.19.3 [STOP-READ] (pure): a price as the Exit Plan writes it - the whole cell is one number, its commas stand between thousands - that is
+    still above zero with two decimals; else None ("35,74" was read as 3,574, "35.74%" and "35.74 unknown" as 35.74)."""
+    x = v if isinstance(v, (int, float)) and not isinstance(v, bool) else float(text(v).replace(",", "")) if _PRICE_CELL.match(text(v)) else None
+    return float(x) if x is not None and math.isfinite(x) and round(x, 2) > 0 else None
+
+
+EXIT_NOT_READ = "NOT READ - "                                                    # exit_plan.EVIDENCE (1.16.0): the row's calculation was not given
+
+
+def exit_not_read(h: Dict[str, Any]) -> str:
+    """1.20.1 [NOT-READ] (pure): what the Exit Plan says it did not read for this row, or "". Such a row reads CHECK and its Why carries a
+    sentence "NOT READ - <what> - <what follows>": the first of the Why, or - on a row another note opens - one that follows a '; '. The
+    sentence itself carries no ';', and its last ' - ' stands before what follows."""
+    why = text(h.get("why"))
+    at = 0 if why.startswith(EXIT_NOT_READ) else why.find("; " + EXIT_NOT_READ)
+    if h.get("action") != "CHECK" or at < 0:
+        return ""
+    said = why[at:].lstrip("; ")[len(EXIT_NOT_READ):].split("; ")[0]
+    return said.rsplit(" - ", 1)[0].strip()
+
+
+def cover_words(h: Dict[str, Any]) -> str:
+    """1.20.1 [NOT-READ] (pure): what the broker's capture says of the shares and their confirmed stops when they do not match, or "" -
+    said on a holding whose level is not known, where no stop can be held against a price. The shares are the ones IBKR holds
+    (broker_qty), not the workbook's: an order covers shares at the broker. With a capture that confirms nothing now
+    (cover_unknown: the Exit Plan's own rule on the capture this page read, exit_plan.broker_evidence) no stop is called confirmed."""
+    unknown = text(h.get("cover_unknown"))
+    if unknown:
+        return "which stop orders work at IBKR is not known (%s)" % unknown
+    cover, qty = h.get("broker_cover"), h.get("broker_qty") if h.get("broker_qty") is not None else h.get("qty")
+    if cover is None or not qty:
+        return ""
+    if cover <= 1e-9:
+        return "no stop order is confirmed working at IBKR on the %s shares held there" % fmt(qty, 0)
+    if cover < qty - 1e-6:
+        return "the confirmed stop at IBKR covers %s of the %s shares held there, and %s have none" % (fmt(cover, 0), fmt(qty, 0), fmt(qty - cover, 0))
+    if cover > qty + 1e-6:
+        return "the stop orders at IBKR cover %s shares and %s are held there, %s more than it holds" % (fmt(cover, 0), fmt(qty, 0), fmt(cover - qty, 0))
+    return ""
+
+
+def row_fault(h: Dict[str, Any]) -> str:
+    """1.19.3 [STOP-READ] (pure): why what this row asks for cannot be done as it stands, or "". A cash offer whose sale is the owner's manual
+    decision needs no stop and allows no sale of the rule; any other offer changes nothing here."""
+    act, om = h.get("action"), offer_manual(h)
+    if exit_not_read(h):                                                        # 1.20.1 [NOT-READ]
+        cover = cover_words(h)
+        return "the Exit Plan gave no action because it did not read %s%s" % (exit_not_read(h), ", and %s" % cover if cover else "")
+    if om:
+        return "a cash offer stands on it and its sale is your manual decision, but its row on the Exit Plan asks for a sale" if act in ("SELL", "TAKE PROFIT") else ""
+    if act in KEEPS_A_STOP and price_cell(h.get("stop")) is None:
+        return "its row on the Exit Plan has no stop that can be read"
+    if act == "TAKE PROFIT" and stop_under_on() and under_stop(h):
+        return "its price %s is at or under the stop %s that the shares left after the half sale are to keep: placed now, that stop sells them too" % (fmt(h.get("last")), fmt(h.get("stop")))
+    return ""
+
+
+def mark_two_rows(holdings: Sequence[Dict[str, Any]]) -> None:
+    """1.19.3 [TWO-ROWS]: "rows_of_it" on every holding whose security stands on more than one row of the page. The broker knows the shares, the
+    stop and the cover of a security, not of a row, so no row can be held against them. A row without a rule is of that
+    security too: it is held and verified with the others."""
+    seen: Dict[str, int] = {}
+    for h in holdings:
+        seen[_broker_key(h["symbol"])] = seen.get(_broker_key(h["symbol"]), 0) + 1
+    for h in holdings:
+        h.pop("rows_of_it", None)
+        if seen[_broker_key(h["symbol"])] > 1:
+            h["rows_of_it"] = seen[_broker_key(h["symbol"])]
+            if h.get("action") == "NO RULE":
+                h["action"] = "HOLD"
 
 
 def custody_differs(h: Dict[str, Any], broker_used: bool) -> bool:
@@ -1345,22 +1526,163 @@ def read_top10_v2(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
 MIRROR_MARK = "ONE DECISION PER STOCK"                           # 27_Decision_Pages_v2 1.4.0's status line
 
 
-def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Dict[str, Any]:
-    """The latest row of the _News_Gate tab: {"read", "verdict", "drivers", "at", "age_h"}."""
-    rows = [list(r) for r in values if r]
-    out: Dict[str, Any] = {"read": False, "verdict": "", "drivers": "", "at": "", "age_h": None}
+NEWS_VERDICTS = ("GO", "CAUTION", "NO_NEW_ENTRY")                  # scripts/news_macro_gate.evaluate
+
+
+def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime, names: Sequence[Sequence[Any]] = ()) -> Dict[str, Any]:
+    """The latest row of the _News_Gate tab, and what that run knows about each company (the row of _News_Gate_Names with its
+    id and its time): {"read", "verdict", "drivers", "at", "age_h", "fault", "companies"}.
+    1.19.2 [NEWS-WORD]: the latest row counts, whole or not - an earlier GO never stands in for it. "fault" is why it is no
+    evidence ("" = it is); age_h is None without a real time and for one after `now`; "companies" is None when that run
+    left no record of the names (then no company is known to be clear)."""
+    rows = [list(r) for r in values if any(text(c) for c in r)]
+    out: Dict[str, Any] = {"read": False, "verdict": "", "drivers": "", "at": "", "age_h": None, "fault": "the news gate was not read", "companies": None}
     h, col = find_table(rows, ("Run At (Riyadh)", "Verdict"))
-    if h is None:
+    if h is None or len(rows) <= h + 1:
         return out
-    for r in rows[h + 1:]:
-        v = text(cell(r, col["Verdict"])).upper()
-        if v:
-            out.update({"read": True, "verdict": v, "drivers": text(cell(r, col.get("Drivers"))),
-                        "at": _stamp(text(cell(r, col["Run At (Riyadh)"])))})
-    m = _TS_RE.search(out["at"])
-    if m:
-        t = _dt.datetime(*[int(x) for x in m.groups()], tzinfo=RIYADH)
-        out["age_h"] = max(0.0, (now - t).total_seconds() / 3600.0)
+    r = rows[-1]
+    v, run, when = text(cell(r, col["Verdict"])).upper(), text(cell(r, col.get("Run ID"))), text(cell(r, col["Run At (Riyadh)"]))
+    out.update({"read": bool(v), "verdict": v, "drivers": text(cell(r, col.get("Drivers"))), "at": _stamp(when),
+                "fault": "" if v in NEWS_VERDICTS else "the news gate's latest row has no verdict"})
+    try:
+        t = _dt.datetime.strptime(when if re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", when) else "", "%Y-%m-%d %H:%M:%S").replace(tzinfo=RIYADH)
+    except ValueError:                                              # no time, or no such day
+        t = None
+    if t is not None and t <= now:
+        out["age_h"] = (now - t).total_seconds() / 3600.0
+    elif not out["fault"]:
+        out["fault"] = "the news gate's latest row has no usable time" if t is None else "the news gate's latest row is dated after this run"
+    out["companies"] = _news_companies(names, run, when, text(cell(r, col.get("Names Record"))))
+    return out
+
+
+def _news_companies(names: Sequence[Sequence[Any]], run: str, at: str, sha: str) -> Optional[Dict[str, Any]]:
+    """1.19.2 (pure): the record that the gate's run `run` left about the companies, or None: not that run's, not the text whose digest
+    the gate's row carries, or not whole. {"checked": set, "filings": set, "blocks": {symbol: [reason]}, "names_read", "news": {symbol:
+    {source: articles about it}}, "news_failed": {symbol: [source]}}."""
+    def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        if len({k for k, _v in pairs}) != len(pairs):
+            raise ValueError("a key twice")
+        return dict(pairs)
+    rows = [list(r) for r in names if r]
+    h, col = find_table(rows, ("Run ID", "Record"))
+    if h is None or not run or not at or not sha:
+        return None
+    mine = [r for r in rows[h + 1:] if text(cell(r, col["Run ID"])) == run and text(cell(r, col.get("Run At (Riyadh)"))) == at]
+    if len(mine) != 1 or hashlib.sha256(str(cell(mine[0], col["Record"]) or "").encode("utf-8")).hexdigest() != sha:
+        return None
+    try:
+        d = json.loads(str(cell(mine[0], col["Record"])), object_pairs_hook=once)
+        if not all(isinstance(d[k], dict) for k in ("news", "news_failed", "blocks")):
+            return None
+        checked, filings = _names_once(d["checked"]), _names_once(d["filings_read"])
+        news, failed, blocks = [{s: d[k][full] for full, s in zip(d[k], _names_once(list(d[k])))} for k in ("news", "news_failed", "blocks")]
+        if (d["format"] != "2" or type(d["names_read"]) is not bool or not {*filings, *news, *failed} <= {*checked}
+                or not all(isinstance(x, list) and x and all(isinstance(w, str) for w in x) for x in blocks.values())
+                or not all(isinstance(x, dict) and {*x} <= NEWS_SOURCES and all(type(n) is int and n >= 0 for n in x.values()) for x in news.values())
+                or not all(isinstance(x, list) and len({*x}) == len(x) and {*x} <= NEWS_SOURCES and not {*x} & {*news.get(s, {})} for s, x in failed.items())):
+            return None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return {"checked": set(checked), "filings": set(filings), "names_read": d["names_read"], "news": news, "news_failed": failed,
+            "blocks": {s: [text(w) for w in x] for s, x in blocks.items()}}
+
+
+def _names_once(names: Any) -> List[str]:
+    """The names of one list of the record without their .US; ValueError for one that is no text or stands twice."""
+    if not isinstance(names, list) or not all(isinstance(x, str) and x for x in names) or len({_bare(x) for x in names}) != len(names):
+        raise ValueError("a name twice")
+    return [_bare(x) for x in names]
+
+
+NEWS_SOURCES = frozenset(("google_news", "bing_news", "finnhub", "marketaux", "eodhd_news", "yahoo_rss", "gdelt"))      # news_macro_gate.COMPANY_SOURCES less the SEC
+NEWS_SOURCES_LEAST = 2                                              # 1.19.2: company news beside the SEC's filings, from sources with an article about the company
+
+
+def news_covered(news: Dict[str, Any], symbol: Any) -> List[str]:
+    """1.19.2 (pure): [] when the run looked at this company well enough for a GO to speak of it, else why not: it was on the run's list, its
+    SEC filings were read, and NEWS_SOURCES_LEAST sources gave news of it. A search that found none is said apart from one that failed."""
+    c, s = news.get("companies"), _bare(symbol)
+    if c is None:
+        return ["the news gate left no whole record of the companies it checked"]
+    if not c["names_read"]:
+        return ["the news gate could not read its list of companies"]
+    if s not in c["checked"]:
+        return ["the news gate did not look at this company"]
+    out = [] if s in c["filings"] else ["the news gate did not read this company's SEC filings"]
+    found = c["news"].get(s, {})
+    n = sum(1 for x in found.values() if x)
+    if n < NEWS_SOURCES_LEAST:
+        none, bad = sorted(k for k, x in found.items() if not x), sorted(c["news_failed"].get(s, []))
+        out.append("%d of the %d news sources needed had news of this company in 72 h (searched, no match: %s; failed: %s)" % (
+            n, NEWS_SOURCES_LEAST, ", ".join(none) or "none", ", ".join(bad) or "none"))
+    return out
+
+
+def news_reach(news: Dict[str, Any], picks: Sequence[Any]) -> Tuple[int, int]:
+    """1.19.2 (pure): (companies a GO speaks of, companies it should speak of): those the run looked at and today's open picks."""
+    c = news.get("companies")
+    every = {_bare(x) for x in picks} | (c["checked"] if c else set())
+    return sum(1 for x in every if not news_covered(news, x)), len(every)
+
+
+def _bare(s: Any) -> str:
+    return re.sub(r"\.US$", "", text(s).upper())
+
+
+def news_current(news: Dict[str, Any], max_h: float) -> bool:
+    """1.19.2 [NEWS-WORD] (pure): the latest row is evidence, and its time is known, not in the future and inside the limit."""
+    return bool(news.get("read") and not news.get("fault") and news.get("age_h") is not None and news["age_h"] <= max_h)
+
+
+NEWS_BLOCK = "news gate BLOCK on this company: "
+
+
+def news_checks(news: Dict[str, Any], symbol: Any, max_h: float) -> List[str]:
+    """1.19.2 [NEWS-WORD] (pure): what the news gate says against a purchase of `symbol`, and what it does not know."""
+    if not news_current(news, max_h):
+        return [news.get("fault") or "the news gate is not current (%s)" % ("no usable time" if news.get("age_h") is None else "%.0f h old" % news["age_h"])]
+    out = [] if news.get("verdict") == "GO" else ["news gate %s" % text(news.get("verdict")).replace("_", " ")]
+    blocks = (news.get("companies") or {}).get("blocks", {}).get(_bare(symbol), [])
+    return out + [NEWS_BLOCK + "%s" % (why[:160] or "no reason recorded") for why in blocks] + news_covered(news, symbol)
+
+
+def news_said(step: Dict[str, Any], said: Sequence[str]) -> None:
+    """1.19.2 [NEWS-WORD]: a pick's step without a paper line. Its instruction stays; a BLOCK on the company follows it, the rest goes to its reasons."""
+    block = [x for x in said if x.startswith(NEWS_BLOCK)]
+    rest = [x for x in said if x not in block]
+    if block:
+        step["do"] += " %s. It is observe-only: no order changes for it, the decision is yours." % ("; ".join(block)[:1].upper() + "; ".join(block)[1:])
+    if rest:
+        step["why"] = "; ".join(x for x in (step.get("why"), "news gate (observe-only): " + "; ".join(rest)) if x)
+
+
+def orders_words(sym: str, orders: Sequence[Tuple[Optional[float], float]], day_part: float) -> str:
+    """1.19.2: the purchase orders of a name as the capture has them; day_part: the shares of them whose session has closed since."""
+    each, total = ", ".join("%s shares at %s" % (fmt(q, 0), fmt(px) if px is not None else "no limit") for px, q in orders), sum(q for _, q in orders)
+    if day_part <= 0:
+        return "A purchase order for %s is working at IBKR: %s." % (sym, each)
+    if day_part >= total - 1e-6:
+        return ("A day order to buy %s was read at IBKR before the US close: %s. Confirm at IBKR whether it filled or expired." % (sym, each))
+    return ("Orders to buy %s were read at IBKR before the US close: %s; %s shares of them in day orders, %s in orders that stay. Confirm at IBKR "
+            "whether the day part filled or expired." % (sym, each, fmt(day_part, 0), fmt(total - day_part, 0)))
+
+
+def news_of_orders(news: Dict[str, Any], buys: Dict[str, Any], told: Sequence[Dict[str, Any]], max_h: float,
+                   closed: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """1.19.2 [NEWS-WORD] (pure): one step for each purchase working at IBKR on a company that no open pick's step speaks of - its pick waits,
+    was withdrawn, or there is none - when the news gate has a BLOCK on it. The order and its cash stay as they are. closed: the shares in day
+    orders of a US session that has closed since the capture: those are to be verified, not called working."""
+    out: List[Dict[str, Any]] = []
+    for sym in sorted(set(buys) - {p["symbol"] for p in told}):
+        said = news_checks(news, sym, max_h)
+        if not buys[sym] or not any(x.startswith(NEWS_BLOCK) for x in said):
+            continue                                                # what the gate does not know of it is counted on the tile
+        step = {"urgency": 4.7, "symbol": sym, "kind": "placed", "source": "IBKR",
+                "do": orders_words(sym, buys[sym], (closed or {}).get(sym) or 0.0),
+                "levels": "today's plan has no open pick for it", "why": ""}
+        news_said(step, said)
+        out.append(step)
     return out
 
 
@@ -2015,7 +2337,7 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
 
 def _holding_control(h: Dict[str, Any]) -> str:
     """1.7.0: OK | VERIFY: <reason> | n/a - whether the holding's figures were checked against the broker capture."""
-    if h.get("action") == "NO RULE":
+    if h.get("action") == "NO RULE" and not (h.get("rows_of_it") or h.get("table_fault")):
         return "n/a"                                                # no exit rule: nothing here is checked at IBKR
     if h.get("sold_at_broker"):                                     # 1.8.0
         return "VERIFY: sold at IBKR today - %sthe ledger still holds it" % (
@@ -2034,6 +2356,8 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
         return "SOLD at IBKR today (position 0)" + ("; sell order still working: %s" % left if left else "")
     if h.get("at_broker") is False:
         return "not in the IBKR capture"
+    if h.get("cover_unknown"):                                      # 1.20.1: a capture that confirms no order now - the same word as the verification
+        return "stop orders at IBKR not known (%s)" % h["cover_unknown"]
     state = stop_state(h, tol_pct)
     if not state:
         return "broker orders not read" if h.get("broker_cover") is None else ""
@@ -2045,11 +2369,17 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
     out = "stop %s working on %s share(s)" % (fmt(bs) if bs is not None else "(price not read)", fmt(cover, 0))
     if bs is not None and (h.get("broker_unread") or 0) > 1e-6:      # 1.11.0 [STOP-UNREAD]
         out += ", price not read on %s" % fmt(h["broker_unread"], 0)
-    if state == "partial":
+    there = h.get("broker_qty")                                     # 1.20.1: an order covers shares at IBKR - counted in the shares held there
+    differs = there is not None and abs(there - qty) > 1e-6         # ... when they are not the workbook's
+    if differs:
+        out += (" of the %s held at IBKR" % fmt(there, 0) if cover < there - 1e-6 else
+                ", %s more than the %s held at IBKR" % (fmt(cover - there, 0), fmt(there, 0)) if cover > there + 1e-6 else
+                ", all %s held at IBKR" % fmt(there, 0))
+    if state == "partial" and not differs:
         out += " of %s" % fmt(qty, 0)
     elif state == "low" and h.get("stop_word") == "ALIGNED" and state_pause_floor(h):   # 1.15.0 [STOP-WORD]
         out += ", at the state rule's floor %s (Exit Plan stop check: ALIGNED)" % state_pause_floor(h)
-    elif state == "low":
+    elif state == "low" and not h.get("exit_not_read"):             # 1.20.1 [NOT-READ]: no level of today to set it beside
         out += ", below the plan's %s" % fmt(h.get("stop"))
     return out
 
@@ -2156,6 +2486,21 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
                      "differs": _differs(dec, held, h, views, tol_pct, pf2),
                      "control": control, "order": order, "order_qty": order_qty}             # 1.7.0
 
+    def put_lot(sym: str, dec: str, do: str, rule: str, why: str, h: Dict[str, Any], qty: Any, control: str, order: str) -> None:
+        """1.20.0 [LOTS]: one row a stock whatever its lots (the last lot's shares stood for all): a sale of any lot is the decision, with
+        the shares that every sale touches; else the whole position. The highest stop, each lot's words and any VERIFY stay."""
+        was = rows.get(sym)
+        if was is None:
+            put(sym, dec, do, rule, why, True, h, qty=qty, stop=h.get("stop"), control=control, order=order)
+            return
+        lots = [(was["decision"], was["qty"]), (dec, qty)]
+        first = min((x for x, _q in lots), key=lambda x: _DEC_ORDER[x])
+        part = [q for x, q in lots if x == first or first != "SELL"]
+        both = lambda a, b, sep: a if not b or b in a else b if not a else a + sep + b  # noqa: E731
+        put(sym, first, both(was["do"], do, " "), rule if dec == first else was["rule"], both(was["why"], why, "; "), True, h,
+            qty=None if any(q is None for q in part) else sum(part), stop=max((x for x in (was["stop"], h.get("stop")) if x is not None), default=None),
+            control=next((c for c in (was["control"], control) if c.startswith("VERIFY")), control), order=both(was["order"], order, "; "))
+
     # the steps section A already gives (Codex P1 x2, #1000): a stop to place or repair, a verification, a working buy's
     # stop and funding - the final row carries them word for word, so no page drops an instruction the plan gives
     own_steps: Dict[Tuple[str, str], List[str]] = {}                # 1.19.0: by source too - a pick's step is no holding's
@@ -2173,8 +2518,7 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
             rule, why = "Owner", "%s. Exit Plan: %s" % (owner_measure(h, oh), why)
         elif oh:
             why = "%s %s" % (owner_note(h, oh, oh["max_loss"]), why)
-        put(h["symbol"], dec, do, rule, why, True, h, qty=sale_quantity(h, dec), stop=h.get("stop"),
-            control=_holding_control(h), order=_holding_order(h, tol_pct))
+        put_lot(h["symbol"], dec, do, rule, why, h, sale_quantity(h, dec), _holding_control(h), _holding_order(h, tol_pct))
     plan_rows = [(p, False) for p in d.get("picks") or []] + [(p, True) for p in d.get("pipeline") or []]
     for p, in_pipe in plan_rows:
         sym = p["symbol"]
@@ -2427,6 +2771,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                 "cash": max(0.0, usd - held_back) * PEG if complete else None,
                 "reserved": held_back * PEG, "complete": complete,
                 "open_orders": dict((sym, rows) for sym, rows in (cap.get("buys") or {}).items() if sym in picks),
+                "all_buys": dict(cap.get("buys") or {}),           # 1.19.2 [NEWS-WORD]: every working purchase, a pick's or not
                 # 1.3.3: the stop orders already working on a pick (an attached bracket stop):
                 # (lowest read price, shares at a read price, shares at an unread price, shares already held).
                 # The capture does not say which order a stop belongs to, so stops are counted against the
@@ -2438,6 +2783,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         out["market_h"] = open_hours(cap["as_of"], now)
         # 1.7.0: the working buys that are day orders, and whether their session has closed since the capture
         out["day_buys"] = dict((sym, q) for sym, q in (cap.get("day_buys") or {}).items() if sym in picks)
+        out["all_day_buys"] = dict(cap.get("day_buys") or {})        # 1.19.2 [NEWS-WORD]
         out["us_closed"] = us_close_between(cap["as_of"], now)
         out["shut"] = us_shut_since(cap["as_of"], now)              # 1.18.1 [CLOSED-MARKET]
     closed = cap.get("closed_today") or {}                          # 1.8.0
@@ -2990,11 +3336,16 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     # 1.18.1 [CLOSED-MARKET]: the page is only old, and no part of a US session came after it or after the capture
     shut_since = (page_old and not custody_reason and ages.get("Exit_Plan") is not None and bool(x.get("exit_shut"))
                   and bool(broker.get("shut")) and closed_market_on())
+    mark_two_rows(holdings)                                         # 1.19.3 [TWO-ROWS]
     for h in holdings:
         h.pop("review_reason", None)
         h.pop("review_kind", None)
         h.pop("sold_at_broker", None)
         h.pop("owner", None)
+        h["exit_not_read"] = bool(exit_not_read(h))                # 1.20.1 [NOT-READ]: its stop is the ledger's, not a level of today's calculation
+        h.pop("cover_unknown", None)
+        if stop_ev is not None and not stop_ev.get("ok"):          # 1.20.1: the capture read here confirms no order now, by the Exit Plan's own rule
+            h["cover_unknown"] = text(stop_ev.get("why")) or "the IBKR capture cannot be used"
         h["offer_info"] = book.get(h["symbol"])                    # 1.9.0: the registry's standing offer
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
         if exit_reason:
@@ -3007,6 +3358,12 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             h["review_reason"] = "the holding is absent from the broker capture"
         elif h.get("qty") is None or h.get("broker_qty") is None or abs(h["qty"] - h["broker_qty"]) > 1e-6:
             h["review_reason"] = "plan quantity %s differs from broker quantity %s" % (fmt(h.get("qty"), 0), fmt(h.get("broker_qty"), 0))
+        odd = ("it stands on %d rows of the Exit Plan, so the whole position has to be checked and no part of it sold" % h["rows_of_it"]
+               if h.get("rows_of_it") else "", "the Exit Plan page is not whole: %s" % h["table_fault"] if h.get("table_fault") else "",
+               row_fault(h))
+        if any(odd) and not h.get("sold_at_broker"):                # 1.19.3: also over an age, which would keep a sale
+            h["review_reason"] = "; ".join(w for w in (h.get("review_reason"), *odd) if w)
+            h.pop("review_kind", None)
         oh = owner_state(h, (x.get("owner") or {}).get(h["symbol"]), x.get("today") or _dt.date.min,
                          x.get("owner_mode", "off"), k.get("owner_days", 14), k.get("owner_loss", 15))   # 1.14.0
         if oh:
@@ -3102,21 +3459,25 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             p["review_reason"] = reason
         p.pop("paper", None)
         p.pop("paper_placed", None)
+        p.pop("news_checks", None)
+        said = news_checks(x["news"], p["symbol"], k.get("news_max_h", 24.0)) if "news" in x and p["status"] == "OPEN" and p.get("qty") else []
         if k.get("paper") and p["status"] == "OPEN" and p.get("qty"):                # 1.19.0 [PAPER-MODE]
             if p.get("placed"):
                 if not p.get("placed_stale"):                       # a day order of a closed session is to be verified
                     p["paper_placed"] = True
             elif not p.get("review_reason"):
-                gate = x.get("news") or {}
-                bad = (gate.get("read") and gate.get("verdict") not in ("", "GO") and gate.get("age_h") is not None
-                       and gate["age_h"] <= k.get("news_max_h", 24.0))
-                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(
-                    plan_cautions(p.get("labels")) + (["news gate %s" % gate["verdict"].replace("_", " ")] if bad else []))}
+                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(     # 1.19.2 [NEWS-WORD]
+                    plan_cautions(p.get("labels")) + said)}
+        if said and not p.get("paper"):                             # with the paper mode or without: an order at work, a ticket to verify
+            p["news_checks"] = said
     cash_left = fund([p for p in picks if (not p.get("review_reason") or p.get("placed")) and not p.get("paper")], None if funding_reason else x.get("cash"))
     for p in picks:
         s = pick_step(p, evidence.get("names") or {}, plan.get("quality", "").upper() == "VERIFIED")
         if s:
+            news_said(s, p.get("news_checks") or [])
             steps.append(s)
+    steps += news_of_orders(x["news"], broker.get("all_buys") or {}, [p for p in picks if p["status"] == "OPEN" and p.get("qty")],
+                            k.get("news_max_h", 24.0), (broker.get("all_day_buys") or {}) if broker.get("us_closed") else {}) if "news" in x else []
     rows = align(plan, x.get("t10") or {}, x.get("v2") or {}, precut=bool(k.get("precut"))) if x else []
     for a in rows:
         if a["level"] == "hard":
@@ -3160,8 +3521,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "exit_set": bool(k.get("exit_set")),                    # 1.16.0 [EXIT-SET]
             "paper": bool(k.get("paper")),                          # 1.19.0 [PAPER-MODE]
             "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale, "shut_ok": shut_ok,
-            "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
-            "news_live": news_live, "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
+            "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news, "all_buys": sorted(broker.get("all_buys") or {}),
+            "news_live": news_live, "news_known": news_current(news, k.get("news_max_h", 24.0)), "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
             "pf": x.get("pf") or {}, "pf2": x.get("pf2") or {},
@@ -3315,13 +3676,19 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale") and not p.get("paper_placed"))   # 1.7.0
     working = sum(1 for p in d["picks"] if p.get("paper_placed"))   # 1.19.0: an order that is there, never a new buy
     news = d.get("news") or {}
+    # 1.19.2 [NEWS-WORD]: the companies a GO should speak of, and the BLOCKs that are known, each said by itself
+    reach = news_reach(news, [p["symbol"] for p in d["picks"] if p["status"] == "OPEN" and p.get("qty")] + list(d.get("all_buys") or []))
+    blocks = sorted((news.get("companies") or {}).get("blocks") or {})
+    blocked = " · BLOCK on %d compan%s: %s" % (len(blocks), "y" if len(blocks) == 1 else "ies", ", ".join(blocks)) if blocks else ""
     where = {"ibkr": "CASH AT IBKR", "ledger": "CASH (LEDGER)"}.get(src, "CASH")
+    other = len(set(d.get("all_buys") or []) - {p["symbol"] for p in d["picks"] if p["status"] == "OPEN" and p.get("qty")})      # 1.19.2
     t: List[Tuple[str, str, str, str]] = []
     t.append((where, "%s SAR" % fmt(cash, 0) if cash is not None else "not read",
               ("research only: " + d["funding_reason"]) if d.get("funding_reason") else (d.get("cash_at") or "the buys were not checked against cash"),
               "plain" if cash is not None and not d.get("funding_reason") else "warn"))
     t.append(("BUYS TODAY", "%d of %d" % (n_buy + placed, sum(1 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty"))),
-              ("%s SAR" % fmt(open_cost, 0) if open_cost else "no open buy") +
+              ("%s SAR" % fmt(open_cost, 0) if open_cost else "no open buy" if not other else
+               "no open buy of the plan · %d other name(s) with a purchase order at IBKR" % other) +
               (" · %d placed" % placed if placed else "") + (" · %d not funded" % len(unfunded) if unfunded else "") +
               (" · %d on paper" % on_paper if on_paper else "") + (" · %d order(s) working" % working if working else "") +
               (" · funding unverified" if d.get("funding_reason") else ""),
@@ -3329,9 +3696,17 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     t.append(("CASH AFTER THE BUYS", "%s SAR" % fmt(d.get("cash_left"), 0) if d.get("cash_left") is not None else "-",
               "after every funded buy fills at its top limit", "plain"))
     if not news.get("read"):
-        t.append(("NEWS GATE", "not read", "_News_Gate", "warn"))
+        t.append(("NEWS GATE", "not read", news.get("fault") or "_News_Gate", "warn"))
+    elif news.get("fault") or (news["verdict"] == "GO" and not d.get("news_known", True)):     # 1.19.2 [NEWS-WORD]
+        t.append(("NEWS GATE", "NOT CURRENT", news.get("fault") or "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
+    elif news["verdict"] == "GO" and (news.get("companies") is None or not news["companies"]["names_read"]):
+        t.append(("NEWS GATE", "GO, MACRO ONLY", news_covered(news, "")[0] + blocked, "warn"))
+    elif news["verdict"] == "GO" and (reach[0] < reach[1] or not reach[1]):
+        t.append(("NEWS GATE", "GO, PART READ" if reach[0] else "GO, MACRO ONLY", "%d of %d companies read whole: SEC filings and news of %d sources" % (*reach, NEWS_SOURCES_LEAST) + blocked, "warn"))
+    elif news["verdict"] == "GO" and blocks:
+        t.append(("NEWS GATE", "GO, WITH A BLOCK", blocked[3:], "warn"))
     else:
-        t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
+        t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only%s" % (news.get("at") or "-", blocked),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
     soft = [a["symbol"] for a in d.get("align") or [] if a["level"] == "soft" and not a.get("precut")]
     soft_text = soft_note(d.get("align") or [])                                              # 1.11.0 [MIRROR]
@@ -3651,7 +4026,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
             old = news.get("age_h") is not None and not d.get("news_live") and news["verdict"] != "GO"
             # 1.3.0: verdict | when and why, in one wide cell (a date no longer wraps in an 80 px column)
             pg.add([news["verdict"].replace("_", " "), "", "%s Riyadh%s · %s" % (
-                news["at"], " (older than the limit)" if old else "", news.get("drivers") or "no driver recorded")],
+                news["at"], " (older than the limit)" if old else "" if d.get("news_known", True) else " (not current)", news.get("drivers") or "no driver recorded")],
                 ["bad" if d.get("news_live") else "cell_b", "", "cell"], [(0, 2), (2, WIDTH)])
         else:
             pg.add(["", "The _News_Gate tab was not read."], ["", "msg"], [(1, WIDTH)])
@@ -3899,7 +4274,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                "Evidence_Board": _read(b, "Evidence_Board", "A1:L120"),
                "Consistency_Check": _read(b, "Consistency_Check", "A1:G60")}
         more: Dict[str, List[List[Any]]] = {}
-        tabs = ((T10_TAB, "A1:AE120" if agree_on() else "A1:AE60"), (V2_TAB, "A1:P70"), (NEWS_TAB, "A1:L3000"), (CASH_TAB, "A1:G2000"),
+        tabs = ((T10_TAB, "A1:AE120" if agree_on() else "A1:AE60"), (V2_TAB, "A1:P70"), (NEWS_TAB, "A1:M"), (NEWS_NAMES_TAB, "A1:C"), (CASH_TAB, "A1:G2000"),
                 (HR_TAB, HR_RANGE)) if aligned else ()               # 1.8.0: Holding_Read (optional)
         if aligned and hold_align:                                  # 1.5.0
             tabs = tabs + ((PFD_TAB, PFD_RANGE), (PF2_TAB, PF2_RANGE))
@@ -3929,7 +4304,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     missing = [n for n, need in (("Exit_Plan", ("Symbol", "Qty", "Stop", "Action", "Why")),
                                  ("Consistency_Check", ("Check", "Status", "Detail")),
                                  ("Evidence_Board", ("Market", "Above 50-day avg", "State")))
-               if find_table(pages[n], need)[0] is None]
+               if find_table(pages[n], need)[0] is None or (n == "Exit_Plan" and holdings_fault(pages[n]))]      # 1.19.3 [WHOLE-TABLE]
     plan = read_plan(ledger, local.date())
     if not plan["date"]:
         missing.append("_Daily_Plan")
@@ -3940,7 +4315,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         more = held.get("more") or {}
         cash, cash_at = snapshot_cash(more.get(CASH_TAB) or [])
         extra = {"t10": read_top10(more.get(T10_TAB) or []), "v2": read_top10_v2(more.get(V2_TAB) or []),
-                 "news": read_news_gate(more.get(NEWS_TAB) or [], now), "cash": cash, "cash_at": cash_at,
+                 "news": read_news_gate(more.get(NEWS_TAB) or [], now, more.get(NEWS_NAMES_TAB) or []), "cash": cash, "cash_at": cash_at,
                  "cash_src": "ledger" if cash is not None else "", "offers": read_offers(more.get(HR_TAB) or [])}
         if agree_on():                                              # 1.18.0 [AGREE]: judged after the final decisions
             qualified = read_qualified(more.get(T10_TAB) or [])
@@ -4087,7 +4462,40 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     if not preview:                                                 # 1.4.0: the run, kept for the dashboard
         from scripts import plan_archive  # noqa: PLC0415
         plan_archive.archive(archive_rows(d, now, plan_archive.run_id(now)), _out, session=bq_session)
+        leave_receipt(d, ledger, now, book, capture, pages["Exit_Plan"])      # 1.20.0 [RECEIPT]
     return 0
+
+
+def leave_receipt(d: Dict[str, Any], ledger: Sequence[Sequence[Any]], now: _dt.datetime, book: Any = None,
+                  capture: Optional[Dict[str, Any]] = None, exit_page: Sequence[Sequence[Any]] = ()) -> None:
+    """1.20.0 [RECEIPT]: the run as a file for scripts/decision_receipt.py: what this page read and decided, today's rows of the
+    plan's ledger, the plan's own publication record and its producers' (three reads more) and the broker's capture with a digest. Never raises;
+    never says a name or an amount."""
+    path = _env("TFB_RECEIPT_OUT")
+    if not path:
+        return
+    try:
+        from scripts import decision_receipt as dr  # noqa: PLC0415
+        from scripts import plan_publication  # noqa: PLC0415
+        from scripts.daily_plan import _read  # noqa: PLC0415
+        today = now.astimezone(RIYADH).date().isoformat()
+        grid = [list(r) for n, r in enumerate(ledger) if n == 0 or (r and text(r[0])[:10] == today)]      # with its header, as the workbook gave it
+        cap = {k: (capture or {}).get(k) for k in ("ok", "reason", "name", "as_of", "positions", "stops", "limits", "buys", "stops_unsure", "unread", "day_buys")}
+        cap["sha256"] = dr.digest(dr.canonical(capture)) if capture and capture.get("ok") else None
+        def tab(name: str, rng: str) -> List[List[Any]]:
+            """Each of these is evidence of one thing: one that cannot be read takes nothing from the others."""
+            try:
+                return _read(book, name, rng) or []
+            except Exception as e:  # noqa: BLE001
+                _out("%s was not read for the decision receipt: %s" % (name, type(e).__name__))
+                return []
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(dr.canonical({"at": now.isoformat(), "version": __version__, "d": d, "ledger_grid": grid,
+                                  "publication": tab(plan_publication.TAB, "A1:D60"), "capture": cap,
+                                  "exit_page_sha256": plan_publication.page_sha(exit_page, "exit_plan"), "producers": {p: tab(plan_publication.producer_tab(p), "A1:C2") for p in ("exit_plan", "rebound_watch")}}))
+        _out("left this run for the decision receipt (%d row(s) of the plan)" % max(0, len(grid) - 1))
+    except Exception as e:  # noqa: BLE001 - the page is written; a receipt without this file is a technical one
+        _out("the run was not left for the decision receipt: %s" % type(e).__name__)
 
 
 def main(argv: Optional[Sequence[str]] = None, **kw) -> int:

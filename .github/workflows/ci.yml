@@ -2,9 +2,33 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.233 (2026-12-23) -- THE LEAN JOB HAS TIME TO FINISH
+#
+# v1.1.233: lean-unit timeout-minutes 20 -> 30. On 23 Dec the same pytest list (12,032 passed, 36 skipped) took 687 s on one runner and
+# 1,128 s to about 1,180 s on others, and the job was cut by its own limit three times that day (once on main, and on both attempts of this
+# change's pull-request run, where every test had passed): the required verdict went red on a clock, not on a test. No test, step or
+# verdict changes.
+#
+# VERSION 1.1.232 (2026-12-23) -- WHAT THE EXIT PLAN DID NOT READ GIVES NO ACTION
+#
+# v1.1.232: run tests/test_exit_plan_v1160_evidence.py with the exit plan's suites (scripts/exit_plan.py 1.16.0 [EVIDENCE],
+# scripts/today_action_plan.py 1.20.1 [NOT-READ], scripts/decision_receipt.py 1.0.1, scripts/market_regime.py 1.1.2: on 23 Dec the
+# provider's daily bar of the last session carried no close and the pages went back a day). No other step changes.
+#
 # VERSION 1.1.231 (2026-12-23) -- THE BRIEF KNOWS THE US CLOSED DAYS
 #
 # v1.1.231: no step changes; tests/test_daily_brief_send_window.py covers run_daily_brief 1.20.1 [US-CLOSED].
+#
+# VERSION 1.1.228 (2026-12-23) -- THE DAY'S DECISION, WRITTEN ONCE
+#
+# v1.1.228: run tests/test_decision_receipt.py and tests/test_plan_publication.py (NEW scripts/decision_receipt.py 1.0.0 and
+# scripts/plan_publication.py 1.0.0; scripts/today_action_plan.py 1.20.0 [RECEIPT], scripts/daily_plan.py 1.37.0 [PUBLICATION]) with the action plan's suites. The advisory whole
+# suite may take 60 minutes (it was 40). No other step changes.
+#
+# VERSION 1.1.227 (2026-12-23) -- WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO
+#
+# v1.1.227: run tests/test_tap_v1192_news_word.py (scripts/today_action_plan.py 1.19.2 [NEWS-WORD]) with the action plan's
+# suites; scripts/learning_watch.py 1.4.1 changes one word on its page. No other step changes.
 #
 # VERSION 1.1.226 (2026-12-23) -- THE FEED'S LAST READ BEFORE ITS WRITE IS TRIED AGAIN TOO
 #
@@ -2154,8 +2178,8 @@ jobs:
   whole-suite:
     name: 🧪 Whole suite (pinned Python 3.11)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40   # v1.1.71: 15 cut slow runners off seconds after 100%; PR1's review files: 25 too
-                          # (one push run of 2026-12-20 hit 25 minutes; its pull-request twin took 24)
+    timeout-minutes: 60   # v1.1.71: 15 cut slow runners off seconds after 100%; PR1's review files: 25 too;
+                          # (one push run of 2026-12-20 hit 25 minutes; its pull-request twin took 24); v1.1.228: 40 cut a run of 23 Dec off at 93 %
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
@@ -2246,7 +2270,7 @@ jobs:
   lean-unit:
     name: 🧪 Decision-layer suites (lean)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30   # v1.1.233: 20 cut the job with every test passed when a runner took 19 minutes over the pytest list
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
@@ -2526,6 +2550,9 @@ jobs:
             tests/test_tap_v1181_closed_market.py \
             tests/test_tap_v1190_paper_mode.py \
             tests/test_us_sessions.py \
+            tests/test_tap_v1192_news_word.py \
+            tests/test_decision_receipt.py \
+            tests/test_plan_publication.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
@@ -2541,6 +2568,7 @@ jobs:
             tests/test_stop_cover_confirmed.py \
             tests/test_exit_plan_v1141_basis_exact.py \
             tests/test_exit_plan_v1142_tab_orders.py \
+            tests/test_exit_plan_v1160_evidence.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \

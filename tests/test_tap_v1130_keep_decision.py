@@ -167,6 +167,7 @@ def test_k6_an_old_capture_says_whether_the_market_was_shut_since():
 def _sell_exit():
     """The Exit Plan page of the suite with three invented holdings: a sale, a hold and a first target."""
     rows = [list(r) for r in EXIT[:7]]
+    rows[5] = ["HOLDINGS (3)"]
     rows += [["KD1.US", "Invented One", "52", "68.74", "62.90", "", "-8.5%", "69", "1.8", "0.0", "63.20", "63.20", "74.20",
               "SELL", "last close is at or below the stop", "63.20"],
              ["KD2.US", "Invented Two", "79", "38.88", "39.27", "", "+1.0%", "39.5", "1.5", "0.3", "35.74", "35.74", "41.96",
@@ -226,7 +227,7 @@ def test_k7_the_morning_run_keeps_the_sale_as_the_decision(monkeypatch):
 def test_k8_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}" in raw and "1.11.0: AN OLD SOURCE HOLDS BACK" in raw
-    assert tap.__version__ in ("1.13.0", "1.14.0", "1.14.1", "1.15.0", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1") and "1.13.0: [KEEP-DECISION]" in (tap.__doc__ or "")   # 1.14.0 [OWNER-HOLD]
+    assert tap.__version__ in ("1.13.0", "1.14.0", "1.14.1", "1.15.0", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "1.13.0: [KEEP-DECISION]" in (tap.__doc__ or "")   # 1.14.0 [OWNER-HOLD]
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

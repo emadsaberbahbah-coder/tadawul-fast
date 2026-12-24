@@ -223,6 +223,28 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
+page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
+cut were kept nowhere. The record is one chain a day: the first cut is never replaced, and every later change of a status is kept with
+its time and price. A purchase of the rebound list on a day whose main page lists no name was sized and then dropped; it is in the plan
+now, as it is on every other day. With TFB_PLAN_PUBLICATION on (the workflow; off in the code) each run that writes also writes one
+record, last, to the private tab _Plan_Publication (scripts/plan_publication.py): the cut with its settings, code and quote
+times, made once a day; and the digest of the day's rows as the workbook gives them back. A read of the
+ledger and one of the record more a run.
+A record that cannot be written is said and changes nothing. No other pick, size, status or page changes. Rollback: git revert
+(the record alone: set it to off).
+
+1.36.1 (2026-12-23): THE WITHDRAWAL RULE GETS THE TWO COLUMNS IT READS [REVOKE-COLUMNS] (ChatGPT, 23 Dec 2026). A live run
+fetches only named columns of the source pages, and "Recommendation" and "52W High" were not among them. So since 1.32.0
+the rule could not see that the engine's call on a frozen pick had become STRONG_SELL or AVOID, nor that a pick of the
+rebound list was no longer 20-50 % under its high; the tests gave it whole rows. Both columns are fetched now, and a
+test holds the fetched names to every name that read_sources() takes. The rule itself, its switch and its calls are as
+they were. What the two columns now reach is held to its own evidence: at the cut the page's call takes the place of the rebound
+list's only when it is one of the engine's eight, the row is current and it was written after the minute the list was cut in, else the list's call stands, and the pick says both; the high
+keeps the time of its row when a live price is laid over the row, and the 20-50 % band is judged on a price and a high that are both
+current, the high a whole number; a fall of exactly 20 % or 50 % is inside the band.
+Rollback: git revert.
+
 1.36.0 (2026-12-23): THE EXCHANGE'S CLOSED DAYS ARE NO SESSION [US-CALENDAR] (ChatGPT's E3, 23 Dec 2026). The session a
 plan is for, and the sessions the confirmation counts, were weekdays: a plan of 25 Dec was for a day with no trading.
 Both now read scripts/us_sessions.py. A plan day that is a session, and every day before a table's holiday, reads as
@@ -774,15 +796,18 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import os
+from pathlib import Path
 import re
 import sys
 import time
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.36.0"
+__version__ = "1.37.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1410,6 +1435,7 @@ def knobs() -> Dict[str, Any]:
         "cooldown": int(_env_num("TFB_PLAN_COOLDOWN_DAYS", 10, 0, 90)),
         "unverified_h": _env_num("TFB_PLAN_UNVERIFIED_AFTER_H", 15, 0, 24),
         "cut_h": _env_num("TFB_PLAN_CUT_FROM_H", 7, 0, 23),
+        "publication": _env("TFB_PLAN_PUBLICATION", "off").lower() == "on",       # 1.37.0 [PUBLICATION]
         "quote_max_h": _env_num("TFB_PLAN_QUOTE_MAX_AGE_H", 96, 0, 720),          # 1.5.0: 0 = no age check
         "quote_time": _env("TFB_PLAN_QUOTE_TIME", "required").lower() not in ("optional", "off", "0", "false", "no"),  # 1.9.1
         "quote_future_min": _env_num("TFB_PLAN_QUOTE_FUTURE_MIN", 5, 0, 60),     # 1.26.0: 0 = no check
@@ -1526,6 +1552,18 @@ def num(v: Any) -> Optional[float]:
     return x
 
 
+_WHOLE_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def whole_number(v: Any) -> Optional[float]:
+    """1.36.1: a number above zero that is the whole cell, its commas between thousands; else None. num() takes the first number it finds: 5 of
+    "5.00E+01", 31 of "31abc" - too little to withdraw a pick on."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v) if 0 < v < float("inf") else None
+    x = float(text(v).replace(",", "")) if _WHOLE_NUMBER.match(text(v)) else 0.0
+    return x if x > 0 else None
+
+
 def text(v: Any) -> str:
     return str(v if v is not None else "").strip()
 
@@ -1571,6 +1609,7 @@ def board_state(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Dict[str,
         out["reason"] = "no status line"
         return out
     out["run_at"] = m.group(1) + " " + m.group(2)
+    out["render_at"] = m.group(0)[len("Last run "):]                      # 1.37.0: with its seconds, for the record of the cut
     st = re.search(r"\|\s*status:\s*([A-Za-z_]+)", line)
     op = re.search(r"\|\s*output:\s*([A-Z_]+)", line)
     out["output"] = op.group(1) if op else ""
@@ -1765,11 +1804,12 @@ def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str
                         "warnings": text(cell(r, col.get("Warnings"))),
                         "risk": num(cell(r, col.get("Risk Score"))),
                         "reco": text(cell(r, col.get("Recommendation"))).upper().replace(" ", "_"),   # 1.32.0
-                        "high52": num(cell(r, col.get("52W High"))),                    # 1.32.0 [REVOKE]
+                        "high52": whole_number(cell(r, col.get("52W High"))),                    # 1.32.0 [REVOKE]
                         "target": num(cell(r, col.get("Target Price"))),
                         "fp1m": num(cell(r, col.get("Forecast Price 1M"))),             # 1.12.0 [HONEST]
                         "fp3m": num(cell(r, col.get("Forecast Price 3M"))),
                         "quote_at": parse_utc(cell(r, col.get("Last Updated (UTC)")))}   # 1.5.0: the row's sync time
+            out[sym]["row_at"] = out[sym]["quote_at"]                 # 1.36.1: of the call and the high, whatever live price comes after
     return out
 
 
@@ -3061,11 +3101,14 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     date; "earn_last" the last report's, when the cell reads 'reported YYYY-MM-DD' (rebound_watch 1.1.0). A page
     with no list reads as no row."""
     rows = [list(r) for r in values]
-    cut = None
+    cut = cut_at = None
     for r in rows[:4]:
         m = _REBOUND_CUT_RE.search(text(cell(r, 0)))
         if m:
             cut = parse_date(m.group(1))
+            t = re.match(r" ([01]\d|2[0-3]):([0-5]\d) Riyadh", text(cell(r, 0))[m.end():])
+            if cut is not None and t:                               # 1.36.1: to the minute, as the page gives it
+                cut_at = _dt.datetime(cut.year, cut.month, cut.day, int(t.group(1)), int(t.group(2)), tzinfo=RIYADH)
             break
     hdr = next((i for i, r in enumerate(rows) if text(cell(r, 0)) == "List" and "Symbol" in [text(c) for c in r]), None)
     out: List[Dict[str, Any]] = []
@@ -3079,8 +3122,8 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
         earn = text(cell(r, col.get("Next earnings")))
         reported = earn.lower().startswith("reported ")
         out.append({"list": int(place), "symbol": sym, "name": text(cell(r, col.get("Name"))),
-                    "sector": text(cell(r, col.get("Sector"))), "high52": num(cell(r, col.get("52W high"))),
-                    "engine": text(cell(r, col.get("Engine says"))),
+                    "sector": text(cell(r, col.get("Sector"))), "high52": whole_number(cell(r, col.get("52W high"))),
+                    "engine": text(cell(r, col.get("Engine says"))), "cut_at": cut_at,
                     "earn": None if reported else parse_date(cell(r, col.get("Next earnings"))),
                     "earn_last": parse_date(earn[9:].strip()) if reported else None})
     return {"cut": cut, "rows": out}
@@ -3179,10 +3222,40 @@ def report_reader_fault() -> str:
         return "the calendar reader could not be asked (%s)" % type(e).__name__
 
 
+ENGINE_CALLS = ("STRONG_BUY", "BUY", "ACCUMULATE", "HOLD", "REDUCE", "SELL", "STRONG_SELL", "AVOID")      # core/scoring.py's eight
+
+
+def is_current(at: Optional[_dt.datetime], now: Optional[_dt.datetime], k: Dict[str, Any]) -> bool:
+    """PURE (1.36.1): a time that is known, not ahead of `now` by more than quote_future_min and not older than quote_max_h (0: any age)."""
+    max_h = float(k.get("quote_max_h", 0) or 0)
+    return bool(now is not None and at is not None and (at - now).total_seconds() <= max(0.0, float(k.get("quote_future_min", 0) or 0)) * 60
+                and (max_h <= 0 or (now - at).total_seconds() <= max_h * 3600.0))
+
+
+def fall_in_band(price: float, high: float, k: Dict[str, Any]) -> bool:
+    """PURE (1.36.1): is the price rebound_fall_min to rebound_fall_max per cent under the high, both ends included, without the error of a
+    division (30 under 37.50 is 20 %, not 19.999999999999996)?"""
+    p, h, lo, hi = (Decimal(str(v)) for v in (price, high, k["rebound_fall_min"], k["rebound_fall_max"]))
+    return h * (100 - hi) <= p * 100 <= h * (100 - lo)
+
+
+def engine_call(src: Dict[str, Any], listed: Any, k: Dict[str, Any], now: Optional[_dt.datetime], listed_at: Optional[_dt.datetime] = None) -> Tuple[str, str]:
+    """PURE (1.36.1): (the engine's call that governs, the words of both readings). The source page's call takes the place of the list's when it is
+    one of ENGINE_CALLS, its row is current and it was written after the list was cut. The page gives that time to the minute: a row of
+    that minute, or a list without a time, leaves the order open and the list's call in force. A page's call that is itself one of
+    rebound_bad_calls is never set aside for being old."""
+    page, other = (text(v).upper().replace(" ", "_") for v in (src.get("reco"), listed))
+    known, row_at = page in ENGINE_CALLS, src.get("row_at")
+    later = row_at is not None and listed_at is not None and row_at >= listed_at + _dt.timedelta(minutes=1)
+    if known and (not other or (later and is_current(row_at, now, k)) or page in (k.get("rebound_bad_calls") or [])):
+        return page, page if page == other or not other else "%s on today's page (%s on the list)" % (page, other)
+    return other, other if page in ("", other) else "%s on the list (today's page: %s, %s)" % (other or "none", page, "of an old row, or not known to be later" if known else "no call of the engine")
+
+
 def rebound_unsafe(r: Dict[str, Any], src: Dict[str, Any], k: Dict[str, Any]) -> str:
     """PURE (1.32.0 [REBOUND-SAFE]): why a rebound-list name fails the second source's safety rule, or ''. The engine's
-    call is today's source page's when it has one, else the list's; the risk score is the source page's."""
-    call = text(src.get("reco") or r.get("engine")).upper().replace(" ", "_")
+    call is engine_call()'s; the risk score is the source page's."""
+    call = engine_call(src, r.get("engine"), k, k.get("cut_at"), r.get("cut_at"))[0]
     if call and call in (k.get("rebound_bad_calls") or []):
         return "the engine's call is %s" % call
     lim = float(k.get("rebound_risk_max", 101) or 101)
@@ -3217,7 +3290,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
             leave("on the engine's list")
         elif not price or price <= 0 or not high or high <= 0:
             leave("no price today or no 52-week high")
-        elif not k["rebound_fall_min"] <= (1.0 - price / high) * 100.0 <= k["rebound_fall_max"]:
+        elif not fall_in_band(price, high, k):
             leave("no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"]))
         elif r.get("earn") is not None and 0 <= (r["earn"] - today).days <= k["earn_days"]:
             leave("earnings inside the window")
@@ -3236,7 +3309,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
                          "roi12": None, "risk": "", "score": None, "rel": None,
                          "selected": True, "why": "",
                          "rebound": {"list": r["list"], "under": round((1.0 - price / high) * 100.0, 1),
-                                     "engine": r.get("engine") or "?", "earn": r.get("earn"),
+                                     "engine": engine_call(src, r.get("engine"), k, k.get("cut_at"), r.get("cut_at"))[1] or "?", "earn": r.get("earn"),
                                      "earn_last": r.get("earn_last")}})
     return rows, left
 
@@ -3544,13 +3617,9 @@ def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
         if "SECOND SOURCE" in text(d.get("Labels")).upper():
             why = rebound_unsafe({}, src, k)
             price, high = num(src.get("price")), num(src.get("high52"))
-            q_at, max_h = src.get("quote_at"), float(k.get("quote_max_h", 0) or 0)
-            fresh = bool(now is not None and q_at is not None and (q_at - now).total_seconds() <= max(
-                0.0, float(k.get("quote_future_min", 0) or 0)) * 60 and (
-                max_h <= 0 or (now - q_at).total_seconds() <= max_h * 3600.0))
-            if not why and fresh and price and high and high > 0:
-                under = (1.0 - price / high) * 100.0
-                if not k["rebound_fall_min"] <= under <= k["rebound_fall_max"]:
+            fresh = is_current(src.get("quote_at"), now, k)
+            if not why and fresh and price and high and high > 0 and is_current(src.get("row_at"), now, k):      # 1.36.1: the high's own time too
+                if not fall_in_band(price, high, k):
                     why = "no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"])
             if not why and fresh and price and k.get("revoke_report"):               # 1.34.0 [REVOKE-REPORT]
                 ask = fresh_report or (lambda s, p: report_drop(s, p, today, k))
@@ -3703,17 +3772,21 @@ def _read(book, tab: str, rng: str) -> List[List[Any]]:
         raise
 
 
-def read_source_page(book, tab: str) -> List[List[Any]]:
-    """Only the columns the plan needs from a source page (one header read, one batch read)."""
+def read_source_page(book, tab: str, headers: Optional[Dict[str, List[Any]]] = None) -> List[List[Any]]:
+    """Only the columns the plan needs from a source page (one header read, one batch read). headers (1.37.0): the page's own header row is
+    left there under its name, for the record of what was read."""
     ws = book.worksheet(tab)
     head = ws.get("A1:EZ8")
     h, col = table_index(head, ("Symbol", "Current Price", "Currency"))
+    if headers is not None and h is not None:
+        headers[tab] = list(head[h])
     if h is None:
         return []
     names = [n for n in ("Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price",
                          "Last Updated (UTC)",       # 1.5.0: the row's sync time feeds the quote-age check
                          "Forecast Price 1M", "Forecast Price 3M",       # 1.12.0 [HONEST]: the page's promise
-                         "Name", "Industry")         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
+                         "Name", "Industry",         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
+                         "Recommendation", "52W High")                   # 1.36.1 [REVOKE-COLUMNS]
              if n in col]
     ranges = ["%s%d:%s" % (_col(col[n] + 1), h + 1, _col(col[n] + 1)) for n in names]
     cols = ws.batch_get(ranges)
@@ -3739,6 +3812,7 @@ def write_grid(book, tab: str, rows: List[List[Any]], width: int, min_rows: int)
     keep = max(extent, min(getattr(ws, "row_count", extent), MAX_LEDGER_ROWS + 50))
     values = [(list(r) + [""] * width)[:width] for r in rows] + [[""] * width for _ in range(keep - len(rows))]
     ws.update(values=values, range_name="A1:%s%d" % (_col(width), keep), value_input_option="RAW")
+    plan_publication.leave_proof(tab, rows)                                # 1.37.0: what this process has put on a producer's page
 
 
 def main(argv: Optional[Sequence[str]] = None, *, book=None, now: Optional[_dt.datetime] = None,
@@ -3792,7 +3866,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
              closes=None) -> Tuple[int, bool]:
     """One look at the workbook: cut today's plan if there is none, else refresh its status."""
     write = mode() == "on" and not dry_run
+    given = now
     now = now or _dt.datetime.now(UTC)
+    clock = lambda: given or _dt.datetime.now(UTC)  # noqa: E731 - 1.37.0: a look ends later than it begins
     k = knobs()
     today = now.astimezone(RIYADH).date()
     stamp = riyadh_str(now)
@@ -3808,13 +3884,14 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     for attempt in range(1, READ_ATTEMPTS + 1):
         try:
             board = book.worksheet(PAGE).get("A1:AZ120")
-            grids = [read_source_page(book, t) for t in SOURCE_PAGES]
-            cal = read_calendar(_read(book, "Calendar_Events", "A1:J4000"),
-                                _read(book, "Dividend_Events", "A1:J4000"), today)
-            lot_grid = _read(book, "_Portfolio_CostBasis", "A1:Z400")
+            own_headers: Dict[str, List[Any]] = {}
+            grids = [read_source_page(book, t, own_headers) for t in SOURCE_PAGES]
+            events = [_read(book, t, "A1:J") for t in ("Calendar_Events", "Dividend_Events")]      # 1.37.0: to the last row, however many
+            cal = read_calendar(events[0], events[1], today)
+            lot_grid = _read(book, "_Portfolio_CostBasis", "A1:Z")
             lots = read_ledger_lots(lot_grid, today, k["cooldown"])
-            ledger = parse_ledger(_read(book, LEDGER_TAB,
-                                        "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1)))
+            ledger_grid = _read(book, LEDGER_TAB, "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1))
+            ledger = parse_ledger(ledger_grid)
             break
         except Exception as e:  # noqa: BLE001
             missing = type(e).__name__ == "WorksheetNotFound"
@@ -3826,6 +3903,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             _out("read failed (%s) - attempt %d of %d, retrying in %d s" % (
                 type(e).__name__, attempt, READ_ATTEMPTS, wait))
             _SLEEP(wait)
+    tables: Dict[str, Any] = {}
+    if k.get("publication"):                                          # 1.37.0 [PUBLICATION]: what every look rests on, the cut's and the later ones
+        tables = {t: plan_publication.table_state(t, g or [], own_headers.get(t)) for t, g in [*zip(SOURCE_PAGES, grids), ("Calendar_Events", events[0]),
+                                                                                             ("Dividend_Events", events[1]), ("_Portfolio_CostBasis", lot_grid)]}
     sources = read_sources(grids)
     day = today.isoformat()
     today_rows = [d for d in ledger if text(d["Plan Date"]) == day]
@@ -3843,6 +3924,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if pday is not None and text(d["Symbol"]):
             history.setdefault(pday.isoformat(), []).append(text(d["Symbol"]).upper())
     info: Dict[str, Any] = {}
+    reb_seen: Dict[str, Any] = {}                                     # 1.37.0 [PUBLICATION]: what became of the second source's page
+    cut_kind, at_cut = "", {}                                         # 1.37.0 [PUBLICATION]: what this run decided (cut | empty), on what
     state = board_state(board, now)
     if today_rows:
         _out("plan of %s exists (%d rows) - frozen; refreshing the status only" % (day, len(today_rows)))
@@ -3946,15 +4029,25 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         _out("upside trial observe: failed (%s) - the plan is cut without it" % type(e).__name__)
                 if k.get("rebound", "off") != "off":                     # 1.31.0 [REBOUND]: the second source
                     try:
-                        reb = read_rebound(_read(book, REBOUND_TAB, "A1:P60"))
+                        reb_grid = _read(book, REBOUND_TAB, "A1:P60")
+                        reb = read_rebound(reb_grid)
+                        reb_seen.update(grid=reb_grid, read=[x["symbol"] for x in reb["rows"]], cut=reb["cut"])
+                        reb_seen["asked"] = [x["symbol"] for x in reb["rows"]][: max(1, int(k.get("rebound_top", 5)))]
                     except Exception as e:  # noqa: BLE001 - a list that cannot be read is not bought; the cut goes on
                         reb = {"cut": None, "rows": [], "why": "the %s tab was not read (%s%s)" % (
                             REBOUND_TAB, type(e).__name__, _status_of(e))}
+                    if k.get("publication") and "grid" in reb_seen:      # 1.37.0: who made the page that is read here; it never costs a purchase
+                        try:
+                            reb_seen["producer"] = plan_publication.read_producer(_read(book, plan_publication.producer_tab("rebound_watch"), "A1:C2") or [], "rebound_watch")
+                        except Exception as e:  # noqa: BLE001
+                            _out("publication record: the run that made the %s page was not read (%s)" % (REBOUND_TAB, type(e).__name__))
                     n_own = len(plan["picks"])
                     try:
-                        _out(second_source(plan, reb, sources, cal, lots, cash, mps, k, today,
-                                           (lambda rows: _read_stops(rows, sources, k, today, now))
-                                           if k.get("stop_match") == "on" else None)["line"])
+                        second = second_source(plan, reb, sources, cal, lots, cash, mps, k, today,
+                                               (lambda rows: _read_stops(rows, sources, k, today, now))
+                                               if k.get("stop_match") == "on" else None)
+                        _out(second["line"])
+                        reb_seen["done"] = True
                     except Exception as e:  # noqa: BLE001 - the engine's own plan is never lost to the second source
                         del plan["picks"][n_own:]
                         _out("rebound source on: failed (%s) - the plan is cut without it" % type(e).__name__)
@@ -4064,13 +4157,24 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     for c in plan["pipeline"]:
                         if text(c.get("waiting")).startswith("cash:"):
                             c["waiting"] = "%s · %s" % (c["waiting"], note)
+            if plan is not None and k.get("publication"):                # 1.37.0: before the live prices are laid over these
+                names = [c["symbol"] for c in plan["picks"] + plan["pipeline"]]
+                at_cut = {"at": plan_publication.stamp(clock()), "sources": {
+                              "primary": plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in qualified]), "rebound_list": rebound_evidence(k, reb_seen)},
+                          "considered": {"primary": evidence_of([q["symbol"] for q in qualified], sources, cal), "rebound_list": evidence_of(reb_seen.get("asked") or [], sources, cal)},
+                          "tables": tables,
+                          "sizing": {"names": evidence_of(names, sources, cal), "quote_max_h": k.get("quote_max_h"), "cash": cash_evidence(
+                              cash, cash_from, num(panel_value(board, "Cash Available (SAR)")), snap, snap_at, cap, ibkr_why)}}
             if plan is None:
                 pass
-            elif not qualified:
+            elif not qualified and not plan["picks"]:                    # 1.37.0: a purchase of the rebound list is a plan too
                 info["no_picks"] = "No plan yet today: the main page lists no qualified name."
+                cut_kind = "empty" if quality == "VERIFIED" else ""  # 1.37.0: at_cut says whether its table was whole and empty
             else:
                 rows = ledger_rows(plan, day, stamp, state["run_at"], quality)
+                cut_kind = "cut" if rows else "empty"
                 today_rows = [{LEDGER_HEADERS[i]: r[i] for i in range(len(LEDGER_HEADERS))} for r in rows]
+                at_cut["rows"] = [list(r)[:plan_publication.COLUMNS] for r in rows]      # 1.37.0: as decided, before any status
                 # 1.7.0: the account's totals stay out of the run log (the repository's logs are public)
                 _out("CUT %s from the render of %s (%s): %d pick(s), %d in the pipeline | cash from the %s" % (
                     day, state["run_at"], quality, len(plan["picks"]), len(plan["pipeline"]), cash_from))
@@ -4088,6 +4192,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         revoke = revocations(today_rows, sources, k, today, now)                # 1.32.0 [REVOKE]
         if revoke:
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
+        used_at = clock()                                                       # 1.37.0: no price of this look may be of a later time
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
                        now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
                        ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke,    # 1.26.0
@@ -4099,6 +4204,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         info["money"] = money_line(today_rows, "each stop is the Exit Plan's first stop for the pick"
                                    if k.get("stop_match") == "on" else "stop %s%% under the entry" % fmt(k["stop_pct"], 0))
     else:
+        used_at = clock()
         info["headline"] = "Plan of %s · not cut yet · checked %s Riyadh" % (day, stamp)
         _out(info.get("no_picks", "no plan"))
     detail = log_detail()                                                            # 1.10.2 [LOG-PRIVACY]
@@ -4145,7 +4251,81 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         _out("ERROR: publication unconfirmed: %s; read back before retrying" % type(e).__name__)
         return 3, bool(today_rows)
     _out("wrote %d ledger row(s) and the %s page" % (len(all_rows), PAGE_TAB))
+    if k.get("publication"):
+        write_publication(book, day, clock(), cut_kind, state, today_rows, sources, cal, at_cut, plan_publication.day_rows(ledger_grid, day),
+                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables)
     return 0, bool(today_rows)
+
+
+def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.37.0 [PUBLICATION] PURE: {SYMBOL: its price, the time of that price, the time of its row (the call and the high), the days to its report and its ex-date} as they stand now."""
+    iso = lambda v: plan_publication.stamp(v) if isinstance(v, _dt.datetime) and v.tzinfo else None  # noqa: E731
+    out = {}
+    for sym in (text(x).upper() for x in symbols):
+        src, ev = sources.get(sym) or {}, cal.get(sym) or {}
+        out[sym] = {"price": src.get("price"), "quote_at": iso(src.get("quote_at")), "row_at": iso(src.get("row_at")), "earn_days": ev.get("earn_days"), "exdiv_days": ev.get("exdiv_days")}
+    return out
+
+
+def rebound_evidence(k: Dict[str, Any], seen: Dict[str, Any]) -> Dict[str, Any]:
+    """1.37.0 [PUBLICATION] PURE: was the second source whole at the cut? Switched off is no fault; a market in which the list is not bought
+    is an answer without the page; else its page must have been read whole, with the day it was cut."""
+    if k.get("rebound", "off") == "off":
+        return {"mode": "off"}
+    st = k.get("state") or {}
+    if st.get("mode") != "enforce":
+        return {"mode": "on", "whole": True, "why": "", "said": "the state rule is not enforced: the list is not bought"}
+    if not st.get("applies"):
+        return {"mode": "on", "whole": False, "why": "the market's state was not read"}
+    if st.get("state") not in REBOUND_STATES or st.get("hold"):
+        return {"mode": "on", "whole": True, "why": "", "said": "the market's state does not buy the list"}
+    if "grid" not in seen or not seen.get("done"):
+        return {"mode": "on", "whole": False, "why": "its page was not read, or its picker failed"}
+    table, cut = plan_publication.rebound_state(seen["grid"], seen["read"]), seen.get("cut")
+    today = k.get("plan_date")
+    age = (today - cut).days if cut is not None and today is not None else None
+    fresh = age is not None and 0 <= age <= int(k.get("rebound_max_age_d", 4))
+    return dict(table, mode="on", page_sha256=plan_publication.page_sha(seen["grid"], "rebound_watch"), producer=seen.get("producer"), whole=table["whole"] and fresh, cut=cut.isoformat() if cut else None,
+                why="" if table["whole"] and fresh else "its table is damaged" if not table["whole"] else "it has no day, or an old one")
+
+
+def cash_evidence(cash: float, source: str, panel: Optional[float], snap: Optional[float], snap_at: str, cap: Optional[Dict[str, Any]], why: str) -> Dict[str, Any]:
+    """1.37.0 [PUBLICATION] PURE: the cash of the cut and where it is from. A cell that is blank or no number is no cash of zero: "sar" is None."""
+    at = (cap or {}).get("as_of")
+    known = True if source.startswith("IBKR") else snap is not None if source.startswith("snapshot") else panel is not None
+    return {"from": source, "sar": cash if known else None, "snapshot_day": text(snap_at)[:10] if source.startswith("snapshot") else None,
+            "capture_as_of": plan_publication.stamp(at) if source.startswith("IBKR") and isinstance(at, _dt.datetime) and at.tzinfo else None, "capture_not_used": why}
+
+
+def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Dict[str, Any], today_rows: Sequence[Dict[str, Any]],
+                      sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], at_cut: Dict[str, Any], before: Sequence[Sequence[str]],
+                      board_now: Dict[str, Any], used_at: Optional[_dt.datetime] = None, tables: Optional[Dict[str, Any]] = None) -> bool:
+    """1.37.0 [PUBLICATION]: the record of this publication (scripts/plan_publication.py), written last and made from the day's record before
+    it. A fault is said and changes nothing: the page and the ledger are written."""
+    from scripts import sheets_quota  # noqa: PLC0415
+    who = {"at": plan_publication.stamp(at), "run_id": _env("GITHUB_RUN_ID") or None, "version": __version__}
+    root, env = Path(__file__).resolve().parents[1], dict(os.environ)
+    look = dict(who, tables=tables, used_at=plan_publication.stamp(used_at or at), names=evidence_of([text(d["Symbol"]) for d in today_rows], sources, cal), board=dict(board_now, whole=bool(
+        board_now["whole"] and state["verified"] and state["finished"] and state["today"])))
+    try:
+        cut: Optional[Dict[str, Any]] = None
+        if cut_kind:
+            cut = dict(who, at=at_cut["at"], state=cut_kind, cut_at=text(today_rows[0]["Cut At (Riyadh)"]) if today_rows else riyadh_str(at), render=text(state["run_at"]), render_at=text(state.get("render_at")), tables=at_cut["tables"],
+                       quality="VERIFIED" if state["verified"] else "UNVERIFIED", commit=_env("GITHUB_SHA") or None, sources=at_cut["sources"], sizing=at_cut["sizing"], considered=at_cut["considered"],
+                       settings=plan_publication.settings(env), files=plan_publication.files(root))
+        there = sheets_quota.call(lambda: _read(book, plan_publication.TAB, "A1:D60"), _SLEEP, _out, "reading the publication record")
+        grid = sheets_quota.call(lambda: _read(book, LEDGER_TAB, "A1:%s%d" % (_col(plan_publication.COLUMNS), MAX_LEDGER_ROWS + 1)), _SLEEP, _out,
+                                 "reading the ledger back")
+        record = plan_publication.follow(there, day, cut, before, grid, at_cut.get("rows") or [], look, env, root,
+                                         [{h: d[h] for h in plan_publication.MUTABLE} for d in today_rows])
+        cells = plan_publication.cells(record)
+        sheets_quota.call(lambda: write_grid(book, plan_publication.TAB, cells, 4, 60), _SLEEP, _out, "writing the publication record")
+    except Exception as e:  # noqa: BLE001
+        _out("publication record not written: %s%s" % (type(e).__name__, _status_of(e)))
+        return False
+    _out("publication record: %s, %d row(s), look %d of the day%s" % ((record["cut"] or {}).get("state") or ("not cut" if not today_rows else "cut without a record"), record["status"]["rows"],
+                                                                    len(record["looks"]), " - THE DAY'S CHAIN IS BROKEN" if record["broken"] else ""))
+    return True
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ import yaml
 from scripts import daily_plan as dp
 from tests.test_daily_plan import K, ROOT, _env, lots, plan  # noqa: F401  (_env: autouse)
 from tests.test_daily_plan_v1270_state import FALLING, QUAL3
-from tests.test_daily_plan_v1310_rebound import TODAY, add, on, page, setup, syms
+from tests.test_daily_plan_v1310_rebound import TODAY, add, on, page, prow, setup, syms
 
 HEAD = ["Symbol", "Name", "Currency", "Sector", "Current Price", "Warnings", "Risk Score", "Target Price",
         "Recommendation", "52W High", "Last Updated (UTC)"]
@@ -201,6 +201,119 @@ def test_s8_workflow_version_pin_lane():
     assert env["TFB_PLAN_REVOKE_CALLS"] == "${{ vars.TFB_PLAN_REVOKE_CALLS || 'STRONG_SELL,AVOID' }}"
     assert env["TFB_PLAN_NAV_SCOPE"] == "${{ vars.TFB_PLAN_NAV_SCOPE || 'fundable' }}"
     assert "# VERSION 1.29.0 (2026-12-08)" in raw
-    assert dp.__version__ in ("1.32.0", "1.33.0", "1.34.0", "1.35.0", "1.35.1", "1.35.2", "1.36.0") and "1.32.0 (2026-12-08): ONE SAFETY RULE FOR EVERY SOURCE" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.32.0", "1.33.0", "1.34.0", "1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0") and "1.32.0 (2026-12-08): ONE SAFETY RULE FOR EVERY SOURCE" in (dp.__doc__ or "")
     assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1320_safety.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def test_z1_a_live_run_fetches_every_column_that_the_rules_read(monkeypatch):
+    """1.36.1 [REVOKE-COLUMNS] (ChatGPT, 23 Dec 2026): the withdrawal rule read two columns that read_source_page() did not fetch."""
+    import inspect
+    import re as _re
+    names = _re.findall(r'col\.get\("([^"]+)"\)', inspect.getsource(dp.read_sources))
+    assert len(names) == len(set(names)) >= 14
+    page = [["a title"], [*names, "Another"], *[["%s %d" % (n, i) for n in names] + ["x"] for i in range(2)]]
+    got = dp.read_source_page(_book(page), "Global_Markets")
+    assert sorted(got[0]) == sorted(names) and len(got) == 3
+
+
+def test_z2_a_call_that_turns_withdraws_the_pick_through_the_live_reader():
+    page = [["Symbol", "Name", "Currency", "Sector", "Current Price", "52W High", "Recommendation", "Last Updated (UTC)"],
+            ["ZQA.US", "Zq One", "USD", "Energy", "50", "60", "STRONG SELL", "2026-12-08 09:00:00"], ["ZQB.US", "Zq Two", "USD", "Energy", "30", "31", "HOLD", "2026-12-08 09:00:00"]]
+    src = dp.read_sources([dp.read_source_page(_book(page), "Global_Markets")])
+    now = dt.datetime(2026, 12, 8, 10, 0, tzinfo=dt.timezone.utc)
+    k = dict(dp.knobs(), revoke="on", revoke_calls=["STRONG_SELL", "AVOID"], revoke_report=False)
+    rows = [{"Kind": "PICK", "Symbol": "ZQA.US", "Status": "OPEN", "Labels": ""}, {"Kind": "PICK", "Symbol": "ZQB.US", "Status": "OPEN", "Labels": "SECOND SOURCE - the rebound list"}]
+    got = dp.revocations(rows, src, k, now.date(), now)
+    assert "STRONG_SELL" in got["ZQA.US"] and "under its high" in got["ZQB.US"]
+
+
+def _book(page):
+    from tests.test_daily_plan import Book, Sheet
+    return Book({"Global_Markets": Sheet(page)})
+
+
+# ----------------------------------------------------------------------------- Z3-Z5 (1.36.1, ChatGPT on 413a2ff3)
+def _fala(call, when, listed="AVOID", price="30", high="50"):
+    s = src(["FALA.US", "", "USD", "Tech", price, "", "55", "45", call, high, when])
+    k = K(rebound_bad_calls=["STRONG_SELL", "AVOID"], rebound_risk_max=70, cut_at=NOWQ, quote_max_h=96)
+    reb = dp.read_rebound(page(rows=[prow(1, "FALA.US", "Technology", float(price), float(high), 45, listed, "2026-12-20")]))
+    return dp.rebound_rows(reb, s, TODAY, k, [], {}, 1)
+
+
+@pytest.mark.parametrize("call", ["", "\u2014", "N/A", "#N/A", "WATCH", "unknown"])
+def test_z3_only_a_call_of_the_engine_takes_the_place_of_the_lists(call):
+    rows, left = _fala(call, "2026-11-10 13:00:00")
+    assert rows == [] and left == {"the engine's call is AVOID": 1}
+    good, _left = _fala(call, "2026-11-10 13:00:00", listed="HOLD")
+    assert good[0]["rebound"]["engine"].startswith("HOLD")
+
+
+def test_z3_and_only_of_a_current_row_and_the_pick_says_both():
+    rows, left = _fala("HOLD", "2026-11-10 13:00:00")
+    assert [r["symbol"] for r in rows] == ["FALA.US"] and rows[0]["rebound"]["engine"] == "HOLD on today's page (AVOID on the list)"
+    for when in ("2026-11-05 13:30:00", "", "2026-11-10 15:00:00"):          # 4.5 days old; no time; an hour ahead
+        rows, left = _fala("HOLD", when)
+        assert rows == [] and left == {"the engine's call is AVOID": 1}, when
+    rows, left = _fala("AVOID", "2026-11-05 13:30:00", listed="HOLD")          # an old adverse call of the page still counts
+    assert rows == [] and left == {"the engine's call is AVOID": 1}
+    k = K(rebound_bad_calls=[], cut_at=NOWQ, quote_max_h=96)
+    assert dp.engine_call({"reco": "BUY", "row_at": None}, "HOLD", k, NOWQ) == ("HOLD", "HOLD on the list (today's page: BUY, of an old row, or not known to be later)")
+
+
+@pytest.mark.parametrize("when", ["2026-11-05 13:30:00", "", "2026-11-10 15:00:00"])
+def test_z4_a_live_price_does_not_make_an_old_high_new(when):
+    k = K(revoke="on", rebound_bad_calls=["STRONG_SELL", "AVOID"], rebound_risk_max=70, revoke_calls=["STRONG_SELL"])
+    for at, gone in ((when, False), ("2026-11-10 13:00:00", True)):
+        s = src(["BND.US", "", "USD", "Tech", "30", "", "40", "60", "HOLD", "40", at])
+        rows = [day("BND.US", labels=SS)]
+        assert dp.live_overlay(rows, s, quote=lambda _s: (38.0, NOWQ)) and s["BND.US"]["quote_at"] == NOWQ
+        assert bool(dp.revocations(rows, s, k, TODAY, NOWQ)) is gone, at
+
+
+@pytest.mark.parametrize("price,high,inside", [(30, 37.5, True), (30.01, 37.5, False), (25, 50, True), (24.99, 50, False), (0.7, 1.4, True), (56, 70, True), (30, 50, True)])
+def test_z5_the_ends_of_the_band_are_inside(price, high, inside):
+    k = K(revoke="on", rebound_bad_calls=[], rebound_risk_max=101)
+    assert dp.fall_in_band(price, high, k) is inside
+    rows, _left = _fala("HOLD", "2026-11-10 13:00:00", price=str(price), high=str(high))
+    assert bool(rows) is inside
+    s = src(["BND.US", "", "USD", "Tech", str(price), "", "40", "60", "HOLD", str(high), "2026-11-10 13:00:00"])
+    assert (dp.revocations([day("BND.US", labels=SS)], s, k, TODAY, NOWQ) == {}) is inside
+
+
+@pytest.mark.parametrize("stamp,stands", [("2026-11-09 02:00:00", False), ("2026-11-10 04:19:59", False), ("2026-11-10 04:20:00", False), ("2026-11-10 04:20:59", False), ("2026-11-10 04:21:00", True), ("2026-11-10 06:30:00", True)])
+def test_z6_the_later_call_governs_through_the_whole_plan(stamp, stands, monkeypatch):
+    """ChatGPT P1-1 of 45a397e9: the list was cut at 07:20 Riyadh (04:20 UTC) and said STRONG_SELL; a page's HOLD of the day before opened the ticket."""
+    from tests.test_daily_plan import Sheet, board, book
+    from tests.test_daily_plan_v1310_rebound import SRC
+    on(monkeypatch)
+    for name, v in (("TFB_PLAN_REBOUND_BAD_CALLS", "STRONG_SELL,AVOID"), ("TFB_PLAN_REBOUND_RISK_MAX", "70"), ("TFB_PLAN_QUOTE_MAX_H", "96"), ("TFB_PLAN_STATE", "enforce")):
+        monkeypatch.setenv(name, v)
+    head = SRC[0] + ["Recommendation", "52W High", "Last Updated (UTC)"]
+    rows = [head] + [r_ + [""] * (8 - len(r_)) + (["HOLD", "50", stamp] if r_[0] == "FALA.US" else ["", "", "2026-11-10 06:30:00"]) for r_ in SRC[1:]]
+    listed = page(cut="2026-11-10", rows=[prow(1, "FALA.US", "Technology", 30, 50, 45, "STRONG_SELL", "2026-12-20")])
+    b = book(Top_10_Investments=Sheet(board(qual=QUAL3[1:])), Global_Markets=Sheet(rows), Rebound_Watch=Sheet(listed))
+    assert dp.main([], book=b, now=dt.datetime(2026, 11, 10, 7, 0, tzinfo=dt.timezone.utc), regime=FALLING) == 0
+    got = [d for d in dp.parse_ledger(b.tabs["_Daily_Plan"].values) if d["Symbol"] == "FALA.US" and d["Kind"] == "PICK"]
+    assert bool(got) is stands
+    assert not got or "HOLD on today's page (STRONG_SELL on the list)" in got[0]["Labels"]
+
+
+def test_z6_a_list_without_a_time_keeps_its_call():
+    for line, at in (("Cut 2026-11-10 07:20 Riyadh (for", dt.datetime(2026, 11, 10, 4, 20, tzinfo=dt.timezone.utc)), ("Cut 2026-11-10 (for", None), ("Cut 2026-11-10 7:20 Riyadh", None), ("Cut 2026-11-10 25:20 Riyadh", None), ("Cut 2026-11-10 07:20 (for", None)):
+        rows = page(rows=[prow(1, "FALA.US", "Technology", 30, 50, 45, "AVOID", "2026-12-20")])
+        rows[1] = [line]
+        got = dp.read_rebound(rows)
+        assert got["rows"][0]["cut_at"] == at and got["cut"] == dt.date(2026, 11, 10), line
+    k = K(rebound_bad_calls=["AVOID"], quote_max_h=96)
+    s = src(["FALA.US", "", "USD", "Tech", "30", "", "55", "45", "HOLD", "50"])["FALA.US"]
+    assert dp.engine_call(s, "AVOID", k, NOWQ)[0] == "AVOID" and dp.engine_call(s, "AVOID", k, NOWQ, NOWQ - dt.timedelta(hours=5))[0] == "HOLD"
+
+
+@pytest.mark.parametrize("cell_,high", [("50.0", 50.0), ("1,143.00", 1143.0), (50, 50.0), ("5.00E+01", None), ("31abc", None), ("31 USD", None), ("1,14", None), ("0", None), ("", None), ("\u2014", None), ("-50", None), (True, None)])
+def test_z7_the_high_is_one_whole_number(cell_, high):
+    """ChatGPT P1-2 of 45a397e9: 5.00E+01 was read as 5 and 31abc as 31, and the pick was withdrawn for good."""
+    s = src(["BND.US", "", "USD", "Tech", "30", "", "40", "60", "HOLD", cell_, "2026-11-10 13:00:00"])
+    assert s["BND.US"]["high52"] == high
+    k = K(revoke="on", rebound_bad_calls=[], rebound_risk_max=101)
+    assert bool(dp.revocations([day("BND.US", labels=SS)], s, k, TODAY, NOWQ)) is (high == 1143.0)

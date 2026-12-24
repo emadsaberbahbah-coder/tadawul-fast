@@ -664,7 +664,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-27 (pin only): 1.2.0 -> 1.2.1 (the sector record is read with its t_adj, views 1.35.0).
     # 2026-12-09 (pin only): 1.2.1 -> 1.3.0 (reads v_hit_rate_trial, the trial rows)
     # 2026-12-09 (pin only): 1.3.0 -> 1.4.0 (reads v_screen_robust, every row)
-    ("learning_watch", "1.4.0", "learning watch"),
+    ("learning_watch", "1.4.1", "learning watch"),
     # 2026-11-27 (new script, pinned on arrival): the workbook grid trim - every tab's allocated grid against its
     # used extent, and (four gates, by hand) the trailing empty rows and columns deleted. Report by default.
     ("trim_workbook_grid", "1.0.0", "workbook grid trim"),
@@ -722,7 +722,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-27 (pin only): 1.12.0 -> 1.12.1 (a name item whose issuer could not be checked is counted, audit A2).
     # 2026-11-27 (pin only): 1.12.1 -> 1.13.0 (Yahoo off by default, Arabic Saudi searches, EODHD company news).
     # 2026-11-27 (pin only): 1.13.0 -> 1.13.1 (the two Gulf feeds the runner cannot read taken out).
-    ("news_macro_gate", "1.15.0", "news macro gate"),   # 2026-12-01: 1.15.0 [SECTOR-WATCH] a US bank credit story names the banks for 7 days;   # 2026-11-29: 1.14.0 [ONGOING] an ongoing Gulf situation is CAUTION unless it surges;   # 2026-11-26: v1.5.0 [SOURCES]; v1.6.0 [FINNHUB]; v1.7.0 [MARKETAUX]; v1.8.0 [LLM-SHADOW]
+    ("news_macro_gate", "1.16.0", "news macro gate"),   # 2026-12-23: 1.16.0 [NAMES-RECORD] the whole record of the companies a run checked   # 2026-12-01: 1.15.0 [SECTOR-WATCH] a US bank credit story names the banks for 7 days;   # 2026-11-29: 1.14.0 [ONGOING] an ongoing Gulf situation is CAUTION unless it surges;   # 2026-11-26: v1.5.0 [SOURCES]; v1.6.0 [FINNHUB]; v1.7.0 [MARKETAUX]; v1.8.0 [LLM-SHADOW]
     # 2026-11-08 (new script, pinned on arrival): the Corporate_Events tab from
     # SEC EDGAR 8-K items for the cockpit's v1.27.0 corporate-event guard.
     # 2026-11-08 (review P1 x2; pin only): 1.0.0 -> 1.0.1 (any incomplete
@@ -743,9 +743,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
     # 2026-12-13 (pin only): 1.35.0 -> 1.35.1 [FILL-NOTE] (a pick bought after its plan day's last run is noted in its own column).
     # 2026-12-18 (pin only): 1.35.2 distinguishes pending from completed comparisons.
-    ("daily_plan", "1.36.0", "daily plan"),   # 2026-12-08: 1.35.0 [TRIAL] the registered upside trial - the plan decided at 15 % and at 30 %, labelled at each cut (observe); 1.34.0 [FILL-WINS][REVOKE-REPORT][MONEY-LINE][EXEMPT] a bought pick reads EXECUTED though withdrawn, a rebound pick is withdrawn on a fresh report drop, a withdrawn pick leaves the money line (CG-22..24, CG-48); 1.33.0 [US-LISTING] a USD name is bought only as a .US listing (CG-11);   # 2026-12-08: 1.32.0 [REBOUND-SAFE][REVOKE][NAV-SCOPE] no STRONG_SELL / AVOID or risk 70+ name from the second source, a frozen pick withdrawn after the cut, the broker account's own value;   # 2026-12-07: 1.31.0 [REBOUND] a second source of names in a weak or shocked market (TFB_PLAN_REBOUND); 1.30.0 [SECTOR-DAY] one name a sector a day (TFB_PLAN_SECTOR_DAY_MAX); 1.29.0 [DEEP-RISE][STATE-UNREAD] half the size on a first rise from a deep fall and on a state not read; 1.28.0 [STOP-MATCH] sized and ticketed on the Exit Plan's stop   # 2026-12-06: 1.27.0 [STATE] the buy rule and the risk limit follow the market's state; 2026-12-03: 1.25.0 [COST] a ticket whose round-trip commission is over the limit waits (observe); 1.24.0 [PROFIT-TEST] the re-entry test reads the chance of profit (observe); 2026-12-02: 1.23.0 [SEAT-WAIT] a seat the main page has not sized waits (observe); 1.22.0 [RE-ENTRY-TEST] a name back after a loss is tested (observe); 1.21.0 [CHOICE][RE-ENTRY] two labels (observe); 1.20.0 [LOT-AT-COST] a holding not priced yet counts at its cost (observe); 2026-12-01: 1.19.0 [LOSS-LIMIT] the account's own loss limit (observe); 1.18.0 [CONFIRM][GROUP-CAP][READY] off in the code, observe in the workflow; 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
+    ("daily_plan", "1.37.0", "daily plan"),   # 2026-12-08: 1.35.0 [TRIAL] the registered upside trial - the plan decided at 15 % and at 30 %, labelled at each cut (observe); 1.34.0 [FILL-WINS][REVOKE-REPORT][MONEY-LINE][EXEMPT] a bought pick reads EXECUTED though withdrawn, a rebound pick is withdrawn on a fresh report drop, a withdrawn pick leaves the money line (CG-22..24, CG-48); 1.33.0 [US-LISTING] a USD name is bought only as a .US listing (CG-11);   # 2026-12-08: 1.32.0 [REBOUND-SAFE][REVOKE][NAV-SCOPE] no STRONG_SELL / AVOID or risk 70+ name from the second source, a frozen pick withdrawn after the cut, the broker account's own value;   # 2026-12-07: 1.31.0 [REBOUND] a second source of names in a weak or shocked market (TFB_PLAN_REBOUND); 1.30.0 [SECTOR-DAY] one name a sector a day (TFB_PLAN_SECTOR_DAY_MAX); 1.29.0 [DEEP-RISE][STATE-UNREAD] half the size on a first rise from a deep fall and on a state not read; 1.28.0 [STOP-MATCH] sized and ticketed on the Exit Plan's stop   # 2026-12-06: 1.27.0 [STATE] the buy rule and the risk limit follow the market's state; 2026-12-03: 1.25.0 [COST] a ticket whose round-trip commission is over the limit waits (observe); 1.24.0 [PROFIT-TEST] the re-entry test reads the chance of profit (observe); 2026-12-02: 1.23.0 [SEAT-WAIT] a seat the main page has not sized waits (observe); 1.22.0 [RE-ENTRY-TEST] a name back after a loss is tested (observe); 1.21.0 [CHOICE][RE-ENTRY] two labels (observe); 1.20.0 [LOT-AT-COST] a holding not priced yet counts at its cost (observe); 2026-12-01: 1.19.0 [LOSS-LIMIT] the account's own loss limit (observe); 1.18.0 [CONFIRM][GROUP-CAP][READY] off in the code, observe in the workflow; 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
     # 2026-11-18 (new module, pinned on arrival): the US market regime for the live plan (daily_plan 1.10.0).
-    ("market_regime", "1.1.1", "market regime"),   # 2026-12-06: 1.1.0 [STATE] calm / weak / shock, rising, deep
+    ("market_regime", "1.1.2", "market regime"),   # 2026-12-06: 1.1.0 [STATE] calm / weak / shock, rising, deep
     # 2026-11-26 (pin only): 1.6.3 -> 1.7.0 ([OFFER] a holding under a standing cash offer is read on the offer's own
     # terms, config/corporate_offers.json; [STOP-JUDGMENT] a fall named with its market or on its own, observe only).
     # 2026-11-26: 1.7.1 the news rows are read from the bottom of the tab
@@ -758,7 +758,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-11 (pin only): 1.13.2 -> 1.14.0 [COVER-CONFIRMED] (the stop check counts confirmed stops only, from a capture of this session).
     # 2026-12-13 (pin only): 1.14.0 -> 1.14.1 [BASIS-EXACT] (a stop of record no longer rises by a rounding of its basis).
     # 2026-12-17 (pin only): 1.14.1 -> 1.14.2 [TAB-ORDERS-CAPTURE] (the orders tab counts only with its own capture time).
-    ("exit_plan", "1.15.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    ("exit_plan", "1.16.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.4", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open
@@ -777,7 +777,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
-    ("today_action_plan", "1.19.1", "today action plan"),
+    ("today_action_plan", "1.20.1", "today action plan"),
+    ("plan_publication", "1.0.0", "the plan's publication record"),
+    ("decision_receipt", "1.0.1", "the day's decision receipt"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).

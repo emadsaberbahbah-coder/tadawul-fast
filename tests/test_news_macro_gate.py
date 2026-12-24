@@ -105,13 +105,13 @@ TICKERS = {"0": {"cik_str": 1325670, "ticker": "FRST", "title": "Primis Financia
            "1": {"cik_str": 1000001, "ticker": "BADCO", "title": "Bad Co Inc"}}
 
 
-def submissions(form_rows):
+def submissions(form_rows, cik=1325670):
     cols = {k: [] for k in ("form", "filingDate", "acceptanceDateTime", "items",
                             "accessionNumber", "primaryDocument")}
     for r in form_rows:
         for k in cols:
             cols[k].append(r.get(k, ""))
-    return {"cik": "x", "filings": {"recent": cols}}
+    return {"cik": "%010d" % cik, "filings": {"recent": cols}}
 
 
 FRST_SUB = submissions([
@@ -125,7 +125,7 @@ FRST_SUB = submissions([
 BAD_SUB = submissions([
     {"form": "8-K", "filingDate": "2026-10-20", "acceptanceDateTime": "2026-10-20T12:00:00.000Z",
      "items": "4.02,9.01", "accessionNumber": "0001000001-26-000009", "primaryDocument": "r.htm"},
-])
+], 1000001)
 
 
 def gdelt_articles(rows):
@@ -343,6 +343,8 @@ class FakeSheets:
             rows[0] = list(json["values"][0])
         else:
             rows.append(list(json["values"][0]))
+        for n, more in enumerate(json["values"][1:], 1):          # v1.16.0: a record over the last one
+            rows[n:n + 1] = [list(more)]
         self.writes.append("header:" + tab)
         return Resp(200, {})
 
@@ -915,9 +917,9 @@ def test_g8_selected_sources():
 def test_g9_ascii_module_version_pin_and_workflow():
     src = (_REPO / "scripts" / "news_macro_gate.py").read_bytes()
     assert all(b < 128 for b in src)
-    assert ng.__version__ == "1.15.0"   # 2026-12-01: v1.15.0 [SECTOR-WATCH]; 2026-11-29: v1.5.0 [SOURCES] .. v1.13.2 [SCOPE-STATE], v1.14.0 [ONGOING]
+    assert ng.__version__ == "1.16.0"   # 2026-12-01: v1.15.0 [SECTOR-WATCH]; 2026-11-29: v1.5.0 [SOURCES] .. v1.13.2 [SCOPE-STATE], v1.14.0 [ONGOING]
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("news_macro_gate", "1.15.0", "news macro gate")' in vd
+    assert '("news_macro_gate", "1.16.0", "news macro gate")' in vd
     import yaml
     wf = yaml.safe_load((_REPO / ".github" / "workflows" / "news_macro_gate.yml").read_text(encoding="utf-8"))
     on = wf.get("on") or wf.get(True)
@@ -1088,8 +1090,10 @@ TRADE_LISTS = ("trade_truce", "trade_relief", "trade_hedge")
 # v1.14.0 [ONGOING] changed one on purpose: a Gulf situation named on 5 of the last 7 days is CAUTION unless it
 # surges (tests/test_news_gate_ongoing.py); with ongoing='off' or no history evaluate() reads as v1.13.2 (test_o4).
 # It also returns the situations it named, for the situations tab (Codex P2 on #1124); no threshold changes.
-RAISE_RULES_SHA = "798d8d669b622bf1673b9275661db006414ca66decb4541608db93afe7178a8f"
-EVALUATE_SHA = "341dd99c13354c28c56da9aae13eec463f876bfbb1ad622953b22fd4718bf60f"      # evaluate() of v1.14.0 [ONGOING]
+# v1.16.0 [NAMES-RECORD] changed the flags of a company alone, on purpose: a headline or a filing dated after the run raises none (test_w5
+# of tests/test_tap_v1192_news_word.py); no rule of the verdict changes.
+RAISE_RULES_SHA = "c854695f04dfaf9e7778ab6f996a05d81de2701f7cfec1953df66768c9890f01"
+EVALUATE_SHA = "2c2d9d084e05f6e17d78bd5135e28301698d4457c63d5385a2f7b4fab9f39692"      # evaluate() of v1.16.0
 
 # (headline, reading before v1.3.0, reading now, direction now). World headlines of 5 - 18 Nov 2026 (GDELT) and the
 # gate's own archive; the last block is written to probe the guards.
@@ -2131,7 +2135,7 @@ def test_g14_with_every_new_feed_empty_the_run_equals_the_six_source_run(armed):
     assert rc_a == rc_b == 0 and strip(a) == strip(b)
     assert sh_a.tabs[ng.ITEMS_TAB] == sh_b.tabs[ng.ITEMS_TAB] and sh_a.tabs[ng.ECON_TAB] == sh_b.tabs[ng.ECON_TAB]
     ga, gb = sh_a.tabs[ng.GATE_TAB][1], sh_b.tabs[ng.GATE_TAB][1]
-    assert ga[:8] == gb[:8] and ga[9:] == gb[9:]                  # only the Sources OK cell differs
+    assert ga[:8] == gb[:8] and ga[9:12] == gb[9:12]               # only the Sources OK cell differs, and the record's digest with it
     assert set(gb[8].split(", ")) == set(ga[8].split(", ")) | {"bing_news=0", "gulf_rss=0", "official_rss=0",
                                                             "press_rss=0", "yahoo_rss=0", "finnhub=0", "marketaux=0",
                                                             "eodhd_news=0"}                     # v1.13.0
@@ -2731,7 +2735,9 @@ def test_g21_a4_a_copy_votes_once_on_direction():
     copies = [dict(items[1], domain=d, tier="F") for d in ("a.io", "b.io")]
     assert ng.cluster_items(items)[0]["direction"] == 0
     assert ng.cluster_items(items + copies)[0]["direction"] == 0        # was +1: the copies outvoted the wire
-    assert ng.cluster_items(items + [dict(items[1], title="Primis Financial lifts its outlook after strong quarter")])[0]["direction"] == 1
+    more = dict(items[1], title="Primis Financial lifts its outlook after strong quarter")
+    assert ng.cluster_items(items + [dict(more, domain="barrons.com")])[0]["direction"] == 1
+    assert ng.cluster_items(items + [more])[0]["direction"] == 0         # v1.16.0: the same publisher again is no second voice
 
 
 def test_g21_a6_a_stale_quote_is_left_out_and_missing_inputs_are_said():

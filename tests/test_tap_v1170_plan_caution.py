@@ -283,7 +283,7 @@ def test_p10_the_page_says_it_in_section_a_and_in_final_decisions():
     c1 = dict((c[1], c) for c in cards(page1))
     assert c0["QQB.US"][2] == DO and c1["QQB.US"][2] == LEAD + DO
     assert c1["QQB.US"][4] == c0["QQB.US"][4] + TAIL
-    assert c1["QQB.US"][5].endswith(ROW)                                                # the Why cell holds the notes
+    assert ROW in c1["QQB.US"][5]                                                      # the Why cell holds the notes
     # the same steps, in the same order, for the same symbols, from the same sources
     assert [(c[0], c[1], c[3]) for c in cards(page0)] == [(c[0], c[1], c[3]) for c in cards(page1)]
     # the Final Decision cell carries the step word for word (final_decisions: own_steps), so every page that shows
@@ -378,7 +378,7 @@ def test_p12_the_workbook_readers_take_the_cell_whole():
 # ----------------------------------------------------------------------------- P13
 def test_p13_version_header_pins_and_the_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1") and "v1.17.0 (2026-12-12)" in doc and "1.17.0: [PLAN-CAUTION]" in doc
+    assert tap.__version__ in ("1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "v1.17.0 (2026-12-12)" in doc and "1.17.0: [PLAN-CAUTION]" in doc
     assert "v1.16.1 (2026-12-11)" in doc                                                 # the history stays
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

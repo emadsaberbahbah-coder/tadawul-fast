@@ -82,8 +82,10 @@ def test_q6_the_paper_pick_takes_no_cash_and_the_news_gate_is_named():
     stop = {"read": True, "verdict": "NO_NEW_ENTRY", "age_h": 1.0, "at": "x"}
     d = run(("paper", ""), stop)
     assert d["cash_left"] == 10.0 and not d["picks"][0].get("unfunded") and "news gate NO NEW ENTRY" in d["picks"][0]["paper"]["checks"]
-    for quiet in (dict(stop, verdict="GO"), dict(stop, age_h=99.0), dict(stop, age_h=None), {}):
-        assert run(("paper", ""), quiet)["picks"][0]["paper"]["checks"] == ""
+    seen = {"checked": {tap._bare(pick()["symbol"])}, "filings": {tap._bare(pick()["symbol"])}, "blocks": {}, "names_read": True, "news": {tap._bare(pick()["symbol"]): {"finnhub": 1, "google_news": 1}}, "news_failed": {}}
+    assert run(("paper", ""), dict(stop, verdict="GO", companies=seen))["picks"][0]["paper"]["checks"] == ""
+    for unknown in (dict(stop, age_h=99.0), dict(stop, age_h=None), {}):    # 1.19.2 [NEWS-WORD]: not known is said, never quiet
+        assert "news gate" in run(("paper", ""), unknown)["picks"][0]["paper"]["checks"]
     old = run(None, stop)["picks"][0]                                    # rebuilt without the mode: nothing is left over
     assert "paper" not in old and old.get("unfunded")                    # and the cash would not have covered a real one
     d = tap.build([], dict(plan, quality="CHECK"), {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=("paper", "")), extra={
@@ -204,7 +206,7 @@ def test_q9b_a_half_sale_names_the_rest_and_one_share_is_checked_not_sold():
 def test_q9e_section_b_reads_verify_for_one_share(monkeypatch):
     rows = {}
     for qty in (1, 11):
-        h = dict({"name": "Invented"}, **_held(action="TAKE PROFIT", qty=qty, broker_qty=qty))
+        h = dict({"name": "Invented"}, **_held(action="TAKE PROFIT", qty=qty, broker_qty=qty, last=90.0, stop=80.0))
         d = tap.build([h], {"picks": [], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}, {}, [],
                       {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, __import__("tests.test_today_action_plan", fromlist=["K"]).K, extra={"broker": {"used": True, "why": "", "at": "x"}, "cash": 0.0})
         d["final"] = tap.final_decisions(d)
@@ -254,7 +256,7 @@ def test_q9c_an_earlier_buy_does_not_outlive_an_empty_or_a_failed_run(monkeypatc
 
 def test_q10_version_pins_workflow_lane_and_symbols():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.19.0", "1.19.1") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
+    assert tap.__version__ in ("1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
     assert '("today_action_plan", "%s"' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "PAPER_MODE" not in flow

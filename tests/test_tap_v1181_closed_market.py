@@ -36,6 +36,7 @@ def _safe(**more):
 
 def _exit(*rows):
     out = [list(r) for r in EXIT[:7]]
+    out[5] = ["HOLDINGS (%d)" % len(rows)]
     for sym, action, qty, stop in rows:
         out.append([sym, "Invented", str(qty), "38.88", "39.27", "", "+1.0%", "39.5", "1.5", "0.3", stop, stop, "41.96",
                     action, "+0.3R at the high", stop])
@@ -281,10 +282,149 @@ def test_c3_a_session_after_the_capture_counts_too():
 # ----------------------------------------------------------------------------- C4
 def test_c4_version_workflow_and_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.18.1", "1.19.0", "1.19.1") and "1.18.1: [CLOSED-MARKET]" in doc and "TFB_TAP_CLOSED_MARKET (on | off; 1.18.1)" in doc
+    assert tap.__version__ in ("1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "1.18.1: [CLOSED-MARKET]" in doc and "TFB_TAP_CLOSED_MARKET (on | off; 1.18.1)" in doc
     assert ('("today_action_plan", "%s", "today action plan")' % tap.__version__) in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_CLOSED_MARKET: ${{ vars.TFB_TAP_CLOSED_MARKET || 'on' }}" in flow
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert ("            tests/test_tap_v1180_agree.py \\\n"
             "            tests/test_tap_v1181_closed_market.py \\\n") in ci
+
+
+# ----------------------------------------------------------------------------- 1.19.3 [TWO-ROWS] and [WHOLE-TABLE]
+@pytest.mark.parametrize("now", [NOW, LATE], ids=["fresh page", "old page, no session since"])
+@pytest.mark.parametrize("rows,held", [
+    ((("KD2.US", "SELL", 5, "35.74"), ("KD2.US", "TAKE PROFIT", 5, "35.74")), 5),            # the reviewer's page: OK, "Sell all 5", "Sell half ... 2"
+    ((("KD2.US", "SELL", 5, "35.74"), ("KD2.US", "TAKE PROFIT", 5, "35.74")), 10),
+    ((("KD2.US", "HOLD", 5, "35.74"), ("KD2.US", "HOLD", 5, "35.74")), 5)])
+def test_two_rows_of_one_security_are_verified_and_no_part_is_sold(now, rows, held):
+    page, final = _run(now, rows, held=[("KD2", held)], orders=[ib_order("Sell %d KD2" % held, "STOP", "SELL", "STP 35.74, GTC", held)])
+    mine = [c for c in cards(page) if c[1] == "KD2.US"]
+    assert mine and not [c for c in mine if re.search(r"[Ss]ell (all|half)", " ".join(str(v) for v in c))]
+    assert final["KD2.US"]["Decision"].startswith("HOLD") and "stands on 2 rows of the Exit Plan" in final["KD2.US"]["Do today"]
+    assert final["KD2.US"]["Control status"].startswith("VERIFY")
+
+
+def test_two_rows_do_not_touch_another_holding():
+    page, final = _run(NOW, (("KD2.US", "HOLD", 5, "35.74"), ("KD2.US", "HOLD", 5, "35.74"), ("KD1.US", "HOLD", 7, "35.74")),
+                       held=[("KD2", 10), ("KD1", 7)])
+    assert final["KD1.US"]["Control status"] == "OK" and final["KD2.US"]["Control status"].startswith("VERIFY")
+
+
+def _page(*rows, title="HOLDINGS (2)"):
+    """An Exit Plan page with these rows under its header, as they are, blank ones too."""
+    full = lambda sym, act: [sym, "Invented", "5", "38.88", "39.27", "", "+1.0%", "39.5", "1.5", "0.3", "35.74", "35.74", "41.96", act, "+0.3R at the high", "35.74"]  # noqa: E731
+    top = [list(r) for r in EXIT[:7]]
+    top[5] = [title]
+    return top + [full(*r) if isinstance(r, tuple) else r for r in rows] + [list(r) for r in EXIT[-3:]]
+
+
+NEXT = "TODAY'S PLAN PICKS - per-stock levels (0)"
+
+
+def _stop(value, action="TAKE PROFIT", last=None):
+    """A whole page of one holding with this in its Stop cell (and this for its last close)."""
+    out = _page(("KD2.US", action), title="HOLDINGS (1)")
+    if last is not None:
+        out[7][out[6].index("Last close")] = last
+    out[7][out[6].index("Stop")] = value
+    return out
+
+
+def _twice(page, old, new, value):
+    """The page with a column under the name of another one."""
+    out = [list(r) for r in page]
+    c = out[6].index(old)
+    out[6][c] = new
+    out[7][c] = value
+    return out
+
+
+def _look(now, page, offers=None, **tabs):
+    book = _final_book(Exit_Plan=Sheet(page), **tabs)
+    cap = ib_capture(orders=[ib_order("Sell 5 %s" % s, "STOP", "SELL", "STP 35.74, GTC", 5) for s in ("KD2",)], positions=[("KD2", 5)],
+                     at=now.astimezone(tap.RIYADH).isoformat(), now=now)
+    assert tap.run_once(False, book=book, now=now, capture=cap, **({"offers": offers} if offers is not None else {})) == 0
+    return book.tabs["Today_Action_Plan"].values, _final(book)[1]
+
+
+SELL2, HALF2 = ("KD2.US", "SELL"), ("KD2.US", "TAKE PROFIT")
+BROKEN = {"a blank row between": (_page(SELL2, [], HALF2), "2 rows"), "blank rows between": (_page(SELL2, [], [""] * 17, HALF2), "2 rows"),
+          "a symbol with a space": (_page(("KD.2.US", "SELL"), ("KD 2.US", "TAKE PROFIT")), "2 rows"),
+          "a row less than counted": (_page(SELL2), "counts 2 holding(s) and lists 1"), "a row more than counted": (_page(SELL2, ("KD1.US", "HOLD"), title="HOLDINGS (1)"), "counts 1 holding(s) and lists 2"),
+          "no count": (_page(SELL2, title="HOLDINGS"), "no HOLDINGS title"), "two titles": (_page(SELL2, ["HOLDINGS (2)"], HALF2), "more than one"),
+          "a row without a symbol": (_page(SELL2, ("", "TAKE PROFIT")), "no symbol"), "a second header": (_page(SELL2, list(EXIT[6]), HALF2), "more than one HOLDINGS table"),
+          "a row without a rule after it": (_page(SELL2, ("KD2.US", "NO RULE")), "2 rows"), "two rows without a rule": (_page(("KD2.US", "NO RULE"), ("KD2.US", "NO RULE")), "2 rows"),
+          "a row of one cell": (_page(SELL2, ["KD2.US"], HALF2, title="HOLDINGS (1)"), "no action"), "a row of one cell, counted": (_page(SELL2, ["KD1.US"]), "no action"),
+          "a word alone": (_page(SELL2, ["PICKS"], title="HOLDINGS (1)"), "no action"), "a row called Symbol": (_page(SELL2, ("Symbol", "HOLD")), "no symbol"),
+          "a heading inside the table": (_page(SELL2, [NEXT], HALF2, title="HOLDINGS (1)"), "stands twice"), "a heading inside with its header": (_page(SELL2, [NEXT], ["Symbol", "Entry", "Plan stop"], HALF2, title="HOLDINGS (1)"), "stands twice"),
+          "a heading with something beside it": ([[*r, "x"] if r and r[0] == NEXT else r for r in _page(SELL2, title="HOLDINGS (1)")], "the end of its HOLDINGS table"),
+          "a heading of another form": ([["TODAY'S PLAN PICKS"] if r and r[0] == NEXT else r for r in _page(SELL2, title="HOLDINGS (1)")], "the end of its HOLDINGS table"),
+          "an action of its own": (_page(("KD2.US", "SELL ALL"), title="HOLDINGS (1)"), "does not give"),
+          "a half sale without a stop": (_stop(""), "no stop that can be read"), "a half sale with a stop of zero": (_stop("0"), "no stop that can be read"), "a half sale with a negative stop": (_stop("-35.74"), "no stop that can be read"),
+          "a raise without a stop": (_stop("—", "RAISE STOP"), "no stop that can be read"), "a hold without a stop": (_stop("", "HOLD"), "no stop that can be read"),
+          **{"a stop written %r" % v: (_stop(v), "no stop that can be read") for v in ("35,74", "35.74%", "0.002", "0.004", "35.74 unknown", "1,2345.00", "35.7.4", "nan", "3.5e1", "$35.74")},
+          **{"a price of %s over a stop of 39.27" % v: (_stop("39.27", last=v), "sells them too") for v in ("39.27", "39.26", "0.01")},
+          "a second action column": (_twice(_page(SELL2, title="HOLDINGS (1)"), "Broker stop", "Action", "HOLD"), "stands twice"),
+          "a second quantity column": (_twice(_page(SELL2, title="HOLDINGS (1)"), "Name", "Qty", "2"), "stands twice"),
+          "no end": ([r for r in _page(SELL2, title="HOLDINGS (1)") if not str((r or [""])[0]).startswith("TODAY'S PLAN PICKS")], "the end of its HOLDINGS table"),
+          "a title apart": (_page(SELL2, title="HOLDINGS (1)")[:6] + [["a note"]] + _page(SELL2, title="HOLDINGS (1)")[6:], "does not stand over the header")}
+
+
+@pytest.mark.parametrize("now", [NOW, LATE], ids=["fresh page", "old page, no session since"])
+@pytest.mark.parametrize("name", sorted(BROKEN))
+def test_a_page_that_is_not_whole_sells_nothing(name, now):
+    """ChatGPT P1 of 1b3d16bf: the rows after a blank one, or after a symbol with a space, were not seen, and the first asked for a sale with its control OK."""
+    page, why = BROKEN[name]
+    out, final = _look(now, page)
+    assert why in _text(out)
+    assert not [c for c in cards(out) if re.search(r"[Ss]ell (all|half)", " ".join(str(v) for v in c))]
+    for sym, r in final.items():
+        if sym.startswith("KD"):
+            assert r["Decision"].startswith("HOLD") and r["Control status"].startswith("VERIFY"), (sym, r)
+
+
+def test_a_whole_page_with_a_blank_row_and_one_row_a_security_sells_as_before():
+    assert tap.holdings_fault(EXIT) == "" and tap.holdings_fault([["x"]]) != ""
+    out, final = _look(NOW, _page(SELL2, title="HOLDINGS (1)"))
+    assert final["KD2.US"]["Decision"].startswith("SELL")
+    assert final["KD2.US"]["Control status"] == "OK" and "not whole" not in _text(out)
+    assert [h["symbol"] for h in tap.read_holdings(_page(SELL2, [], ("KD1.US", "HOLD")))] == ["KD2.US", "KD1.US"] and tap.holdings_fault(_page(SELL2, [], ("KD1.US", "HOLD"))) == ""
+
+
+def test_the_exit_plans_own_page_is_whole():
+    from scripts import exit_plan as ep
+    page = ep.page_rows([], [], {"headline": "h", "summary": "s", "date": "2026-11-12"}, ep.knobs())
+    assert tap.holdings_fault(page) == "" and set(tap.EXIT_ACTIONS) == set(ep.ORDER)
+
+
+@pytest.mark.parametrize("cell,want", [("35.74", 35.74), ("1,234.50", 1234.5), ("12,345,678.9", 12345678.9), ("0.01", 0.01), (35.74, 35.74), ("7", 7.0), ("", None), (None, None), ("\u2014", None), (0, None), (-1, None), (True, None), (float("nan"), None)])
+def test_a_price_cell_is_one_whole_number(cell, want):
+    assert tap.price_cell(cell) == want
+
+
+def test_a_half_sale_over_its_stop_stands():
+    out, final = _look(NOW, _stop("39.26", last="39.27"))
+    assert final["KD2.US"]["Decision"] == "SELL" and "stop at 39.26" in final["KD2.US"]["Do today"] and final["KD2.US"]["Control status"] == "OK"
+    out, final = _look(NOW, _stop("1,234.50", last="2,000.00"))
+    assert "stop at 1,234.50" in final["KD2.US"]["Do today"]
+
+
+def _offer(sale):
+    from core import corporate_offers as co
+    return co.parse({"schema": co.SCHEMA, "offers": [{"symbol": "KD2.US", "kind": "cash_tender", "price": 41.0, "announced": "2026-11-09", "expires": "2026-12-10", "sale": sale, "bidder": "Invented"}]})
+
+
+@pytest.mark.parametrize("now", [NOW, LATE], ids=["fresh page", "old page, no session since"])
+def test_an_offer_lends_no_sale_and_no_missing_stop(now):
+    """ChatGPT P1-1 of c5547a22: an offer named by Holding_Read, or one whose sale is the rule's, let a half sale go without a stop."""
+    pinned = {"Holding_Read": Sheet([["Symbol", "Next session read"], ["KD2.US", "PINNED BY AN OFFER"]])}
+    for kw in (pinned, {"offers": _offer("rule")}):
+        _out_, final = _look(now, _stop(""), **kw)
+        assert final["KD2.US"]["Decision"] == "HOLD" and "no stop that can be read" in final["KD2.US"]["Control status"], kw
+    for act in ("SELL", "TAKE PROFIT"):
+        out, final = _look(now, _stop("35.74", act), offers=_offer("manual"))
+        assert final["KD2.US"]["Decision"] == "HOLD" and "manual decision" in final["KD2.US"]["Control status"]
+        assert not [c for c in cards(out) if re.search(r"[Ss]ell (all|half)", " ".join(str(v) for v in c))]
+    _out_, final = _look(NOW, _stop("", "HOLD"), offers=_offer("manual"))      # what the owner decided: no stop is asked for
+    assert final["KD2.US"]["Control status"] == "OK" and "no stop order is asked for" in final["KD2.US"]["Do today"]
