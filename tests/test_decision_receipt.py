@@ -696,20 +696,30 @@ def test_d5_sealed_once_and_a_repeated_run_writes_nothing():
 @pytest.mark.parametrize("step", range(1, 10))
 @pytest.mark.parametrize("how", ["before", "after", "lost"])
 def test_d5_a_write_cut_short_anywhere_leaves_one_decision_after_the_next_run(step, how):
+    """The next run finds the purchase withdrawn. A proof that stood before it has decided the session (the withdrawal follows); a seal without
+    one has not, and is not proved by a run that no longer stands by the purchase (P1-2 of ChatGPT's review of eaf15b1a: it was, until
+    1.0.5's last correction). A run that stands by it again proves it: one decision, and never the later one beside it."""
     s = Store(cut=(step, how))
     first, late = receipt(), receipt(run([row(status="INVALIDATED")]))
     try:
         R.record(s, first, "1")
     except (ConnectionError, RuntimeError):
         pass
-    seal = {r["kind"] for r in s.seals()}
+    seal, proof = ({r["kind"] for r in s.data if r["row_kind"] == what} for what in ("seal", "proof"))
     s.cut = None
     word = R.record(s, late, "2")
     end = R.decision_of(s.data, "2027-01-04", True)
-    for source in R.SOURCES:                                                 # a seal that stands is proved, each source by itself
+    left = "rehearsal-primary" in seal - proof
+    for source in R.SOURCES:                                                 # each source by itself; the list without a name to buy says the same in both
+        if source == "primary" and left:
+            assert end["sources"][source]["day"] == "technical" and end["sources"][source]["bought"] == 0 and source not in end["parts"], word
+            continue
         mine = first if "rehearsal-" + source in seal else late
         assert end["sources"][source] == json.loads(R.canonical(mine))["sources"][source] and end["parts"][source]["built_at"] == mine["built_at"], word
-    assert len(s.seals()) == 2 and end["kind"] == "economic"
+    assert len(s.seals()) == 2 and end["kind"] == ("technical" if left else "economic")
+    R.record(s, first, "3")
+    end = R.decision_of(s.data, "2027-01-04", True)
+    assert end["kind"] == "economic" and end["sources"]["primary"] == json.loads(R.canonical(first if "rehearsal-primary" in seal else late))["sources"]["primary"] and len(s.seals()) == 2
 
 
 def test_d5_the_clock_of_the_store_rules():
@@ -750,7 +760,10 @@ def test_d5_a_job_that_runs_is_waited_for_and_never_written_beside(what):
     base = {"session": "2027-01-04", "kind": "rehearsal-primary", "sha256": R.digest(body), "receipt_id": R.receipt_id("2027-01-04", R.digest(body)), "written_at": NOW, "run_id": "1"}
     s.data += [dict(base, kind="rehearsal-economic", row_kind="body", body=body), dict(base, row_kind="seal", body=None)]                    # A lands
     s.names[name] = "done"
-    assert "earlier run" in R.record(s, b, "3") and len(s.seals()) == 2
+    assert R.record(s, b, "3") == "sealed" and len(s.seals()) == 2            # b no longer stands by A's purchase: the other list alone has its decision
+    end = R.decision_of(s.data, "2027-01-04", True)
+    assert (end["sources"]["primary"]["day"], end["sources"]["primary"]["bought"], end["sources"]["rebound_list"]["day"]) == ("technical", 0, "NO BUY")
+    assert R.record(s, receipt(), "4") == "sealed" and len(s.seals()) == 2      # A's own receipt once more: it stands by the purchase
     end = R.decision_of(s.data, "2027-01-04", True)
     assert end["sources"]["primary"] == json.loads(body)["sources"]["primary"] and end["parts"]["primary"]["receipt_id"] != end["parts"]["rebound_list"]["receipt_id"]
 
@@ -862,15 +875,20 @@ def test_d6_a_withdrawal_read_back_after_the_open_does_not_count(step, counts):
     assert bool(R.withdrawals_of(s.data, "2027-01-04", True)) is counts
 
 
-def test_d6_a_recovered_seal_and_a_withdrawal_in_one_run():
-    """ChatGPT P1-1 of 1df5c93c: the last run before the open proved an earlier seal and lost the withdrawal that it had in hand."""
+def test_d6_a_seal_without_a_proof_is_not_proved_by_the_run_that_withdraws_its_purchase():
+    """ChatGPT P1-1 of 1df5c93c: the last run before the open proved an earlier seal and lost the withdrawal that it had in hand. And P1-2 of
+    eaf15b1a: between that proof and the withdrawal's own the purchase was one of record. It has none of the two now: nothing to withdraw."""
     s, day = Store(cut=(7, "before")), "2027-01-04"
     with pytest.raises(ConnectionError):
         R.record(s, receipt(), "1")
     assert s.kinds() == ["body", "seal", "seal"]
     s.cut, s.now = None, OPENS - dt.timedelta(seconds=1)
-    assert "1 purchase(s) withdrawn since" in R.record(s, gone(), "2")
-    assert list(R.withdrawals_of(s.data, day, True)) == [("primary", "QQA.US")] and R.decision_of(s.data, day, True)["sources"]["primary"]["bought"] == 1
+    assert R.record(s, gone(), "2") == "sealed: a receipt of an earlier run is the decision" and s.kinds().count("proof") == 1      # the other list's
+    end = R.decision_of(s.data, day, True)["sources"]
+    assert not R.withdrawals_of(s.data, day, True) and (end["primary"]["day"], end["primary"]["bought"], end["rebound_list"]["day"]) == ("technical", 0, "NO BUY")
+    s = Store()
+    R.record(s, receipt(), "1")
+    assert "1 purchase(s) withdrawn since" in R.record(s, gone(), "2") and list(R.withdrawals_of(s.data, day, True)) == [("primary", "QQA.US")]
     early = [dict(x, written_at=x["written_at"] - dt.timedelta(days=1)) if x["row_kind"] == "withdrawal" else x for x in s.data]
     assert R.withdrawals_of(early, day, True) == {}                          # written before the seal it speaks of
 
@@ -1208,8 +1226,10 @@ def test_d6_a_withdrawal_on_a_call_of_a_later_time_is_none():
     """ChatGPT P1-1 of d493f427: AVOID stamped 12:20 at a look of 12:10, beside a live price of 12:09."""
     for row_at, want in (("2027-01-04T12:49:00Z", ["QQA.US"]), ("2027-01-04T12:50:00Z", ["QQA.US"]), ("2027-01-04T12:50:01Z", []), (None, ["QQA.US"])):
         then = json.loads(R.canonical(gone()))
-        then["evidence"]["publication"]["transitions"][-1]["row_at"] = row_at
+        then["evidence"]["publication"]["transitions"][-1].update(row_at=row_at, price=50.0)
         assert R.withdrawn_since(receipt(), then, "primary", OPENS) == want, row_at
+        then["evidence"]["publication"]["transitions"][-1]["price"] = 45.0      # at 46 its stop is: whatever the call's time, that price is under it
+        assert R.withdrawn_since(receipt(), then, "primary", OPENS) == ["QQA.US"], row_at
     def later_row(pub):
         pub["status"]["names"]["QQA.US"]["row_at"] = "2027-01-04T12:40:01Z"
     assert "a call of the last look" in day_of(later_row)[1]
@@ -1269,8 +1289,10 @@ def test_d6_a_withdrawal_on_a_call_needs_the_time_of_the_call():
     fresh = "withdrawn after the cut: the rebound list's check of today fails (fell 12.0% since its report of 2027-01-02)"
     for why, row_at, want in ((call, None, []), (band, None, []), (call, "#N/A", []), (call, "2027-01-04T12:49:00Z", ["QQA.US"]), (fresh, None, ["QQA.US"]), ("price 45 is at or below the stop 46", None, ["QQA.US"])):
         then = json.loads(R.canonical(gone()))
-        then["evidence"]["publication"]["transitions"][-1].update(row_at=row_at, why=why)
+        then["evidence"]["publication"]["transitions"][-1].update(row_at=row_at, why=why, price=50.0)
         assert R.withdrawn_since(receipt(), then, "primary", OPENS) == want, (why, row_at)
+        then["evidence"]["publication"]["transitions"][-1]["price"] = 46.0
+        assert R.withdrawn_since(receipt(), then, "primary", OPENS) == ["QQA.US"], (why, row_at)
 
 
 def test_d3_a_name_that_has_left_is_not_judged_again():

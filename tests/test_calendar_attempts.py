@@ -8,6 +8,7 @@ A preserved page remains useful for recovery, but a known failed publication mus
 import copy
 import datetime as dt
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -506,6 +507,238 @@ def test_a5_under_a_frozen_registry_the_later_run_is_the_registrys_own(tmp_path)
     for change, day in (({}, "BUY"), ({"settings": {"TFB_CALENDAR_ENABLED": "0"}}, "technical"), ({"files": {}}, "technical")):
         since = {"fault": "", "names": {"QQA.US": ""}, "producer": dict(S.T.EVIDENCE["calendar"]["producer"], **change)}
         assert R.build(S.T.bound(cut=S.T.ofr()), day1, S.T.NOW, S.T.ENV, root, since=since)["sources"]["primary"]["day"] == day, change
+
+# ----------------------------------------------------------------------------- A6: the review of eaf15b1a: two things at once, and one run after the other
+DAY6 = "2026-11-10"
+KEY = ("primary", "QQA.US")
+
+
+def standing(store):
+    """Is the purchase of QQA one of record now: decided by a seal that is proved, and not withdrawn?"""
+    rows = S.stored(store)
+    doc = R.decision_of(rows, DAY6, True)
+    return bool(doc and doc["sources"]["primary"]["bought"] and KEY not in R.withdrawals_of(rows, DAY6, True))
+
+
+@pytest.mark.parametrize("whose", ["this run's own seal", "a seal that an earlier run left"])
+@pytest.mark.parametrize("at", ["before anything", "body", "seal", "seal of the other list", "proof"])
+def test_a6_no_first_authority_against_a_known_attempt(bench, monkeypatch, tmp_path, whose, at):
+    """A run of the calendar begins at every place of the order: up to the proof the purchase is not one of record, after it the seal stands."""
+    assert S.run(bench, now=S.utc("11:00"), monkeypatch=monkeypatch) == 0
+    store, real, mark_ = S.T.Store(), S.T.Store.add, bench.tabs[pp.ATTEMPT_TAB]
+    if whose != "this run's own seal":
+        with monkeypatch.context() as m:
+            m.setattr(S.T.Store, "add", lambda self, r, job: (_ for _ in ()).throw(RuntimeError("503")) if r["row_kind"] == "proof" else real(self, r, job))
+            assert S.receipt_step(bench, store, S.utc("11:05"), tmp_path) == 1
+        if at in ("body", "seal", "seal of the other list"):
+            return                                                            # it writes none of the three
+    begins = lambda: bench.tabs.update({pp.ATTEMPT_TAB: Sheet(mark("2026-11-10T11:06:00Z", OTHER))})  # noqa: E731
+    if at == "before anything":
+        begins()
+    if at == "seal of the other list":
+        build = R.build
+        monkeypatch.setattr(R, "build", lambda *a, **k: (lambda d: dict(d, sources=dict(d["sources"], rebound_list={"decisions": [], "bought": 0, "faults": [], "day": "NO BUY"})))(build(*a, **k)))
+
+    def add(self, r, job):
+        done = real(self, r, job)
+        if (r["row_kind"], r["kind"]) in {"body": [("body", "rehearsal-economic")], "seal": [("seal", "rehearsal-primary")], "seal of the other list": [("seal", "rehearsal-rebound_list")],
+                                          "proof": [("proof", "rehearsal-primary")]}.get(at, []):
+            begins()
+        return done
+    with monkeypatch.context() as m:
+        m.setattr(S.T.Store, "add", add)
+        assert S.receipt_step(bench, store, S.utc("11:07"), tmp_path) == 0
+    assert standing(store) is (at == "proof")
+    if at == "seal of the other list":                                        # that list has a decision of its own all the same
+        assert R.decision_of(S.stored(store), DAY6, True)["sources"]["rebound_list"]["day"] == "NO BUY"
+        return
+    bench.tabs[pp.ATTEMPT_TAB] = mark_
+    assert sealed(bench, monkeypatch, tmp_path, store, None, "11:20")[0] == "BUY" and standing(store) and len([1 for r in store.seals() if r["kind"] == "rehearsal-primary"]) == 1
+
+
+def test_a6_the_open_comes_while_the_calendar_is_read(bench, monkeypatch, tmp_path):
+    """The last look at the calendar takes time (a quota's wait): a seal that is read back after the open is not proved."""
+    assert S.run(bench, now=S.utc("14:20"), monkeypatch=monkeypatch) == 0
+    store, seen, asked = S.T.Store(), R.calendar_now, []
+
+    def slow(*a):
+        asked.append(1)
+        if len(asked) == 3:
+            store.now = S.utc("14:31")
+        return seen(*a)
+    monkeypatch.setattr(R, "calendar_now", slow)
+    assert S.receipt_step(bench, store, S.utc("14:25"), tmp_path) == 0
+    assert len(asked) == 3 and store.kinds() == ["body", "seal"] and not standing(store)
+
+
+PICKS = [S.T.row(), S.T.row("QQB.US", Rank=2), S.T.row("QQP.US", "PIPELINE", "")]
+
+
+def other(n, **kw):
+    return [dict(r, **kw) if m == n else r for m, r in enumerate(PICKS)]
+
+
+@pytest.mark.parametrize("name,then,now,proved", [
+    ("the same", PICKS, PICKS, True), ("a name of the pipeline waits for something else", PICKS, other(2, **{"Waiting For": "the sector limit"}), True), ("a word of its status", PICKS, other(0, **{"Status Reason": "inside the zone"}), True),
+    ("one of two waits", PICKS, other(1, Status="WAIT"), False), ("one of two is withdrawn", PICKS, other(1, Status="INVALIDATED"), False), ("one of two was bought", PICKS, other(1, Status="EXECUTED"), False),
+    ("the one that waited is open", other(1, Status="WAIT"), PICKS, False), ("the one that waited is withdrawn", other(1, Status="WAIT"), other(1, Status="INVALIDATED"), False), ("it waits still", other(1, Status="WAIT"), other(1, Status="WAIT"), True),
+    ("nothing was to be bought, and now it is", [dict(r, Status="INVALIDATED") if r["Kind"] == "PICK" else r for r in PICKS], PICKS, False), ("other shares", PICKS, other(0, Qty=19), False), ("another stop", PICKS, other(0, Stop=45.0), False)])
+def test_a6_a_seal_without_a_proof_needs_a_run_that_stands_by_its_picks(name, then, now, proved):
+    """"The current receipt must authorize the same purchases and tickets." """
+    T, day = S.T, "2027-01-04"
+    of = lambda rows: T.receipt(T.run(rows))  # noqa: E731
+    first, second = of(then), of(now)
+    assert first["sources"]["primary"]["day"] in R.WHOLE_DAYS and second["sources"]["primary"]["day"] in R.WHOLE_DAYS, second["sources"]["primary"]["faults"]
+    store = T.Store(cut=(7, "before"))
+    with pytest.raises(ConnectionError):
+        R.record(store, first, "1")
+    store.cut = None
+    word = R.record(store, second, "2")
+    assert ("rehearsal-primary" in R.sealed(store.data, day)) is proved, word
+    assert R.decision_of(store.data, day, True)["sources"]["primary"]["day"] == (first["sources"]["primary"]["day"] if proved else "technical")
+    assert "primary" in R.proved_of(store.data, day, True)["sources"] or not proved
+    R.record(store, first, "3")                                               # a run that stands by them again
+    end = R.decision_of(store.data, day, True)["sources"]["primary"]
+    assert end == json.loads(R.canonical(first))["sources"]["primary"] and len(store.seals()) == 2
+
+
+@pytest.mark.parametrize("why,first,second,say", [
+    ("the calendar has changed before its seal", (["a run"],), (["a run"],), "not sealed"), ("the calendar has changed before its proof", (["a run"],), ([], ["a run"]), "not proved"),
+    ("an earlier seal names other picks", ([], ["a run"]), ([],), "not proved")])
+def test_a6_a_main_list_that_is_held_back_keeps_no_withdrawal_of_the_other_waiting(why, first, second, say):
+    T, day = S.T, "2027-01-04"
+    two = [T.row(), T.row("QQB.US", Rank=901, labels="SECOND SOURCE - the rebound list of 2027-01-03, place 1")]
+    turn = lambda said: (lambda left=list(said): left.pop(0))  # noqa: E731 - what the calendar has against the main list, look by look
+    store = T.Store()
+    assert R.record(store, T.receipt(T.run(two)), "1", turn(first)) == "sealed" and set(R.sealed(store.data, day)) == {"rehearsal-rebound_list"}
+    now = [dict(r, Status="INVALIDATED") if r["Symbol"] == "QQB.US" or why.startswith("an earlier") else r for r in two]
+    assert R.record(store, T.gone(now), "2", turn(second)).startswith(say) and list(R.withdrawals_of(store.data, day, True)) == [("rebound_list", "QQB.US")], why
+    assert "rehearsal-primary" not in R.sealed(store.data, day)
+
+
+def test_a6_a_seal_whose_body_is_gone_is_no_seal_to_stand_by():
+    T = S.T
+    store = T.Store(cut=(7, "before"))
+    with pytest.raises(ConnectionError):
+        R.record(store, T.receipt(), "1")
+    store.cut, store.data = None, [r for r in store.data if r["row_kind"] != "body"]
+    R.record(store, T.receipt(T.run(PICKS)), "2")
+    assert "rehearsal-primary" not in R.sealed(store.data, "2027-01-04")
+
+
+# a price against the stop of the ticket, whatever the plan names first
+TICKET = {"Plan Date": DAY6, "Symbol": "QQA.US", "Ccy": "USD", "Stop": "46.0", "Zone Low": "48.5", "Zone High": "50.5", "Labels": ""}
+LOWER = "ex-dividend on the plan's session: levels set on 50.00 less the 3.00 dividend"
+
+
+@pytest.mark.parametrize("name,ticket,price,quote,used,limit,want", [
+    ("under it", {}, 45.0, "11:55", "12:00", 96, True), ("at it", {}, "46", "11:55", "12:00", 96, True), ("a cent over it", {}, 46.01, "11:55", "12:00", 96, False),
+    ("no price", {}, None, "11:55", "12:00", 96, False), ("nought", {}, 0, "11:55", "12:00", 96, False), ("no time", {}, 45.0, None, "12:00", 96, False), ("a time after the look", {}, 45.0, "12:01", "12:00", 96, False),
+    ("too old", {}, 45.0, "05:59", "12:00", 6, False), ("as old as it may be", {}, 45.0, "06:00", "12:00", 6, True), ("a plan without a limit of age", {}, 45.0, "05:59", "12:00", 0, True), ("a cut that says no limit", {}, 45.0, "05:59", "12:00", None, True),
+    ("a ticket without a stop", {"Stop": ""}, 45.0, "11:55", "12:00", 96, False), ("a price that still carries the dividend", {"Labels": LOWER}, 48.9, "11:55", "12:00", 96, True), ("and is over the stop without it", {"Labels": LOWER}, 49.1, "11:55", "12:00", 96, False),
+    ("a price from after the open carries it no more", {"Labels": LOWER}, 48.9, "14:31", "14:40", 96, False)])
+def test_a6_one_rule_of_the_stop(name, ticket, price, quote, used, limit, want):
+    """The rule is the status rule of the plan itself: on the same price refresh_status() says INVALIDATED, and names the stop."""
+    row = dict(TICKET, **ticket)
+    at = lambda t: S.utc(t) if t else None  # noqa: E731
+    assert dp.stop_crossed(row, price, at(quote), at(used), limit) is want, name
+    if want and limit:
+        d = dict(row, Kind="PICK", Status="OPEN", Qty="20", **{"Cut Quality": "VERIFIED", "Status Reason": "", "Last Price": "", "Status At (Riyadh)": ""})
+        dp.refresh_status([d], {"QQA.US": {"price": float(price), "quote_at": at(quote)}}, {}, {}, dt.date(2026, 11, 10), 7, "x", now=at(used), max_age_h=limit, need_time=True, ticket=True)
+        assert d["Status"] == "INVALIDATED" and " is at or below the stop " in d["Status Reason"]
+
+
+@pytest.mark.parametrize("name,first,then,gone", [
+    ("the report first, the stop an hour later", "50", "40", True), ("the report first, and the price holds", "50", "49", False), ("both at once", "40", "40", True), ("both at once, and the price comes back", "40", "50", True)])
+def test_a6_a_pick_that_was_turned_away_for_another_reason_crosses_its_stop(bench, monkeypatch, tmp_path, name, first, then, gone):
+    """With a dividend tab that is damaged from the start nothing but the stop withdraws a purchase of record: also where the report came first,
+    and the row's word stays "earnings in 2 day(s)" whatever its price does afterwards."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    assert step(monkeypatch, tmp_path, "11:30", 2, dates="2026-11-12") == 0
+    bench.tabs["Dividend_Events"] = Sheet([["Symbol", "Amount"]])
+    for price, look, at in ((first, "12:00", "12:05"), (then, "12:30", "12:35")):
+        bench.tabs["Global_Markets"] = falls(bench, price)
+        sealed(bench, monkeypatch, tmp_path, store, look, at)
+        assert S.ledger(bench, DAY6)[0]["Status Reason"].startswith("earnings in ")
+    assert (not standing(store)) is gone, name
+    if gone:
+        said = json.loads(next(r["body"] for r in store.data if r["row_kind"] == "withdrawal"))["evidence"]
+        assert said["crossed_its_stop"] == [{"price": 40.0, "quote_at": "2026-11-10T11:55:00Z", "used_at": said["crossed_its_stop"][0]["used_at"], "stop": "46.0"}] and float(S.ledger(bench, DAY6)[0]["Stop"]) == 46.0 and "earnings" in said["transitions"][-1]["why"]
+
+
+def test_a6_the_words_of_a_status_withdraw_nothing(bench, monkeypatch, tmp_path):
+    """The words say the stop and the price does not: beside damaged evidence the price decides."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    first = R._bodies(S.stored(store), DAY6)
+    doc = next(iter(first.values()))[0]
+    bench.tabs["Global_Markets"] = falls(bench)
+    bench.tabs["Dividend_Events"] = Sheet([["Symbol", "Amount"]])
+    late = S.T.Store()
+    sealed(bench, monkeypatch, tmp_path, late, "12:00", "12:05")
+    then = json.loads(late.data[0]["body"])
+    assert then["sources"]["primary"]["withdraws_on"] == "a stop" and R.withdrawn_since(doc, then, "primary", S.utc("12:05")) == ["QQA.US"]
+    pub = then["evidence"]["publication"]
+    for price, quote, want in ((40.0, "2026-11-10T11:55:00Z", ["QQA.US"]), (50.0, "2026-11-10T11:55:00Z", []), (40.0, None, []), (40.0, "2026-11-10T12:00:01Z", []), (40.0, "2026-11-05T11:55:00Z", [])):
+        for x in (pub["transitions"][-1], pub["status"]["names"]["QQA.US"]):
+            x.update(price=price, quote_at=quote)
+        assert " is at or below the stop " in pub["transitions"][-1]["why"] and R.withdrawn_since(doc, then, "primary", S.utc("12:05")) == want, (price, quote)
+
+
+def test_a6_the_dividend_tab_is_read_by_security_after_the_cut(bench):
+    """The page's spelling and the tab's are two: the row is one of the pick all the same, and a neighbour's name is none."""
+    made, page, rec = copy.deepcopy(S.record(bench)["cut"]), copy.deepcopy(bench.tabs["Calendar_Events"].values), of_record(bench)
+    head = made["original"]["header"]
+    n = head.index("Symbol")
+    made["original"]["rows"][0][n] = "QQK-B.US"
+    page[1][0] = "QQK-B.US"
+    producer = copy.deepcopy(rec[0])
+    producer["harvest"]["dividends"].update(answered=["QQK-B.US"], known={})
+    made["considered"]["primary"]["QQK-B.US"] = dict(made["considered"]["primary"]["QQA.US"])
+    producer["page_sha256"] = pp.page_sha(page, "calendar_sync")
+    for name, agrees in (("QQK.B", False), ("QQK-B", False), ("QQK.B.US", False), ("QQKB.US", True), ("QQK-A.US", True)):
+        div = [list(pp.TABLES["Dividend_Events"]), [name, "2026-11-12", 2, 8.0, "USD"]]
+        said = dp.calendar_since(made, page, div, producer, rec[1], S.utc("11:00"))
+        assert said["fault"] == "" and (said["names"]["QQK-B.US"] == "") is agrees and (agrees or "do not agree" in said["names"]["QQK-B.US"]), (name, said["names"])
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_a6_no_order_of_events_gives_a_purchase_that_nobody_stands_by(bench, monkeypatch, tmp_path, seed):
+    """Six steps at random - the price, a run of the calendar that begins and ends at any write, a store that fails at any write: whenever the main
+    list gets its first proof the plan's row is OPEN and no known run of the calendar is outstanding, and once its price has crossed its
+    stop at a look whose own evidence is whole it is not one of record."""
+    rnd = random.Random(seed)
+    store, real, whole = S.T.Store(), S.T.Store.add, bench.tabs[pp.ATTEMPT_TAB]
+    minute, outstanding, crossed = 11 * 60, [False], False
+    clock = lambda m: "%02d:%02d" % (m // 60, m % 60)  # noqa: E731
+    for _turn in range(6):
+        price = rnd.choice(["50", "50", "50", "55", "40"]) if not crossed else "50"
+        page = falls(bench, price)
+        bench.tabs["Global_Markets"] = Sheet([[c.replace("2026-11-10 11:55:00", "2026-11-10 %s:00" % clock(minute - 1)) for c in r] for r in page.values])
+        assert S.run(bench, now=S.utc(clock(minute)), monkeypatch=monkeypatch) == 0
+        begins, ends, fails = rnd.choice([None, None, "body", "seal", "proof"]), rnd.random() < 0.6, rnd.choice([None, None, "body", "seal", "proof", "withdrawal", "withdrawal_proof"])
+
+        def add(self, r, job):
+            if r["row_kind"] == "proof" and r["kind"] == "rehearsal-primary":
+                assert not outstanding[0] and S.ledger(bench, DAY6)[0]["Status"] == "OPEN", (seed, "a first proof without its evidence")
+            if r["row_kind"] == fails and rnd.random() < 0.5:
+                raise RuntimeError("503")
+            done = real(self, r, job)
+            if r["row_kind"] == begins:
+                bench.tabs[pp.ATTEMPT_TAB], outstanding[0] = Sheet(mark("2026-11-10T%s:00Z" % clock(minute), OTHER)), True
+            if r["row_kind"] == fails:
+                raise RuntimeError("no answer")
+            return done
+        with monkeypatch.context() as m:
+            m.setattr(S.T.Store, "add", add)
+            S.receipt_step(bench, store, S.utc(clock(minute + 4)), tmp_path)
+        crossed = crossed or price == "40"
+        if ends:
+            bench.tabs[pp.ATTEMPT_TAB], outstanding[0] = whole, False
+        minute += 30
+    assert S.receipt_step(bench, store, S.utc("14:05"), tmp_path) == 0
+    if crossed:
+        assert not standing(store), seed
+    assert len({r["receipt_id"] for r in store.seals() if r["kind"] == "rehearsal-primary"}) <= 1
 
 
 def test_pins_and_ci():

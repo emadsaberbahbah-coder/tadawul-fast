@@ -232,7 +232,9 @@ After ChatGPT's review of 0ee57970: what a run says after the cut counts too, un
 picks to the calendar as it stands at a later moment: a run that asked and published nothing, an answer that was no report, a nearer
 report, another dividend inside the days of the two rules, a dividend tab that the run's record does not bear out (dividend_tab_fault: one
 rule for the cut and for this). The receipt asks it (decision_receipt 1.0.5). The cut, its later looks and the status of a pick are as they
-were: a near report withdraws a pick by the plan's own rule. Pure: calendar_since, dividend_tab_fault. Rollback: git revert.
+were: a near report withdraws a pick by the plan's own rule. After its review of eaf15b1a: the later reading looks the dividend tab up by
+security, as the cut does, and stop_crossed() is the plan's own stop rule on a price, its time and the ticket alone, for the receipt.
+Pure: calendar_since, dividend_tab_fault, stop_crossed. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -2304,8 +2306,8 @@ def calendar_since(made: Dict[str, Any], grid: Sequence[Sequence[Any]], div: Seq
             why = earn["why"]
         elif word != "answered":
             why = "the calendar's last request for its dividend gave no answer (%s)" % word
-        elif dividend_tab_fault(shown.get(sym) or [], known, wrote, today):
-            why = dividend_tab_fault(shown.get(sym) or [], known, wrote, today)
+        elif dividend_tab_fault(shown.get(plan_publication.security_key(sym)) or [], known, wrote, today):      # by the calendar's own word for the security (P1-4 of eaf15b1a)
+            why = dividend_tab_fault(shown.get(plan_publication.security_key(sym)) or [], known, wrote, today)
         elif near([[a, b, c.upper()] for a, b, c in known]) != near(x.get("days") or []):
             why = "its dividends are no longer those that it was sized on"
         else:
@@ -4096,6 +4098,21 @@ def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt
         return "CHECK", "source pages were not verified at the cut"
     return "OPEN", "price %s is inside the entry zone" % fmt(price) if price >= row["zone_low"] else \
         "price %s is below the entry zone, above the stop" % fmt(price)
+
+
+def stop_crossed(ticket: Dict[str, Any], price: Any, quote_at: Optional[_dt.datetime], used_at: Optional[_dt.datetime], max_age_h: Any) -> bool:
+    """1.40.1 PURE: is this price, of quote_at and read at used_at, at or below the stop of the ledger's row (ticket)? pick_status() on the price
+    alone, with nothing in front of it: a report that is near is named before the stop, and the words of a status say one of its reasons
+    (P1-3 of ChatGPT's review of eaf15b1a: "The displayed reason must not determine whether a price crossed a stop"). A price without a
+    time, of a later time than the look, or older than the plan's own limit (max_age_h) shows nothing; one from before the ex-date is
+    read less the dividend that the levels were lowered by, as refresh_status() reads it."""
+    px, day, stop = num(price), parse_date(ticket.get("Plan Date")), num(ticket.get("Stop"))
+    if px is None or day is None or stop is None or stop <= 0 or quote_at is None or used_at is None or quote_at > used_at:
+        return False
+    amt = pre_exdiv_amount(text(ticket.get("Labels")), quote_at, day, session_market(ticket.get("Symbol"), text(ticket.get("Ccy"))))
+    row = {"symbol": text(ticket.get("Symbol")).upper(), "stop": stop, "zone_low": num(ticket.get("Zone Low")) or 0.0, "zone_high": num(ticket.get("Zone High")) or 0.0}
+    limit = num(max_age_h)
+    return pick_status(row, round(px - amt, 4) if amt and px > amt else px, {}, day, None, 0, "VERIFIED", quote_at, used_at, 96.0 if limit is None else limit, True)[0] == "INVALIDATED"
 
 
 def fmt(v: Any, nd: int = 2) -> str:
