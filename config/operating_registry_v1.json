@@ -125,7 +125,7 @@
         ],
         "only_pass_funds": "BLOCK and UNKNOWN both leave the authorized quantity at none. Missing history, a missing stamp and a stamp in the future are UNKNOWN.",
         "checks": {
-          "cost": "The commissions of the round trip with their minimum and tax, on the final authorized quantity, are at most 0.35 % of the ticket. Recomputed after every reduction of the quantity.",
+          "cost": "The commissions of the purchase and of its sale with their minimum and tax - the sale in one order and, where the quantity can be halved, in two, each order paying the minimum by itself - on the final authorized quantity, are at most 0.35 % of the ticket. Recomputed after every reduction of the quantity.",
           "loss_limit": "Both the mode's planned loss and O4's remaining loss capacity hold.",
           "group_cap": "The limit of a group holds with the holdings and every reserved purchase counted.",
           "evidence_ready": "The quality of the evidence alone: whole, fresh, from one cut. The confirmation of the pick is a separate word on the record and is not part of it.",
@@ -462,6 +462,18 @@
     ],
     "reading": "Descriptive. No limit of a funded mode follows from it.",
     "termination": "Permanent for that simulated pilot: after it nothing is bought in this arm any more, and it does not start again.",
+    "tariff_feasibility": {
+      "assumptions": "The paper book's own start, as its workflow sets it, and the broker's tariff as scripts/paper_portfolio.py holds it: a charge a share, a minimum an order, and the tax on both. A position of more than one share can leave in two sales (the first target sells half), and each order pays the minimum by itself: one purchase and two sales are three charged orders. A single share leaves in one order.",
+      "largest_first_ticket_pct_of_start": 7.0,
+      "three_minimum_orders_bp_of_that_ticket": 45.97,
+      "ceiling_bp": 35.0,
+      "smallest_ticket_three_orders_pct_of_start": 9.19,
+      "smallest_ticket_two_orders_pct_of_start": 6.13,
+      "word": "infeasible under the tariff",
+      "reading": "A first ticket that needs three charged orders cannot pass the arm's own ceiling at this start: the smallest that could is larger than the largest that the arm allows. The arm then turns the ticket away with the word above. That is a fact about the tariff and the size of the start: it is no evidence that the selection failed or that it succeeded, and it is counted apart from both.",
+      "not_the_answer": "No line of the arm is relaxed to admit a ticket, and no risk is raised to carry the commissions. The tariff is validated order by order against the broker's statements; a correction of it is a dated amendment for the decisions after it.",
+      "by": "scripts/paper_portfolio.py: round_trip_fees() in the screen of the final quantity, and feasibility()"
+    },
     "by": "scripts/paper_ledger.py, way F1, on scripts/paper_portfolio.py"
   },
   "daily_readiness": {
