@@ -1,4 +1,12 @@
-# operating registry O1 0.7.0 (draft) - after the reviews of 0.5.0 and 0.6.0
+# operating registry O1 0.8.0 (draft) - after the reviews of 0.5.0 to 0.7.0
+
+**0.8.0 (24 Dec 2026):**
+- `O2_evidence.of_the_paper_ledger`: what the ledger is bound to once (settings, decisions, one price source a name, the market's state of each session), and what it waits for.
+- `O5_counterfactuals.when_evidence_stops_answering` and `.an_amendment` (rulings Q1, Q2 and Q4): what is marked, what stops a class for good, and what an amendment has to say. None exists and no program reads one.
+- `O5_counterfactuals.hypothetical_ticket`: the entry of a name that waits is the one that the plan sealed (daily_plan 1.39.0).
+- `O4_capital.three_risks_told_apart`: planned stop risk, the shock state's floor and the gap (ruling 5 of 23 December). No live exit rule changes.
+- `O3_execution.conventions`: events on a day without trading, a dividend of unknown kind, the ceiling of commissions, a split's two whole numbers.
+- `parents` and `settings_note`: the earnings calendar's run is the fifth producer (decision_receipt 1.0.3).
 
 **0.7.0 (23 Dec 2026):**
 - The reviewer's numbers for the paper portfolio are in (`own_lines`): nine positions, 10 % cash, 12 % a name, 1.5 % planned loss a position and 8 % in all. For paper alone: they do not alter stage_0 and authorize no funding. Nothing is left open for the reviewer in the text.
