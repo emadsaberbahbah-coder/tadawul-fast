@@ -440,6 +440,29 @@ from zoneinfo import ZoneInfo
 # record could not hold the names even then publishes NOTHING (exit 2): the
 # tab and the record of the run before stay a pair, with that run's list.
 # Added: _own_word, record_room, UNREAD_WARN. Removed: 0.
+#
+# After the review of b3b9da28 (three cases and two P2; rulings 1, 2 and 4
+# agreed, 3 changed - the provider's part is in calendar_provider).
+# (30) THE SECURITY IS THE REQUEST (P1-3; class_key,
+# calendar_provider.request_code). QQA and QQA.US, QQA.B and QQA.B.US are
+# ONE request of the provider's. The provider now answers every symbol of
+# the pages that the request is made for, and this run holds what it knows
+# by the request's code: the order in which the pages name a security
+# decides nothing, and a report that was unread under QQA.B is unread
+# under QQA.B.US.
+# (31) THE RUN'S OWN LIST NAMES THE UNREAD SPELLINGS (P2; apply_sticky,
+# kept_dates, main). Where the last run's record names them, the rows add
+# nothing: a row of a spelling that left the pages before the report was
+# unread, kept for its dividend alone, says "unread" with its security and
+# was never asked - it held the fallback off for good. Rows speak only
+# where no record names any.
+# (32) A NAME THAT THE RUN ASKS ABOUT IS NO JUNK (found with the model;
+# parse_prior's keep). A name of the plan's qualified table is asked about
+# whatever its shape (QQA, QQA-B); the ticker-shape guard purged its row
+# from the prior tab at the next run, and a report that the run had read
+# was forgotten overnight. A row of a name that this run asks about, or
+# whose days its last run's record holds, is read like the others.
+# Added: 0 functions (parse_prior takes keep). Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -746,7 +769,10 @@ def kept_dates(rows: List[List[Any]], unread_too: Any = None) -> Dict[str, Any]:
     for r in rows:
         sym, day = str(r[0] if r else "").strip().upper(), str(r[1] if len(r) > 1 and r[1] is not None else "").strip()
         note = r[6] if len(r) > 6 else ""
-        if sym and _prior_earnings_unread(note) and sym not in unread:
+        # P2 of b3b9da28: the run's own list (apply_sticky.unread) is the list - the spellings that stood on the PAGES unread. A
+        # row may say "unread" for a spelling that left the pages long before and is kept for its dividend alone: it is not a
+        # spelling that was asked, and must not hold the fallback off. Rows speak only where no list is handed in.
+        if unread_too is None and sym and _prior_earnings_unread(note) and sym not in unread:
             unread.append(sym)                # with or without a day: that its report was not read is what the row knows - of the SECURITY, under this spelling
         if not sym or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):      # the day as the row holds it (a run writes days ahead only); restore_prior leaves out what has passed
             continue
@@ -813,8 +839,20 @@ def restore_prior(prior: Dict[str, Dict[str, Any]], record: Optional[Dict[str, A
 def class_key(symbol: str) -> str:
     """One word for every spelling of a share class: QQA-B.US and QQA.B.US are
     one security, QQAB.US is another. The venue is the part after the last
-    dot; in what stands before it a dash and a dot are the same sign. PURE."""
-    head, dot, venue = str(symbol or "").strip().upper().rpartition(".")
+    dot; in what stands before it a dash and a dot are the same sign.
+    After ChatGPT's review of b3b9da28 (P1-3): the word is made of the code
+    under which the provider is ASKED about the symbol
+    (calendar_provider.request_code) - QQA and QQA.US, QQA.B and QQA.B.US are
+    one request, and so one security: what the run knows of a report is not
+    held apart by the way a page happens to write the name. Of the symbol
+    itself where the provider cannot say. PURE but for the provider's rule."""
+    sym = str(symbol or "").strip().upper()
+    try:
+        from core.providers.calendar_provider import request_code  # noqa: PLC0415
+        sym = str(request_code(sym) or "").strip().upper() or sym
+    except Exception:  # noqa: BLE001 - without the provider's rule the symbol stands for itself
+        pass
+    head, dot, venue = sym.rpartition(".")
     return (head.replace("-", ".") + dot + venue) if dot else venue.replace("-", ".")
 
 
@@ -1112,7 +1150,7 @@ def harvest_symbols(values: List[List[Any]]) -> List[str]:
     return [s for s in out if not (s in seen or seen.add(s))]
 
 
-def parse_prior(values: List[List[Any]]) -> Dict[str, Dict[str, str]]:
+def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str, str]]:
     """v1.1.0: {SYM: {"e": date, "x": date}} from the existing tab —
     FUTURE dates only (rule 3: the past is never carried). "e_then": the
     reports after "e" that the row's note names (P1-1 of 91494745); a name
@@ -1148,7 +1186,11 @@ def parse_prior(values: List[List[Any]]) -> Dict[str, Dict[str, str]]:
         # v1.1.1: junk must not be immortal — a leak row holding a future
         # date would otherwise RESURRECT forever (rule 2). Purged rows die
         # on this run's REPLACE write.
-        if _ticker_guard_enabled() and not _is_ticker_shaped(sym):
+        # (After the review of b3b9da28, found with the model: keep - the names that this run asks about, and those whose days
+        # its last run's record holds. A name of the plan's qualified table is asked about whatever its shape - QQA, QQA-B, which
+        # the provider is asked about as QQA.US and QQA.B.US - and its row is the run's own word, not a leak: purged, the run
+        # forgot overnight a report that it had read, and the name was bought on the fallback's later date.)
+        if _ticker_guard_enabled() and not _is_ticker_shaped(sym) and sym not in (keep or ()):
             parse_prior.junk_purged += 1
             continue
         rec: Dict[str, Any] = {}
@@ -1250,8 +1292,10 @@ def apply_sticky(symbols: List[str],
     ctx_out = {s: dict(ctx.get(s) or {}) for s in symbols}
     # The security -> every spelling under which it stood on the calendar's pages while its report was unread: as the last run's
     # record names them, and the rows whose notes say so.
+    # (P2 of b3b9da28: where the last run's record names them - unread is a list - the rows add nothing: a row of a spelling that
+    # left the pages before the report was unread, kept for its dividend, says "unread" with its security and was never asked.)
     held: Dict[str, set] = {}
-    for x in [y for y in (unread or ()) if str(y or "").strip()] + [y for y, p in prior.items() if p.get("unread")]:
+    for x in [y for y in (unread or ()) if str(y or "").strip()] + ([y for y, p in prior.items() if p.get("unread")] if unread is None else []):
         held.setdefault(class_key(x), set()).add(str(x).strip().upper())
     was_unread = set(held)
     replaced, bad = set(), set()                   # per security, of this run
@@ -1846,7 +1890,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
             _out("ERROR: prior calendar exceeds bounded full-table capacity — preserving tab")
             return 2
         prior_extent = max(min(read_rows, _MAX_CALENDAR_BODY_ROWS + 1), len(prior_values))
-        prior = parse_prior(prior_values)
+        prior = parse_prior(prior_values, symbols)      # (a row of a name that this run asks about is no junk, whatever its shape)
         if lr_on:
             prior_last = parse_prior_last(prior_values, lr_window)
     except Exception as e:
@@ -1862,12 +1906,18 @@ def _run(argv: Optional[List[str]] = None) -> int:
     # be read, or keeps no copy leaves nothing to restore from: the tab is preserved as it is and nothing is published, so that the
     # plan goes on seeing a calendar that is not its run's own - and decides nothing on it - until a person has looked.
     not_its_own = "no run answers for it" if prior and not evidence_on else ""
-    held_unread: List[str] = []               # P1-2 of 49f8b279: the securities whose report was not read, as the last run's record names them
+    held_unread: Optional[List[str]] = None   # P1-2 of 49f8b279: the securities whose report was not read, as the last run's record names them (None: no whole record names any)
     if evidence_on:
         from scripts import plan_publication as _pub  # noqa: PLC0415
         state, last_run = prior_record(book)
         lost = ""
         if state == "whole":
+            # A name whose days the last run's own record holds is no junk on that run's tab either, whatever its shape and
+            # whether a page still names it: its row is read like the others (parse_prior's keep).
+            had = (last_run.get("harvest") or {}).get("dates") if isinstance(last_run.get("harvest"), dict) else None
+            more = [str(x).strip().upper() for x in had if isinstance(x, str)] if isinstance(had, dict) else []
+            if any(x not in prior and x not in symbols and not _is_ticker_shaped(x) for x in more):
+                prior = parse_prior(prior_values, list(symbols) + more)
             # That a report was not read is the SECURITY's, and is kept in the run's record whether a row survives or not: a
             # name that left the pages, or came back under the other spelling of its class, is still unread.
             names = (last_run.get("harvest") or {}).get("unread", []) if isinstance(last_run.get("harvest"), dict) else []

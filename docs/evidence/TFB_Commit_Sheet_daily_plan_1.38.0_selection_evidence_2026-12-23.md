@@ -943,3 +943,95 @@ places of the last-report lane that walked through the marker, and a run without
 
 - As before: the pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of
   O1; the readers of the calendar outside the plan; the ex-dividend evidence with its clock.
+
+## After the review of b3b9da28
+
+ChatGPT ran 1,495 tests on the exact head: *"All four previous P1 cases and the P2 now pass. I reproduced three remaining
+decision-changing defects."* All four points of the last step were ruled - the applicable spellings, both extensions of the shape
+rule with the two changed expectations and the refusal for want of room agreed; the reading of a field in another case changed
+(*"the marker itself is appropriate"*). Two P2 were allowed to follow and are built here; one matter is named for the O1 freeze.
+For the model: *"Add the reverse of the duplicate-field tests, with a distant prior date and a newly reported near date, and test
+permutations of harvested names mapping to the same provider code."* Still the same versions; no scoring weight, entry level or
+order of the candidates changes.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh) | b3b9da28 | This head |
+|---|---|---|
+| **P1-1** QQA has an authenticated 24 Dec; the next answer holds a 12 Nov report: one ordinary earnings list | BLOCK | BLOCK |
+| ... that list followed by an empty `earnings` field; an empty field followed by that list | failed: CLEAR on the 24th, bought | **malformed**, the 12th read: BLOCK |
+| ... an empty `earnings` and the report under `EARNINGS`; the report under `Earnings` alone | failed: CLEAR, bought | **malformed**, the 12th read: BLOCK |
+| **P1-2** QQA and QQB in one request, QQA has 24 Dec; a report of 12 Nov under the code QQB with `ticker` naming QQA | technical | technical |
+| ... with `Ticker` naming QQA; with `ticker` given twice (QQA and QQB), in both orders | the marked name dropped: QQB's alone - QQA CLEAR, bought | **technical** for both |
+| ... a readable code QQA beside a ticker `-` or `#N/A`, 12 Nov; an honest empty answer the next morning | the day given to nobody: bought | the day is QQA's: **BLOCK** (as with a null or a blank) |
+| **P1-3** `QQA.B` and `QQA.B.US` are one request; the primary reports 12 Nov, Yahoo 22 Dec: `QQA.B` first | `QQA.B.US` CLEAR on the 22nd, bought | **BLOCK** on the 12th, both |
+| ... `QQA.B.US` first | BLOCK | BLOCK |
+| **P2** a spelling that left the pages before the report was unread, its row kept for a dividend; the provider turns the other away, Yahoo answers | technical until the provider's own request answers | CLEAR - it never stood on the pages unread |
+| **P2** `QQV.L` asked in another batch; an entry under `QQV.LSE` in QQA's answer | malformed, technical | another request's (failed), as without it |
+
+- **A field that is a marker was said, and is no ordinary failure** (`calendar_provider._earnings_read`): the list given twice or
+  under another name is no report for the request (malformed - what was known does not clear on it), and every entry that its
+  values hold is still read. A report date given twice keeps each day that is a date. *"Preserve unambiguously readable adverse
+  dates for blocking. Otherwise require a technical decision."*
+- **A name that is a marker leaves the entry nobody's**, for the whole request. A second name that is no code and points to no
+  OTHER requested security (`-`, `#N/A`, the code's own ticker without its venue) is a missing value, as a null is: the entry is
+  its code's, malformed, and **its day is read**. One that is cut from another requested code names two securities. A missing
+  value is the same wherever it stands: beside another security's whole code the answer is another request's, with a dash as with
+  a null.
+- **Every symbol of one request has its answer** (`fetch_earnings_report`, `request_code`): the provider's map kept the first
+  symbol that was harvested for a code; the others had no word of the provider's and were answered by the fallback alone. The
+  calendar's run holds what it knows by the request's code (`run_calendar_sync.class_key`): `QQA` and `QQA.US`, `QQA.B`,
+  `QQA-B` and `QQA.B.US` are one security.
+- **The run's own list names the unread spellings** (P2; `apply_sticky`, `kept_dates`): where the last run's record names them,
+  the rows add nothing.
+- **"A requested code" is one of this request** (P2; `_earnings_read`): an untranslated alias counts only where its translated
+  code is in the batch.
+
+### Found beside them
+
+| Found | b3b9da28 | This head |
+|---|---|---|
+| A name of the plan's qualified table without a venue (`QQA`, `QQA-B`) is asked about - and its row was purged from the prior tab at the next run by the ticker-shape guard. Known 12 Nov; the next day an outage, Yahoo names 22 Dec | the 12th forgotten overnight: CLEAR, bought | the row of a name that the run asks about, or whose days its last record holds, is read: **BLOCK** |
+| The model's own harness: in a run with midnight inside, its wrapper handed the next run's record the unread list of an earlier call | hidden - the rows repeated the marks | corrected; it showed as soon as rows stopped speaking beside the record |
+
+- One earlier expectation of this suite changed and is said here because it was reviewed: a code `QQA.US` beside the ticker `QQA`
+  was "an issuer that cannot be told" with no day; it is "a name that is no name" and the day is read (the placeholder rule).
+  The expectations of the last step's duplicate-field cases changed as P1-1 requires (malformed, and the days kept).
+
+### The model
+
+It draws the page's spellings **in their order** from four (`QQA.B.US`, `QQA-B.US`, and `QQA.B` and `QQA-B`, which are asked as
+`QQA.B.US`), and nine more kinds of answer: the list before or after an empty one, under `Earnings` alone, a name under `Ticker`
+beside the other name's code, that code beside this one's ticker without its venue, a dash and `#N/A` beside the readable code, a
+report date given twice, the echoed symbols given twice. Its account holds the answers by the request's code.
+Three seeded parts of 800 sequences: on b3b9da28's code **9,510 faults** of all five rules (A 5,518, B 1,422, C 808, D 1,680, E 82) in 1,550 sequences; on this head **none**, and none in 9,000 further
+sequences on other seeds (3,000 of them four days long). Eleven deliberate breaks - each correction undone by itself - are each caught by a directed case, and eight of them by all three
+parts of the drawn model as well. The three that the model does not see: the provider's binding of the symbols of one request (the
+run's own key by the request's code closes the reviewer's table by itself - each of the two is sufficient there), the rows kept for
+a dividend, and the aliases of other batches (the model draws neither dividends nor translated venues). The reviewed cases of the four reviews are draws of the model (63 draws; 17
+of them fail on b3b9da28's code).
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 the applicable spellings | Agree - "including previously unread spellings that disappear" | unchanged |
+| 2 both extensions of the shape rule, the changed expectations | Agree "as conservative refusals. QQAB.US remains a distinct security when explicitly requested" | unchanged |
+| 3 a field in another case | **Change** according to P1-1 and P1-2 - "the marker itself is appropriate" | malformed; the days kept; the doubt the request's |
+| 4 a run without room publishes nothing | Agree - "preserve the previous page and record together" | unchanged |
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 346. The CI lean list:
+12,361 passed, 26 skipped, none failed. The 36 other test files that touch the changed scripts, with the request-outcomes file:
+1,130 passed, 10 skipped. The repository's workflow audit: errors=0 warnings=0. No existing test outside
+`tests/test_calendar_request_outcomes.py` changed in this step.
+
+### Not covered here (before the O1 freeze)
+
+- The reviewer's: **failed publication evidence.** A run that ends without publishing (exit 2 for want of room, at 4,357 unread
+  names in the reviewer's test) may have just read a nearer report, while the page and record of the run before still stand and
+  clear for their 36 hours. *"Include failed-publication freshness in the append-only calendar evidence already planned for O1. A
+  preserved page remains useful for recovery, but a known failed publication must prevent fresh economic authorization."*
+- As before: the pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of
+  O1; the readers of the calendar outside the plan; the ex-dividend evidence with its clock.
