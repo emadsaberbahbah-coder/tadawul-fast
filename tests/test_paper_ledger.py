@@ -34,11 +34,12 @@ def _live(monkeypatch):
             monkeypatch.delenv(n)
 
 
-def receipt(day=E, primary=(), rebound=(), kind="economic", cls="of record", prices=None):
+def receipt(day=E, primary=(), rebound=(), kind="economic", cls="of record", prices=None, planned=None):
+    """`prices`: the plan's price of a name at its cut, which is also the entry that the plan sealed for it unless `planned` gives another."""
     def d(sym, dec="BUY", **kw):
         row = {"Entry": 100.0, "Qty": 20, "Zone High": 101.0, "Stop": 92.0, "Rank": 1, "Ccy": "USD"} if dec == "BUY" else {"Ccy": "USD"}
         return {"symbol": sym, "decision": dec, "waits_for": "" if dec == "BUY" else "the risk limit", "original": dict(row, **kw)}
-    return {"kind": kind, "class": cls, "session": day.isoformat(), "built_at": day.isoformat() + "T13:00:00+00:00", "evidence": {"publication": {"cut": {"sizing": {"names": {k: {"price": v} for k, v in (prices or {}).items()}}}}},
+    return {"kind": kind, "class": cls, "session": day.isoformat(), "built_at": day.isoformat() + "T13:00:00+00:00", "evidence": {"publication": {"cut": {"sizing": {"names": {k: {"price": v, "planned": {"entry": (planned or {}).get(k, v), "price": v}} for k, v in (prices or {}).items()}}}}},
             "sources": {source: {"day": "technical" if kind != "economic" else "BUY" if any(x[1] == "BUY" for x in found) else "NO BUY",
                                  "decisions": [d(*x[:2], **(x[2] if len(x) > 2 else {})) for x in found]} for source, found in (("primary", primary), ("rebound_list", rebound))}}
 
@@ -88,18 +89,19 @@ def test_l2_one_convention_for_a_pick_and_for_a_name_passed_over():
     n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "decision": "BUY", "class": "of record", "reason": "", "usd": True, "issued": True}
     m = market(names("KD1.US"))
     pick = L.ticket(dict(n, entry=100.0, price=None), m, 20000.0, X)
-    other = L.ticket(dict(n, entry=None, price=100.0, decision="NO BUY"), m, 20000.0, X)
+    other = L.ticket(dict(n, entry=None, price=100.0, decision="NO BUY", planned={"entry": 100.0}), m, 20000.0, X)
     assert pick == other and pick["limit"] == 101.0 and pick["qty"] == 19                                     # 19 x 101 + 2.29 <= 2,000 < 20 x 101
     assert pick["stop"] == pytest.approx(92.0)                                                               # the band's floor of 8 % for a quiet share
     assert L.ticket(dict(n, entry=100.0, price=None), m, 2 * 1010.0 + 22.9, X)["qty"] == 2 and L.ticket(dict(n, entry=100.0, price=None), m, 2 * 1010.0 + 22.8, X)["qty"] == 1
     paid = {"dividends": {E: [(Decimal("2.00"), "ordinary")]}, "splits": {}}
     m = market(names(**{"KD1.US": name(flat(), events=paid)}))
-    assert L.ticket(dict(n, entry=None, price=100.0), m, 20000.0, X)["limit"] == pytest.approx(98 * 1.01)
+    assert L.ticket(dict(n, entry=None, price=100.0, planned={"entry": 98.0}), m, 20000.0, X)["limit"] == 98.98      # what the plan sealed, whatever the list of today says
+    assert L.ticket(dict(n, entry=None, price=100.0, planned={"entry": 100.0}), m, 20000.0, X)["limit"] == 101.0
     assert L.ticket(dict(n, entry=100.0, price=100.0), m, 20000.0, X)["limit"] == 101.0                       # a pick's own entry has it already
 
 
 def test_l2_nothing_of_the_session_or_later_moves_the_ticket():
-    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "usd": True, "issued": True, "entry": 100.0, "price": None}
+    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "usd": True, "issued": True, "decision": "BUY", "entry": 100.0, "price": None}
     wild = flat(d25=(60, 200, 50, 180), d26=(10, 11, 9, 10))
     assert L.ticket(n, market(names(**{"KD1.US": name(wild)})), 20000.0, X) == L.ticket(n, market(names("KD1.US")), 20000.0, X)
 
@@ -287,7 +289,8 @@ def test_l9_a_shorter_look_and_a_silent_source_change_nothing():
     assert L.to_append(table, L.compute(r, m2, 20000.0, DAYS[35])["rows"], DAYS[35].isoformat(), held) == [] and {w for _k, w in held} == {"it would end before what stands"}
     held = []
     silent = market({"KD1.US": name(flat())._replace(events=None), L.SPY: name(flat())})
-    assert L.to_append(table, L.compute(r, silent, 20000.0, DAYS[41])["rows"], DAYS[41].isoformat(), held) == [] and "evidence that an earlier run had is missing" in {w for _k, w in held}
+    more = L.to_append(table, L.compute(r, silent, 20000.0, DAYS[41])["rows"], DAYS[41].isoformat(), held)
+    assert {x["way"] for x in more} == {"F1"} and "evidence that an earlier run had is missing" in {w for _k, w in held}      # the arm that the tariff shuts asks nothing of the name: its days go on
     assert any(x["row_kind"] == "revision" for x in L.to_append(table, L.compute(r, m2, 20000.0, DAYS[41])["rows"], DAYS[41].isoformat()))         # a changed price is told
 
 
@@ -344,7 +347,8 @@ def test_l9_the_entry_of_a_name_that_waits_is_less_the_dividend_of_the_day():
     paid = {"dividends": {E: [(Decimal("2"), "ordinary")]}, "splits": {}}
     day = name([(d, *((100, 100.4, 99.6, 100, 0.98) if d < E else (98, 98.4, 97.6, 98, 1.0))) for d in DAYS], events=paid)
     m = market({"KD1.US": day, "KD2.US": day, "KD3.US": day, L.SPY: name(flat())})
-    r = receipt(primary=[("KD1.US", "BUY", {"Entry": 98.0, "Zone High": 98.98, "Kind": "PICK"}), ("KD2.US", "NO BUY", {"Entry": 100.0, "Kind": "PIPELINE"}), ("KD3.US", "NO BUY")], prices={"KD3.US": 100.0})
+    r = receipt(primary=[("KD1.US", "BUY", {"Entry": 98.0, "Zone High": 98.98, "Kind": "PICK"}), ("KD2.US", "NO BUY", {"Entry": 100.0, "Kind": "PIPELINE"}), ("KD3.US", "NO BUY")],
+                prices={"KD2.US": 100.0, "KD3.US": 100.0}, planned={"KD2.US": 98.0, "KD3.US": 98.0})
     assert {n["symbol"]: L.ticket(n, m, 20000.0, X)["limit"] for n in L.names_of(r)} == {"KD1.US": 98.98, "KD2.US": 98.98, "KD3.US": 98.98}
 
 
@@ -365,7 +369,7 @@ def test_l9_a_name_stays_on_the_source_it_was_first_followed_on():
 
 # ---------------------------------------------------------------- L8
 class Tables:
-    project, dataset, location, session = "p", "d", "US", None
+    project, dataset, location, session, states = "p", "d", "US", None, None
 
     def __init__(self, sealed, bars, ledger=None):
         self.sealed, self.bars, self.ledger, self.loads = sealed, bars, ledger, 0
@@ -383,16 +387,15 @@ def _run(monkeypatch, capsys, tables, now, lost=False, **env):
     import archive_market_series as ams
     import archive_symbol_deep as asd
     import paper_recommendations as pr
-    from scripts import exit_plan as ep
     monkeypatch.setattr(ams, "make_session", lambda: None)
     monkeypatch.setattr(asd, "eodhd_get", lambda *a: [])
     monkeypatch.setattr(pr, "Tables", lambda *a: tables)
     monkeypatch.setattr(pr, "Daily", lambda *a: type("H", (), {"halts": lambda self: {}})())
-    monkeypatch.setattr(ep, "read_states", lambda *a: {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS}})
+    monkeypatch.setattr(L, "read_market", lambda *a: tables.states or {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS}})
 
     def append(t, new):
         t.loads += 1
-        t.ledger = (t.ledger or []) + [{k: v for k, v in r.items() if k != "written_at"} for r in new]
+        t.ledger = (t.ledger or []) + [dict(r) for r in new]
     if not lost:
         monkeypatch.setattr(L, "append", append)
     rc = L.main([], now=now, env=dict({"EODHD_API_KEY": "k-e-y", "TFB_PAPER_LEDGER_FROM": "2026-11-02"}, **env))
@@ -430,19 +433,17 @@ def test_l8_main(monkeypatch, capsys):
     n = len(t.ledger)
     tied = [r["event"] for r in t.ledger if r["row_kind"] == "bound"]
     without = dr.missing_sessions([day.isoformat()], dt.date(2026, 11, 2), DAYS[33])
-    assert {e: tied.count(e) for e in set(tied)} == {"decision": 1, "settings": 1, "source": 3, "ties": 1, "missing": len(without)} and len(without) > 5
+    assert {e: tied.count(e) for e in set(tied)} == {"decision": 1, "settings": 1, "source": 3, "ties": 1, "missing": len(without), "state": 10} and len(without) > 5      # the session before the decision, and the nine told
     assert {r["class"] for r in t.ledger} == {"of record"} and L.verify(t.ledger) == [] and "rehearsal: no decision of a finished session since 2026-11-02" in said
     kept = next(r for r in t.ledger if r["event"] == "source" and r["symbol"] == "KD1.US")
     kept["body"] = json.dumps({"source": "research"})                                                         # it was first followed there, and those prices are gone
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 0 and len(t.ledger) == n and "0 stream(s) told again" in said and "evidence that an earlier run had is missing" in said
-    kept["body"] = json.dumps({"source": "deep"})
+    marks = t.ledger[n:]
+    assert rc == 0 and {r["row_kind"] for r in marks} == {"evidence"} and {r["event"] for r in marks} == {"absent"} and "0 stream(s) told again" in said and "evidence that an earlier run had is missing" in said
+    assert "primary, primary: no figure is said today" in said and "%" not in said.split("primary, primary:")[1].splitlines()[0]
+    kept["body"], t.ledger, t.loads = json.dumps({"source": "deep"}), t.ledger[:n], 1
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_START_SAR="800000")
     assert rc == 1 and "the settings are not those" in said and len(t.ledger) == n
-    seal, t.sealed = t.sealed, _sealed(DAYS[26], receipt(DAYS[26], primary=[("KD1.US", "BUY")]))
-    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 1 and "cannot be proven any more" in said and len(t.ledger) == n
-    t.sealed = seal
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
     assert rc == 0 and t.loads == 1 and len(t.ledger) == n and "0 new; 0 stream(s) told again" in said
     t.ledger = None
@@ -491,14 +492,35 @@ def test_l10_a_decision_whose_proofs_are_gone_is_not_no_decision(monkeypatch, ca
     t, now, _said = _ledger(monkeypatch, capsys, (E, BUY1()))
     n = len(t.ledger)
     t.sealed = _sealed(E, BUY1(), proofs=False)
+    assert _run(monkeypatch, capsys, t, now)[0] == 1 and len(t.ledger) == n          # with the switch off nothing is written, not even the stop
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 1 and "of record: stopped: Unbound: a decision that the ledger follows cannot be proven any more" in said and len(t.ledger) == n and t.loads == 1
+    assert rc == 1 and "of record: stopped: Unbound: a decision that the ledger follows cannot be proven any more" in said and [r["event"] for r in t.ledger[n:]] == ["absent", "ties"] and t.loads == 2
     assert "no decision of a finished session" not in said.split("rehearsal:")[0] and "%" not in said      # no figure of the class was said
     t.sealed = []                                                            # and with every receipt gone
     assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 1
     t.sealed = None                                                          # and with the table of the receipts gone
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
     assert rc == 1 and "cannot be proven any more" in said and "nothing to follow" not in said
+    assert len(t.ledger) == n + 2 and L.verify(t.ledger) == []               # marked once
+    t.sealed = _sealed(E, BUY1())                                            # it answers again within ten sessions: the ledger goes on, and says that it was away
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and [r["event"] for r in t.ledger[n + 2:]] == ["answers", "ties"] and "0 stream(s) told again" in said and L.verify(t.ledger) == []
+
+
+def test_l10_evidence_that_stays_away_is_withdrawn_for_good(monkeypatch, capsys):
+    """Ruling Q1 of 81057265. Marked at once; after ten sessions of the exchange "withdrawn", and then it does not count when it comes back."""
+    t, now, _said = _ledger(monkeypatch, capsys, (E, BUY1()))
+    n = len(t.ledger)
+    at = lambda k: dt.datetime.combine(DAYS[k], dt.time(23, 50), tzinfo=dt.timezone.utc)  # noqa: E731
+    t.sealed = []
+    for k, more in ((33, ["absent", "ties"]), (38, []), (43, ["withdrawn", "ties"]), (44, [])):
+        before = len(t.ledger)
+        rc, said = _run(monkeypatch, capsys, t, at(k), TFB_PAPER_LEDGER_WRITE="on")
+        assert rc == 1 and [r["event"] for r in t.ledger[before:]] == more, (k, said)
+    assert "stopped for good: the evidence of a decision has been away since %s" % DAYS[33].isoformat() in said and len(t.ledger) == n + 4 and L.verify(t.ledger) == []
+    t.sealed = _sealed(E, BUY1())
+    rc, said = _run(monkeypatch, capsys, t, at(45), TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "only a registered amendment goes on from there" in said and len(t.ledger) == n + 4
 
 
 def test_l10_a_session_without_a_decision_never_gets_one_afterwards(monkeypatch, capsys):
@@ -510,14 +532,17 @@ def test_l10_a_session_without_a_decision_never_gets_one_afterwards(monkeypatch,
     n, both = len(t.ledger), [*_sealed(E, BUY1()), *_sealed(later, BUY1(later))]
     t.sealed = both
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 1 and "a session that the ledger holds as without a decision has one now" in said and len(t.ledger) == n and t.loads == 1
-    t.sealed = _sealed(later, BUY1(later))                                   # as it was: nothing new, nothing told again
+    assert rc == 1 and "a session that the ledger holds as without a decision has one now" in said and [r["event"] for r in t.ledger[n:]] == ["contradicted", "ties"] and t.loads == 2
+    t.sealed = _sealed(later, BUY1(later))                                   # as it was: "an established contradiction stays blocked even if the evidence returns"
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 1 and "stopped for good: a session that the ledger holds as without a decision has one now" in said and len(t.ledger) == n + 2 and L.verify(t.ledger) == []
+    t.ledger = t.ledger[:n]
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
     assert rc == 0 and "0 new; 0 stream(s) told again" in said and len(t.ledger) == n
     two = [*_sealed(E, BUY1()), *_sealed(E, receipt(E, primary=[("KD2.US", "BUY")]))]      # two receipts sealed for one session: a conflict is no missing day
     t.sealed = [*two, *_sealed(later, BUY1(later))]
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 1 and "for another cause" in said and len(t.ledger) == n
+    assert rc == 1 and "for another cause" in said and [r["event"] for r in t.ledger[n:]] == ["contradicted", "ties"]
 
 
 @pytest.mark.parametrize("gone,word", [("settings", "not those that it sealed last"), ("decision", "not those that it sealed last"), ("missing", "not those that it sealed last"),
@@ -602,3 +627,249 @@ def test_l11_what_stops_one_class_leaves_the_other(monkeypatch, capsys):
     assert rc == 0 and "rehearsal: %d row(s) written before; 0 new" % n in said and "of record: appended 0 row(s)" in said
     assert L.CLASSES == ("of record", "rehearsal") and [r["class"] for r in L.receipts_of({E.isoformat(): [dict(json.loads(x["row_json"]), written_at=dr._micros(json.loads(x["row_json"])["written_at"])) for x in _sealed(E, trial)]}, "rehearsal")[0]] == ["rehearsal"]
     assert L.receipts_of({E.isoformat(): [dict(json.loads(x["row_json"]), written_at=dr._micros(json.loads(x["row_json"])["written_at"])) for x in _sealed(E, trial)]}, "of record") == ([], [])
+
+
+# ---------------------------------------------------------------- L12: the other findings of 81057265
+def split(k, ratio):
+    return {"dividends": {}, "splits": {DAYS[k]: ratio}}
+
+
+def steps(*parts):
+    """Bars at each price from each day on, with the adjustment that the later ones ask: parts = ((day number, price, adjustment), ...)."""
+    out = []
+    for n, d in enumerate(DAYS[:60]):
+        _k, price, adj = [x for x in parts if x[0] <= n][-1]
+        out.append((d, price, price * 1.004, price * 0.996, price, adj))
+    return out
+
+
+def test_l12_a_horizon_settles_a_split_as_the_portfolio_does():
+    """P1-1: 19 shares at 100, 1 for 25 at 2,500, then 2 for 1: held as 0.76 of a share, the horizon of five sessions said +99.64 %."""
+    both = {"dividends": {}, "splits": {DAYS[27]: 1 / 25, DAYS[28]: 2.0}}
+    m = market({"KD1.US": name(steps((0, 100, 50.0), (27, 2500, 2.0), (28, 2500, 1.0)), events=both)})
+    fee, free = float(P.fee_of(19, P.RULES)), dict(X, fee_min=0.0, fee_per_share=0.0)
+    assert L.held_return("KD1.US", m, E, 100.0, 19, 5, X) == pytest.approx(1900 / (1900 + fee) - 1, abs=1e-12)      # 0.76 x 2,500 paid at that open, and nothing read or sold after it
+    assert L.held_return("KD1.US", m, E, 100.0, 19, 5, free) == 0.0
+    gone = m._replace(names={"KD1.US": name([r for r in steps((0, 100, 50.0), (27, 2500, 2.0)) if r[0] <= DAYS[27]], events=both)})
+    assert L.held_return("KD1.US", gone, E, 100.0, 19, 5, free) == 0.0                                              # no later price is asked for
+    kept = market({"KD1.US": name(steps((0, 100, 3.0), (27, 300, 1.0)), events=split(27, 1 / 3))})
+    assert L.held_return("KD1.US", kept, E, 100.0, 20, 5, free) == 0.0                                              # 6 shares and two thirds of one
+    got = P.run("primary", [{"withdrawn": None, "session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "rank": 1, "qty": 20, "limit": 101.0, "stop": 92.0, "fault": ""}], kept, 100000.0,
+                DAYS[30], dict(P.RULES, share_of_volume=1.0, fee_min=0.0, fee_per_share=0.0, slip=0.0, floor_pct=0.0, positions=None, name_pct=None, loss_pct=None, loss_all_pct=None))
+    assert got["values"][DAYS[30].isoformat()] == 100000.0
+
+
+def test_l12_the_ticket_is_sized_exactly():
+    """P1-5: equity 20,892.01, entry 108.75: 19 shares with the commission cost 2,089.201, a tenth of it exactly - and the ticket was 18."""
+    n = {"session": E.isoformat(), "source": "primary", "symbol": "KD1.US", "decision": "BUY", "usd": True, "issued": True, "entry": 108.75, "price": None}
+    m = market(names(**{"KD1.US": name(flat(108.75))}))
+    for equity in (20892.01, Decimal("20892.01")):
+        got = L.ticket(n, m, equity, X)
+        assert (got["qty"], got["limit"]) == (19, 109.8375) and 19 * Decimal("109.8375") + P.fee_of(19, X) == Decimal("2089.201")
+    assert L.ticket(n, m, Decimal("20892.00"), X)["qty"] == 18
+    book = L.compute([receipt(primary=[("KD1.US", "BUY")])], market(names("KD1.US")), 20000.0, DAYS[30])["books"][("primary", "primary")]
+    before = L.equity_before(book, DAYS[29].isoformat(), 20000.0)
+    assert isinstance(before, Decimal) and float(before) == book["values"][DAYS[28].isoformat()]
+
+
+def test_l12_a_source_is_judged_by_bars_that_can_be_used():
+    """P1-6: the deep history had the entry's bar without its adjustment: it was counted, and the name was bound to it."""
+    need, deep = DAYS[5:26], RAW(DAYS[:40])
+    assert L.choose({"deep": deep, "research": RAW(DAYS[:30])}, [], need) == "deep"
+    for key, bad in (("adj_close", None), ("volume", None), ("low", None), ("close", None)):
+        hurt = [dict(r, **({key: bad} if r["date"] == E.isoformat() else {})) for r in deep]
+        assert L.choose({"deep": hurt, "research": RAW(DAYS[:30])}, [], need) == "research", key
+
+
+def test_l12_a_source_is_bound_with_the_first_decision_that_is_told(monkeypatch, capsys):
+    """P1-6: KD2's decision is a session later, its deep history ends the day before it and the research one a day after that. The first run
+    told KD1 alone, and bound KD2 to the research tables; a first run on the final evidence follows it on the deep history."""
+    later = DAYS[26]
+    bar = lambda sym, src, days: [{"source": src, "symbol": sym, "date": d.isoformat(), "open": 100, "high": 100.5, "low": 99.5, "close": 100, "adj_close": 100, "volume": 1e6} for d in days]  # noqa: E731
+    rest = [*bar("KD1.US", "deep", DAYS[:60]), *bar(L.SPY, "deep", DAYS[:60])]
+    first, whole = [*rest, *bar("KD2.US", "deep", DAYS[:25]), *bar("KD2.US", "research", DAYS[:26])], [*rest, *bar("KD2.US", "deep", DAYS[:60]), *bar("KD2.US", "research", DAYS[:26])]
+    sealed = [*_sealed(E, BUY1()), *_sealed(later, receipt(later, primary=[("KD2.US", "BUY")]))]
+    at = lambda k: dt.datetime.combine(DAYS[k], dt.time(23, 50), tzinfo=dt.timezone.utc)  # noqa: E731
+    t = Tables(sealed, first)
+    rc, said = _run(monkeypatch, capsys, t, at(26), TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and {r["symbol"] for r in t.ledger if r["event"] == "source"} == {"KD1.US", L.SPY}, said
+    assert not [r for r in t.ledger if r["symbol"] == "KD2.US"] and later.isoformat() not in {str(r["session"]) for r in t.ledger if r["event"] in ("missing", "decision")}
+    t.bars = whole
+    assert _run(monkeypatch, capsys, t, at(33), TFB_PAPER_LEDGER_WRITE="on")[0] == 0
+    alone = Tables(sealed, whole)
+    assert _run(monkeypatch, capsys, alone, at(33), TFB_PAPER_LEDGER_WRITE="on")[0] == 0
+    said_of = lambda tb: {(r["ref"], r["body"]) for r in tb.ledger if r["row_kind"] in ("name", "portfolio") or r["event"] == "source"}  # noqa: E731
+    assert said_of(t) == said_of(alone) and [body(r) for r in t.ledger if r["event"] == "source" and r["symbol"] == "KD2.US"] == [{"source": "deep"}]
+
+
+@pytest.mark.parametrize("was,now,stays", [
+    ((0.01, 0.02), (None, 0.02), True), ((0.01, None), (None, None), True), ((None, 0.02), (0.01, None), True), ((0.01, None), (None, 0.02), True),
+    ((0.01, None), (0.01, 0.02), False), ((None, None), (0.01, None), False), ((0.01, None), (0.03, None), False)])
+def test_l12_each_figure_has_evidence_of_its_own(was, now, stays):
+    """P1-9: the row lacked the index, so it was taken for one that may lose the share's own return as well."""
+    row = lambda v: {"ref": "a", "revision": 0, "row_kind": "name", "decision_session": E.isoformat(), "session": DAYS[30].isoformat(), "source": "primary", "way": "one convention", "symbol": "KD1.US",  # noqa: E731
+                     "event": "after_5", "class": "of record", "body": json.dumps({"net": v[0], "spy": v[1], "sessions": 5})}
+    held = []
+    new = L.to_append([dict(row(was), id="x")], [row(now)], DAYS[40].isoformat(), held)
+    assert (new == [] and [w for _k, w in held] == ["evidence that an earlier run had is missing"]) if stays else (len(new) == 2 and not held)
+
+
+def test_l12_the_plan_s_own_entry_decides_what_a_name_that_waits_would_have_cost():
+    """P1-11: a dividend that the provider calls special: a pick stood at 98.98 and the same name in the pipeline at 101.00."""
+    paid = {"dividends": {E: [(Decimal("2"), "special")]}, "splits": {}}
+    day = name([(d, *((100, 100.4, 99.6, 100, 0.98) if d < E else (98, 98.4, 97.6, 98, 1.0))) for d in DAYS], events=paid)
+    m = market({"KD1.US": day, "KD2.US": day, "KD3.US": day, L.SPY: name(flat())})
+    row = {"Entry": 100.0, "Kind": "PIPELINE"}
+    r = receipt(primary=[("KD1.US", "BUY", {"Entry": 98.0, "Zone High": 98.98, "Kind": "PICK"}), ("KD2.US", "NO BUY", row)], prices={"KD2.US": 100.0}, planned={"KD2.US": 98.0})
+    assert [L.ticket(n, m, 20000.0, X)["limit"] for n in L.names_of(r)] == [98.98, 98.98]
+    for cut, why in ((None, "the plan sealed no entry of the name"), ({"entry": None}, "the plan had no price for the name"), ({"entry": 0}, "the plan had no price"), ("x", "the plan had no price")):
+        with pytest.raises(L.xr.Unresolved, match=why):
+            L.ticket(dict(L.names_of(r)[1], planned=cut), m, 20000.0, X)
+
+
+# ---------------------------------------------------------------- L13: the market's states (P1-10 of 81057265)
+def _chart(closes, last=DAYS[33], none=()):
+    from scripts import us_sessions as u
+    days, d = [], last
+    while len(days) < len(closes):
+        if u.is_session(d):
+            days.append(d)
+        d -= dt.timedelta(days=1)
+    days = days[::-1]
+    ts = [int(dt.datetime(x.year, x.month, x.day, 14, 30, tzinfo=dt.timezone.utc).timestamp()) for x in days]
+    v = [None if x in none else c for x, c in zip(days, closes)]
+    return {"chart": {"result": [{"meta": {"symbol": "X", "gmtoffset": -18000}, "timestamp": ts, "indicators": {"quote": [{"open": v, "high": v, "low": v, "close": v, "volume": [1] * len(v)}], "adjclose": [{"adjclose": v}]}}]}}
+
+
+def _opener(spy, vix):
+    import contextlib
+    import io
+
+    def open_(req, timeout):
+        got = vix if "VIX" in req.full_url else spy
+        if got is None:
+            raise OSError("no answer")
+        return contextlib.closing(io.BytesIO(json.dumps(got).encode()))
+    return open_
+
+
+def test_l13_the_reading_is_the_live_rule_s_own(monkeypatch):
+    from scripts import market_regime as mr
+    monkeypatch.setattr(mr, "_SLEEP", lambda s: None)
+    now = dt.datetime.combine(DAYS[33], dt.time(23, 50), tzinfo=dt.timezone.utc)
+    spy, vix = _chart([400 + (n % 7) - (30 if n > 380 else 0) for n in range(400)]), _chart([18 + n % 9 for n in range(400)])
+    ours, live = L.read_market(now, _opener(spy, vix)), mr.read_states(now, _opener(spy, vix))
+    assert ours["ok"] and all(ours[k] == live[k] for k in ("by_day", "fund_days", "vix_days", "fund_unadjusted")) and set(ours["inputs"]) == set(ours["by_day"])
+    one = ours["inputs"][DAYS[33]]
+    assert one["fund_closes"] == 250 and len(one["fund_sha256"]) == 64 and one["vix_close"] == 18 + 399 % 9 and one["figures"]["r1"] is not None
+    assert L.read_market(now + dt.timedelta(days=9), _opener(spy, vix))["ok"] is False and L.read_market(now, _opener(None, vix))["ok"] is False
+
+
+def test_l13_a_state_is_bound_once_and_one_without_its_vix_is_waited_for(monkeypatch):
+    from scripts import market_regime as mr
+    monkeypatch.setattr(mr, "_SLEEP", lambda s: None)
+    now = dt.datetime.combine(DAYS[33], dt.time(23, 50), tzinfo=dt.timezone.utc)
+    spy = _chart([400 + n * 0.1 for n in range(400)])
+    storm = [15.0] * 390 + [30.0] * 10
+    whole = L.read_market(now, _opener(spy, _chart(storm)))
+    days = DAYS[24:34]
+    states, reach, rows_, other = L.state_rows([], whole, days, DAYS[33], "of record", "t")
+    assert reach == DAYS[33] and len(rows_) == 10 and other == 0 and {v["state"] for v in states.values()} == {"shock"} and set(states) == set(days)
+    said = body(rows_[0])
+    assert said["state"]["label"] == "stress" and said["inputs"]["vix_close"] == 30.0 and said["read_at"] == "t" and "market_regime.py 1." in said["rule"]
+    # the VIX does not answer: every state still reads, as another one ...
+    blind = L.read_market(now, _opener(spy, None))
+    assert blind["ok"] and {blind["by_day"][d]["state"] for d in days} == {"calm"}
+    again, reach, new, other = L.state_rows(rows_, blind, days, DAYS[33], "of record", "u")
+    assert again == states and reach == DAYS[33] and new == []                 # ... and moves nothing that was bound
+    assert L.state_rows([], blind, days, DAYS[33], "of record", "u")[:3] == ({}, DAYS[24] - dt.timedelta(days=1), [])      # nor is it bound: the ledger waits for it
+    part = L.state_rows(rows_[:4], blind, days, DAYS[33], "of record", "u")
+    assert part[1] == DAYS[27] and len(part[0]) == 4 and part[2] == []
+    # other closes today: said, and not used
+    calm = L.read_market(now, _opener(spy, _chart([15.0] * 400)))
+    assert L.state_rows(rows_, calm, days, DAYS[33], "of record", "v")[0] == states and L.state_rows(rows_, calm, days, DAYS[33], "of record", "v")[3] == 10
+    # one that has not come after ten sessions is bound as not read, and stays so
+    hole = L.read_market(now, _opener(spy, _chart(storm, none={DAYS[20]})))
+    late = DAYS[19:34]
+    states, reach, rows_, _o = L.state_rows([], hole, late, DAYS[33], "of record", "t")
+    assert reach == DAYS[33] and DAYS[20] not in states and body(rows_[1])["state"] is None and "the VIX has no close" in body(rows_[1])["why"]
+    assert DAYS[20] not in L.state_rows(rows_, L.read_market(now, _opener(spy, _chart(storm))), late, DAYS[33], "of record", "u")[0]
+
+
+def test_l13_the_run_keeps_the_stop_that_the_bound_state_gave(monkeypatch, capsys):
+    """An answer that turned the states of the days told moves nothing; a day that has none yet ends what is told."""
+    t, now, said = _ledger(monkeypatch, capsys, (E, BUY1()))
+    n = len(t.ledger)
+    assert "the market's states to %s" % DAYS[33].isoformat() in said
+    t.states = {"ok": True, "by_day": {d: {"state": "calm", "rising": False} for d in DAYS}}
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and "10 bound state(s) of the market read otherwise today" in said and "0 new; 0 stream(s) told again" in said and len(t.ledger) == n
+    t.states = {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS if d <= DAYS[34]}}
+    rc, said = _run(monkeypatch, capsys, t, dt.datetime.combine(DAYS[36], dt.time(23, 50), tzinfo=dt.timezone.utc), TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and "prices are whole to %s, the market's states to %s" % (DAYS[36], DAYS[34]) in said and max(str(r["session"]) for r in t.ledger if r["row_kind"] == "portfolio") == DAYS[34].isoformat()
+    less = [r for r in t.ledger if r["event"] != "state"]
+    assert "a close of the ledger has no bound state of the market" in L.verify(less) and L.verify(t.ledger) == []
+
+
+# ---------------------------------------------------------------- L14: evidence that goes and comes (ruling Q2), and the P2s
+def test_l14_a_stream_s_evidence_is_marked_withdrawn_and_answers():
+    key, day = ("name", "of record", "primary", "one convention", E.isoformat(), "KD1.US"), lambda k: DAYS[k].isoformat()
+    table = L.evidence_rows([], [(key, "why")], day(30))
+    assert [(r["event"], r["symbol"], r["session"], body(r)["since"]) for r in table] == [("absent", "KD1.US", day(30), day(30))] and set(table[0]) == {c["name"] for c in L.SCHEMA} - {"written_at", "run_id", "script_version"}
+    assert L.evidence_rows(table, [(key, "why")], day(30)) == [] and L.evidence_rows(table, [(key, "why")], day(39)) == []
+    gone = L.evidence_rows(table, [(key, "why")], day(40))
+    assert [(r["event"], body(r)["since"]) for r in gone] == [("withdrawn", day(30))] and L.evidence_rows(table + gone, [(key, "why")], day(41)) == []
+    back = L.evidence_rows(table + gone, [], day(42))
+    assert [r["event"] for r in back] == ["answers"] and L.evidence_rows(table + gone + back, [], day(43)) == []
+    twice = L.evidence_rows(table + gone + back, [(key, "why")], day(44))
+    assert [(r["event"], body(r)["since"]) for r in twice] == [("absent", day(44))] and len({r["id"] for r in table + gone + back + twice}) == 4
+    assert L.to_append(table + gone + back, []) == [] and L.verify([]) == []
+
+
+def test_l14_no_figure_is_said_of_what_lacks_its_evidence():
+    r = receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], prices={"KD2.US": 100.0})
+    got = L.compute([r], market(names("KD1.US", "KD2.US")), 20000.0, DAYS[30])
+    plain = "\n".join(L.summary(got, [r], [], []))
+    assert "names, of record, primary, not recommended" in plain and "primary, primary, 20" in plain
+    away = [(("name", "of record", "primary", "one convention", E.isoformat(), "KD2.US"), "w"), (("portfolio", "of record", "primary", "primary"), "w")]
+    said = "\n".join(L.summary(got, [r], [], [], away))
+    assert "names, of record, primary, not recommended" not in said and "primary, primary: no figure is said today: w" in said and "left out of what follows: 1" in said and "names, of record, primary, recommended" in said
+
+
+def test_l14_the_read_back_holds_the_time_of_the_writing():
+    one = dict({k["name"]: "a" for k in L.SCHEMA}, revision=0, written_at="2026-11-06T09:41:00.000001Z")
+    assert L.read_back([dict(one)], [one]) and not L.read_back([dict(one, written_at="2026-11-06T09:41:00.000002Z")], [one])
+    src = (ROOT / "scripts" / "paper_ledger.py").read_text(encoding="utf-8")
+    assert "FORMAT_TIMESTAMP('%%Y-%%m-%%dT%%H:%%M:%%E6SZ', written_at)" in src
+
+
+@pytest.mark.parametrize("ends,names_,fine", [(["failed", ""], 2, True), (["done"], 1, True), ([""], 1, False), (["failed"] * 4, 4, False)])
+def test_l14_a_load_that_failed_for_good_goes_in_under_the_next_name(monkeypatch, ends, names_, fine):
+    from scripts import archive_to_bigquery as bq
+    seen, left = [], list(ends)
+
+    def load(*a):
+        seen.append(a[7])
+        if not (left and left[0] == "" and len(seen) > 1):
+            raise RuntimeError("load paper_ledger: start 409 Already Exists: Job p:US.x")
+    monkeypatch.setattr(bq, "_load", load)
+    monkeypatch.setattr(L, "_ended", lambda tables, job: left.pop(0))
+    t = Tables([], [], ledger=[])
+    if fine:
+        L.append(t, [{"id": "a"}])
+    else:
+        with pytest.raises(RuntimeError, match="being loaded by another run|failed under every name"):
+            L.append(t, [{"id": "a"}])
+    assert len(seen) == names_ and len(set(seen)) == names_ and all(x.startswith(seen[0]) for x in seen)
+
+
+def test_l14_how_a_job_ended_is_read_from_its_record():
+    said = lambda code, status: type("T", (), {"project": "p", "location": "US", "session": type("S", (), {"get": lambda self, url, timeout: type("R", (), {"status_code": code, "json": lambda self: {"status": status}})()})()})  # noqa: E731
+    for code, status, want in ((200, {"state": "DONE"}, "done"), (200, {"state": "DONE", "errorResult": {"message": "x"}}, "failed"), (200, {"state": "RUNNING"}, ""), (404, {}, "")):
+        assert L._ended(said(code, status), "j") == want
+
+
+def test_l14_a_half_day_is_over_at_its_own_close():
+    at = lambda *a: L.last_session(dt.datetime(*a, tzinfo=dt.timezone.utc))  # noqa: E731
+    assert at(2026, 12, 24, 17, 59) == "2026-12-23" and at(2026, 12, 24, 18, 0) == "2026-12-24" and at(2026, 12, 24, 19, 0) == "2026-12-24"
+    assert at(2026, 12, 23, 20, 59) == "2026-12-22" and at(2026, 12, 23, 21, 0) == "2026-12-23" and at(2026, 12, 25, 22, 0) == "2026-12-24" and at(2026, 12, 28, 14, 0) == "2026-12-24"

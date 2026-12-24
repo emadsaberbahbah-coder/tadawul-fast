@@ -479,3 +479,108 @@ def test_p8_the_tariff_leaves_the_feasibility_arm_no_first_ticket_of_three_order
     # ... and the portfolio says so of the largest ticket that F1 allows there: 14 shares at 101 are 1,414 of 1,493.33
     got = go([order(qty=14)], {"KD1.US": name(flat())}, capital=80000 / 3.75, through=E, **dict(pl.F1, fee_min=1.99, fee_per_share=0.0199))
     assert why(got) == [("KD1.US", "the commissions are too large for the ticket where its sale takes two orders: infeasible under the tariff")] and not got["open"]
+
+
+# ---------------------------------------------------------------- P13: the review of 81057265
+def test_p13_an_event_on_a_day_without_trading_is_told_on_its_own_date():
+    """P1-2: a split of 2 for 1 on a verified halted session, and another name bought that session: it was told a session later."""
+    day = DAYS[27]
+    rows = [(d, *((100, 100.4, 99.6, 100, 0.5) if d < day else (50, 50.2, 49.8, 50, 1.0))) for d in DAYS[:60] if d != day]
+    for listed in ({"dividends": {}, "splits": {day: 2.0}}, {"dividends": {day: [(Decimal("2"), "ordinary")]}, "splits": {}}):
+        shut = name(rows, events=listed)._replace(halts={day})
+        got = go([order(), order("KD2.US", day=day)], {"KD1.US": shut, "KD2.US": name(flat())})
+        assert not got["whole"] and got["not_whole_from"] == day.isoformat() and got["rows"][-1]["why"] == "an event on a day without trading" and got["rows"][-1]["symbol"] == "KD1.US"
+        assert events(got, "KD2.US") == []                                                # nothing was reserved beside a position that nobody can value
+    quiet = name([r for r in flat() if r[0] != day])._replace(halts={day})
+    got = go([order(), order("KD2.US", day=day)], {"KD1.US": quiet, "KD2.US": name(flat())})      # a halt by itself stops nothing
+    assert got["whole"] and [e[0] for e in events(got, "KD2.US")] == ["reserved", "bought"]
+
+
+@pytest.mark.parametrize("at,buys", [(20, False), (24, False), (25, False), (3, True)])
+def test_p13_a_split_on_a_halted_day_leaves_the_volume_s_basis_unknown(at, buys):
+    """... "the same for the liquidity lookback". On the last session before the order, or the order's own, a halted split changed no
+    volume at all: the cap was of the old shares."""
+    day = DAYS[at]
+    rows = [(d, *((100, 100.4, 99.6, 100, 0.5) if d < day else (50, 50.2, 49.8, 50, 1.0))) for d in DAYS[:60] if d != day]
+    shut = name(rows, events={"dividends": {}, "splits": {day: 2.0}})._replace(halts={day})
+    if buys:
+        assert P.liquid(shut, E, DAYS, dict(P.RULES, share_of_volume=1.0)) == 1000000
+    else:
+        with pytest.raises(xr.Unresolved, match="an event on a day without trading"):
+            P.liquid(shut, E, DAYS, dict(P.RULES, share_of_volume=1.0))
+
+
+@pytest.mark.parametrize("kind,word,whole", [("ordinary", "reserved", True), ("special", "turned_away", True), ("unknown", "unresolved", False)])
+def test_p13_a_dividend_of_unknown_kind_decides_no_purchase(kind, word, whole):
+    """P1-3: an ordinary dividend permits the purchase beside a position that is sold at this open, a special one refuses it. Of an
+    unknown kind the purchase went through."""
+    x = 29                                                                               # the rule says SELL at the close before it
+    fall = {n: 100 - 1.4 * (n - 25) for n in range(26, 29)}
+    def px(n):
+        return fall.get(n, 100 if n < 26 else fall[28] - 1.0)
+    rows = [(DAYS[n], px(n), px(n) * 1.001, px(n) * 0.999, px(n), 1 - 1.0 / fall[28] if n < x else 1.0) for n in range(60)]
+    paid = {"dividends": {DAYS[x]: [(Decimal("1.0"), kind)]}, "splits": {}}
+    names = {"KD1.US": name(rows, events=paid), "KD2.US": name(flat())}
+    held = P.run("primary", [order(stop=80.0)], market(names), 100000.0, DAYS[28], dict(FREE, loss_all_pct=8.0))
+    if not [r for r in held["rows"] if r["event"] == "to_sell" and r["why"] == "all"]:      # force the queued sale where the band of this tape does not give it
+        real = P.Position.after_close
+
+        def queued(self, day, keep):
+            real(self, day, keep)
+            if day == DAYS[28]:
+                self.plan = "all"
+        P.Position.after_close = queued
+    try:
+        both = [order(stop=80.0), order("KD2.US", day=DAYS[x])]
+        got = go(both, names, through=DAYS[x], loss_all_pct=8.0)
+        assert events(got, "KD2.US")[0][0] == word and got["whole"] is whole
+        if kind == "unknown":
+            assert "a dividend of unknown kind decides" in got["rows"][-1]["why"]
+            free = go(both, names, through=DAYS[x])                                     # no line of the loss: the stop decides nothing, and the purchase stands
+            assert free["whole"] and [e[0] for e in events(free, "KD2.US")] == ["reserved", "bought"]
+            full = go(both, names, through=DAYS[x], loss_all_pct=8.0, positions=1)      # refused for another cause: the kind decides nothing
+            assert full["whole"] and events(full, "KD2.US")[0][0] == "turned_away"
+    finally:
+        if "real" in locals():
+            P.Position.after_close = real
+
+
+def test_p13_what_the_tariff_refuses_asks_for_no_evidence():
+    """P1-4: one share at 101 with a stop at 93 and no prices ended the arm as unresolved, though two commissions are 4.53 % of it."""
+    from scripts import paper_ledger as pl
+    fees = {"fee_min": 1.99, "fee_per_share": 0.0199}
+    f1 = dict(pl.F1, **fees)
+    got = go([order(qty=1, stop=93.0)], {}, capital=80000 / 3.75, through=E, **f1)
+    assert got["whole"] and why(got) == [("KD1.US", "the commissions are too large for the ticket: infeasible under the tariff")]
+    # the largest ticket that the lines allow is the one that is asked about: 50 shares are wanted, and 7 % of the start allows 14
+    got = go([order(qty=50, stop=99.0)], {}, capital=80000 / 3.75, through=E, **f1)
+    assert got["whole"] and why(got)[0][1].endswith("where its sale takes two orders: infeasible under the tariff")
+    # a ticket that the tariff lets through still needs its evidence, and the final quantity is asked again
+    got = go([order(qty=50, stop=99.0)], {}, capital=60000.0, through=E, **f1)
+    assert not got["whole"] and got["rows"][-1]["why"] == "no prices for the name"
+    thin = go([order(qty=50, stop=99.0)], {"KD1.US": name(flat(), volume=10.0)}, capital=60000.0, through=E, **f1)
+    assert thin["whole"] and why(thin)[0][1].endswith("infeasible under the tariff")
+
+
+def test_p13_the_burden_of_the_tariff_never_rises_with_the_shares():
+    rules, last = dict(P.RULES), None
+    for n in range(1, 1200):
+        now = [f / n for f in P.round_trip_fees(n, rules)]
+        assert last is None or (now[0] <= last[0] and now[1] <= last[1]), n
+        last = now
+
+
+def test_p13_a_split_is_of_whole_numbers():
+    """P1-5: 1 for 3 on two shares at 100 paid a hair under 200 at the open of 300."""
+    for new in range(1, 61):
+        for old in (1, 2, 3, 7, 10, 25, 30, 49, 100, 999, 1000):
+            a, b = P.parts(new / old)
+            assert a * old == b * new, (new, old)
+    assert P.parts(1.0335) == (2067, 2000) and P.parts(1259.0 / 1000.0) == (1259, 1000)
+    assert P.after_split(2, 1 / 3, 300.0) == (0, Decimal(200)) and P.after_split(20, 1 / 3, 300.0) == (6, Decimal(200)) and P.after_split(3, 1 / 3, None) == (1, Decimal(0))
+    day = DAYS[27]
+    rows = [(d, *((100, 100.4, 99.6, 100, 3.0) if d < day else (300, 301.2, 298.8, 300, 1.0))) for d in DAYS[:60]]
+    got = go([order(qty=2)], {"KD1.US": name(rows, events={"dividends": {}, "splits": {day: 1 / 3}})}, through=DAYS[30])
+    paid = next(r for r in got["rows"] if r["event"] == "split")
+    assert paid["paid"] == 200.0 and paid["shares"] == 0 and got["cash"] == 100000.0 and got["exact"][DAYS[30].isoformat()] == Decimal(100000)
+
