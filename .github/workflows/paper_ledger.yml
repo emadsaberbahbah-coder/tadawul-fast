@@ -38,6 +38,9 @@ env:
   PYTHON_VERSION: "3.11"
   PYTHONUNBUFFERED: 1
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  # The ledger opens no workbook. It imports the receipt's module, whose own reader of the workbook
+  # (decision_receipt 1.0.2) is behind this switch like every other: the rule is the repository's.
+  TFB_SHEETS_READ_RETRY: ${{ vars.TFB_SHEETS_READ_RETRY || 'on' }}
 
 jobs:
   ledger:
