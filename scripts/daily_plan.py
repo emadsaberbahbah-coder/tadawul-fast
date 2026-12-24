@@ -231,7 +231,8 @@ dividend (run_calendar_sync 1.3.6, in the run's own record): dividend_evidence()
 had to judge it has decided nothing that day, as with an earnings answer. A provider that cannot answer for it: it waits by rule. A
 dividend inside the days that the plan's two dividend rules look at, whose amount is not known in the price's own currency: it waits by
 rule (it was bought with a note to lower the levels by hand). The tabs and the run's record have to agree. What is known and near is
-judged by the plan's own rules as before, also where the day's request failed. The names of the rebound list are not on the calendar's
+judged by the plan's own rules as before, also where the day's request failed; a dividend that only the tab shows and the record does
+not hold turns the name away and decides no day. The names of the rebound list are not on the calendar's
 pages; its own rules stand. The cut's record keeps it ("dividend"), and seals no entry for a name whose price a dividend of unknown size
 may leave. Pure: run_dividends, dividend_evidence, dividends_read. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
 run_calendar_sync 1.3.6 and calendar_provider 1.6.0 go with it). Tests: tests/test_dividend_evidence.py.
@@ -2996,7 +2997,10 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             elif divd is not None and not deferred and not divd["eligible"]:      # 1.40.0: no answer, no purchase
                 by_div, reason = True, "not ready: its next dividend is not known - %s" % divd["why"]
         if divd is not None:
-            c["divd"] = dict(divd, needed=by_div or (gate and not reason))
+            # what turned the name away was a dividend that the run's record does not hold: that rests on nothing either, and the name after it
+            # is no answer to who should have had the seat (the automatic review of 28ebb2a5)
+            loose = gate and reason.startswith("ex-dividend ") and divd["failed"] and divd["ex_date"] is None
+            c["divd"] = dict(divd, needed=by_div or loose or (gate and not reason))
         if dt and not reason and dt["wht_pct"] > 0:
             c["labels"].append("ex-dividend in %d day(s): %g%% withholding costs %.2f%%" % (dt["days"], dt["wht_pct"],
                                                                                          dt["cost_pct"]))

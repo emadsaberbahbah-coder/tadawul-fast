@@ -303,6 +303,17 @@ def test_d4_a_tab_changed_after_the_run_is_the_word_of_nobody(monkeypatch, tab):
     assert kinds == {"QQA.US": "PIPELINE", "QQB.US": "DIAGNOSTIC"} and "do not agree" in made["considered"]["primary"]["QQA.US"]["dividend"]["why"]
 
 
+@pytest.mark.parametrize("tab,paid", [(["2026-11-12", 5.0, "USD"], ["2026-11-12", 0.5, "USD"]), (["2026-11-12", 1.5, "USD"], None), (["2026-11-11", 1.5, "USD"], ["2026-11-12", 1.5, "USD"]),
+                                      (["2026-11-20", 5.0, "USD"], None)])
+def test_d4_a_dividend_that_only_the_tab_shows_turns_away_and_decides_no_day(monkeypatch, tab, paid):
+    """The automatic review of 28ebb2a5: with a price of 50 a recorded dividend of 0.50 in two days, and 5 on the tab. The plan's rule turned QQA away
+    on the tab's figure, the contradiction read as not needed, and QQB was a clean purchase in its place."""
+    kinds, waits, made, b = cut(monkeypatch, ev={"QQA.US": tab}, paid={} if paid is None else {"QQA.US": paid})
+    x = made["considered"]["primary"]["QQA.US"]["dividend"]
+    assert kinds == {"QQA.US": "PIPELINE", "QQB.US": "DIAGNOSTIC"} and waits["QQA.US"].startswith("ex-dividend ") and x["failed"] and x["needed"] and x["ex_date"] is None
+    assert "a dividend request that gave no answer" in pp.technical(made)["primary"] and S.held(b)["primary"]
+
+
 def test_d4_the_receipt_measures_it_again(monkeypatch):
     _k, _w, made, b = cut(monkeypatch)
     for x in made["considered"]["primary"].values():
