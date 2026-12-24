@@ -639,7 +639,16 @@ from zoneinfo import ZoneInfo
 # Added: 10 (dividend_record, known_dividends, prior_div_rows, dividend_read,
 # dividend_publish, also_ahead, also_said, _div_table, page_exdivs, counted).
 # Removed: 0.
-__version__ = "1.3.6"
+# 1.3.7 (24 Dec 2026) - A RUN THAT ASKED AND PUBLISHED NOTHING IS SEEN
+# (ChatGPT's ruling before the freeze: "a known failed publication must
+# prevent fresh economic authorization"). Under the record of the cut a run
+# that writes leaves its mark before the first request (mark_attempt); its
+# own record, after the publication, is the later of the two. A run that
+# fails in between leaves the mark alone, and the daily plan (1.40.1) then
+# decides nothing on the older page. A run that stops before it has asked
+# (a page that is not whole) leaves none: it knows nothing new.
+# Added: 1 (mark_attempt). Removed: 0.
+__version__ = "1.3.7"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
 
@@ -890,6 +899,25 @@ def qualified_symbols(values: Any) -> List[str]:
     Symbol column. PURE."""
     from scripts.daily_plan import read_qualified  # noqa: PLC0415
     return [str(q["symbol"]).strip().upper() for q in read_qualified(values) if str(q.get("symbol") or "").strip()]
+
+
+def mark_attempt(book: Any) -> bool:
+    """v1.3.7: this run is about to ask the provider - its mark, before the first
+    request (plan_publication.ATTEMPT_TAB: the time and the run's id). A run
+    that fails afterwards has read something that no page and no record
+    holds; the plan sees by the mark that it was there. True when it is
+    written, tried _PAGE_TRIES times; without it nothing is asked."""
+    for attempt in range(1, _PAGE_TRIES + 1):
+        try:
+            from scripts import plan_publication  # noqa: PLC0415
+            from scripts.daily_plan import write_grid  # noqa: PLC0415
+            write_grid(book, plan_publication.ATTEMPT_TAB, plan_publication.attempt_cells(_dt.datetime.now(_dt.timezone.utc), os.environ.get("GITHUB_RUN_ID")), 3, 5)
+            return True
+        except Exception as e:  # noqa: BLE001 - said by its kind alone; what could not be written is not begun
+            _out(f"the mark of this run could not be written ({type(e).__name__}) - try {attempt} of {_PAGE_TRIES}")
+            if attempt < _PAGE_TRIES:
+                time.sleep(_PAGE_WAIT_S)
+    return False
 
 
 def prior_record(book: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
@@ -2609,6 +2637,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
     # v1.3.4: how each symbol's earnings request went. None = this run cannot say per symbol (the provider is off, its
     # call raised, or it is one that does not report): the rows are then 1.3.3's, and a reader holds a row without the
     # note to be unanswered.
+    if write and _env("TFB_PLAN_PUBLICATION", "off").strip().lower() == "on" and not mark_attempt(book):      # v1.3.7: before the first request
+        _out("ERROR: this run could not leave its mark: nothing is asked and the tab is preserved")
+        return 2
     asked: Optional[Dict[str, Dict[str, Any]]] = None
     div_said: Optional[Dict[str, Dict[str, Any]]] = None      # v1.3.6: the same of each name's dividend request; None: not said
     paid: Dict[str, Dict[str, Any]] = {}                      # ... and the dividends that they named

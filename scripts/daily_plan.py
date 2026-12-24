@@ -223,6 +223,12 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.40.1 (2026-12-24): A CALENDAR RUN THAT ASKED AND PUBLISHED NOTHING STANDS IN THE WAY [FAILED-PUBLICATION] (ChatGPT's ruling before the
+freeze). A run whose record would not fit its cell published nothing, as it should - and had just read a report of 12 November, while
+the page that was left said 24 December; the cut that followed bought on the older page. The cut now reads the mark that a run leaves
+before it asks the provider (run_calendar_sync 1.3.7) beside the last run's record: when the mark is the later of the two the calendar is
+not shown to be the whole of what is known, and the day of a list that needed it is technical until a run has published. Rollback: git revert.
+
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
 a row like that of a name without a dividend: the plan bought it at a price, a size and a stop that the dividend leaves the next morning.
@@ -1002,7 +1008,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.40.0"
+__version__ = "1.40.1"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -4651,7 +4657,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if k.get("evidence"):
                     try:
                         made_by = plan_publication.read_producer(_read(book, plan_publication.producer_tab("calendar_sync"), "A1:C2") or [], "calendar_sync")
+                        begun = plan_publication.read_attempt(_read(book, plan_publication.ATTEMPT_TAB, "A1:C2") or [])      # 1.40.1 [FAILED-PUBLICATION]
+                        made_by = dict(made_by, begun=begun) if made_by is not None and begun is not None else made_by
                     except Exception as e:  # noqa: BLE001 - a record that was not read shows nothing: names without a row cannot wait by rule
+                        made_by = None
                         _out("calendar: the record of the run that made it was not read (%s)" % type(e).__name__)
                 k["earnings"], k["calendar"] = read_earnings(events[0]), plan_publication.calendar_state(events[0], cut_moment, made_by, PAGE)      # 1.38.0
                 if k.get("loss_limit", "off") != "off":                  # 1.19.0 [LOSS-LIMIT]: one read per cut

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
 
+v1.1.2 (2026-12-24) - A RUN OF THE CALENDAR THAT ASKED AND PUBLISHED NOTHING (ChatGPT's ruling before the freeze: "a known failed
+publication must prevent fresh economic authorization"). The run leaves a mark before it asks the provider (ATTEMPT_TAB, attempt_cells);
+the cut keeps it beside the run's record ("begun"), and harvest_fault() holds the calendar to it: a mark of a later time than the record
+says that a run read something that no page and no record holds - a nearer report, perhaps.
 v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
 name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
 list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
@@ -124,7 +128,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from scripts import us_sessions  # noqa: E402
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 TAB = "_Plan_Publication"
 FORMAT = "1"
 COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
@@ -627,6 +631,12 @@ def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], 
         return "the record of the calendar's run has no time"
     if cut is None or at > cut or (cut - at).total_seconds() / 3600.0 > CALENDAR_MAX_H:
         return "the calendar's run is of a later time than the cut, or of more than %g hours before it" % CALENDAR_MAX_H
+    begun = producer.get("begun")                                             # 1.1.2: the last run that asked the provider, when one has left its mark
+    if begun is not None:
+        t = when_utc(begun.get("at")) if isinstance(begun, dict) else None
+        if t is None or t > at:
+            return "a later run of the calendar (%s) asked the provider and left no record: what it read of a report or a dividend is not known" % (
+                "begun %s" % begun["at"] if t is not None else "its mark has no time")
     files_ = producer.get("files") if isinstance(producer.get("files"), dict) else {}
     if set(files_) != set(PRODUCERS["calendar_sync"]) or None in files_.values():
         return "the code of the calendar's run is not known"
@@ -1123,6 +1133,23 @@ def record_age_fault(cut: Dict[str, Any], source: str) -> str:
 
 def producer_tab(name: str) -> str:
     return "_Run_" + name
+
+
+ATTEMPT_TAB = "_Run_calendar_sync_begun"                                  # 1.1.2: private; one row: the calendar's last run that asked the provider
+
+
+def attempt_cells(at: _dt.datetime, run_id: Any = None) -> List[List[str]]:
+    """1.1.2: the mark that a run of the calendar leaves before it asks the provider."""
+    return [["Calendar run begun", stamp(at), str(run_id or "")]]
+
+
+def read_attempt(grid: Sequence[Sequence[Any]]) -> Optional[Dict[str, Any]]:
+    """1.1.2 PURE: that mark - {"at", "run_id"}; None when no run has left one. What is there and is no mark has no time ("at": None): something
+    began, and when is not known."""
+    cells = [str("" if c is None else c).strip() for r in list(grid)[:1] for c in list(r)[:3]] + ["", "", ""]
+    if not any(str("" if c is None else c).strip() for r in grid for c in r):
+        return None
+    return {"at": cells[1] if cells[0] == "Calendar run begun" and when_utc(cells[1]) is not None else None, "run_id": cells[2] or None}
 
 
 def page_sha(grid: Sequence[Sequence[Any]], name: str) -> str:

@@ -140,6 +140,11 @@ class CalBook:
             raise WorksheetNotFound(name)
         return self.tabs[name]
 
+    def add_worksheet(self, title, rows, cols):      # run_calendar_sync 1.3.7: the tab of the run's mark, made by the first run that leaves one
+        self.tabs[title] = self.Tab([])
+        self.tabs[title].row_count, self.tabs[title].col_count = rows, cols
+        return self.tabs[title]
+
 
 class WorksheetNotFound(Exception):
     pass
