@@ -79,3 +79,14 @@ A name that no source has one price of was told "not measurable" and bound to no
 | P1-4 | A state that was changed in the table from weak to calm passed. | The id of every row is made of all that it says (`_id`); `verify()` makes it again before anything is calculated or written. The seal covers the marks of the evidence too. |
 
 The reviewer's suite stands byte for byte in `tests/test_paper_review_1724b16a.py`: all 15 pass. Own cases L14 and L15. Twenty-nine deliberate breaks of the new lines are each caught; what no case could tell apart was taken out.
+
+## After the review of 7293e9cf (24 December; HOLD: 11 of the reviewer's 22 cases failed)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | A finished decision was bound only when the whole calculation went through. With the market's states not read, or an older proof away, it could be replaced the next day. A first run without any decision, or with conflicting seals alone, bound nothing. | `observe()`: both classes bind what their receipts say before a price, a state or the live rule is read, from the configured first session on, and also while the class is suspended. That a session had no decision is said only while every older one answers. |
+| P1-2 | A name whose source could not be chosen was bought and stopped on a source that nothing bound; the index's return too. | No source, no price (`one_source`). `verify()` asks a source of every purchase and of every return of the index, and holds the ledger as it would be before anything is appended. A name is followed from its first decision that has a usable history (`source_of`). |
+| P1-3 | One bar bound the index for good. A new name with one stored bar took the ledger back, and seven streams were marked absent. | The index is bound with its first return. Only what the ledger was measured on can take it back (`settled`); a name with too few days before its decision holds nothing back. |
+| P1-4 | A portfolio that had been withdrawn went on to size the orders of new names. | A portfolio that is not told today gives a size only by the close that stands of the session before (`equity_before`); without it the name is not measurable. |
+
+The reviewer's suite stands byte for byte in `tests/test_paper_review_7293e9cf.py`: all 22 pass. Own cases L16. Twenty-seven deliberate breaks of the new lines are each caught; two rules that no case could tell apart were taken out.
