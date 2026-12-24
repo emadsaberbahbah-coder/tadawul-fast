@@ -25,6 +25,11 @@ ANSWERED = "eodhd via calendar_provider v1.5.0 [earnings: answered at 2026-11-09
 NO_DATE = "eodhd via calendar_provider v1.5.0 [events unknown:earnings/ex-div] [earnings: answered at 2026-11-09 15:16]"      # asked, and nothing is scheduled
 
 
+def div_said(names, paid=None):
+    """The dividend part of a calendar run's record (run_calendar_sync 1.3.6): each of `names` was asked about and answered. paid: {SYMBOL: [ex-date, amount, currency]}."""
+    return {"answered": sorted(set(names)), "unread": {}, "never": {}, "known": {s: [list(x)] for s, x in (paid or {}).items()}, "tab": True}
+
+
 def tabs(qual=QUAL, paid=None, **over):
     """paid: the dividends that the calendar's run has on its record - {SYMBOL: [ex-date, amount, currency]} (run_calendar_sync 1.3.6)."""
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
@@ -33,7 +38,7 @@ def tabs(qual=QUAL, paid=None, **over):
     if "Calendar_Events" not in over:                                      # 1.38.0: and a calendar page counts as the one its run wrote (the run's own record of it)
         over.setdefault(pp.producer_tab("calendar_sync"), Sheet(pp.producer_record(
             "calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=18, minutes=43), cal,
-            {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True, "dividends": {"asked": 2, "known": dict(paid or {}), "unread": {}, "never": {}}}})))
+            {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True, "dividends": div_said([q[1] for q in qual], paid)}})))
     return book(**dict({"Top_10_Investments": Sheet(board(qual=qual)), "Calendar_Events": Sheet(cal), "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}, **over))
 
 
@@ -512,7 +517,7 @@ def test_b16_the_columns_of_the_record_are_those_the_readers_take():
     import inspect
     names = lambda f: set(re.findall(r'col\.get\("([^"]+)"\)', inspect.getsource(f).replace("\\u2192", "\u2192")))  # noqa: E731
     assert names(dp.read_sources) == set(pp.TABLES["Global_Markets"]) == set(pp.TABLES["Market_Leaders"]) and names(dp.read_rebound) == set(pp.REBOUND_COLUMNS)
-    assert names(dp.read_calendar) | names(dp.read_earnings) == set(pp.TABLES["Calendar_Events"]) | set(pp.TABLES["Dividend_Events"]) and names(dp.read_qualified) == set(pp.BOARD_COLUMNS)
+    assert names(dp.read_calendar) | names(dp.read_earnings) | names(dp.dividend_rows) == set(pp.TABLES["Calendar_Events"]) | set(pp.TABLES["Dividend_Events"]) and names(dp.read_qualified) == set(pp.BOARD_COLUMNS)
     assert names(dp.read_record) == set(pp.RECORD_COLUMNS)                    # 1.1.0
     assert names(dp.read_ledger_lots) == set(pp.TABLES["_Portfolio_CostBasis"])
 
@@ -582,7 +587,7 @@ def test_b18_the_tables_are_read_to_their_last_row(above, monkeypatch):
     one = record_after(b2, monkeypatch)
     assert "QQA.US" not in [x["Symbol"] for x in pp.originals(one["cut"]) if x["Kind"] == "PICK"] and one["cut"]["tables"]["Calendar_Events"]["rows"] == above + 1
     b3 = tabs()
-    b3.tabs["Dividend_Events"] = Ranged([div_head, *[["ZZ%d.US" % n, "2027-03-01", 111, "0.1"] for n in range(above)], ["QQA.US", "2026-11-11", 1, "3"]])
+    b3.tabs["Dividend_Events"] = Ranged([div_head, *[["ZZ%d.US" % n, "2027-03-01", 111, "0.1", "USD"] for n in range(above)], ["QQA.US", "2026-11-11", 1, "3", "USD"]])
     one = record_after(b3, monkeypatch)
     assert one["cut"]["tables"]["Dividend_Events"]["rows"] == above + 1 and one["cut"]["sizing"]["names"]["QQA.US"]["exdiv_days"] == 1
 

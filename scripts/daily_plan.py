@@ -232,9 +232,12 @@ had to judge it has decided nothing that day, as with an earnings answer. A prov
 dividend inside the days that the plan's two dividend rules look at, whose amount is not known in the price's own currency: it waits by
 rule (it was bought with a note to lower the levels by hand). The tabs and the run's record have to agree. What is known and near is
 judged by the plan's own rules as before, also where the day's request failed; a dividend that only the tab shows and the record does
-not hold turns the name away and decides no day. The names of the rebound list are not on the calendar's
+not hold turns the name away and decides no day. After ChatGPT's review of 10c21c5a: only a name that the record says was ANSWERED is read as
+answered; the tab's row has to be the record's in its day, its amount and its currency; and the rules read EVERY dividend that the run knows
+(dividends_between) - what leaves the price inside a rule's days is their sum, and the entry gives up those alone whose ex-date is on or
+before the session (0.05 on the session took 8.00 of two days later with it, and the name was bought). The names of the rebound list are not on the calendar's
 pages; its own rules stand. The cut's record keeps it ("dividend"), and seals no entry for a name whose price a dividend of unknown size
-may leave. Pure: run_dividends, dividend_evidence, dividends_read. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
+may leave. Pure: dividend_rows, dividend_evidence, dividends_read, dividends_between. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
 run_calendar_sync 1.3.6 and calendar_provider 1.6.0 go with it). Tests: tests/test_dividend_evidence.py.
 
 1.39.0 (2026-12-24): THE CUT KEEPS THE ENTRY OF EVERY NAME [ENTRY-SEAL] (ChatGPT's ruling Q3 on the paper ledger: "seal the calculated
@@ -2626,82 +2629,104 @@ def dividend_tax(symbol: str, ccy: str, price: Any, ev: Dict[str, Any], days: in
 DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")
 
 
-def run_dividends(calendar: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """1.40.0 PURE: what the calendar's own run recorded of its names' dividends (run_calendar_sync 1.3.6, dividend_record), or None when its
-    record does not say it whole."""
-    took = ((calendar or {}).get("producer") or {}).get("harvest")
-    said = took.get("dividends") if isinstance(took, dict) else None
-    return said if isinstance(said, dict) and all(isinstance(said.get(x), dict) for x in ("known", "unread", "never")) else None
+def dividend_rows(div: Sequence[Sequence[Any]]) -> Dict[str, List[Tuple[Optional[_dt.date], Optional[float], str]]]:
+    """1.40.0 PURE: every row that the dividend tab holds of each name, as it stands there: (its ex-date or None, its amount or None, its
+    currency)."""
+    out: Dict[str, List[Tuple[Optional[_dt.date], Optional[float], str]]] = {}
+    h, col = table_index(div, ("Symbol", "Days To ExDiv", "Amount"))
+    for r in list(div)[h + 1:] if h is not None else ():
+        sym = text(cell(r, col.get("Symbol"))).upper()
+        if sym:
+            out.setdefault(sym, []).append((parse_date(cell(r, col.get("Ex-Div Date"))), num(cell(r, col.get("Amount"))), text(cell(r, col.get("Currency"))).upper()))
+    return out
 
 
-def dividend_evidence(symbol: str, ccy: str, price: Any, ev: Optional[Dict[str, Any]], today: Optional[_dt.date], days_max: float, offset: int,
-                      calendar: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """1.40.0 [DIVIDEND-EVIDENCE] PURE: one name of the main list against what the calendar's run KNOWS of its next dividend - {"state": CLEAR (none
-    in the days that a rule looks at) | DUE (one is) | UNKNOWN, "why", "eligible": may it be bought as far as its dividend goes, "failed":
-    an answer that was due is not there, "answer", "asked": the time of the run's record, "ex_date", "amount": in the price's own currency or None,
-    "currency", "entry": can the price it is bought at be known}.
+def dividend_evidence(symbol: str, ccy: str, price: Any, rows: Sequence[Tuple[Optional[_dt.date], Optional[float], str]], today: Optional[_dt.date], days_max: float,
+                      offset: int, calendar: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """1.40.0 [DIVIDEND-EVIDENCE] PURE: one name of the main list against what the calendar's run KNOWS of its dividends - {"state": CLEAR (none in
+    the days that a rule looks at) | DUE (one is) | UNKNOWN, "why", "eligible": may it be bought as far as its dividends go, "failed": an
+    answer that was due is not there, "answer", "asked": the time of the run's record, "days": every dividend ahead by that record, the
+    earliest first, each [its day, its amount, its currency], "on": the day it is counted from, "within": the days that a rule looks at,
+    "ex_date", "amount" (in the price's own currency, or None), "currency": the first of them, "entry": can the price it is bought at be
+    known}.
     A dividend request that failed left a row like that of a name without a dividend, and the plan bought it: the limit, the stop and the
     size then stand on a price that the dividend leaves. So nothing but the run's own record says that no dividend is near - a record of
-    the very page that the cut read, of a time that still stands (calendar["complete"]), with an answer for the name.
-    What the two tabs show has to be what that record holds. Where it is not - a cell changed since - nobody knows which is right.
+    the very page that the cut read, of a time that still stands (calendar["complete"]), that says the name's own request was ANSWERED
+    (plan_publication.dividend_answer). A name that stands on no list of it was not asked about (P1-1 of 10c21c5a).
+    What the dividend tab shows of the name has to be what that record holds - the day, the amount and the currency (P1-3). Where it is not,
+    a cell was changed since, and nobody knows which is right.
     A DIVIDEND WITHOUT AN AMOUNT IN THE PRICE'S CURRENCY inside those days makes the name wait, by rule: what leaves the price is not
     known. Before this the plan bought it with a note to lower the levels by hand.
     A name that the provider cannot answer for waits by rule. A dividend that is known and near is judged by the plan's own two rules,
     also where its request failed: what is adverse stands whatever is behind it."""
-    cal, said = calendar or {}, run_dividends(calendar)
-    sym, px = text(symbol).upper(), num(price)
-    xd, amt = (ev or {}).get("exdiv_days"), (ev or {}).get("div_amount")
-    out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": True, "answer": "not said", "asked": (cal.get("producer") or {}).get("at"), "ex_date": None, "amount": amt, "currency": "", "entry": False}
+    cal, px, own = calendar or {}, num(price), text(ccy).upper()
+    out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": True, "answer": "not said", "asked": (cal.get("producer") or {}).get("at"), "ex_date": None, "amount": None, "currency": "",
+           "entry": False, "days": [], "on": today.isoformat() if today is not None else None, "within": days_max}
     if not cal.get("complete"):
         out["why"] = "the calendar is not shown to be the whole work of one run (%s)" % (text(cal.get("complete_why")) or text(cal.get("why")) or "its run left no record")
         return out
-    if said is None:
+    word, known = plan_publication.dividend_answer(cal.get("producer"), symbol)
+    out["answer"] = word.split(":")[0]
+    if today is None or word.startswith("not said"):
         out["why"] = "the record of the calendar's run does not say how its dividend requests went"
         return out
-    unread, never = text(said["unread"].get(sym)), text(said["never"].get(sym))
-    out["answer"] = (unread or never or "answered").split(":")[0]
-    row = said["known"].get(sym)
-    row = list(row) + [None, ""] if isinstance(row, (list, tuple)) and row else [None, None, ""]
-    day, paid, money = parse_date(row[0]), num(row[1]), text(row[2]).upper()
-    left = (day - today).days if day is not None and today is not None else None
-    ahead = left is not None and left >= 0
-    seen = xd if xd is not None and xd >= 0 else None
-    if (seen is None) == ahead or (ahead and abs(seen - left) > 1e-9) or (ahead and amt is not None and (paid is None or abs(paid - amt) > 1e-6)):
-        out["why"] = "the calendar's tabs and the record of its run do not agree on its next dividend"
+    ahead = [(day, amount, money.upper()) for day, amount, money in ((parse_date(x[0]), x[1], x[2]) for x in known) if day >= today]
+    held = [(parse_date(x[0]), x[1], x[2].upper()) for x in known]
+    same = lambda a, b: a[0] == b[0] and a[2] == b[2] and ((a[1] is None and b[1] is None) or (a[1] is not None and b[1] is not None and abs(a[1] - b[1]) <= 1e-6))  # noqa: E731
+    wrote = plan_publication.dividend_tab_written(cal.get("producer"))
+    strange = [r for r in rows if not any(same(r, x) for x in held) and (wrote or r[0] is None or r[0] >= today)]
+    if strange or (wrote and not rows and any(x[1] is not None for x in held)):
+        out["why"] = "the calendar's dividend tab and the record of its run do not agree on its dividends"
         return out
-    usable = paid is not None and paid > 0 and px is not None and paid < px and money == text(ccy).upper()
-    out.update(ex_date=day.isoformat() if day is not None else None, amount=paid if usable else None, currency=money)
-    due = ahead and left <= days_max
-    if unread:
-        out["why"] = "the calendar's request for its dividend gave no answer (%s)" % unread
+    usable = lambda x: x[1] is not None and x[1] > 0 and x[2] == own  # noqa: E731
+    left = lambda x: (x[0] - today).days  # noqa: E731
+    near, before = [x for x in ahead if left(x) <= days_max], [x for x in ahead if left(x) <= offset]
+    whole = lambda part: px is not None and all(usable(x) for x in part) and sum(x[1] for x in part) < px  # noqa: E731
+    out["days"] = [[x[0].isoformat(), x[1], x[2]] for x in ahead]
+    if ahead:
+        out.update(ex_date=out["days"][0][0], amount=ahead[0][1] if usable(ahead[0]) and px is not None and ahead[0][1] < px else None, currency=ahead[0][2])
+    if word != "answered":
+        out["failed"] = not word.startswith(plan_publication.DIVIDEND_NEVER)
+        out["why"] = ("the calendar's request for its dividend gave no answer (%s)" if out["failed"] else "the calendar's provider cannot answer for its dividend (%s)") % word
         return out
     out["failed"] = False
-    if never:
-        out["why"] = "the calendar's provider cannot answer for its dividend (%s)" % never
+    if not near:
+        out.update(state="CLEAR", eligible=True, entry=True, why="its next dividend is on %s" % out["ex_date"] if ahead else "the calendar's provider was asked and names no dividend ahead")
         return out
-    if not due:
-        out.update(state="CLEAR", eligible=True, entry=True, why="its next dividend is on %s" % day.isoformat() if ahead else "the calendar's provider was asked and names no dividend ahead")
-        return out
-    out.update(state="DUE", eligible=usable, entry=usable or left > offset,
-               why="its next dividend is on %s%s" % (day.isoformat(), "" if usable else ", and its amount is not known in %s" % (text(ccy).upper() or "the price's currency")))
+    good = whole(near)
+    out.update(state="DUE", eligible=good, entry=whole(before) if before else True,
+               why="its next dividend is on %s%s%s" % (out["ex_date"], ", and %d more by %s" % (len(near) - 1, near[-1][0].isoformat()) if len(near) > 1 else "",
+                                                       "" if good else ", and its amount is not known in %s" % (own or "the price's currency") if not all(usable(x) for x in near) else ", and it is no less than the price"))
     return out
 
 
-def dividends_read(names: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], k: Dict[str, Any]
-                   ) -> Dict[str, Dict[str, Any]]:
-    """1.40.0: dividend_evidence() of every name of the main list, once for the cut - and the amount that it stands behind on the name's entry of
-    `cal`: every rule and every price of the cut then reads one amount, in the price's own currency."""
+def dividends_read(names: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], k: Dict[str, Any],
+                   tab: Optional[Dict[str, List[Tuple[Optional[_dt.date], Optional[float], str]]]] = None) -> Dict[str, Dict[str, Any]]:
+    """1.40.0: dividend_evidence() of every name of the main list, once for the cut (tab: dividend_rows()) - and the dividends that it stands
+    behind on the name's entry of `cal`: every rule and every price of the cut then reads the same ones, ALL of them ("divs": the days to
+    each and its amount in the price's own currency, or None), and not the one row that the tab has room for."""
     out = {}
     for q in names:
         sym = q["symbol"]
         src = sources.get(sym) or {}
         off = listing_offset(k, sym, src.get("ccy"))
-        d = dividend_evidence(sym, src.get("ccy") or "", src.get("price"), cal.get(sym), k.get("plan_date"),
+        d = dividend_evidence(sym, src.get("ccy") or "", src.get("price"), (tab or {}).get(text(sym).upper()) or [], k.get("plan_date"),
                               max(k["exdiv_days"], k["div_tax_days"] if k.get("div_tax") else 0, off), off, k.get("calendar"))
         out[text(sym).upper()] = d
-        if sym in cal and (not d["failed"] or d["ex_date"]):
-            cal[sym] = dict(cal[sym], div_amount=d["amount"])
+        if not d["failed"] or d["ex_date"]:
+            own = text(src.get("ccy")).upper()
+            divs = [(float((parse_date(day) - k["plan_date"]).days), amount if amount is not None and amount > 0 and money == own else None) for day, amount, money in d["days"]]
+            cal[sym] = dict(cal.get(sym) or {"earn_days": None}, exdiv_days=divs[0][0] if divs else None, div_amount=divs[0][1] if divs else None, divs=divs)
     return out
+
+
+def dividends_between(ev: Dict[str, Any], after: float, upto: float) -> List[Tuple[float, Optional[float]]]:
+    """1.40.0 PURE: the dividends of a name whose ex-date is more than `after` and at most `upto` days ahead, the earliest first: (days, amount or
+    None). ev: read_calendar()'s entry - with "divs" (dividends_read) every one that the calendar's run knows, else the one it shows."""
+    divs = ev.get("divs")
+    if divs is None:
+        divs = [(ev["exdiv_days"], ev.get("div_amount"))] if ev.get("exdiv_days") is not None else []
+    return [(d, a) for d, a in divs if d >= 0 and after < d <= upto]
 
 
 try:                                                                # 1.15.0: the US session follows New York's clock
@@ -2765,10 +2790,11 @@ def exdiv_shift(ev: Dict[str, Any], price: Any, offset: int) -> Tuple[Optional[f
     """1.15.0 [EXDIV-SHIFT] (pure): (the dividend to take off the price, the pick's label) when the ex-dividend date
     falls between the plan day and the plan's session; (None, label) when the amount is not known; (None, '') when
     no ex-date falls there."""
-    xd, amt, px = ev.get("exdiv_days"), ev.get("div_amount"), num(price)
-    if xd is None or xd < 0 or xd > offset or not px or px <= 0:
+    px, due = num(price), dividends_between(ev, -1, offset)                     # 1.40.0: every one that leaves the price by then
+    if not due or not px or px <= 0:
         return None, ""
-    if amt is None or amt <= 0 or amt >= px:
+    amt = None if any(a is None or a <= 0 for _d, a in due) else sum(a for _d, a in due)
+    if amt is None or amt >= px:
         return None, ("[check] ex-dividend on the plan's session: the amount is not on the calendar - lower the zone "
                       "and stop by the dividend")
     return float(amt), "ex-dividend on the plan's session: levels set on %s less the %s dividend" % (fmt(px), fmt(amt))
@@ -2905,14 +2931,16 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             if smode == "observe":
                 c["labels"].append("[observe] seat wait: the main page has not sized this seat (%s) - would wait"
                                    % unsized)
-        ed, xd, amt = ev.get("earn_days"), ev.get("exdiv_days"), ev.get("div_amount")
-        dt = dividend_tax(q["symbol"], c["ccy"], c["price"], ev, k["div_tax_days"], k["wht"]) if k.get("div_tax") else None
+        ed = ev.get("earn_days")
         # 1.15.0 [EXDIV-SHIFT]: an ex-date on or before the plan's session is not "before" it - the plan buys after the
         # dividend has left the price, so neither the 3-day gate nor the withholding gate holds it (its levels move)
-        on_session = bool(k.get("exdiv_shift") and xd is not None
-                          and 0 <= xd <= listing_offset(k, q["symbol"], c["ccy"]))      # each listing's own session
-        if on_session:
-            dt = None
+        # 1.40.0 (P1-2 of 10c21c5a): that is said of each dividend, not of the name - 0.05 on the session took 8.00 of the next day with it.
+        # What leaves the price in the days of a rule is the sum of its dividends there
+        gone_by = listing_offset(k, q["symbol"], c["ccy"]) if k.get("exdiv_shift") else -1      # each listing's own session
+        near = [(d, a) for d, a in dividends_between(ev, gone_by, k["exdiv_days"]) if a is not None]
+        taxed = [(d, a) for d, a in dividends_between(ev, gone_by, k["div_tax_days"]) if a is not None] if k.get("div_tax") else []
+        dt = dividend_tax(q["symbol"], c["ccy"], c["price"], {"exdiv_days": taxed[0][0], "div_amount": sum(a for _d, a in taxed)}, k["div_tax_days"], k["wht"]) if taxed else None
+        amt = sum(a for _d, a in near)
         # 1.21.0 [RE-ENTRY]: a name the account held and sold, back as a candidate once its cool-down is over
         back = (lots.get("sold") or {}).get(q["symbol"]) if k.get("reentry", "off") != "off" else None
         if back and q["symbol"] not in lots.get("held", {}) and q["symbol"] not in lots.get("recent", {}):
@@ -2987,9 +3015,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 reason = "earnings in %d day(s)" % ed
             elif earn is not None and not deferred and earn["state"] != "BLOCK" and not earn["eligible"]:      # 1.38.0: no answer, no purchase
                 reason = "not ready: its next report is not known - %s" % earn["why"]
-            elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"] and not on_session
-                  and amt / c["price"] * 100.0 >= k["exdiv_pct"]):
-                reason = "ex-dividend %.1f%% in %d day(s)" % (amt / c["price"] * 100.0, xd)
+            elif near and amt / c["price"] * 100.0 >= k["exdiv_pct"]:
+                reason = "ex-dividend %.1f%% in %d day(s)%s" % (amt / c["price"] * 100.0, near[0][0], " (%d dividends by day %d)" % (len(near), near[-1][0]) if len(near) > 1 else "")
             elif dt and dt["wht_pct"] > 0 and dt["cost_pct"] >= k["div_tax_min"]:
                 reason = ("ex-dividend in %d day(s): %s a share (%.1f%%); bought before it, %g%% is withheld = %.2f%% of the "
                           "price - buy after the ex-date" % (dt["days"], fmt(dt["amount"]), dt["yield_pct"], dt["wht_pct"],
@@ -4611,7 +4638,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                 k["loss_window_pct"], k["loss_dd_pct"], k["loss_max_age_d"])
                 k["plan_date"], k["cut_at"] = today, cut_moment     # 1.15.0 [EXDIV-SHIFT]: each listing's session; 1.38.0: the cut's one instant
                 if k.get("evidence"):                                # 1.40.0 [DIVIDEND-EVIDENCE]: once, before any rule or price of the cut reads a dividend
-                    k["dividends"] = dividends_read(qualified, sources, cal, k)
+                    k["dividends"] = dividends_read(qualified, sources, cal, k, dividend_rows(events[1]))
                 k["retention"] = retention
                 if k.get("stop_match") == "on":                          # 1.28.0 [STOP-MATCH]: one read per cut
                     if reg is None:                                      # the wide band needs the market's state

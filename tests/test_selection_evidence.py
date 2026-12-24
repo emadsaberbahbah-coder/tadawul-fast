@@ -52,7 +52,7 @@ from scripts import today_action_plan as tap
 from tests import test_daily_plan_v1310_rebound as RB
 from tests import test_decision_receipt as T
 from tests.test_daily_plan import K, NOW, OK_LINE, QH, ROOT, Sheet, _env, board, book, lots, qrow  # noqa: F401  (_env: autouse)
-from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, record, run
+from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, div_said, record, run
 
 TODAY = NOW.astimezone(dp.RIYADH).date()                                  # 2026-11-10; the cut is at 10:00 Riyadh
 HEAD = list(pp.TABLES["Global_Markets"])
@@ -125,7 +125,7 @@ def made(cal, at="2026-11-09T12:17:00Z", pages=("Top_10_Investments", "My_Portfo
     """The record that the calendar's run leaves of the page `cal` (_Run_calendar_sync): written a minute after its notes' time, 9 Nov
     15:16 Riyadh - 18.7 hours before the cut."""
     when = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    said = dict({"harvest": {"at": "2026-11-09 15:16", "pages": {p: 2 for p in pages}, "symbols": 2, "keys": "ab" * 32, "reports": reports, "dividends": {"asked": 2, "known": {}, "unread": {}, "never": {}}}}, **change)
+    said = dict({"harvest": {"at": "2026-11-09 15:16", "pages": {p: 2 for p in pages}, "symbols": 2, "keys": "ab" * 32, "reports": reports, "dividends": div_said([r[0] for r in cal[1:]])}}, **change)
     return pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, when, cal, said)
 
 
@@ -969,7 +969,7 @@ def test_s5_a_cut_that_does_not_say_is_held_as_one_that_needed_it():
 
 
 def test_s5_the_earnings_evidence_of_the_main_list():
-    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "dividend": {"state": "CLEAR", "eligible": True, "failed": False, "needed": True}, "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
+    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "dividend": T.CLEARED, "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
     seen = lambda **x: {"considered": {"primary": {"QQA.US": ok, "QQZ.US": dict(ok, **x)}, "rebound_list": {"QQF.US": {"price": 30.0, "quote_at": "2027-01-04T07:55:00Z"}}}}  # noqa: E731
     assert day(seen())[0] == day(seen(earn="UNKNOWN"))[0] == day(seen(earn="BLOCK"))[0] == {"primary": "BUY", "rebound_list": "NO BUY"}
     assert day(seen(earn="UNKNOWN", earn_failed=True, earn_needed=False))[0] == {"primary": "BUY", "rebound_list": "NO BUY"}      # another rule had turned the name away
@@ -1941,7 +1941,7 @@ def test_t4_a_reading_without_an_index_is_an_answer_and_one_that_contradicts_its
 
 
 def test_t4_a_fault_of_the_test_itself_is_a_fault_of_the_day_only_when_the_test_decides():
-    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "dividend": {"state": "CLEAR", "eligible": True, "failed": False, "needed": True}, "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
+    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "dividend": T.CLEARED, "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
     test = {"verdict": "FAIL", "rose": None, "beat": 52.0, "calls": 120, "fault": "the record's row of calls like it has no share that rose", "decides": True}
     seen = lambda t, list_=None: {"considered": {"primary": {"QQA.US": dict(ok, retest=t)}, "rebound_list": list_ or {}}}  # noqa: E731
     word = "a name back after a loss was to be judged by a profit test whose numbers were not there"
@@ -2027,6 +2027,8 @@ def test_t5_the_receipt_measures_every_clearance_again_at_the_cuts_own_time(monk
     assert pp.technical(late) == {"primary": date_word}
     edge = copy.deepcopy(record(b)["cut"])
     edge["at"] = "2026-11-11T00:16:00Z"                                        # 36 hours to the minute: the last of them is inside
+    for x in edge["considered"]["primary"].values():
+        x["dividend"]["on"] = "2026-11-11"                                    # the day that its dividends are counted from is the cut's own (daily_plan 1.40.0)
     assert pp.technical(edge) == {"primary": ""}
 
 

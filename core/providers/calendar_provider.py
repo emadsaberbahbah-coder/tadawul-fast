@@ -23,7 +23,14 @@ EVERY SYMBOL OF ONE REQUEST HAS ITS ANSWER (_div_requests), in the two older
 readers too: QQA.NS and QQA.NSE are one request, the second had no dividend
 of its own, the fallback was asked about it alone, and the order of the list
 decided whose earnings date it moved.
-Added: 3 (_div_requests, _div_read, fetch_next_exdiv_report). Removed: 0.
+AFTER CHATGPT'S REVIEW OF 10c21c5a: an answer's every dividend ahead is kept
+("every", the earliest first; _div_details_of) and not its next one alone -
+0.05 on one day hid 8.00 on the day after it. An entry that names another
+security or carries the provider's error is not the asked security's own
+(_div_stranger): the answer is malformed. The fallback's ex-date is given
+also where the primary names another ("others"): the caller keeps both.
+Added: 6 (_div_requests, _div_read, _div_stranger, _div_details_of,
+_div_detail_on, fetch_next_exdiv_report). Removed: 0.
 
 v1.5.0 (2026-12-23) — a request that failed is not an empty answer.
 WHY: ChatGPT's review of PR #1359 at fa11e129 (P1-2). fetch_earnings_map
@@ -1857,17 +1864,25 @@ def _div_amount(item: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def _div_detail_of(payload: Any, today: _dt.date) -> Optional[Dict[str, Any]]:
-    """PURE (v1.4.0). The EARLIEST future ex-date's detail from one /div/
-    payload, or None when no item has a usable ex-date >= today."""
+def _div_details_of(payload: Any, today: _dt.date) -> List[Dict[str, Any]]:
+    """PURE (v1.6.0): EVERY ex-date ahead that one /div/ payload names, the
+    earliest first, each with its detail. (ChatGPT's review of 10c21c5a: 0.05
+    on the 11th stood before 8.00 on the 12th, and the second was not known.)"""
     items = [it for it in (payload if isinstance(payload, list) else [])
              if isinstance(it, dict)]
     dated = [(d, it) for it, d in ((it, _parse_date(it.get("date"))) for it in items)
              if d is not None and d >= today]
-    if not dated:
-        return None
-    best = min(d for d, _it in dated)
-    same = [it for d, it in dated if d == best]
+    return [_div_detail_on([it for d, it in dated if d == best], best) for best in sorted({d for d, _it in dated})]
+
+
+def _div_detail_of(payload: Any, today: _dt.date) -> Optional[Dict[str, Any]]:
+    """PURE (v1.4.0). The EARLIEST future ex-date's detail from one /div/
+    payload, or None when no item has a usable ex-date >= today."""
+    return next(iter(_div_details_of(payload, today)), None)
+
+
+def _div_detail_on(same: List[Dict[str, Any]], best: _dt.date) -> Dict[str, Any]:
+    """PURE: the detail of one ex-date from every entry that names it."""
     labels = [str(it.get("currency") or "").strip().upper() for it in same]
     currencies = sorted({c for c in labels if c})
     amounts = [_div_amount(it) for it in same]
@@ -1946,17 +1961,40 @@ _DIV_TRIES = 3                                  # one name, one request: a lost 
 _DIV_WAIT_S = 1.0                               # ... after 1 s, then 3 s
 
 
-def _div_read(payload: Any, today: _dt.date) -> Tuple[Optional[Dict[str, Any]], str, str]:
-    """PURE (v1.6.0): (the next dividend or None, "answered" | "malformed",
-    why). An answer is read WHOLE: a list, of entries that each hold one whole
-    day as their ex-date. An empty list is an answer - no dividend is declared
-    in the window. Of a malformed one the dividend that could still be read
-    is given (it must block when it is near); the answer clears nothing."""
+def _div_stranger(item: Dict[str, Any], code: str) -> str:
+    """PURE (v1.6.0): '' when an entry of the answer for `code` may be its own,
+    else what is wrong with it: it names another security, or it carries the
+    provider's error (ChatGPT's review of 10c21c5a: a dividend of December
+    under the code QQA, and one beside "Rate limit exceeded", were each taken
+    as QQB's own answer, and QQB was bought). A field that is there is read by
+    its name in any case of its letters."""
+    word = lambda v: str(v or "").strip().upper().replace("-", ".")  # noqa: E731
+    head = code.rpartition(".")[0] or code
+    for key, v in item.items():
+        name = str(key).strip().lower()
+        if name in ("code", "symbol", "ticker") and word(v) and word(v) not in (word(code), word(head)):
+            return "names another security"
+        if name in ("error", "errors", "message") and v not in (None, "", False, 0, [], {}):
+            return "carries an error of the provider"
+    return ""
+
+
+def _div_read(payload: Any, today: _dt.date, code: str = "") -> Tuple[List[Dict[str, Any]], str, str]:
+    """PURE (v1.6.0): (every dividend ahead, the earliest first, "answered" |
+    "malformed", why). An answer is read WHOLE: a list, of entries that each
+    hold one whole day as their ex-date and are the asked security's own
+    (_div_stranger). An empty list is an answer - no dividend is declared in
+    the window. Of a malformed one the dividends that could still be read are
+    given (they must block when they are near); the answer clears nothing."""
     if not isinstance(payload, list):
-        return None, "malformed", "not a list of dividends"
-    odd = sum(1 for it in payload if not isinstance(it, dict) or _whole_date(it.get("date"))[0] is None)
-    detail = _div_detail_of([it for it in payload if isinstance(it, dict) and _whole_date(it.get("date"))[0] is not None], today)
-    return detail, "malformed" if odd else "answered", "%d of %d entries hold no whole ex-date" % (odd, len(payload)) if odd else ""
+        return [], "malformed", "not a list of dividends"
+    strange = [w for w in (_div_stranger(it, code) if isinstance(it, dict) and code else "" for it in payload) if w]
+    good = [it for it in payload if isinstance(it, dict) and not (code and _div_stranger(it, code))]
+    whole = [it for it in good if _whole_date(it.get("date"))[0] is not None]
+    odd = len(payload) - len(strange) - len(whole)
+    why = "; ".join(w for w in ("%d of %d entries hold no whole ex-date" % (odd, len(payload)) if odd else "",
+                                "%d of %d entries %s" % (len(strange), len(payload), strange[0]) if strange else "") if w)
+    return _div_details_of(whole, today), "malformed" if why else "answered", why
 
 
 async def fetch_next_exdiv_report(symbols: List[str],
@@ -1964,7 +2002,8 @@ async def fetch_next_exdiv_report(symbols: List[str],
                                   today: Optional[_dt.date] = None
                                   ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, str]]]:
     """v1.6.0: (details, asked). details: {ORIGINAL_SYMBOL: the next DECLARED
-    dividend in the window (_div_detail_of)}. asked: {ORIGINAL_SYMBOL:
+    dividend in the window (_div_detail_of), with "every": all of them, the
+    earliest first}. asked: {ORIGINAL_SYMBOL:
     {"outcome": "answered" | "failed" | "malformed" | "rejected" | "not
     covered" | "not asked", "why": words}} for every symbol given - an empty
     entry of the two older readers could be a name without a dividend or a
@@ -2010,10 +2049,10 @@ async def fetch_next_exdiv_report(symbols: List[str],
                             {"outcome": "failed", "why": "not a list of dividends" if why == "not an earnings list" else why}
                         asked.update({s: dict(said) for s in origs})
                         return
-                detail, outcome, why = _div_read(payload, day)
+                every, outcome, why = _div_read(payload, day, code)
                 asked.update({s: {"outcome": outcome, "why": why} for s in origs})
-                if detail is not None:
-                    out.update({s: dict(detail) for s in origs})
+                if every:
+                    out.update({s: dict(every[0], every=[dict(d) for d in every]) for s in origs})
 
         if shares:
             async with _client() as client:
@@ -2379,6 +2418,8 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
             days = {s: sorted(set(primary.get(s) or []) | set(f_days.get(s) or []) | ({str(d["next_earnings_date"])} if d.get("next_earnings_date") else set()))
                     for s, d in base.items()}
             report.update(earlier=earlier, not_dates=set(not_dates), days={s: v for s, v in days.items() if v})
+        if report is not None:                     # v1.6.0: every ex-date that the fallback names, whatever the primary named
+            report["exdiv"] = dict(f_exdiv)
         for s, d in f_exdiv.items():
             if base.get(s, {}).get("next_ex_div_date") is None:
                 base[s]["next_ex_div_date"] = d
@@ -2453,8 +2494,9 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
         s: {"outcome": "not asked", "why": "the calendar is switched off"} for s in syms}
     divs: Dict[str, Dict[str, str]] = {s: dict(asked[s]) for s in syms}      # v1.6.0: the same, of its dividend request - "dividends"; and the dividend itself, with its amount - "paid"
     details: Dict[str, Dict[str, Any]] = {}
+    others: Dict[str, List[str]] = {}                                          # v1.6.0: the ex-dates that only the fallback names
     if not syms or not _flag_enabled():
-        return base, {"earnings": asked, "dividends": divs, "paid": details}
+        return base, {"earnings": asked, "dividends": divs, "paid": details, "others": others}
     if not is_enabled():
         logger.info("[calendar_provider v%s] EODHD key missing — "
                     "Yahoo-only degraded mode", __version__)
@@ -2490,6 +2532,7 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
         primary_days = {s: [base[s]["next_earnings_date"], *(asked.get(s, {}).get("then") or [])] for s in syms if base[s]["next_earnings_date"]}
         filled: Dict[str, Any] = {"primary": primary_days}
         await _yahoo_calendar_fill(base, day, filled)
+        others.update({s: [d] for s, d in (filled.get("exdiv") or {}).items() if d not in {x.get("ex_date") for x in (details.get(s) or {}).get("every") or []}})
         earlier, not_dates = filled.get("earlier") or {}, filled.get("not_dates") or set()
         for s in syms:
             first = {k: v for k, v in (asked.get(s) or {}).items() if k != "then"}      # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
@@ -2522,13 +2565,13 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
             # happens to name the earliest date of the run (run_calendar_sync._replaces). A name without "own" has none.
             if primary_days.get(s):
                 asked[s]["own"] = list(primary_days[s])
-        return base, {"earnings": asked, "dividends": divs, "paid": details}
+        return base, {"earnings": asked, "dividends": divs, "paid": details, "others": others}
     except Exception as e:
         logger.error("[calendar_provider v%s] fetch_event_context failed: %s",
                      __version__, safe_error_text(e, secret_values=(_api_key(),)))
         why = _why_failed(e)
         return base, {"earnings": {s: {"outcome": "failed", "why": why} for s in syms},
-                      "dividends": {s: d if d.get("outcome") != "not asked" else {"outcome": "failed", "why": why} for s, d in divs.items()}, "paid": details}
+                      "dividends": {s: d if d.get("outcome") != "not asked" else {"outcome": "failed", "why": why} for s, d in divs.items()}, "paid": details, "others": others}
 
 
 # ----------------------------------------------------------------------------- #

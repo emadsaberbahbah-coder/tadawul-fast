@@ -29,7 +29,14 @@ REAL = cp.fetch_next_exdiv_report
 READERS = (cp.fetch_next_exdiv_map, cp.fetch_next_exdiv_detail)
 DAY = dt.date(2026, 11, 10)
 DIV = list(pp.TABLES["Dividend_Events"])
-NONE = {"asked": 2, "known": {}, "unread": {}, "never": {}}
+NONE = {"answered": ["QQA.US", "QQB.US"], "known": {}, "unread": {}, "never": {}, "tab": True}
+
+
+def recorded(known=None, unread=None, never=None, tab=True):
+    """The dividend part of a calendar run's record: QQA and QQB were asked about; those that `unread` or `never` name were not answered."""
+    lost = {**(unread or {}), **(never or {})}
+    return {"answered": [s for s in NONE["answered"] if s not in lost], "unread": dict(unread or {}), "never": dict(never or {}), "tab": tab,
+            "known": {s: [list(d) for d in (x if x and isinstance(x[0], (list, tuple)) else [x])] for s, x in (known or {}).items()}}
 
 
 def paying(day, value=0.5, currency="USD", **kw):
@@ -165,19 +172,19 @@ def ran(monkeypatch, tmp_path, by, prior=(), lane="on", main=("QQA.US", "QQB.US"
 def test_d2_the_run_asks_once_and_records_what_it_knows(monkeypatch, tmp_path):
     code, grid, tab, said, _b, asked, _w = ran(monkeypatch, tmp_path, {"QQA.US": [paying("2026-11-12", 0.8)], "QQB.US": 503, "QQC.US": 404}, main=("QQA.US", "QQB.US", "QQC.US", "QQD.US"))
     assert code == 0 and sorted(asked) == sorted([("QQA.US", "2026-11-09"), ("QQC.US", "2026-11-09"), ("QQD.US", "2026-11-09")] + [("QQB.US", "2026-11-09")] * 3)      # one request a name - the lane asks for none of its own
-    assert said == {"asked": 4, "known": {"QQA.US": ["2026-11-12", 0.8, "USD"]}, "unread": {"QQB.US": "failed: HTTP 503"}, "never": {"QQC.US": "rejected: the provider does not know its code"}}
+    assert said == {"answered": ["QQA.US", "QQD.US"], "known": {"QQA.US": [["2026-11-12", 0.8, "USD"]]}, "unread": {"QQB.US": "failed: HTTP 503"}, "never": {"QQC.US": "rejected: the provider does not know its code"}, "tab": True}
     assert [r[:5] for r in tab[1:]] == [["QQA.US", "2026-11-12", 3, 0.8, "USD"]] and {r[0]: r[3] for r in grid[1:]} == {"QQA.US": "2026-11-12", "QQB.US": "", "QQC.US": "", "QQD.US": ""}
 
 
 def test_d2_a_dividend_that_only_the_prior_tab_holds_is_on_the_record(monkeypatch, tmp_path):
     prior = [["QQB.US", "2026-11-13", 4, 8.13, "USD", "", "", "", "2026-11-08 15:16", "eodhd /div via calendar_provider v1.6.0"]]
     _c, _g, tab, said, *_rest = ran(monkeypatch, tmp_path, {"QQB.US": 503}, prior)
-    assert said["known"] == {"QQB.US": ["2026-11-13", 8.13, "USD"]} and said["unread"] == {"QQB.US": "failed: HTTP 503"} and tab[1][9].endswith("+carried")
+    assert said["known"] == {"QQB.US": [["2026-11-13", 8.13, "USD"]]} and said["unread"] == {"QQB.US": "failed: HTTP 503"} and tab[1][9].endswith("+carried")
 
 
 def test_d2_without_the_dividend_tab_the_amount_is_the_runs_own(monkeypatch, tmp_path):
     code, _g, tab, said, *_rest = ran(monkeypatch, tmp_path, {"QQA.US": [paying("2026-11-12", 0.8)]}, lane="off")
-    assert code == 0 and len(tab) == 1 and said["known"] == {"QQA.US": ["2026-11-12", 0.8, "USD"]}
+    assert code == 0 and len(tab) == 1 and said["known"] == {"QQA.US": [["2026-11-12", 0.8, "USD"]]} and said["tab"] is False
 
 
 def test_d2_a_prior_tab_that_cannot_be_read_stops_the_run_before_it_writes(monkeypatch, tmp_path, capsys):
@@ -188,52 +195,86 @@ def test_d2_a_prior_tab_that_cannot_be_read_stops_the_run_before_it_writes(monke
 def test_d2_what_is_too_long_for_the_record_is_not_cut_short():
     names = ["QQ%04d.US" % n for n in range(900)]
     said = {s: {"outcome": "failed", "why": "timeout"} for s in names}
-    assert sync.dividend_record(names, [], [], said, {}) == {"dividends": None} and sync.dividend_record(names[:3], [], [], said, {})["dividends"]["asked"] == 3
-    assert sync.dividend_record(["QQA.US"], [], [], None, {}) == {"dividends": None}
-    assert sync.dividend_record(["QQA.US"], [], [], {}, {})["dividends"]["unread"] == {"QQA.US": "not said"}      # a name without a word has no answer
+    assert sync.dividend_record(names, {}, said, True) == {"dividends": None} and set(sync.dividend_record(names[:3], {}, said, True)["dividends"]["unread"]) == set(names[:3])
+    assert sync.dividend_record(["QQA.US"], {}, None, True) == {"dividends": None}
+    assert sync.dividend_record(["QQA.US"], {}, {}, True)["dividends"]["unread"] == {"QQA.US": "not said"}      # a name without a word has no answer
 
 
 # ----------------------------------------------------------------------------- D3: the rule
-def cal(**kw):
-    return dict({"complete": True, "complete_why": "", "producer": {"at": "2026-11-09T12:17:00Z", "harvest": {"dividends": dict(NONE, **kw)}}})
+def cal(known=None, unread=None, never=None, tab=True):
+    return {"complete": True, "complete_why": "", "producer": {"at": "2026-11-09T12:17:00Z", "harvest": {"dividends": recorded(known, unread, never, tab)}}}
 
 
-def judged(ev=None, calendar=None, ccy="USD", price=50.0, days=10, offset=0):
-    return dp.dividend_evidence("QQA.US", ccy, price, ev, DAY, days, offset, calendar if calendar is not None else cal())
+def judged(rows=(), calendar=None, ccy="USD", price=50.0, days=10, offset=0):
+    """QQA as the plan judges it: rows - what the dividend tab shows of it, each (ex-date, amount, currency)."""
+    return dp.dividend_evidence("QQA.US", ccy, price, [(dp.parse_date(d), a, m) for d, a, m in rows], DAY, days, offset, calendar if calendar is not None else cal())
 
 
-@pytest.mark.parametrize("name,ev,calendar,want", [
-    ("asked, and none is declared", None, cal(), ("CLEAR", True, False, True)),
-    ("one is declared beyond the days", {"exdiv_days": 11, "div_amount": 0.5}, cal(known={"QQA.US": ["2026-11-21", 0.5, "USD"]}), ("CLEAR", True, False, True)),
-    ("the last of the days", {"exdiv_days": 10, "div_amount": 0.5}, cal(known={"QQA.US": ["2026-11-20", 0.5, "USD"]}), ("DUE", True, False, True)),
-    ("on the session", {"exdiv_days": 0, "div_amount": 0.5}, cal(known={"QQA.US": ["2026-11-10", 0.5, "USD"]}), ("DUE", True, False, True)),
-    ("one that has passed since", {"exdiv_days": -1, "div_amount": 0.5}, cal(known={"QQA.US": ["2026-11-09", 0.5, "USD"]}), ("CLEAR", True, False, True)),
-    ("near, without an amount", {"exdiv_days": 2, "div_amount": None}, cal(known={"QQA.US": ["2026-11-12", None, ""]}), ("DUE", False, False, True)),
-    ("on the session, without an amount", {"exdiv_days": 0, "div_amount": None}, cal(known={"QQA.US": ["2026-11-10", None, ""]}), ("DUE", False, False, False)),
-    ("near, in other money", {"exdiv_days": 2, "div_amount": 3.5}, cal(known={"QQA.US": ["2026-11-12", 3.5, "TWD"]}), ("DUE", False, False, True)),
-    ("far, in other money", {"exdiv_days": 40, "div_amount": 3.5}, cal(known={"QQA.US": ["2026-12-20", 3.5, "TWD"]}), ("CLEAR", True, False, True)),
-    ("near, more than the price", {"exdiv_days": 2, "div_amount": 60.0}, cal(known={"QQA.US": ["2026-11-12", 60.0, "USD"]}), ("DUE", False, False, True)),
-    ("the request failed", None, cal(unread={"QQA.US": "failed: HTTP 503"}), ("UNKNOWN", False, True, False)),
-    ("it failed, and a kept date is near", {"exdiv_days": 2, "div_amount": 0.5}, cal(known={"QQA.US": ["2026-11-12", 0.5, "USD"]}, unread={"QQA.US": "failed: timeout"}), ("UNKNOWN", False, True, False)),
-    ("the provider cannot answer", None, cal(never={"QQA.US": "rejected"}), ("UNKNOWN", False, False, False)),
-    ("another name's failure", None, cal(unread={"QQB.US": "failed: HTTP 503"}), ("CLEAR", True, False, True)),
-    ("the page is nobody's", None, dict(cal(), complete=False, complete_why="its run left no record"), ("UNKNOWN", False, True, False)),
-    ("a record of before 1.3.6", None, {"complete": True, "producer": {"at": "2026-11-09T12:17:00Z", "harvest": {}}}, ("UNKNOWN", False, True, False)),
-    ("a record that could not hold it", None, {"complete": True, "producer": {"harvest": {"dividends": None}}}, ("UNKNOWN", False, True, False)),
-    ("a date on the tab that the record has not", {"exdiv_days": 2, "div_amount": 0.5}, cal(), ("UNKNOWN", False, True, False)),
-    ("a date on the record that the tab has not", None, cal(known={"QQA.US": ["2026-11-12", 0.5, "USD"]}), ("UNKNOWN", False, True, False)),
-    ("another date", {"exdiv_days": 3, "div_amount": 0.5}, cal(known={"QQA.US": ["2026-11-12", 0.5, "USD"]}), ("UNKNOWN", False, True, False)),
-    ("another amount", {"exdiv_days": 2, "div_amount": 0.05}, cal(known={"QQA.US": ["2026-11-12", 0.5, "USD"]}), ("UNKNOWN", False, True, False)),
-    ("the tab without the amount", {"exdiv_days": 2, "div_amount": None}, cal(known={"QQA.US": ["2026-11-12", 0.5, "USD"]}), ("DUE", True, False, True))])
-def test_d3_one_name(name, ev, calendar, want):
-    got = judged(ev, calendar)
+def one(*paid, **kw):
+    """(what the tab shows, the calendar): the tab has the first of the known dividends that has an amount, as the run writes it."""
+    return [x for x in paid if x[1] is not None][:1], cal(known={"QQA.US": [list(x) for x in paid]}, **kw)
+
+
+OLD = {"complete": True, "producer": {"at": "2026-11-09T12:17:00Z", "harvest": {}}}
+
+
+@pytest.mark.parametrize("name,rows,calendar,want", [
+    ("asked, and none is declared", [], cal(), ("CLEAR", True, False, True)),
+    ("one is declared beyond the days", *one(("2026-11-21", 0.5, "USD")), ("CLEAR", True, False, True)),
+    ("the last of the days", *one(("2026-11-20", 0.5, "USD")), ("DUE", True, False, True)),
+    ("on the session", *one(("2026-11-10", 0.5, "USD")), ("DUE", True, False, True)),
+    ("one that has passed since", *one(("2026-11-09", 0.5, "USD")), ("CLEAR", True, False, True)),
+    ("near, without an amount", *one(("2026-11-12", None, "")), ("DUE", False, False, True)),
+    ("on the session, without an amount", *one(("2026-11-10", None, "")), ("DUE", False, False, False)),
+    ("near, in other money", *one(("2026-11-12", 3.5, "TWD")), ("DUE", False, False, True)),
+    ("far, in other money", *one(("2026-12-20", 3.5, "TWD")), ("CLEAR", True, False, True)),
+    ("near, more than the price", *one(("2026-11-12", 60.0, "USD")), ("DUE", False, False, True)),
+    ("two, and the second has no amount", *one(("2026-11-11", 0.05, "USD"), ("2026-11-12", None, "")), ("DUE", False, False, True)),
+    ("two that take more than the price together", *one(("2026-11-10", 30.0, "USD"), ("2026-11-12", 30.0, "USD")), ("DUE", False, False, True)),
+    ("two on the session's side, one of other money", *one(("2026-11-10", 0.5, "TWD"), ("2026-11-20", 0.5, "USD")), ("DUE", False, False, False)),
+    ("the second is far and has no amount", *one(("2026-11-11", 0.05, "USD"), ("2026-12-12", None, "")), ("DUE", True, False, True)),
+    ("the request failed", [], cal(unread={"QQA.US": "failed: HTTP 503"}), ("UNKNOWN", False, True, False)),
+    ("it failed, and a kept date is near", *one(("2026-11-12", 0.5, "USD"), unread={"QQA.US": "failed: timeout"}), ("UNKNOWN", False, True, False)),
+    ("the provider cannot answer", [], cal(never={"QQA.US": "rejected"}), ("UNKNOWN", False, False, False)),
+    ("another name's failure", [], cal(unread={"QQB.US": "failed: HTTP 503"}), ("CLEAR", True, False, True)),
+    ("the page is nobody's", [], dict(cal(), complete=False, complete_why="its run left no record"), ("UNKNOWN", False, True, False)),
+    ("a record of before 1.3.6", [], OLD, ("UNKNOWN", False, True, False)),
+    ("a record that could not hold it", [], {"complete": True, "producer": {"harvest": {"dividends": None}}}, ("UNKNOWN", False, True, False)),
+    ("a date on the tab that the record has not", [("2026-11-12", 0.5, "USD")], cal(), ("UNKNOWN", False, True, False)),
+    ("a date on the record that the tab has not", [], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("another date", [("2026-11-13", 0.5, "USD")], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("another amount", [("2026-11-12", 0.05, "USD")], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("another currency", [("2026-11-12", 0.5, "TWD")], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("the tab without the amount", [("2026-11-12", None, "USD")], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("a row whose day is no day", [("soon", 0.5, "USD")], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("a second row that the run did not write", [("2026-11-12", 0.5, "USD"), ("2026-11-13", 0.5, "USD")], one(("2026-11-12", 0.5, "USD"))[1], ("UNKNOWN", False, True, False)),
+    ("a run that does not write the tab", [], one(("2026-11-12", 0.5, "USD"), tab=False)[1], ("DUE", True, False, True)),
+    ("... beside an earlier run's row that has passed", [("2026-11-03", 0.5, "USD")], one(("2026-11-12", 0.5, "USD"), tab=False)[1], ("DUE", True, False, True)),
+    ("... beside one that is ahead and that it does not know", [("2026-11-13", 9.0, "USD")], one(("2026-11-12", 0.5, "USD"), tab=False)[1], ("UNKNOWN", False, True, False))])
+def test_d3_one_name(name, rows, calendar, want):
+    got = judged(rows, calendar)
     assert (got["state"], got["eligible"], got["failed"], got["entry"]) == want and got["why"] and got["state"] in dp.DIV_STATES, (name, got)
 
 
+def test_d3_a_name_on_none_of_the_records_lists_was_not_asked_about():
+    """P1-1 of 10c21c5a: that the failures do not name it proves nothing. A record that says two things says nothing."""
+    calendar = cal()
+    calendar["producer"]["harvest"]["dividends"]["answered"].remove("QQA.US")
+    got = judged((), calendar)
+    assert (got["state"], got["answer"], got["failed"], got["eligible"]) == ("UNKNOWN", "not asked", True, False)
+    for name, change in (("both", {"answered": ["QQA.US"], "unread": {"QQA.US": "failed: timeout"}}), ("no list", {"answered": None}), ("no word of the tab", {"tab": None}), ("half a day", {"known": {"QQA.US": [["2026-11", 0.5, "USD"]]}}),
+                         ("no amount", {"known": {"QQA.US": [["2026-11-12", -1, "USD"]]}}), ("out of order", {"known": {"QQA.US": [["2026-11-13", 1, "USD"], ["2026-11-12", 1, "USD"]]}}), ("a day twice", {"known": {"QQA.US": [["2026-11-12", 1, "USD"], ["2026-11-12", 2, "USD"]]}}),
+                         ("a bare day", {"known": {"QQA.US": ["2026-11-12", 0.5, "USD"]}})):
+        odd = cal()
+        odd["producer"]["harvest"]["dividends"].update(change)
+        got = judged((), odd)
+        assert (got["answer"], got["failed"], got["eligible"], got["state"]) == ("not said", True, False, "UNKNOWN"), name
+
+
 def test_d3_a_share_priced_at_nothing_or_in_other_money():
-    known = cal(known={"QQA.US": ["2026-11-12", 0.5, "USD"]})
-    assert not judged({"exdiv_days": 2, "div_amount": 0.5}, known, price=None)["eligible"] and not judged({"exdiv_days": 2, "div_amount": 0.5}, known, ccy="SAR")["eligible"]
-    assert judged({"exdiv_days": 2, "div_amount": 0.5}, known, ccy="usd")["amount"] == 0.5
+    rows, known = one(("2026-11-12", 0.5, "USD"))
+    assert not judged(rows, known, price=None)["eligible"] and not judged(rows, known, ccy="SAR")["eligible"]
+    assert judged(rows, known, ccy="usd")["amount"] == 0.5
 
 
 # ----------------------------------------------------------------------------- D4: the plan and the receipt
@@ -243,7 +284,7 @@ def cut(monkeypatch, ev=None, paid=None, change=None, picks="2"):
     monkeypatch.setenv("GITHUB_SHA", "c0ffee")
     row = lambda s, x: [{"Symbol": s, "Ex-Div Date": x[0], "Days To ExDiv": 0, "Amount": x[1], "Currency": x[2]}.get(c, "") for c in DIV]  # noqa: E731
     over = {"Dividend_Events": Sheet([DIV, *[row(s, x) for s, x in (ev or {}).items()]])}
-    said = dict(NONE, known=paid if paid is not None else {s: list(x) for s, x in (ev or {}).items()}, **(change or {}))
+    said = recorded(paid if paid is not None else ev, **(change or {}))
     run_of = S.made(S.CAL_TWO, harvest={"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True, "dividends": said})
     b = S.tabs(forecast=False, run_of=run_of, **over)
     assert S.run(b, monkeypatch=monkeypatch) == 0
@@ -335,6 +376,152 @@ def test_d4_with_the_record_of_the_cut_off_nothing_is_judged(monkeypatch):
     b = S.tabs(forecast=False, run_of=False)
     monkeypatch.setenv("TFB_PLAN_PUBLICATION", "off")
     assert dp.run_once(False, book=b, now=S.NOW)[0] == 0 and S.kinds(b) == {"QQA.US": "PICK", "QQB.US": "PICK"}
+
+
+# ----------------------------------------------------------------------------- D6: after ChatGPT's review of 10c21c5a
+BY = "eodhd /div via calendar_provider v1.6.0"
+
+
+def drow(symbol, day, amount=8.13, money="USD"):
+    return [symbol, day, 4, amount, money, "", "", "", "2026-11-08 15:16", BY]
+
+
+def twice(monkeypatch, tmp_path, first, then, change=lambda tab: None, names=("QQA.US", "QQB.US"), again=None, lane="on"):
+    """Two runs, the second on the page, the tab and the record that the first left - with the tab changed in between: (exit code, the first
+    run's part of the record, the second's, the dividend tab, the page)."""
+    with monkeypatch.context() as m:
+        code, grid, tab, said, *_r = ran(m, tmp_path, first, main=names, lane=lane)
+    assert code == 0
+    saved, before = C.ran(grid, main=names, dividends=copy.deepcopy(said)), copy.deepcopy(said)
+    change(tab)
+    real_run = C.synced
+    with monkeypatch.context() as m:
+        m.setattr(C, "synced", lambda *a, **kw: real_run(*a, run_of=saved, **kw))
+        code, grid, tab, said, book_, _a, writes = ran(m, tmp_path, then, tab[1:], main=again or names, calendar=grid, lane=lane)
+    return code, before, said, tab, grid
+
+
+def test_d6_every_dividend_of_an_answer_is_kept(monkeypatch):
+    real(monkeypatch, {"QQA.US": [paying("2026-12-12", 0.3), paying("2026-11-11", 0.05), paying("2026-11-12", 8.0), paying("2026-11-09", 1.0)]})
+    paid, said = cp._run_sync(cp.fetch_next_exdiv_report(["QQA.US"], today=DAY))
+    assert said["QQA.US"]["outcome"] == "answered" and (paid["QQA.US"]["ex_date"], paid["QQA.US"]["amount"]) == ("2026-11-11", 0.05)
+    assert [(d["ex_date"], d["amount"]) for d in paid["QQA.US"]["every"]] == [("2026-11-11", 0.05), ("2026-11-12", 8.0), ("2026-12-12", 0.3)]
+
+
+@pytest.mark.parametrize("extra,word", [
+    ({"code": "QQB.US"}, "names another security"), ({"Symbol": "QQB"}, "names another security"), ({"ticker": "QQA.LSE"}, "names another security"),
+    ({"error": "Rate limit exceeded"}, "carries an error of the provider"), ({"message": "unauthorized"}, "carries an error of the provider"),
+    ({"code": "QQA.US"}, ""), ({"code": "qqa"}, ""), ({"code": ""}, ""), ({"error": None, "errors": []}, "")])
+def test_d6_an_answer_is_the_asked_securitys_own(monkeypatch, extra, word):
+    real(monkeypatch, {"QQA.US": [paying("2026-11-12", 0.5, **extra), paying("2026-12-12", 0.6)]})
+    paid, said = cp._run_sync(cp.fetch_next_exdiv_report(["QQA.US"], today=DAY))
+    assert said["QQA.US"] == ({"outcome": "malformed", "why": "1 of 2 entries " + word} if word else {"outcome": "answered", "why": ""})
+    assert [d["ex_date"] for d in paid["QQA.US"]["every"]] == (["2026-12-12"] if word else ["2026-11-12", "2026-12-12"])
+
+
+@pytest.mark.parametrize("name,by,want", [
+    ("the fallback alone", {}, [["2026-11-12", None, ""]]), ("beside a later one", {"QQB.US": [paying("2026-12-20", 0.8)]}, [["2026-11-12", None, ""], ["2026-12-20", 0.8, "USD"]]),
+    ("beside an earlier one", {"QQB.US": [paying("2026-11-11", 0.8)]}, [["2026-11-11", 0.8, "USD"], ["2026-11-12", None, ""]]), ("the same day", {"QQB.US": [paying("2026-11-12", 0.8)]}, [["2026-11-12", 0.8, "USD"]])])
+def test_d6_a_day_that_only_the_fallback_names_stands_beside_the_others(monkeypatch, tmp_path, name, by, want):
+    real_run = C.synced
+    monkeypatch.setattr(C, "synced", lambda *a, **kw: real_run(*a, yf=C.YahooEach({"QQB": {"Ex-Dividend Date": dt.date(2026, 11, 12)}}), **kw))
+    code, grid, tab, said, *_r = ran(monkeypatch, tmp_path, by)
+    assert code == 0 and said["known"] == {"QQB.US": want}, name
+    assert {r[0]: r[3] for r in grid[1:]}["QQB.US"] == want[0][0] and [r[1:2] + r[3:5] for r in tab[1:]] == [x for x in want if x[1] is not None]      # the page shows the first day, the tab the first amount
+
+
+def test_d6_the_fallbacks_day_is_the_securitys_whichever_spelling_it_was_asked_under(monkeypatch, tmp_path):
+    real_run = C.synced
+    monkeypatch.setattr(C, "synced", lambda *a, **kw: real_run(*a, yf=C.YahooEach({"QQB.A": {"Ex-Dividend Date": dt.date(2026, 11, 12)}}), **kw))
+    code, _g, _t, said, *_r = ran(monkeypatch, tmp_path, {}, main=("QQA.US", "QQB-A.US", "QQB.A.US"))
+    assert code == 0 and said["known"] == {"QQB-A.US": [["2026-11-12", None, ""]], "QQB.A.US": [["2026-11-12", None, ""]]}
+
+
+def change_cell(col, to):
+    def change(tab):
+        tab[1][col] = to
+    return change
+
+
+@pytest.mark.parametrize("name,change", [
+    ("as it was", lambda tab: None), ("another amount", change_cell(3, 0.05)), ("no amount", change_cell(3, "")), ("another currency", change_cell(4, "TWD")), ("the other spelling", change_cell(0, "QQB")),
+    ("another day", change_cell(1, "2026-12-24")), ("a day that is no day", change_cell(1, "soon")), ("the row erased", lambda tab: tab.pop())])
+@pytest.mark.parametrize("then", [[], 503])
+def test_d6_what_the_last_run_knew_is_restored_whatever_became_of_the_tab(monkeypatch, tmp_path, name, change, then):
+    """P1-3: the date, the amount and the currency are one fact of one security, and the run's record holds it."""
+    code, before, said, tab, grid = twice(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 8.13)]}, {"QQB.US": then}, change)
+    kept = [["2026-11-12", 8.13, "USD"]] + ([["2026-12-24", None, ""]] if name == "another day" else [])
+    assert code == 0 and before["known"] == {"QQB.US": kept[:1]} and said["known"] == {"QQB.US": kept} and [r[1:2] + r[3:5] for r in tab[1:]] == [kept[0]]
+    assert ("QQB.US" in said["answered"]) is (then == []) and {r[0]: r[3] for r in grid[1:]}["QQB.US"] == "2026-11-12"
+
+
+@pytest.mark.parametrize("lane", ["on", "off"])
+def test_d6_a_name_that_left_the_pages_for_a_day_keeps_its_dividend(monkeypatch, tmp_path, lane):
+    code, _b, said, _t, _g = twice(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 8.13)]}, {}, again=("QQA.US",), lane=lane)
+    assert code == 0 and said["answered"] == ["QQA.US"] and said["known"] == {"QQB.US": [["2026-11-12", 8.13, "USD"]]} and "QQB.US" not in said["unread"]
+
+
+@pytest.mark.parametrize("before,after", [("QQB", "QQB.US"), ("QQB.US", "QQB"), ("QQB-A.US", "QQB.A.US")])
+def test_d6_a_dividend_is_the_securitys_whichever_way_a_page_writes_the_name(monkeypatch, tmp_path, before, after):
+    by = {"QQB.US": [paying("2026-11-12", 8.13)], "QQB-A.US": [paying("2026-11-12", 8.13)]}
+    code, _b, said, tab, _g = twice(monkeypatch, tmp_path, by, {}, names=("QQA.US", before), again=("QQA.US", after))
+    assert code == 0 and said["known"] == {after: [["2026-11-12", 8.13, "USD"]]} and [r[0] for r in tab[1:]] == [after]
+
+
+@pytest.mark.parametrize("day,read", [("2026-11-13", True), ("11/13/2026", True), ("2026-11-13 00:00:00", True), ("13 November", False), ("", False)])
+def test_d6_a_date_of_the_prior_tab_is_read_as_the_plan_reads_it_or_the_run_stops(monkeypatch, tmp_path, capsys, day, read):
+    code, _g, tab, said, book_, _a, writes = ran(monkeypatch, tmp_path, {}, [drow("QQB.US", day)])
+    if read:
+        assert code == 0 and said["known"] == {"QQB.US": [["2026-11-13", 8.13, "USD"]]} and tab[1][1] == "2026-11-13"
+    else:
+        assert code == 2 and writes == 0 and said is None and book_.tabs["Dividend_Events"].writes == 0 and "hold an ex-date that is no date (B2)" in capsys.readouterr().err
+
+
+def test_d6_a_dividend_that_todays_answer_no_longer_names_stands_beside_its_own(monkeypatch, tmp_path):
+    code, _b, said, tab, grid = twice(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 8.13)]}, {"QQB.US": [paying("2026-12-20", 0.3)]})
+    assert code == 0 and said["known"] == {"QQB.US": [["2026-11-12", 8.13, "USD"], ["2026-12-20", 0.3, "USD"]]} and "QQB.US" in said["answered"]
+    assert {r[0]: r[3] for r in grid[1:]}["QQB.US"] == "2026-11-12" and [r[1:2] + r[3:5] for r in tab[1:]] == [["2026-11-12", 8.13, "USD"]]
+
+
+def test_d6_a_row_that_the_record_does_not_know_has_no_amount(monkeypatch, tmp_path):
+    """It is the word of nobody: it holds a purchase back when it is near, and says nothing of a size."""
+    code, _b, said, _t, _g = twice(monkeypatch, tmp_path, {}, {}, lambda tab: tab.append(drow("QQB.US", "2026-11-12", 0.01)))
+    assert code == 0 and said["known"] == {"QQB.US": [["2026-11-12", None, ""]]}
+
+
+@pytest.mark.parametrize("name,paid,kind,word,entry", [
+    ("a small one today and a large one in two days", [["2026-11-10", 0.05, "USD"], ["2026-11-12", 8.0, "USD"]], "PIPELINE", "ex-dividend 16.0% in 2 day(s)", 49.95),
+    ("... whose amount nobody knows", [["2026-11-10", 0.05, "USD"], ["2026-11-12", None, ""]], "PIPELINE", "its amount is not known in USD", 49.95),
+    ("... in other money", [["2026-11-10", 0.05, "USD"], ["2026-11-12", 8.0, "TWD"]], "PIPELINE", "its amount is not known in USD", 49.95),
+    ("... that is far", [["2026-11-10", 0.05, "USD"], ["2026-12-12", 8.0, "USD"]], "PICK", "", 49.95),
+    ("one that has passed and a large one", [["2026-11-09", 0.05, "USD"], ["2026-11-12", 8.0, "USD"]], "PIPELINE", "ex-dividend 16.0% in 2 day(s)", 50.0),
+    ("two that are each below the limit and pass it together", [["2026-11-11", 0.6, "USD"], ["2026-11-13", 0.6, "USD"]], "PIPELINE", "ex-dividend 2.4% in 1 day(s) (2 dividends by day 3)", 50.0),
+    ("two whose tax passes its limit together", [["2026-11-14", 0.25, "USD"], ["2026-11-19", 0.25, "USD"]], "PIPELINE", "bought before it, 30% is withheld = 0.30%", 50.0),
+    ("two small ones", [["2026-11-14", 0.1, "USD"], ["2026-11-19", 0.1, "USD"]], "PICK", "", 50.0)])
+def test_d6_the_gate_reads_every_dividend_and_the_entry_only_its_own(monkeypatch, name, paid, kind, word, entry):
+    """P1-2: "Test the gate against the collection and deduct only the distributions applicable to the entry session"."""
+    shown = next(([d, *rest] for d, *rest in paid if rest[0] is not None))
+    kinds, waits, made, b = cut(monkeypatch, ev={"QQA.US": shown}, paid={"QQA.US": paid})
+    assert kinds == {"QQA.US": kind, "QQB.US": "PICK"} and word in waits["QQA.US"] and S.held(b) == {"primary": []}, (name, waits)
+    assert made["sizing"]["names"]["QQA.US"]["planned"]["entry"] == entry and made["considered"]["primary"]["QQA.US"]["dividend"]["days"] == [x for x in paid if x[0] >= "2026-11-10"]
+
+
+def test_d6_the_receipt_reads_the_calendars_record_anew(monkeypatch):
+    """P1-1: "Reconcile the two independently" - the stored CLEAR and what the producer recorded."""
+    def faults(change=None, of_cut=None):
+        _k, _w, _m, b = cut(monkeypatch, ev={"QQB.US": ["2026-11-20", 0.1, "USD"]})
+        made = copy.deepcopy(S.record(b))
+        (change or (lambda x: None))(made["cut"]["evidence"]["calendar"]["producer"]["harvest"]["dividends"])
+        (of_cut or (lambda x: None))(made["cut"]["considered"]["primary"])
+        return R.record_faults(made, b.tabs["_Daily_Plan"].values, DAY, S.NOW + dt.timedelta(minutes=1), {}, [], "rehearsal", None)["primary"]
+    clean = faults()
+    assert not any("dividend" in x for x in clean)
+    for n, (change, of_cut) in enumerate([
+            (lambda x: x["unread"].update({"QQA.US": "failed: timeout"}), None), (lambda x: x["answered"].remove("QQA.US"), None), (lambda x: x.update(answered=None), None), (lambda x: x["never"].update({"QQA.US": "rejected"}), None),
+            (lambda x: x["known"].update({"QQA.US": [["2026-11-12", 0.5, "USD"]]}), None), (lambda x: x["known"].update({"QQB.US": [["2026-11-20", 0.2, "USD"]]}), None), (lambda x: x["known"].pop("QQB.US"), None),
+            (None, lambda x: x["QQA.US"]["dividend"].update(state="DUE")), (None, lambda x: x["QQB.US"]["dividend"].update(state="CLEAR")), (None, lambda x: x["QQA.US"]["dividend"].update(on="2026-11-09")),
+            (None, lambda x: x["QQA.US"]["dividend"].pop("within")), (None, lambda x: x["QQA.US"]["dividend"].update(answer="not asked"))]):
+        assert any("dividend answer that its record does not bear out" in x for x in faults(change, of_cut)), n
 
 
 # ----------------------------------------------------------------------------- D5: end to end

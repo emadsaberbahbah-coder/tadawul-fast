@@ -4,6 +4,9 @@
 v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
 name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
 list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
+dividend_answer() reads what the calendar's record says of one name's request and dividends; the plan judges by it, and dividend_fault()
+holds what the cut says to it a second time, from the record that the cut kept (P1-1 of ChatGPT's review of 10c21c5a: a CLEAR stood beside
+"failed: timeout", and the receipt sealed the day). The dividend tab's currency is a column of the cut.
 v1.1.0 (2026-12-23) - WHY: ChatGPT's ruling on the outside review of the selection criteria (23 Dec 2026, P1-3 and P1-2). The cut reads
 a third table that no record held - the Forecast_Record, which holds a name back and orders the candidates under TFB_PLAN_HONEST=enforce and
 feeds the profit test. With the tab absent, one column of it gone or a blank row before its bands the rule dropped out, another name won
@@ -136,7 +139,7 @@ BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12
 _PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High")
 TABLES = {"Global_Markets": _PRICED, "Market_Leaders": _PRICED,               # every table that a cut reads beside its lists, and the columns it takes
           "Calendar_Events": ("Symbol", "Next Earnings Date", "Days To Earnings", "Next Ex-Div Date", "Days To ExDiv", "Updated At (Riyadh)", "Source"),      # 1.1.0: when a date was seen, and how the request went
-          "Dividend_Events": ("Symbol", "Ex-Div Date", "Days To ExDiv", "Amount"),
+          "Dividend_Events": ("Symbol", "Ex-Div Date", "Days To ExDiv", "Amount", "Currency"),
           "_Portfolio_CostBasis": ("Symbol", "Ccy", "Status", "Buy Date", "Buy Price", "Shares", "Sell Date", "Market Value SAR", "Realized G/L SAR", "FX\u2192SAR")}
 REBOUND_COLUMNS = ("List", "Symbol", "Name", "Sector", "52W high", "Engine says", "Next earnings")      # daily_plan.read_rebound
 HEADER_OF = {"Global_Markets": ("Symbol", "Current Price", "Currency"), "Market_Leaders": ("Symbol", "Current Price", "Currency"), "Calendar_Events": ("Symbol", "Days To Earnings"),
@@ -696,6 +699,76 @@ def when_utc(at: Any) -> Optional[_dt.datetime]:
         return None
 
 
+DIVIDEND_NEVER = ("rejected", "not covered")      # 1.1.1: a provider that cannot answer for the name at all - it waits by rule, and nothing failed
+
+
+def _number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+
+def _dividends_said(producer: Any) -> Optional[Dict[str, Any]]:
+    """1.1.1: what the run of the calendar recorded of its dividend requests (run_calendar_sync.dividend_record), or None where its record does
+    not say it whole."""
+    took = producer.get("harvest") if isinstance(producer, dict) else None
+    said = took.get("dividends") if isinstance(took, dict) else None
+    whole = isinstance(said, dict) and isinstance(said.get("answered"), list) and isinstance(said.get("tab"), bool) and all(isinstance(said.get(x), dict) for x in ("known", "unread", "never"))
+    return said if whole else None
+
+
+def dividend_tab_written(producer: Any) -> bool:
+    """1.1.1: did that run write the dividend tab? What stands on a tab that it did not write is an earlier run's."""
+    return bool((_dividends_said(producer) or {}).get("tab"))
+
+
+def dividend_answer(producer: Any, symbol: Any) -> Tuple[str, List[List[Any]]]:
+    """1.1.1 PURE (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]): (how the calendar's own request for the name's dividends went, every dividend that its
+    run knows for the name, the earliest first, each [ex-date, amount or None, currency]). The first is "answered", the record's word for
+    a request that was not ("failed: HTTP 503", "rejected: ..."), "not asked" - the name stands on none of its lists, which is no answer
+    (P1-1 of 10c21c5a: "Absence from the failure list proves nothing") - or "not said: ..." where the record does not hold it whole or
+    says two things. The plan judges its names by it, and the receipt holds the cut to it a second time."""
+    said, sym = _dividends_said(producer), str(symbol or "").strip().upper()
+    if said is None:
+        return "not said: the record of the calendar's run does not hold its dividend requests whole", []
+    known = said["known"].get(sym) or []
+    try:
+        days = [_dt.date.fromisoformat(x[0]).isoformat() for x in known]
+        whole = all(isinstance(x, (list, tuple)) and len(x) == 3 and isinstance(x[2], str) and (x[1] is None or (_number(x[1]) and x[1] > 0)) for x in known) and days == sorted(set(days)) == [x[0] for x in known]
+    except (TypeError, ValueError, IndexError):
+        whole = False
+    if not whole:
+        return "not said: the dividends that the record holds for it are not whole", []
+    words = (["answered"] if sym in said["answered"] else []) + [str(said[x][sym] or "failed") for x in ("unread", "never") if sym in said[x]]
+    if len(words) > 1:
+        return "not said: the record says two things of its request", []
+    return (words[0] if words else "not asked"), [list(x) for x in known]
+
+
+def dividend_fault(judged: Dict[str, Any], symbol: Any, producer: Any, at: _dt.datetime) -> str:
+    """1.1.1 PURE: '' when what the cut says of a name's dividends (daily_plan.dividend_evidence) is what the calendar's record - the one that the
+    cut kept - says of them, read here anew; else what is not. ChatGPT's review of 10c21c5a: "Reconcile the two
+    independently" - a record that said "failed: timeout" of a name stood beside its CLEAR, and the
+    receipt sealed the day."""
+    word, known = dividend_answer(producer, symbol)
+    today = at.astimezone(_RIYADH).date()
+    ahead = [list(x) for x in known if x[0] >= today.isoformat()]
+    if judged.get("answer") != word.split(":")[0]:
+        return "the record of the calendar's run says another thing of its dividend request"
+    if judged.get("on") != today.isoformat() or [list(x) for x in judged.get("days") or []] != [[x[0], x[1], x[2].upper()] for x in ahead]:
+        return "the dividends that it was judged on are not those of the calendar's record"
+    if judged.get("failed"):
+        return ""
+    within = judged.get("within")
+    if not _number(within) or within < 0:
+        return "the days that its dividend was judged on are not known"
+    near = [x for x in ahead if (_dt.date.fromisoformat(x[0]) - today).days <= within]
+    state = "UNKNOWN" if word != "answered" else "DUE" if near else "CLEAR"
+    if judged.get("state") != state or (word != "answered" and not word.startswith(DIVIDEND_NEVER)):
+        return "its dividend answer is not what the calendar's record makes of it"
+    if judged.get("eligible") and (word != "answered" or any(x[1] is None for x in near)):
+        return "it was cleared beside a dividend whose amount is not known"
+    return ""
+
+
 def names_fault(cut: Dict[str, Any], source: str) -> str:
     """'' when no name of `source` was judged on evidence that had failed, else what failed: an earnings answer that a name of the main list
     needed and did not have, or a profit test that decides and whose own numbers were not there (P1-2, P1-4 and P1-5 of fa11e129). A cut that
@@ -731,6 +804,10 @@ def names_fault(cut: Dict[str, Any], source: str) -> str:
         d = x.get("dividend") if isinstance(x, dict) else None
         if at is not None and isinstance(d, dict) and not d.get("failed") and d.get("needed") is not False and harvest_fault(cal.get("producer"), cal.get("page_sha256"), at, str(cal.get("page") or "")):
             return "a name was cleared or turned away by a dividend answer that does not stand at the cut's own time"
+    for sym, x in part.items():                                                # ... and held to what the calendar's record says of the name
+        d = x.get("dividend") if isinstance(x, dict) else None
+        if at is not None and isinstance(d, dict) and d.get("needed") is not False and dividend_fault(d, sym, cal.get("producer"), at):
+            return "a name was judged on a dividend answer that its record does not bear out: %s" % dividend_fault(d, sym, cal.get("producer"), at)
     if any(isinstance(x, dict) and isinstance(x.get("retest"), dict) and x["retest"].get("fault") and x["retest"].get("decides") is not False for x in part.values()):
         return "a name back after a loss was to be judged by a profit test whose numbers were not there"
     return ""

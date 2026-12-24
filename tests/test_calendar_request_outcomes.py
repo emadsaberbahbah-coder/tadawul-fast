@@ -46,7 +46,7 @@ from core.providers import calendar_provider as cp  # noqa: E402
 from scripts import plan_publication as pp  # noqa: E402
 from scripts import run_calendar_sync as sync  # noqa: E402
 from tests.test_daily_plan import _env  # noqa: E402,F401  (autouse)
-from tests.test_plan_publication import ANSWERED, CAL_HEAD, NO_DATE, record, run  # noqa: E402
+from tests.test_plan_publication import ANSWERED, CAL_HEAD, NO_DATE, div_said, record, run  # noqa: E402
 from tests.test_daily_plan import NOW, QH, ROOT, Sheet, book, qrow  # noqa: E402
 from tests.test_selection_evidence import EVE, OLD, RUN_TAB, TODAY, earn_cut, held, kinds, ledger, made, picks, tabs  # noqa: E402
 from scripts import daily_plan as dp  # noqa: E402
@@ -289,7 +289,7 @@ def test_t2_what_the_provider_says_of_each_request(monkeypatch):
     assert cp._run_sync(cp.fetch_earnings_report(["QQA.US"])) == ({}, {"QQA.US": {"outcome": "not asked", "why": "the provider is switched off or has no key"}})
     monkeypatch.setattr(cp, "_flag_enabled", lambda: False)
     off = {"QQA.US": {"outcome": "not asked", "why": "the calendar is switched off"}}
-    assert cp.fetch_event_context_report_sync(["QQA.US"])[1] == {"earnings": off, "dividends": off, "paid": {}}
+    assert cp.fetch_event_context_report_sync(["QQA.US"])[1] == {"earnings": off, "dividends": off, "paid": {}, "others": {}}
     for exc, want in ((httpx.ReadTimeout("x"), "timeout"), (httpx.ConnectTimeout("x"), "timeout"), (ValueError("x"), "not an earnings list"), (RuntimeError("secret=abc"), "RuntimeError")):
         assert cp._why_failed(exc) == want                                    # never the error's own text: it can hold an address
     assert not hasattr(cp, "_earnings_items")                                # the list helper of the first correction: an answer is read whole by _earnings_read()
@@ -498,7 +498,7 @@ def test_u4_the_run_leaves_its_proof_and_the_plan_reads_a_name_without_a_row_on_
     # keeps the run's record without that copy (it is the next run's to restore from, not a second calendar in every day's record)
     assert took["dates"] == {"QQA.US": ["2026-12-24", took["at"], 0, ""]} and took["sources"] == [pp.earnings_source(left["rows"][1][6])] and took["sources"][0]
     kept_ = record(b)["cut"]["evidence"]["calendar"]["producer"]
-    assert kept_["harvest"] == {k: v for k, v in took.items() if k not in ("dates", "sources")} and kept_["page_sha256"] == pp.page_sha(cal, "calendar_sync") and "QQA.US" not in str(kept_)
+    assert kept_["harvest"] == {k: v for k, v in took.items() if k not in ("dates", "sources")} and kept_["page_sha256"] == pp.page_sha(cal, "calendar_sync") and "QQA.US" not in str({k: v for k, v in kept_["harvest"].items() if k != "dividends"})
     assert pp.producer_kept(None) is None and pp.producer_kept("x") is None and pp.producer_kept({"harvest": "x", "at": 1}) == {"harvest": "x", "at": 1}
     assert record(b)["cut"]["considered"]["primary"]["QQB.US"]["earn_absent"] is True and record(b)["cut"]["evidence"]["calendar"]["complete"] is True
     changed = tabs(forecast=False, cal=cal[:2], run_of=record_)               # a row gone from the tab since the run wrote it: not that run's page
@@ -1352,7 +1352,7 @@ def cut_reads(grid, monkeypatch, names=None, at=None):
     if at:
         when = dt.datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=dp.RIYADH) + dt.timedelta(minutes=1)
         over["run_of"] = made(cal, at=when.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                              harvest={"at": at, "pages": {"Top_10_Investments": 2, "My_Portfolio": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True, "dividends": {"asked": 2, "known": {}, "unread": {}, "never": {}}})
+                              harvest={"at": at, "pages": {"Top_10_Investments": 2, "My_Portfolio": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True, "dividends": div_said(names or ["QQA.US", "QQB.US"])})
     b = tabs(forecast=False, cal=cal, **over)
     assert run(b, monkeypatch=monkeypatch) == 0
     return record(b)["cut"]["considered"]["primary"], kinds(b)
