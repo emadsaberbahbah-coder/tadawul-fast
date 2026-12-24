@@ -502,6 +502,33 @@ from zoneinfo import ZoneInfo
 # date, or as unread - are kept by any spelling, whether a page lists them
 # today or not.
 # Added: 0 functions. Removed: 0.
+# v1.3.4, after ChatGPT's review of 6c6d7cee (P1-4, P1-5):
+# (38) THE RECORD ESTABLISHES THE NAMES OF ITS HARVEST (P1-4; harvest_names,
+# main). QQA stood alone on the pages, was answered honestly with no report,
+# and a date was then written into its row - the name untouched. The record
+# named it by no date; on a day when no page listed it the row was purged as
+# junk, and when QQA.US came back the date was gone: bought on the
+# fallback's later one. "The recorded harvest count and digest still match
+# the unchanged symbol column ... Use that evidence where it establishes the
+# names": the names of the tab's symbol column - all of them, or the first
+# as many as that run harvested, which a run writes before the rows it only
+# carries - that have the record's count and digest are its harvest, and
+# their rows are no junk whatever was written into the other cells. "A
+# manually added date has blocking authority only": it is carried without a
+# time, as every date that only the tab shows. And from this version on the
+# record NAMES the harvested names that have no venue ("bare";
+# harvest_record) - "retain the non-ticker spellings of authenticated rows
+# in the producer record" - so that their rows are kept by name also where
+# another row of the tab was renamed and the digest establishes nothing.
+# (39) A CELL OF THE TAB IS READ AS THE PLAN READS IT (P1-5; _sheet_day,
+# parse_prior). The plan read 11/13/2026 and "2026-11-13 00:00:00" in the
+# cell and blocked; the sync read the cell by the supplier's strict form,
+# dropped the day and restored the later one that its record held. "Use one
+# worksheet-date interpretation for adverse evidence": the prior tab's two
+# date cells are read by daily_plan.parse_date and written back as
+# YYYY-MM-DD. "Keep the supplier's JSON date contract strict": _future_date
+# reads the supplier's answers, as before.
+# Added: 2 functions (_sheet_day, harvest_names). Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -949,11 +976,20 @@ def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str,
     writes them - their earnings days are kept in the record (kept_dates),
     so that the next run can restore what a changed tab no longer says.
     unread: the securities whose report the run still holds unread - also
-    those that have no row (P1-2 of 49f8b279). PURE."""
+    those that have no row (P1-2 of 49f8b279).
+    After the review of 6c6d7cee (P1-4: "retain the non-ticker spellings of
+    authenticated rows in the producer record"): "bare" - the harvested names
+    that have no venue (QQA, QQA-B), which the guard against junk cannot tell
+    from a leaked token by their shape. The next run keeps their rows by
+    name, whatever else was changed on the tab. Only when there are any, and
+    while the list is short: a record of pages whose names all carry a venue
+    is what it was. PURE."""
     import hashlib  # noqa: PLC0415
     names = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
+    bare = [n for n in names if not _is_ticker_shaped(n)]
+    said = {"bare": bare} if (bare and len(json.dumps(bare, ensure_ascii=False, separators=(",", ":"))) <= 2000) else {}
     return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
-                        "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports),
+                        "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports), **said,
                         **(kept_dates(rows, unread) if rows is not None else {})}}
 
 
@@ -1107,6 +1143,71 @@ def _future_date(value: Any) -> Optional[str]:
         return None
 
 
+def _sheet_day(value: Any) -> Optional[str]:
+    """A day that a CELL OF THE CALENDAR TAB holds and that is still ahead,
+    read AS THE DAILY PLAN READS IT (daily_plan.parse_date), or None.
+    P1-5 of ChatGPT's review of 6c6d7cee: "the plan and sync disagree about
+    readable worksheet dates" - a person writes 11/13/2026 or "2026-11-13
+    00:00:00" into the cell, the plan reads the 13th and blocks, and the sync,
+    which read the cell with the supplier's strict form, dropped the day and
+    restored the later one that its record held: CLEAR, and a buy before the
+    report. "Use one worksheet-date interpretation for adverse evidence":
+    what the plan can read on the tab, the sync keeps - written back as
+    YYYY-MM-DD. "Keep the supplier's JSON date contract strict": answers of
+    the supplier are read by _future_date, as before. The plan finds a day
+    INSIDE a cell's text ("2026-10-20junk" is the 20th to it, and it blocks
+    on it): so does this reader - until now such a cell was dropped here
+    while the plan went on blocking on it. PURE but for the run's day."""
+    try:
+        from scripts.daily_plan import parse_date  # noqa: PLC0415
+    except ModuleNotFoundError:                # run as a file without the repository on its path (--selftest): as the plan itself does
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from scripts.daily_plan import parse_date  # noqa: PLC0415
+    day = parse_date(value)
+    return day.isoformat() if (day is not None and day >= _run_day()) else None
+
+
+def harvest_names(values: List[List[Any]], record: Optional[Dict[str, Any]]) -> List[str]:
+    """The names of a tab's rows that its last run's record ESTABLISHES as
+    that run's own harvest - [] when it establishes none.
+    P1-4 of ChatGPT's review of 6c6d7cee: QQA stood alone on the pages, was
+    answered honestly with no report, and a person then wrote a date into
+    its row. The tab was no longer the page of the record (a cell had
+    changed), the record named QQA by no date, and on a day when no page
+    listed it the row - a name without a venue - was purged as junk; when
+    QQA.US came back the date was gone. "The recorded harvest count and
+    digest still match the unchanged symbol column ... There is sufficient
+    evidence to distinguish these names from junk. Use that evidence where
+    it establishes the names."
+    The record keeps how many names its run harvested and the SHA-256 of
+    their sorted list (harvest_record). A run writes its harvested names
+    first and the rows that it only carries after them: the names of the
+    symbol column - all of them, or the first that many - that have that
+    count and that digest ARE that harvest, whatever was written into the
+    other cells since. Nothing else of the tab is taken on trust by this:
+    "a manually added date has blocking authority only". PURE."""
+    import hashlib  # noqa: PLC0415
+    took = (record or {}).get("harvest") if isinstance((record or {}).get("harvest"), dict) else {}
+    count, keys = took.get("symbols"), took.get("keys")
+    if not (isinstance(count, int) and not isinstance(count, bool) and count > 0 and isinstance(keys, str) and keys):
+        return []
+    names: List[str] = []
+    cs = -1
+    for i, row in enumerate((values or [])[:5]):
+        low = [str(c or "").strip().lower() for c in row]
+        if "symbol" in low:
+            cs = low.index("symbol")
+            for r in values[i + 1:]:
+                sym = str(r[cs] if cs < len(r) else "").strip().upper()
+                if sym and sym != "SYMBOL" and sym not in names:
+                    names.append(sym)
+            break
+    for some in (names, names[:count]):
+        if len(some) == count and hashlib.sha256("\n".join(sorted(some)).encode("utf-8")).hexdigest() == keys:
+            return list(some)
+    return []
+
+
 def _prior_asof(value: Any) -> str:
     """Retain a valid supplied timestamp; absent/invalid observation stays unknown."""
     text = str(value or "").strip()
@@ -1244,7 +1345,7 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
             continue
         rec: Dict[str, Any] = {}
         for key, cix in (("e", ce), ("x", cx)):
-            d = _future_date(row[cix] if 0 <= cix < len(row) else "")
+            d = _sheet_day(row[cix] if 0 <= cix < len(row) else "")      # (P1-5 of 6c6d7cee: a cell of the tab, as the plan reads it)
             if d is not None:
                 rec[key] = d
         src = str(row[cp] if 0 <= cp < len(row) else "").strip()
@@ -1981,10 +2082,17 @@ def _run(argv: Optional[List[str]] = None) -> int:
             # current harvest." The securities that the record names - by a date, or as unread - are kept by any spelling.)
             unread_ = (last_run.get("harvest") or {}).get("unread") if isinstance(last_run.get("harvest"), dict) else None
             more += [str(x).strip().upper() for x in unread_ if isinstance(x, str) and x.strip()] if isinstance(unread_, list) else []
+            # (P1-4 of 6c6d7cee: ... and the names that the record's own count and digest of its harvest establish on the
+            # tab's symbol column - a name without a venue that the last run harvested, read with no report, and that a
+            # person has dated since, is that run's own name and no junk, on a day when no page lists it too.)
             if getattr(parse_prior, "junk_purged", 0) and last_run.get("page_sha256") == _pub.page_sha(prior_values, "calendar_sync"):
                 prior = parse_prior(prior_values, True)
-            elif getattr(parse_prior, "junk_purged", 0) and more:
-                prior = parse_prior(prior_values, list(symbols) + more)
+            elif getattr(parse_prior, "junk_purged", 0):
+                bare_ = (last_run.get("harvest") or {}).get("bare") if isinstance(last_run.get("harvest"), dict) else None
+                more += [str(x).strip().upper() for x in bare_ if isinstance(x, str) and x.strip()] if isinstance(bare_, list) else []
+                more += harvest_names(prior_values, last_run)      # (a record of an earlier version names none: its count and digest may)
+                if more:
+                    prior = parse_prior(prior_values, list(symbols) + more)
             # That a report was not read is the SECURITY's, and is kept in the run's record whether a row survives or not: a
             # name that left the pages, or came back under the other spelling of its class, is still unread.
             names = (last_run.get("harvest") or {}).get("unread", []) if isinstance(last_run.get("harvest"), dict) else []

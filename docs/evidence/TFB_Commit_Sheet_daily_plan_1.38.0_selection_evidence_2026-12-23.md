@@ -1321,3 +1321,146 @@ outside `tests/test_calendar_request_outcomes.py` changed in this step; one test
 - As before: the ex-dividend change with its follow-up; failed-publication freshness in the append-only calendar evidence; the
   pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of O1; the readers
   of the calendar outside the plan.
+
+## After the review of 6c6d7cee
+
+Before ChatGPT's reply I had found three things on the head myself and named them first in my message: **A** - the examination
+kept what it found with a report under two *text* keys (`"\u0000key"`, `"\u0000days"`) that a JSON answer can carry, so that a
+field of the answer could hide a near report date behind its own values while the answer still read as answered; **B** - of the
+code keys above a report only the innermost and the outermost were read; **C** - a name in a list or an object was no name and
+nothing in it was read, so the report was nobody's and its day was lost. ChatGPT agreed with all three as P1 and held the head:
+*"All five previous corrections pass their original cases, including all 54 tests from my two earlier suites. I found five further
+issues beyond A-C. Four involve decisions that can become economic BUYs despite evidence that should prevent them. The fifth
+concerns inconsistent interpretation of a changed calendar cell and also produces a BUY."* It gave 40 further cases as source (23
+failed on that head). Its recommendation: *"Keep the single examination. Replace own_code()'s first-readable-code selection with a
+shared identity resolver that returns a unique security, an absent identity or a conflict. Use that same result for inheritance,
+marked names, boxed names and enclosing keys. The other correction belongs at the worksheet boundary."* That is done here. Still
+the same versions; no scoring weight, entry level or order of the candidates changes.
+
+### The reviewer's third suite
+
+`tests/test_calendar_review_6c6d7cee.py` holds the 40 cases as they were given (they use the fixture of the first suite, which is
+unchanged). On 6c6d7cee: 23 failed, 17 passed - the reviewer's baseline, reproduced here group by group (class alias 4 of 8, root
+identity 2 of 3, child identity 5 of 7, conflicting parent 2 of 2, fiscal date 2 of 2, prior report replacement 2 of 4, unchanged
+prior name 2 of 8, worksheet date 4 of 6). On this head: **40 passed**, and the 54 of the first two suites as before.
+`tests/test_calendar_request_outcomes.py` imports all three, so that they run in the blocking job that runs that file; no workflow
+changes.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh) | 6c6d7cee | This head |
+|---|---|---|
+| **P1-1** `QQA.IS` (12 Nov) and the US class share written `QQA-IS.US` (24 Dec) are both asked; the next day the Istanbul request's answer names `QQA.IS.US`, 24 Dec. Also Lisbon; both harvest orders | the alias excluded by its spelling only: the listing's 12th replaced, CLEAR, bought | excluded by the security it names: **BLOCK** |
+| **P1-2 A** `{"code": "QQA.US", "earnings": [{"report_date": 12 Nov}]}`, then an honest empty answer; also under `Earnings` | the entry of the list was cut off from the answer's own name: UNKNOWN, bought | the entry inherits it: malformed, **BLOCK** |
+| **P1-2 B** a report inside QQA's entry with `"ticker": null`, `""`, `"-"`, `"#N/A"` or `"QQA"` | the field's presence decided: nobody's, bought after the next empty answer | its parent's: **BLOCK** |
+| **P1-2 C** `{"code": "QQA.US", "ticker": "QQB.US", "next": {"report_date": 12 Nov}}`, and the names exchanged | the child got the first readable code | of two securities: both malformed, the day nobody's |
+| **P1-3** `{"code": "QQB.US", "report_date": {"code": "QQA.US", "date": 12 Nov}}` beside QQA's own entry (24 Dec), QQA having an authenticated 12 Nov | QQA answered: the 12th replaced, CLEAR, bought | QQA malformed too: the 12th stands, **BLOCK** |
+| ... the keyed form `{"QQA.US": {"date": 12 Nov}}` inside QQB's report date | QQB took the fiscal date | neither takes it; both malformed |
+| **P1-4** 8 Nov `QQA` alone, honest empty answer; a date is written into its row (the name untouched); 9 Nov `QQB.US` alone; 10 Nov `QQA.US`, primary 503, Yahoo 22 Dec. Also `QQA-B` | the row purged on the 9th: CLEAR on the 22nd, bought | kept - the record establishes the name: **BLOCK** |
+| **P1-5** QQA.US has an authenticated 24 Dec; its cell is changed to `11/13/2026` or `2026-11-13 00:00:00`; the next primary answer is empty, or 503 | the plan read the 13th and blocked; the sync dropped it and restored 24 Dec: CLEAR, bought | the sync reads the cell as the plan does: `2026-11-13`, **BLOCK** |
+| **A** `{"code": "QQA.US", "report_date": 12 Nov, "\u0000days": ["2027-01-05"]}` | answered with 5 Jan 2027; with `[]`, answered with no date | an unknown field: answered, the 12th |
+| **B** `{"QQA.US": {"QQB.US": {"QQA.US": {"report_date": 12 Nov}}}}` | QQA's day | of two securities: nobody's |
+| **C** `{"code": ["QQA.US"], "report_date": 12 Nov}` | names no code; the day nobody's | QQA's, malformed, the day kept |
+
+- **One resolver for whose a report is** (`calendar_provider._earnings_read`). Everything that names a report goes, as it was
+  given, to the one reading of names, which says: one requested security, nobody's, two securities', or a stranger's. That is
+  - *the names it gives itself* - `code`, `symbol`, `ticker`; a name in a marker or in a box is opened there (C);
+  - *every key above it that is a security's code* (B), not the innermost and the outermost alone;
+  - *and, when none of its own names is a code, what it inherits*: the names of the object that it stands inside - a report, a
+    named object, **the answer itself** (P1-2 A). A child whose name is there and is no code is its parent's by the placeholder
+    and own-ticker rules (P1-2 B: "field presence alone cannot decide inheritance"); a parent that names two securities hands
+    both names down, and its unnamed child is nobody's (P1-2 C: "only a uniquely resolved parent can pass its identity down"); a
+    child that names a code inherits nothing ("an explicitly identified child can still establish its own identity"). A code key
+    above a report and the parent around it are read together: where they are two securities, it is nobody's.
+  `own_code()`, which took the first readable code, is gone. An entry of the list that is named by the answer around it is no
+  entry as the supplier writes one: it is malformed, and its day is its security's.
+- **A name in a box** (C): a name field that holds a list or an object is no name (malformed), and what the box holds is read with
+  the other names: one requested security keeps the report's day; a second code, or the ticker of another requested security,
+  leaves it nobody's. The ruling's caveat - *"retain the distinction between a name and arbitrary descriptive text inside an
+  object"* - is read so: in a box, a text that is no code, names no requested security and is cut from none (`"exchange": "US"`,
+  `"name": "QQA Corp"`) is description, and does not put the box's code in doubt; in a plain name field such a text leaves the
+  entry nobody's, as before. The box has the examination's bounds.
+- **An identified object that gives no report date** (P1-3, ruling 2) - one that gives a name which is a text, or stands under a
+  security's code - is a report of its issuer *that has no date*: the issuer is malformed, and what was known of it does not
+  clear on its own honest entry beside it. Inside a report date it is no value of that date either (the fiscal `date` dates
+  nobody's report). This is applied wherever the examination finds such an object - inside a report date, beside the list, inside
+  an entry - which goes beyond the reviewed case: the same object under `data` replaced an authenticated 12th in the same way. An
+  error's own words (`{"code": 429, "message": ...}`) name nothing and stay an ordinary failure; the answer's own names are what
+  its entries inherit, and do not make the answer an object of this kind.
+- **The examination's marks are no text** (A): they are objects that no JSON text produces; a field of that name in an answer is
+  an unknown field.
+- **An alias is excluded by the security it names** (`fetch_earnings_report`; P1-1): by the normalized identity of every request
+  of the run - dash and dot of a class are one - before the venue batches are made.
+- **The record establishes the names of its harvest** (`run_calendar_sync.harvest_names`, `harvest_record`, `main`; P1-4, ruling
+  4). The record keeps how many names its run harvested and the digest of their sorted list; a run writes its harvested names
+  before the rows that it only carries. The names of the tab's symbol column - all of them, or the first that many - that have
+  that count and digest are that harvest, whatever was written into the other cells, and their rows are no junk. From this
+  version on the record also *names* its harvested names that have no venue (`"bare"`; only when there are any, and while the
+  list is short), so that their rows are kept by name also where another row was renamed and the digest establishes nothing. A
+  date that only the tab shows is carried without a time: "a manually added date has blocking authority only".
+- **A cell of the tab is read as the plan reads it** (`run_calendar_sync._sheet_day`, `parse_prior`; P1-5): the prior tab's two
+  date cells are read by `daily_plan.parse_date` and written back as `YYYY-MM-DD`; a day that has passed is carried by neither.
+  The supplier's answers are read by the strict form, as before.
+
+### Drawn checks
+
+Three checks draw answers instead of listing them, 2,000 a seed on three seeds:
+`test_za3_a_near_report_is_read_wherever_it_stands_within_the_bounds` - a report of `QQA.US` for the 12th in one of ten shapes
+(two of them with its name in a box), wrapped up to three times in one of nine ways and put into the answer in one of seven
+places: whatever stands around it, `QQA.US` holds the 12th, or the examination was cut short and says so. On d816c215's reader
+2,146 of the 6,000 lose it, on 6c6d7cee's 996, here none. `test_za3_a_report_of_another_security_never_dates_this_one` - the same
+around a report that names another security, a stranger or two at once: on d816c215's reader 506 of the 6,000 give its day to
+`QQA.US`, on 6c6d7cee's 728, here none. `test_zc6_what_a_report_inherits_drawn` - a report that names no code itself (six shapes),
+under nothing or something that names nothing, inside a parent of seven kinds: with `QQA.US` for a parent it is QQA's (6c6d7cee's
+reader loses 3,673 of 6,000); with `QQB.US`, or a parent that names both, `QQA.US` never takes the day, and of a parent that names
+both nobody does.
+
+### What this does not reach
+
+Where the tab's symbol column no longer has the harvest's names (a row inserted before them, a name changed) AND the record is of
+an earlier version (it names no bare names), a row without a venue that the record names by no date, on a day when no page lists
+its security, is still purged: ruling 4 - "a genuinely unidentifiable manual rewrite may follow with O1's append-only baseline".
+
+### The model
+
+The model's records are now those of the run that wrote the page - of the names *that* run harvested (they were built from the
+next day's names, which no digest could match) - and three more kinds of answer are drawn: the answer names the security and its
+entries do not; a null for a name in a report inside the entry; an object that names the security, with a fiscal date, inside the
+report date of another's entry. Three seeded parts of 800 sequences: on 6c6d7cee's code **684 faults** (A 465, B 78, C 34, D 107)
+in 136 sequences; on this head **none**, and none in 9,600 further sequences on other seeds (3,200 of them four days long). The reviewed cases of the eight reviews are draws of it: 87 draws, 4 of
+them fail on 6c6d7cee's code.
+
+Twenty-one deliberate breaks - each correction undone by itself - are each caught by a directed case. The reviewer's 94 cases catch
+seven of them (the alias by its spelling; the answer's names; field presence; a parent's first name alone; the identified object
+in a report date, and outside one; the tab's cells by the strict form), the drawn checks four and the model's reviewed draws
+three. The fourteen that the reviewer's suites do not see are held by the cases here: the marks as texts, the middle code key, the
+name's box (not opened; a boxed name taken for a name; its bound), the box's description, a day and an object under a code key
+in a report date, an entry named by the answer taken for an honest one, an error's numeric code, the answer's own object, the
+record's digest, its bare names, and the first names of the symbol column.
+
+### Rulings
+
+A, B, C: AGREE, each P1 - as above. 1 (inheritance): AGREE WITH CHANGE - "only a uniquely resolved parent can pass its identity
+down. Apply the placeholder rules and include the named root object": P1-2. 2 (fiscal date): AGREE WITH CHANGE - "the fiscal date
+dates neither report. A named issuer in the damaged report-date object must also be marked malformed": P1-3. 3 (depth): AGREE -
+unchanged. 4 (prior identity limit): CHANGE - "preserve names where the existing harvest evidence establishes them": P1-4. 5
+(boxed name): AGREE, with C and the same bounds.
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 712, the reviewer's 94
+among them. The CI lean list: 12,360 passed, 26 skipped, none failed (one case fewer than before: the parameter below). The 36
+other test files that touch the changed scripts, with the request-outcomes file: 1,496 passed, 10 skipped. The repository's
+workflow audit: errors=0 warnings=0. One test file is new, the reviewer's.
+
+**One existing test changes, by one parameter.** `tests/test_calendar_sticky_contracts.py` (on main since #748) listed
+`"2026-10-20junk"` among six bad earnings cells that the sync drops. The plan's reader finds a day inside a cell's text: that
+cell is the 20th to the plan, which blocks on it. With one interpretation of the tab the sync reads it so too; the value left
+the list (the other five stand) and is asserted where the rule is tested. The alternative - a strict reader of the calendar
+cell in the plan - changes the plan, and is put to the reviewer.
+
+### Not covered here (before the O1 freeze)
+
+As before: the ex-dividend evidence with its follow-up (its clock, the binding of symbols to one request, the order dependence of
+`QQA.NS` / `QQA.NSE`), and failed-publication freshness in the append-only calendar evidence. With ruling 4: a manual rewrite of
+the tab that nothing identifies, with O1's append-only baseline.
