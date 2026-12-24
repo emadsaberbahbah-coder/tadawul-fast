@@ -50,9 +50,11 @@ for every name), the settings are the ones it was begun with, each decision can 
 was bound as without a decision still has none. Else the run stops (Unbound) and nothing of the class is told: a decision that appears for
 a session afterwards is never bought, and a tie that was taken away is not made again. What the evidence did is written (stop_rows): a
 contradiction - another receipt, one more, another withdrawal (against()) - ends the class for good; a proof that does not answer is
-marked absent, and after WAIT sessions withdrawn, for good too, also when it comes back on that very day. A stream of prices that lacks
+marked absent - the class then goes on to bind what it sees, and tells nothing (observe(): both classes, before any price, state or rule
+is read) - and after WAIT sessions withdrawn, for good too, also when it comes back on that very day. A stream of prices that lacks
 evidence it had, or whose prices reach less far than what stands, keeps what stands and is marked the same way (evidence_rows,
-shut_streams), by the last session that is over; no figure is said of it while it is away, and nothing is told of it any more once it is
+shut_streams), by the last session that is over; no figure is said of it while it is away, a portfolio sizes no new name's order but by the
+close that stands (equity_before), and nothing is told of it any more once it is
 withdrawn. After a stop for good only a registered amendment goes on, and none exists.
 
 WHERE: tfb_archive.paper_ledger, private. The public log says counts, causes and percentages of the paper portfolios; no symbol,
@@ -277,17 +279,37 @@ def outcomes(name: Dict[str, Any], market: pf.Market, equity: Any, through: _dt.
 
 
 # --------------------------------------------------------------------------- both accounts as rows
-def equity_before(book: Dict[str, Any], session: str, capital: float) -> Any:
-    """What the source's own portfolio was worth at the last close before `session`. None: it ended before that, and nobody knows."""
+def equity_before(book: Dict[str, Any], session: str, capital: float, stands: Optional[Dict[str, float]] = None, last: str = "") -> Any:
+    """What the source's own portfolio was worth at the last close before `session`. None: it ended before that, and nobody knows. `stands`: the
+    closes that the ledger holds of a portfolio that is not told today, because its evidence is away or it was withdrawn: its worth is
+    then known by those alone, and only at the close of `last`, the session right before (P1-4 of ChatGPT's review of 7293e9cf: a portfolio
+    that had been withdrawn for good went on to size the orders of new names)."""
+    before = [d for d in (book["exact"] if stands is None else stands) if d < session]
+    if stands is not None:
+        if not before:
+            return capital if all(d >= session for d in book["exact"]) else None
+        if max(before) != last:
+            return None
+        said, exact = stands[last], book["exact"].get(last)
+        return exact if exact is not None and float(exact) == said else said      # the same figure: as it was calculated, and not as it was written
     if book["not_whole_from"] is not None and book["not_whole_from"] < session:
         return None
-    before = [d for d in book["exact"] if d < session]
     return book["exact"][max(before)] if before else capital
 
 
-def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date) -> Dict[str, Any]:
+def closes_of(written: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    """{source: {session: the equity at its close}} of each source's own portfolio as the ledger tells it (`written`: the rows of one class)."""
+    told: Dict[str, Dict[int, Dict[str, float]]] = {}
+    for r in written:
+        if r["row_kind"] == "portfolio" and r["way"] == "primary" and r["event"] == "close":
+            told.setdefault(r["source"], {}).setdefault(int(r["revision"]), {})[str(r["session"])] = json.loads(r["body"])["equity"]
+    return {s: by[max(by)] for s, by in told.items()}
+
+
+def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date, untold: Optional[Dict[str, Dict[str, float]]] = None) -> Dict[str, Any]:
     """{"rows": what can be told by `through`, "books": {(source, way): the portfolio}, "class"}. When there is a decision of record, only
-    those trade; else the rehearsals do."""
+    those trade; else the rehearsals do. untold: {source: the closes that stand} of each source whose own portfolio is not told today
+    (equity_before)."""
     market = market._replace(sessions=[d for d in market.sessions if d <= through])
     plain = market._replace(names={k: pf.clean(v, market.sessions)[0] for k, v in market.names.items()})      # a bar on a verified day without trading is no price of a name
     record = [r for r in receipts if r.get("class") == "of record"]
@@ -306,8 +328,10 @@ def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: floa
                 row("portfolio", r["decision_session"], r["session"], source, way, r["symbol"] or None, r["event"], said,
                     {k: v for k, v in r.items() if k not in ("id", "source", "decision_session", "symbol", "session", "event")})
     for receipt in receipts:
+        last = max((d.isoformat() for d in market.sessions if d.isoformat() < receipt["session"]), default="")
         for name in names_of(receipt):
-            for event, session, body in outcomes(name, plain, equity_before(books[(name["source"], "primary")], receipt["session"], capital), through, pf.RULES):
+            worth = equity_before(books[(name["source"], "primary")], receipt["session"], capital, (untold or {}).get(name["source"]), last)
+            for event, session, body in outcomes(name, plain, worth, through, pf.RULES):
                 row("name", name["session"], session, name["source"], "one convention", name["symbol"], event, name["class"] or "rehearsal", body)
     return {"rows": rows, "books": books, "class": said}
 
@@ -522,6 +546,7 @@ def _bound(cls: str, session: str, event: str, body: Dict[str, Any]) -> Dict[str
     return dict(row, id=_id(row))
 
 
+EXECUTED = ("bought", "not_filled", "sold", "stopped", "settled", "dividend", "split", "stop_placed")      # what a portfolio reads of a name's prices
 ENDED = ("contradicted", "withdrawn")                                        # a class with one of these rows is stopped for good
 WITHOUT = {"missing": "no decision of this class was sealed for the session", "conflict": "the seals of the session conflict"}
 
@@ -580,7 +605,8 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
     """What is wrong with the ties of one class by themselves (`written`: the rows of that class): [] when they are complete. It needs
     nothing but the table's own rows, so anyone who reads the table can run it. The seals are one chain, the last one seals exactly the
     ties that are there; the class has its settings, once; every order and every name has the decision of its session; every name that
-    something was measured of has its price source. A name that no source has a price of is told "not measurable" and is bound to none:
+    something was measured of has its price source, and so has every purchase of a portfolio and the index of every return that names it
+    (P1-2 of 7293e9cf). A name that no source has a price of is told "not measurable" and is bound to none:
     when its history is stored later it is bound then, and told again as a revision (the automatic review of 4eeb1055). First of all each
     row's name has to be the one that its contents give (_id): a seal of names is then a seal of what the rows say."""
     ties, seals = _ties(written)
@@ -606,6 +632,10 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
         out.append("a row of the ledger follows a decision that is not bound")
     if any(r["symbol"] not in followed for r in written if r["row_kind"] == "name" and r["event"] != "not_measurable"):      # what was measured was measured on a source
         out.append("a name of the ledger has no bound price source")
+    if any(r["symbol"] not in followed for r in written if r["row_kind"] == "portfolio" and r["event"] in EXECUTED):
+        out.append("a purchase of the ledger's portfolios has no bound price source")
+    if SPY not in followed and any(_benchmark(r) for r in written):
+        out.append("a return of the index in the ledger has no bound price source")
     states = {str(r["session"]) for r in ties if r["event"] == "state"}
     if any(str(r["session"]) not in states for r in written if r["row_kind"] == "portfolio" and r["event"] == "close"):
         out.append("a close of the ledger has no bound state of the market")
@@ -677,10 +707,11 @@ def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], fol
     """The rows that bind the ledger to its settings and to the receipt of each session in `follow`, where they are not there yet: every finished
     session's, whether its prices are stored yet or not (P1-1 of 1724b16a: "Bind completed decisions ... independently of price readiness" -
     a receipt that was read on the evening of its session, before the prices came, could go again without a word). `every`
-    is all that can be proven today. A decision that was bound and cannot be proven any more, or is another one, raises Unbound: it is
-    never taken for a purchase again and nothing after it is written. Prices may be told again; a decision may not.
+    is all that can be proven today. A decision that was bound and is another one now raises Unbound: it is never taken for a purchase again
+    and nothing after it is written. One whose proof is away stops no other from being bound (P1-1 of 7293e9cf: "A suspended class must
+    preserve what it observes without continuing its economic simulation"). Prices may be told again; a decision may not.
     `without` ({session: "missing" | "conflict"}): each finished session that has no decision is bound as that, once: a receipt that
-    turns up for it later is never a purchase (check())."""
+    turns up for it later is never a purchase (check()). A session that has its decision here is none of them."""
     said = said_of
     have = {r["ref"]: r for r in written if r["row_kind"] == "bound"}
     today = {r["session"]: r for r in every}
@@ -691,10 +722,11 @@ def bind(written: Sequence[Dict[str, Any]], every: Sequence[Dict[str, Any]], fol
         if r["event"] == "decision":
             now = today.get(str(r["session"]))
             sort = against(json.loads(r["body"]), None if now is None else said(now))
-            if sort:
-                raise Unbound("a decision that the ledger follows cannot be proven any more" if sort == "absent" else "a decision that the ledger follows is another one now")
+            if sort == "contradiction":
+                raise Unbound("a decision that the ledger follows is another one now")
+    decided = {str(r["session"]) for r in have.values() if r["event"] == "decision"}
     rows = [start, *(_bound(r.get("class") or "rehearsal", r["session"], "decision", said(r)) for r in follow),
-            *(_bound(cls, day, kind, {"why": WITHOUT[kind]}) for day, kind in sorted((without or {}).items()))]
+            *(_bound(cls, day, kind, {"why": WITHOUT[kind]}) for day, kind in sorted((without or {}).items()) if day not in decided)]
     return [r for r in rows if r["ref"] not in have]
 
 
@@ -782,14 +814,27 @@ def choose(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], ne
 
 
 def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], events: Optional[Dict[str, Any]], need: Sequence[_dt.date] = (), bound: Optional[str] = None) -> Optional[pf.Name]:
-    """The evidence of one name from one source: `bound`, the one that the ledger chose for it at its first decision, else choose(). A name
-    whose bound source holds nothing of it any more has no prices: it never moves to the prices of another. A bar with a volume on a day
-    without trading stays, so that the contradiction is told."""
-    best = bound or choose(raw, halts, need) or next((s for s in xr.SOURCES if raw.get(s)), None)      # none can be used: the first there is, for the cause that is told
+    """The evidence of one name from one source: `bound`, the one that the ledger chose for it, else choose(). A name whose bound source holds
+    nothing of it any more has no prices: it never moves to the prices of another. A name that no source can be chosen for has none
+    either (P1-2 of 7293e9cf: "Do not allow the diagnostic fallback ... to supply executable prices" - with every high missing up to the
+    day of a purchase, that purchase was made and stopped on a source that nothing bound). A bar with a volume on a day without
+    trading stays, so that the contradiction is told."""
+    best = bound or choose(raw, halts, need)
     if best is None or not raw.get(best):
         return None
     volume = {_dt.date.fromisoformat(str(r["date"])[:10]): pf._number(r.get("volume")) for r in raw[best]}
     return pf.Name(xr.rows_of(raw[best]), {d: v for d, v in volume.items() if v is not None}, _dead(raw, halts), events)
+
+
+def source_of(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], days: Sequence[_dt.date], decided: Sequence[str]) -> Tuple[Optional[str], str]:
+    """(the source a name that is bound to none yet is followed on, the session it is chosen for): choose() on the days before its first decision,
+    and that session; where no source has a usable bar of those, on the days before its next one. So a name that first stood on a page
+    before any history of it was stored is followed from the decision that has one."""
+    for day in decided:
+        got = choose(raw, halts, [d for d in days if d.isoformat() <= day][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):])
+        if got:
+            return got, day
+    return None, decided[0]
 
 
 def bind_sources(written: Sequence[Dict[str, Any]], chosen: Dict[str, Optional[str]], begins: Dict[str, str], cls: str) -> List[Dict[str, Any]]:
@@ -808,12 +853,24 @@ def measured(rows: Sequence[Dict[str, Any]]) -> set:
     """The names that something was measured of in this telling: their source is bound with it. One that could not be measured is bound to
     none (ruling Q3 on message 60): it is told again, as a revision, when a usable history of it arrives - from whichever source. A
     place that a portfolio reserved or refused is no measurement: the order's own fill, or that it had none, is."""
-    return {r["symbol"] for r in rows if r.get("symbol") and "all" not in _lacks(r) and (r["row_kind"] == "name" or r["event"] in ("bought", "not_filled"))}
+    return {r["symbol"] for r in rows if r.get("symbol") and "all" not in _lacks(r) and (r["row_kind"] == "name" or r["event"] in ("bought", "not_filled"))} | (
+        {SPY} if any(_benchmark(r) for r in rows) else set())
 
 
-def settled(market: pf.Market, last_day: _dt.date) -> _dt.date:
+def _benchmark(r: Dict[str, Any]) -> bool:
+    """Does the row name a return of the index? The index is bound to its source with the first of them, and not before (P1-3 of 7293e9cf: one
+    bar of the deep history on the day of the first decision bound it, and the whole history that came later could not be used)."""
+    return r["row_kind"] == "name" and "spy" in r["body"] and json.loads(r["body"]).get("spy") is not None
+
+
+def settled(market: pf.Market, last_day: _dt.date, bound: Optional[Collection[str]] = None, reached: Optional[_dt.date] = None) -> _dt.date:
     """The last session that every name is stored for: a day with a bar or a verified day without trading. A name that has had
-    neither for WAIT sessions is not waited for any longer, and neither is one with no prices at all."""
+    neither for WAIT sessions is not waited for any longer, and neither is one with no prices at all. `reached`: the last session that the
+    ledger tells already. Only what it was measured on - the names in `bound` - can take that back: "A new candidate with insufficient
+    history must not move the completion date backwards for previously measured streams" (P1-3 of 7293e9cf)."""
+    if reached is not None:
+        old = market._replace(names={s: v for s, v in market.names.items() if s in (bound or ())})
+        return min(settled(old, last_day), max(reached, settled(market, last_day)))
     sessions = [d for d in market.sessions if d <= last_day]
     oldest = sessions[-min(WAIT, len(sessions))]
     ends = [max([n.rows[-1][0] if n.rows else _dt.date.min, *(d for d in n.halts if d <= last_day)]) for n in market.names.values()]
@@ -857,17 +914,30 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         if any(r["class"] not in CLASSES for r in written):
             raise RuntimeError("the ledger holds a row of no class")
         reg = xr.registry()
-        if xr.rule_digest(reg["rule"]["functions"]) != reg["rule"]["functions_sha256"]:
-            raise RuntimeError("the live exit rule is not the registered one: register it again before the next run")
         by_day: Dict[str, List[Dict[str, Any]]] = {}
         for r in tables.query(sql_sealed(tables.project, tables.dataset, min(firsts.values()))) if tables.present(dr.TABLE) else []:
             row = json.loads(r["row_json"])
             if row.get("receipt_id"):
                 by_day.setdefault(row["session"], []).append(dict(row, written_at=dr._micros(row["written_at"])))
-        cal, last_day = pr._calendar(now)[0], last_session(now)
-        if not by_day and not written:
-            _out("no receipt has been recorded yet: nothing to follow")
-            return 0
+        last_day = last_session(now)
+        # WHAT IS OBSERVED IS BOUND FIRST, of both classes, before any price, any state of the market and any rule is read (P1-1 of ChatGPT's review
+        # of 7293e9cf): each finished session's decision, or that it had none, or that its seals conflict
+        seen = {cls: observe(cls, firsts[cls], settings_of(capital, firsts[cls], reg["rule"]["functions_sha256"]), [r for r in written if r["class"] == cls],
+                             {d: v for d, v in by_day.items() if d >= firsts[cls]}, last_day, cls == "of record" or bool(env.get("TFB_PAPER_REHEARSAL_FROM"))) for cls in CLASSES}
+        noted = [r for cls in CLASSES for r in seen[cls]["rows"]]
+        if noted and _writes(env):
+            put(tables, select, noted, now, env)
+        for cls in CLASSES:
+            stop, marks = seen[cls]["stop"], [r["event"] for r in seen[cls]["rows"] if r["event"] in ("absent", *ENDED)]
+            if stop is not None:                                              # of this class alone: nothing it follows is told, the other one goes on
+                _out("%s: stopped: %s" % (cls, public(stop)))
+            if noted and _writes(env):
+                _out("%s: %d observation(s) bound%s" % (cls, sum(1 for r in seen[cls]["rows"] if r["event"] != "ties"), "; the stop is written: " + ", ".join(marks) if marks else ""))
+        if not written and not any(seen[cls]["every"] for cls in CLASSES):
+            _out("no decision has been recorded yet: nothing to follow")
+        if xr.rule_digest(reg["rule"]["functions"]) != reg["rule"]["functions_sha256"]:
+            raise RuntimeError("the live exit rule is not the registered one: register it again before the next run")
+        cal = pr._calendar(now)[0]
         states: Dict[str, Any] = {}
 
         def read_states() -> Dict[str, Any]:                                   # once a run, and only when a class has something to follow
@@ -877,19 +947,11 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
                     raise RuntimeError("the market's states were not read")
             return states
 
-        failed = 0
         for cls in CLASSES:
-            try:
-                follow(cls, firsts[cls], capital, [r for r in written if r["class"] == cls], {d: v for d, v in by_day.items() if d >= firsts[cls]}, tables, select, cal, last_day, reg,
+            if seen[cls]["stop"] is None:
+                follow(cls, firsts[cls], capital, [*(r for r in written if r["class"] == cls), *seen[cls]["rows"]], seen[cls], tables, select, cal, last_day, reg,
                        read_states, now, env, token, opener)
-            except Unbound as exc:                                            # of this class alone: nothing it follows is told, the other one goes on
-                failed += 1
-                _out("%s: stopped: %s" % (cls, public(exc)))
-                marks = stop_rows([r for r in written if r["class"] == cls], exc, cls, last_day)
-                if marks and _writes(env):
-                    put(tables, select, marks, now, env)
-                    _out("%s: the stop is written: %s" % (cls, ", ".join(r["event"] for r in marks if r["event"] != "ties")))
-        return 1 if failed else 0
+        return 1 if any(seen[cls]["stop"] for cls in CLASSES) else 0
     except Exception as exc:  # noqa: BLE001
         _out("stopped: " + public(exc))
         return 1
@@ -919,21 +981,50 @@ def put(tables: Any, select: str, new: Sequence[Dict[str, Any]], now: _dt.dateti
     return len(rows)
 
 
-def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], by_day: Dict[str, List[Dict[str, Any]]], tables: Any, select: str, cal: Any, last_day: str,
+def observe(cls: str, first: str, settings: Dict[str, Any], written: Sequence[Dict[str, Any]], by_day: Dict[str, List[Dict[str, Any]]], last_day: str,
+            asked: bool = True) -> Dict[str, Any]:
+    """What the receipts of one class say today, and the rows that bind it - PURE, from the receipts and the class's own rows alone, so that
+    neither a price nor the market's state can keep a finished decision from being bound (P1-1 of 7293e9cf: "Bind the observations of
+    completed decisions independently of the calculation path, including an established absence or conflict from the configured first
+    session"). {"every": its decisions of the finished sessions that can be proven, "conflicts", "missing", "stop": the Unbound that keeps
+    the class from being told, or None, "rows"}. A class whose proof of an older decision is away goes on to bind each decision that it sees,
+    and each conflict. That a session had NO decision it says only while every older one answers: a store that does not give what it had
+    is no witness of an absence, and the session is bound when it answers again. A class that was stopped for good, or whose own rows do
+    not hold, binds nothing. `asked`: its first session was configured; one that was not - the rehearsals without TFB_PAPER_REHEARSAL_FROM -
+    begins with its first receipt."""
+    receipts, conflicts = receipts_of(by_day, cls)
+    every, conflicts = [r for r in receipts if r["session"] <= last_day], [d for d in conflicts if d <= last_day]
+    if first > last_day or not (asked or written or every or conflicts):
+        return {"every": [], "conflicts": [], "missing": [], "stop": None, "rows": []}
+    missing = dr.missing_sessions([r["session"] for r in every] + conflicts, _dt.date.fromisoformat(first), _dt.date.fromisoformat(last_day))
+    conflict = {d: "conflict" for d in conflicts}
+    stop: Optional[Unbound] = None
+    try:
+        check(written, every, dict({d: "missing" for d in missing}, **conflict), settings, last_day)      # before the first return, the first figure and the first row
+    except Unbound as exc:
+        stop = exc
+    new: List[Dict[str, Any]] = []
+    if stop is None or stop.sort == "absent":
+        new = bind(written, every, every, settings, cls, conflict if stop else dict({d: "missing" for d in missing}, **conflict))
+    if stop is None and _away_since(_ties(written)[0]) is not None:            # the evidence that a run found absent is there again, as it was, and in time (check())
+        new.append(_bound(cls, last_day, "answers", {"why": "every decision that the ledger follows is proven again"}))
+    rows = [*new, *seal(written, new, cls)]
+    if stop is not None:
+        rows += stop_rows([*written, *rows], stop, cls, last_day)
+    for wrong in verify([*written, *rows]) if rows else ():
+        raise RuntimeError("the observations of this run would not hold: %s" % wrong)
+    return {"every": every, "conflicts": conflicts, "missing": missing, "stop": stop, "rows": rows}
+
+
+def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], seen: Dict[str, Any], tables: Any, select: str, cal: Any, last_day: str,
            reg: Dict[str, Any], read_states: Callable[[], Dict[str, Any]], now: _dt.datetime, env: Dict[str, str], token: str, opener: Optional[Callable[..., Any]]) -> None:
-    """One class of evidence, by itself: its decisions since `first`, its rows of the ledger (`written`), its own ties, portfolios, sources
-    and counts. Raises Unbound before anything of it is said or written when its ties do not hold."""
+    """One class of evidence, by itself: its decisions since `first` (seen: observe()), its rows of the ledger with those that bind them (`written`),
+    its own portfolios, sources and counts."""
     import archive_market_series as ams  # noqa: PLC0415
     import archive_symbol_deep as asd  # noqa: PLC0415
     import paper_recommendations as pr  # noqa: PLC0415
-    settings = settings_of(capital, first, reg["rule"]["functions_sha256"])
-    receipts, conflicts = receipts_of(by_day, cls)
     through = _dt.date.fromisoformat(last_day)
-    receipts = every = [r for r in receipts if r["session"] <= last_day]
-    conflicts = [d for d in conflicts if d <= last_day]
-    missing = dr.missing_sessions([r["session"] for r in receipts] + conflicts, _dt.date.fromisoformat(first), through) if first <= last_day else []
-    without = dict({d: "missing" for d in missing}, **{d: "conflict" for d in conflicts})
-    check(written, every, without, settings, last_day)                        # before the first return, the first figure and the first row
+    receipts, conflicts, missing = seen["every"], seen["conflicts"], seen["missing"]
     if not receipts:
         _out("%s: no decision of a finished session since %s; %d session(s) without one" % (cls, first, len(missing)))
         return
@@ -946,16 +1037,20 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     events = xr.lists_of(names, since, lambda path, q: asd.eodhd_get(path, q, token, opener or ams._default_opener), reg) if token else {}
     dead = pr.Daily(tables, [d for d in cal.sessions(since, last_day)], names, now).halts()
     days = [_dt.date.fromisoformat(d) for d in cal.sessions(since, last_day)]
-    begins = {SPY: receipts[0]["session"]}
+    decided: Dict[str, List[str]] = {SPY: [receipts[0]["session"]]}
     for n in (n for r in receipts for n in names_of(r)):
-        begins.setdefault(n["symbol"], n["session"])
-    need = {s: [d for d in days if d.isoformat() <= b][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):] for s, b in begins.items()}
+        decided.setdefault(n["symbol"], []).append(n["session"])
     halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
     was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
-    source = {s: was.get(s) or choose(raw.get(s) or {}, halts[s], need[s]) for s in names}                # once chosen, a name stays on its source
-    market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), need[s], source[s])] if n}, {},
+    chosen = {s: source_of(raw.get(s) or {}, halts[s], days, sorted(set(decided[s]))) for s in names if s not in was}      # once chosen, a name stays on its source
+    source, begins = dict(was, **{s: v[0] for s, v in chosen.items()}), {s: v[1] for s, v in chosen.items()}
+    market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), bound=source[s])] if n}, {},
                        dict(reg["rule"]["settings"], state_from=_dt.date.min))
-    through = settled(market, through)
+    # waited for: what the ledger was measured on, and a new name that can be measured once its last prices are in. One with too few days before
+    # its decision cannot, whatever comes, and holds nothing back
+    ready = {s for s, n in market.names.items() if s in was or sum(1 for r in n.rows if r[0].isoformat() < begins[s] and r[3] is not None) > xr.LOOKBACK}
+    told_to = max((str(r["session"]) for r in written if r["row_kind"] in ("portfolio", "name")), default="")
+    through = settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), through, set(was), _dt.date.fromisoformat(told_to) if told_to else None)
     begin = _dt.date.fromisoformat(receipts[0]["session"])
     states, stated, state_ties, other = state_rows(written, read_states(), [*[d for d in days if d < begin][-1:], *(d for d in days if d >= begin)], through, cls, now.astimezone(UTC).isoformat())
     _out("%s: prices are whole to %s, the market's states to %s; the last finished session is %s" % (cls, through, min(stated, through), last_day))
@@ -965,19 +1060,28 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     receipts = [r for r in receipts if r["session"] <= through.isoformat()]
     if not receipts:
         _out("%s: no decision's session has its prices yet" % cls)
-    got = compute(receipts, market, capital, through)
-    # a name is bound to its source with the first thing that is measured of it, and not before: until then the source may still be filled in (P1-6 of 81057265)
-    ties = bind_sources(written, {s: v for s, v in source.items() if s in measured(got["rows"]) | ({SPY} if receipts else set())}, begins, cls) + bind(written, every, every, settings, cls, without) + state_ties
-    if _away_since(_ties(written)[0]) is not None:                             # the evidence that a run found absent is there again, as it was, and in time (check())
-        ties.append(_bound(cls, last_day, "answers", {"why": "every decision that the ledger follows is proven again"}))
-    held: List[Tuple[Any, str]] = []
-    told = to_append(written, got["rows"], through.isoformat(), held, shut_streams(written, last_day, through.isoformat()))
+    # P1-4 of 7293e9cf: a source's own portfolio that is not told today gives no name its size: the names are then looked at again, on the closes
+    # that stand of it
+    shut, stands = shut_streams(written, last_day, through.isoformat()), closes_of(written)
+    own = lambda keys: {k[2] for k in keys if k[0] == "portfolio" and k[3] == "primary"}  # noqa: E731
+    untold: set = set()
+    while True:
+        held: List[Tuple[Any, str]] = []
+        got = compute(receipts, market, capital, through, {s: stands.get(s) or {} for s in untold})
+        told = to_append(written, got["rows"], through.isoformat(), held, shut)
+        if own(k for k, _why in held) <= untold:
+            break
+        untold |= own(k for k, _why in held)
+    # a name, and the index, is bound to its source with the first thing that is measured of it, and not before: until then the source may still be filled in (P1-6 of 81057265)
+    ties = bind_sources(written, {s: v for s, v in source.items() if s in measured(got["rows"])}, begins, cls) + state_ties
     marks = evidence_rows(written, held, last_day, through.isoformat())
     for line in summary(got, receipts, conflicts, missing, held) if receipts else ():      # no figure before the ties were held
         _out(line)
     new = [*ties, *told, *marks, *seal(written, [*ties, *marks], cls)]
     _out("%s: %d row(s) written before; %d new; %d stream(s) told again; %d left as they stand%s" % (
         cls, len(written), len(new), sum(1 for r in new if r["row_kind"] == "revision"), len(held), ": " + "; ".join(sorted({w for _k, w in held})) if held else ""))
+    for wrong in verify([*written, *new]):                                    # the ledger as it would be: what does not hold together is not written (P1-2 of 7293e9cf)
+        raise RuntimeError("the rows of this run would not hold: %s" % wrong)
     if not _writes(env):
         _out("%s: TFB_PAPER_LEDGER_WRITE is not on: nothing written" % cls)
         return
