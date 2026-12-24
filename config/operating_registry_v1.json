@@ -1,10 +1,10 @@
 {
   "registry": "tfb-operating",
   "id": "O1",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "status": "draft",
   "frozen_on": null,
-  "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.7.0 takes in the reviewer's numbers for the paper portfolio of 23 Dec 2026, a day of its own for each source, the settings of each producer, and the overnight exposure that is reported.",
+  "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.8.0 takes in the review of the paper ledger of 24 Dec 2026: the market's states and the price sources that the ledger is bound to, what stops it for good and what an amendment has to say, the sealed entry of a name that waits, three risks told apart, and the earnings calendar's run among the producers.",
   "authority": {
     "owner": [
       "22 Dec 2026 16:47 Riyadh: from the start of the new year the system issues investment decisions and learns from its choices and buy orders, executed or not; it learns from the past and by simulation.",
@@ -203,6 +203,12 @@
       "technical": "Evidence was stale, a capture failed or a write was not read back. No observation of the picker; counted apart.",
       "both": "No new funding that day."
     },
+    "of_the_paper_ledger": {
+      "bound_once": ["the settings that the ledger was begun with", "each sealed decision, and each session without one with its cause", "the one price source of each name, with the first decision of it that is told", "the market's state of each session, with the closes, the figures, the digest of the 250 closes, the time of the reading and the rule's version"],
+      "waited_for": "A price, or a state whose inputs are not whole by the exit rule's own test, is waited for: the ledger tells nothing beyond the last session that has both. After ten sessions a name is not waited for any longer, and a state is bound as not read.",
+      "each_figure_apart": "The return of a name and that of the index are two pieces of evidence: neither stands in for the other, and what was measured is not lost with what was not.",
+      "sealed": "Each run seals all of its ties in one chain that any reader of the table can verify."
+    },
     "never": "Evidence is never filled in afterwards."
   },
   "O3_execution": {
@@ -233,7 +239,10 @@
         "half that quantity",
         "fills at the open alone"
       ],
-      "evidence_of_a_split": "A split counts for the volume, the shares and the stop only where the adjusted closes show it; else what depends on it is unresolved."
+      "evidence_of_a_split": "A split counts for the volume, the shares and the stop only where the adjusted closes show it; else what depends on it is unresolved. Its two whole numbers are kept: the part of a share is paid at that open, in the portfolio and in a horizon alike, and a position without a whole share ends there.",
+      "event_on_a_day_without_trading": "A dividend or a split dated on a verified day without trading leaves the position unresolved on that day, before any reservation, and the volume's basis unknown.",
+      "dividend_of_unknown_kind": "It may have cancelled the stop at the broker. Where a line of the loss makes that stop decide another purchase, that purchase is unresolved; whoever holds the share after that open is too.",
+      "the_ceiling_of_commissions": "Asked of the largest ticket that the lines allow before any evidence of the name, and again of the final quantity."
     },
     "two_distinctions": "A limit order does not promise a fill, and a stop does not promise its price.",
     "unfunded_and_rejected": "A valid paper purchase stays in the executable paper portfolio whatever the real authorization is: unfunded in real money is not rejected. What a rule rejected, what the paper portfolio's own cash, seats or limits turned away and what was not filled are in O5's ledger, never in that portfolio's returns.",
@@ -263,6 +272,12 @@
     },
     "funded_modes": "The mode's limits hold on the account as the last broker capture has it. A pick that would break one is not funded; its paper decision, its simulation and its place in the executable paper portfolio stay as they are.",
     "authorized_quantity": "A number of its own beside the recommended one. It can only be smaller. Example of stage_0: with a stop 10 % under the entry, a planned loss of 0.25 % allows at most 2.5 % of the account before costs. Where the smallest ticket does not fit, nothing is funded.",
+    "three_risks_told_apart": {
+      "planned_stop_risk": "From the limit, or from the last close of a position held, down to the working stop, with the slippage and the commissions. The lines of the planned loss are of this one.",
+      "shock_state_floor": "The live exit rule does not sell on a CLOSE under a first stop while the market is in a shock and still falling, unless that close is 15 % under the entry. It governs the decision at the close alone. A stop that works at the broker is an order and is not held back by it; the paper portfolio carries out a working stop before it asks the rule at the close. So 15 % is where that exception ends, and not the most that can be lost.",
+      "gap_exposure": "An open under the stop sells at that open. No stop promises its price, and no per cent here is the most that can be lost overnight. It is written with each close for falls of 5, 10 and 20 %.",
+      "in_a_report": "The three are never added up or given for one another."
+    },
     "risk_in_all": "Counts commissions, slippage and every open buy reservation. The risk of an overnight gap is reported apart.",
     "reported_beside": [
       "concentration by sector",
@@ -286,7 +301,7 @@
   },
   "O5_counterfactuals": {
     "ledger": "Every recommendation in one append-only ledger with its first reason: funded, unfunded, rejected by a rule, withdrawn, not filled.",
-    "hypothetical_ticket": "A name of the pipeline has no quantity, zone or stop in the plan's ledger today. Its ticket: the frozen plan's own calculation of the entry, its ex-dividend adjustment, the zone from 97 % to 101 % of the entry and the volatility stop; the largest whole number of shares whose cost at the limit with commission fits 10 % of the simulated equity at the previous close. The same convention for the names selected and the names rejected, so that they compare. Where an input it needs is missing, the name is not measurable.",
+    "hypothetical_ticket": "A name of the pipeline has no quantity, zone or stop in the plan's ledger today. Its ticket: the entry that the plan's own rule gives it at the cut, less a dividend that leaves the price on the session, sealed in the record of the cut with the price, the dividend, the ex-date and whether it was applied (scripts/daily_plan.py, planned_entry); never worked out again from a later list; the zone from 97 % to 101 % of the entry and the volatility stop; the largest whole number of shares whose cost at the limit with commission fits 10 % of the simulated equity at the previous close. The same convention for the names selected and the names rejected, so that they compare. Where an input it needs is missing, the name is not measurable.",
     "horizons_sessions": {
       "measured": [
         1,
@@ -306,7 +321,20 @@
     ],
     "apart": "These counterfactuals stand each for itself and are never part of the executable portfolio's return.",
     "past": "The rules in force are also replayed on the stored history. A replay is a description: its outcomes were known when the rules were written, and it supports no funded step.",
-    "ledger_by": "scripts/paper_ledger.py. Append-only, in streams: a portfolio by one way, or one name of one decision. When a figure that stands changes, the whole stream is told again as its next revision, with the first session that changed; the highest revision of a stream is what counts."
+    "ledger_by": "scripts/paper_ledger.py. Append-only, in streams: a portfolio by one way, or one name of one decision. When a figure that stands changes, the whole stream is told again as its next revision, with the first session that changed; the highest revision of a stream is what counts.",
+    "when_evidence_stops_answering": {
+      "a_price_or_an_event": "The measurement that stands is kept. Its stream is marked absent at once and withdrawn after ten sessions; while it is away no figure of today is said of it. When it is told again as another one, that is a revision with the first session that changed.",
+      "a_decision": "The class of evidence stops at once and is marked absent. It goes on when the decision is proven again, as it was, within ten sessions; after them it is withdrawn, for good.",
+      "a_contradiction": "A decision that is another one now, or one that turns up for a session held as without one, stops the class for good. It stays stopped when the evidence returns.",
+      "other_settings_or_broken_ties": "Stop the run and write nothing.",
+      "never_mixed": "The decisions of record and the rehearsals are two ledgers: what stops one leaves the other."
+    },
+    "an_amendment": {
+      "what_it_is": "The only way on from a stop for good, and the only way to change a rule, a setting or a parent after the freeze.",
+      "it_says": ["its id and its own digest", "the first session that it is for, which is after the day it was made", "the registry and the amendment that it follows, each by its digest", "why", "how holdings, working stops, reservations and cash go on: as they stood at the last close that was told whole, or as a new portfolio with a start of its own"],
+      "it_never": "Changes a figure of a session before its own. Earlier rows stay under the rules that they were written by.",
+      "today": "None exists, and no program reads one: until one is written and reviewed a stop for good is the end of that ledger."
+    }
   },
   "O6_evaluation": {
     "weekly": [
@@ -419,6 +447,9 @@
     "scripts/capture_safety.py": null,
     "scripts/decision_receipt.py": null,
     "scripts/plan_publication.py": null,
+    "scripts/run_calendar_sync.py": null,
+    "core/providers/calendar_provider.py": null,
+    ".github/workflows/calendar_sync.yml": null,
     ".github/workflows/paper_ledger.yml": null,
     "scripts/paper_ledger.py": null,
     "scripts/paper_portfolio.py": null
@@ -472,7 +503,7 @@
       "word": "infeasible under the tariff",
       "reading": "A first ticket that needs three charged orders cannot pass the arm's own ceiling at this start: the smallest that could is larger than the largest that the arm allows. The arm then turns the ticket away with the word above. That is a fact about the tariff and the size of the start: it is no evidence that the selection failed or that it succeeded, and it is counted apart from both.",
       "not_the_answer": "No line of the arm is relaxed to admit a ticket, and no risk is raised to carry the commissions. The tariff is validated order by order against the broker's statements; a correction of it is a dated amendment for the decisions after it.",
-      "by": "scripts/paper_portfolio.py: round_trip_fees() in the screen of the final quantity, and feasibility()"
+      "by": "scripts/paper_portfolio.py: round_trip_fees() in the screen of the final quantity, and feasibility(). The per cents and basis points here are rounded for reading; the program calculates with the whole figures."
     },
     "by": "scripts/paper_ledger.py, way F1, on scripts/paper_portfolio.py"
   },
@@ -502,7 +533,7 @@
     "the identity of a decision: window, empty cut, statuses, what follows the seal, priority"
   ],
   "settings": null,
-  "settings_note": "Written here at the freeze for each of the four producers of a decision - daily_plan, exit_plan, rebound_watch and today_action_plan - by name and value. From then on a producer that ran with other settings, or by other code than the parents', makes a technical day of what depends on it.",
+  "settings_note": "Written here at the freeze for each of the five producers of a decision - daily_plan, exit_plan, rebound_watch, today_action_plan and calendar_sync - by name and value. From then on a producer that ran with other settings, or by other code than the parents', makes a technical day of what depends on it.",
   "ruled_by_the_reviewer_on_0_5_0": [
     "the rebound source as it is issued",
     "the paper portfolio's own lines and what is unresolved",
@@ -512,5 +543,12 @@
   "ruled_by_the_reviewer_on_0_6_0": [
     "the numbers of O4_capital.paper.own_lines, for paper alone",
     "the overnight gap is reported apart and is no limit"
+  ],
+  "ruled_by_the_reviewer_on_0_7_0": [
+    "a contradiction stays blocked even if the evidence returns; going on needs a registered amendment",
+    "unavailable evidence is marked at once and withdrawn after ten sessions, and the measurement that stands is kept",
+    "the hypothetical entry and what it was made of are sealed for every candidate",
+    "a decision is of record only from the first session of this registry on",
+    "the feasibility arm says infeasible under the tariff, which is no evidence of the selection"
   ]
 }

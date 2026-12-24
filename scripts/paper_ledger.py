@@ -23,8 +23,8 @@ each name, its own settings, sessions without a decision, ties and counts. A run
 (Unbound) writes nothing of it and leaves the other as it is. The rehearsals begin at TFB_PAPER_REHEARSAL_FROM (else where the
 decisions of record begin).
 
-THE ENTRY of a name without a ticket: the price that the plan's cut had for it, less the ordinary dividend whose ex-date is that
-session (a declared date, known before; the plan moves a pick's own entry the same way).
+THE ENTRY of a name without a ticket: the one that the plan's own rule gave it at the cut and sealed in its record, less a dividend that
+leaves the price on that session (daily_plan 1.39.0, planned_entry). A name whose entry was not sealed is not measurable.
 
 TOLD ONLY WHEN IT CAN BE: the stored prices of a session come a day or more later, and not all together. A run tells what happened
 up to the last session that every followed name is stored for (settled()); a name whose prices stopped is waited for WAIT sessions
@@ -39,13 +39,16 @@ THE PRICES: the stored daily tables by the replay's own rules (exit_replay): one
 a source shows it, dividends and splits only where the prices confirm them.
 
 BOUND BEFORE ANYTHING IS SAID (ChatGPT, the review of 81057265, P1-8): the ledger holds what it was begun with and what it follows -
-its settings, the decision of each session, the session that had none or whose seals conflict, the price source of each name - and one
-row a run that seals those ties (their number, the digest of their ids, the seal before it). check() holds the table to them BEFORE the
+its settings, the decision of each session, the session that had none or whose seals conflict, the price source of each name, the
+market's state of each session with what it was read from (state_rows) - and one row a run that seals those ties (their number, the digest of their ids, the seal before it). check() holds the table to them BEFORE the
 first return, the first figure and the first row of a class: the ties are complete by themselves (verify(): every seal in its chain, the
 last one of exactly the ties that are there; settings for every class that has a row; a decision for every order and name; a source
 for every name), the settings are the ones it was begun with, each decision can still be proven and is the same, and a session that
-was bound as without a decision still has none. Else the run stops (Unbound) and nothing is written: a decision that appears for a
-session afterwards is never bought, and a tie that was taken away is not made again.
+was bound as without a decision still has none. Else the run stops (Unbound) and nothing of the class is told: a decision that appears for
+a session afterwards is never bought, and a tie that was taken away is not made again. What the evidence did is written (stop_rows): a
+contradiction ends the class for good; a decision that cannot be proven is marked absent, and after WAIT sessions withdrawn, for good
+too. A stream of prices that lacks evidence it had keeps what stands and is marked the same way (evidence_rows); no figure is said of
+it while it is away. After a stop for good only a registered amendment goes on, and none exists.
 
 WHERE: tfb_archive.paper_ledger, private. The public log says counts, causes and percentages of the paper portfolios; no symbol,
 no amount. SWITCH: TFB_PAPER_LEDGER_WRITE is off | on (repository Variable, the owner's; off here and in the workflow).
