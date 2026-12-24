@@ -411,6 +411,35 @@ from zoneinfo import ZoneInfo
 # spelling of its class, is still unread. Absence resolves nothing. The
 # list is kept also where the copy of the dates is not.
 # Added: _replaces, _run_day, _RUN_DAY, _run (main's body). Removed: 0.
+#
+# After the review of 28a1adda (four cases and one P2; rulings 1, 3 and 4
+# agreed, 2 changed: "the remaining failures concern evidence belonging to
+# one security across multiple answers"). As its workflow asks, the calendar
+# puts the two spellings of a share class into two requests: each has an
+# answer of its own.
+# (27) ONE ANSWER FOR THE SECURITY (P1-1; apply_sticky). A security of which
+# ANY reading in this run was no report is replaced under no spelling: a
+# whole answer with a far date under one spelling beside an unreadable
+# report under the other gives up nothing that was known. "A security in
+# the malformed set cannot simultaneously belong to the replacement set."
+# (28) READ ANEW, FOR THE SECURITY (P1-2; _read_anew, _own_word). An unread
+# report is read anew when the provider's own request answered whole under
+# any spelling of the security on this run's pages - or when EVERY such
+# spelling is one that the provider rejects or does not cover and the
+# fallback answered. A rejection of one spelling beside an outage of the
+# other does not show that the provider cannot cover the security. Nor
+# does it while a spelling under which the security stood on the pages
+# unread is on no page of this run: that spelling was not asked, and absence
+# resolves nothing - the record names the unread securities BY EVERY SUCH
+# SPELLING (harvest "unread": kept_dates, apply_sticky.unread).
+# (29) THE UNREAD LIST'S SIZE IS SAID, AND THE LIST IS PRESERVED WHEN ROOM
+# FAILS (ruling 3; record_room, UNREAD_WARN). The list has no expiry. Every
+# run says how many letters of its record the list takes, and loudly from
+# UNREAD_WARN. Where the record is short of room the copy of the dates goes
+# first and the names stay (plan_publication.producer_record); a run whose
+# record could not hold the names even then publishes NOTHING (exit 2): the
+# tab and the record of the run before stay a pair, with that run's list.
+# Added: _own_word, record_room, UNREAD_WARN. Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -495,6 +524,7 @@ def _prior_earnings_seen(source: Any) -> str:
 
 _THEN_SPLIT = re.compile(r"\s*,\s*")
 UNREAD_WHY = "an earlier reading of its report was no report, and its report has not been read anew since"
+UNREAD_WARN = 10000     # letters of the unread securities' names in a run's record from which the run says so loudly (ruling 3 on 28a1adda)
 
 
 def _prior_earnings_unread(source: Any) -> bool:
@@ -504,21 +534,42 @@ def _prior_earnings_unread(source: Any) -> bool:
     return bool(m) and m.group(1) == "malformed"
 
 
-def _read_anew(said: Optional[Dict[str, Dict[str, Any]]], symbol: str) -> bool:
-    """Has the name's report been read anew in this run, so that an earlier
-    reading that was no report need not stand any longer? Yes when the
-    provider's OWN request answered for the name - with a date or with none
-    (the fallback may have named an earlier date beside it: the primary's own
-    word is then under "primary"). Yes too when the provider cannot answer
-    for the name at all - it does not cover it, or rejects its code - and the
-    fallback answered: the fallback is then the only reader there is, and
-    this is its own new reading. An outage is neither, and the fallback's
-    date beside an outage is not. False when the provider does not say (said
-    None): nothing is known of this run's requests. PURE."""
+def _own_word(said: Optional[Dict[str, Dict[str, Any]]], symbol: str) -> str:
+    """How the provider's OWN request for the symbol went in this run - its
+    outcome word; where a supplier stands beside it (the fallback gave the
+    date, or named an earlier one) the primary's own word is under "primary".
+    '' when the provider does not say (said None, or no word for it). PURE."""
     one = (said or {}).get(symbol) or {}
     own = (one.get("primary") if isinstance(one.get("primary"), dict) else {}) if one.get("supplier") else one
-    word = str(own.get("outcome") or "").strip().lower()
-    return word == "answered" or (word in ("rejected", "not covered") and str(one.get("outcome") or "").strip().lower() == "answered")
+    return str(own.get("outcome") or "").strip().lower()
+
+
+def _read_anew(said: Optional[Dict[str, Dict[str, Any]]], symbol: Any, away: Any = ()) -> bool:
+    """Has the SECURITY's report been read anew in this run, so that an earlier
+    reading that was no report need not stand any longer? symbol: a spelling
+    of it, or every spelling of it that is on this run's pages (P1-2 of
+    ChatGPT's review of 28a1adda: the answer is the security's, not one
+    spelling's).
+    Yes when the provider's OWN request answered whole under any of them -
+    with a date or with none (the fallback may have named an earlier date
+    beside it: the primary's own word is then under "primary").
+    Yes too when the provider cannot answer for the security at all - EVERY
+    spelling of it is one that it does not cover or rejects - and the fallback
+    answered: the fallback is then the only reader there is, and this is its
+    own new reading. A rejection of one spelling beside an outage of the other
+    does not show that the provider cannot cover the security: the other
+    spelling is unresolved. So is a spelling under which the security stood
+    on the pages while its report was unread and that is on NO page of this
+    run (away): it was not asked, and absence resolves nothing - the fallback
+    alone does not read the report anew then. An outage is no reading, and
+    the fallback's date beside an outage is none. False when the provider
+    does not say (said None): nothing is known of this run's requests. PURE."""
+    names = [symbol] if isinstance(symbol, str) else list(symbol or ())
+    words = [_own_word(said, x) for x in names]
+    if "answered" in words:
+        return True
+    return bool(words) and not list(away or ()) and all(w in ("rejected", "not covered") for w in words) and any(
+        str(((said or {}).get(x) or {}).get("outcome") or "").strip().lower() == "answered" for x in names)
 
 
 def _replaces(said: Optional[Dict[str, Dict[str, Any]]], symbol: str, handed: Any) -> bool:
@@ -539,8 +590,7 @@ def _replaces(said: Optional[Dict[str, Dict[str, Any]]], symbol: str, handed: An
     if said is None:
         return bool(_days_ahead(handed))
     one = said.get(symbol) or {}
-    word = (one.get("primary") if isinstance(one.get("primary"), dict) else {}) if one.get("supplier") else one
-    if str(word.get("outcome") or "").strip().lower() != "answered":
+    if _own_word(said, symbol) != "answered":
         return False
     if str(one.get("outcome") or "").strip().lower() == "malformed":
         return False                           # a reading of the name in this run was no report (the fallback's): what it stood for may be a nearer report - nothing that was known is given up on it
@@ -678,10 +728,12 @@ def kept_dates(rows: List[List[Any]], unread_too: Any = None) -> Dict[str, Any]:
     of the page - {"dates": {SYMBOL: [day, when it was seen by its row's own
     note ('' when the row does not say), which of "sources", the reports after
     it that the row names ("d1,d2,...", '' when it names none)]}, "sources": whose answers
-    they are, and - when there are any - "unread": the SECURITIES
-    (class_key) whose report was not read: those whose rows say "malformed",
-    and unread_too - those that the run still holds unread without a row
-    (apply_sticky.unread; P1-2 of 49f8b279). That list is the record's own
+    they are, and - when there are any - "unread": the SECURITIES whose
+    report was not read, by every spelling under which they stood on the
+    pages while it was (after the review of 28a1adda: a spelling that is on
+    no page is not asked, and is not resolved): those whose rows say
+    "malformed", and unread_too - those that the run still holds unread
+    without a row (apply_sticky.unread; P1-2 of 49f8b279). That list is the record's own
     and is kept also where the copy of the dates is not}. A digest shows that a page was changed; it
     cannot say what stood there. With this copy the next run can: a date
     that was known is not lost with the cell that held it. A copy that
@@ -690,12 +742,12 @@ def kept_dates(rows: List[List[Any]], unread_too: Any = None) -> Dict[str, Any]:
     from scripts import plan_publication  # noqa: PLC0415
     sources: List[str] = []
     dates: Dict[str, List[Any]] = {}
-    unread: List[str] = [class_key(x) for x in sorted({class_key(y) for y in (unread_too or ()) if str(y or "").strip()})]      # P1-2 of 49f8b279: also of securities that have no row
+    unread: List[str] = sorted({str(y).strip().upper() for y in (unread_too or ()) if str(y or "").strip()})      # P1-2 of 49f8b279: also of securities that have no row
     for r in rows:
         sym, day = str(r[0] if r else "").strip().upper(), str(r[1] if len(r) > 1 and r[1] is not None else "").strip()
         note = r[6] if len(r) > 6 else ""
-        if sym and _prior_earnings_unread(note) and class_key(sym) not in unread:
-            unread.append(class_key(sym))     # with or without a day: that its report was not read is what the row knows - of the SECURITY
+        if sym and _prior_earnings_unread(note) and sym not in unread:
+            unread.append(sym)                # with or without a day: that its report was not read is what the row knows - of the SECURITY, under this spelling
         if not sym or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):      # the day as the row holds it (a run writes days ahead only); restore_prior leaves out what has passed
             continue
         src = plan_publication.earnings_source(note)
@@ -820,6 +872,29 @@ def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str,
     return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
                         "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports),
                         **(kept_dates(rows, unread) if rows is not None else {})}}
+
+
+def record_room(headers: List[Any], rows: List[List[Any]], left: Dict[str, Any]) -> str:
+    """Ruling 3 on 28a1adda - the list of the unread securities has no expiry,
+    and it is PRESERVED ON A FAILURE OF CAPACITY. '' when the record that this
+    run would leave fits its one cell - with the copy of the page's dates or,
+    where that is too long, without it (plan_publication.producer_record
+    drops the copy and keeps the names of the unread securities). Else why
+    not: the record is too long even without the copy, and the run must not
+    publish a page whose record cannot name the securities it holds unread -
+    the last run's page and record then stay as they are, a pair, with that
+    run's list. Anything else that goes wrong here is not this check's to
+    judge ('' - the record's own step says it)."""
+    try:
+        from pathlib import Path  # noqa: PLC0415
+        from scripts import plan_publication  # noqa: PLC0415
+        plan_publication.producer_record("calendar_sync", dict(os.environ), Path(__file__).resolve().parents[1],
+                                         _dt.datetime.now(_dt.timezone.utc), [list(headers)] + [list(r) for r in rows], left)
+    except ValueError as e:
+        return str(e) if "longer than its cell" in str(e) else ""      # room alone: no other fault is this check's
+    except Exception:  # noqa: BLE001 - a record that is missing is seen by its reader
+        return ""
+    return ""
 
 
 def _read_page(book: Any, page: str) -> List[List[Any]]:
@@ -1153,13 +1228,19 @@ def apply_sticky(symbols: List[str],
     keeps no time of its own: it blocks when near and clears nothing; an
     entry that the record itself answers for ("e_ok": restore_prior) keeps
     the time the record gives it.
+    After the review of 28a1adda (P1-1, P1-2): with each spelling of a share
+    class in a request of its own, a security has SEVERAL ANSWERS in one run.
+    Any of them that is no report keeps the security from being replaced
+    under every spelling, and its report is read anew once for the security
+    (_read_anew over all its spellings on this run's pages).
     After the review of 49f8b279 (P1-1, P1-2; rulings 2 and 3): what is known
     belongs to the SECURITY, not to a row or a spelling (class_key).
     REPLACEMENT is decided once for the security, on the primary's own answer
     alone (_replaces): when it holds for any spelling of the security on this
     run's pages, what was known of the security's reports is gone under EVERY
     spelling - also on a row of a spelling that is on no page any more.
-    AN UNREAD REPORT is the security's as well. unread: the securities whose
+    AN UNREAD REPORT is the security's as well. unread: the securities (by
+    every spelling under which they were on the pages meanwhile) whose
     report was not read, as the last run's record names them - with the rows
     whose notes say so, that is what was known. It stays until the report is
     read anew under any spelling of the security (_read_anew) and no spelling
@@ -1167,8 +1248,14 @@ def apply_sticky(symbols: List[str],
     this run keeps the word: absence resolves nothing. What stands after the
     run is left in apply_sticky.unread for the run's record."""
     ctx_out = {s: dict(ctx.get(s) or {}) for s in symbols}
-    was_unread = {class_key(x) for x in (unread or ()) if str(x or "").strip()} | {class_key(x) for x, p in prior.items() if p.get("unread")}
-    replaced, anew, bad = set(), set(), set()      # per security, of this run
+    # The security -> every spelling under which it stood on the calendar's pages while its report was unread: as the last run's
+    # record names them, and the rows whose notes say so.
+    held: Dict[str, set] = {}
+    for x in [y for y in (unread or ()) if str(y or "").strip()] + [y for y, p in prior.items() if p.get("unread")]:
+        held.setdefault(class_key(x), set()).add(str(x).strip().upper())
+    was_unread = set(held)
+    replaced, bad = set(), set()                   # per security, of this run
+    spelt: Dict[str, List[str]] = {}               # the security -> its spellings on this run's pages
     for s, c in ctx_out.items():
         # P1-1 of 91494745: this run's days for the name - its date and the reports that the provider names after it - by the
         # SYNC'S day. The earliest that is still ahead here is the row's date; the next ones are kept beside it ("_then").
@@ -1179,12 +1266,19 @@ def apply_sticky(symbols: List[str],
         c["_days"] = ahead                    # every day that this run read for the name and that is still ahead here
         c["next_ex_div_date"] = _future_date(c.get("next_ex_div_date"))
         key = class_key(s)
+        spelt.setdefault(key, []).append(s)
         if _replaces(said, s, handed):
             replaced.add(key)
-        if _read_anew(said, s):
-            anew.add(key)
         if str(((said or {}).get(s) or {}).get("outcome") or "").strip().lower() == "malformed":
             bad.add(key)
+    # After ChatGPT's review of 28a1adda: ONE ANSWER FOR THE SECURITY, over every spelling of it on this run's pages.
+    # P1-1: a security of which ANY reading in this run was no report is replaced under no spelling - a valid date under one
+    # spelling beside an unreadable report under the other gives up nothing that was known (ruling 1, across the security).
+    # P1-2: its report is read anew when the provider's own request answered under any spelling, or when EVERY spelling is one
+    # that the provider cannot answer for and the fallback answered (_read_anew) - not when one spelling is rejected and the
+    # other is merely out, and not while a spelling under which it was unread is on no page of this run (it was not asked).
+    replaced -= bad
+    anew = {key for key, names in spelt.items() if _read_anew(said, names, held.get(key, set()) - {str(n).strip().upper() for n in names})}
     # After the reviews of ab5c4d2e (P1-4, taken across runs) and 49f8b279 (P1-2): a reading of the security's report that was no
     # report - in this run or in an earlier one - stays known until its report is read anew (_read_anew): by the provider's OWN
     # request, or - for a name that the provider cannot answer for at all - by the fallback. An outage is no such reading, and
@@ -1245,7 +1339,10 @@ def apply_sticky(symbols: List[str],
                       "_carried_e_seen": str(p.get("e_seen") or "") if (prior_ok or p.get("e_ok")) else ""}      # v1.3.4; P1-5
         carried.add(s)
         n_res += 1
-    apply_sticky.unread = sorted(still)       # the securities whose report is still unread after this run - with a row or without one
+    # The securities whose report is still unread after this run - with a row or without one - BY EVERY SPELLING under which
+    # they stood on the pages while it was: the run's record keeps them, and the fallback alone reads a report anew only when
+    # every one of them is asked and turned away.
+    apply_sticky.unread = sorted({x for k in still for x in held.get(k, set()) | {str(n).strip().upper() for n in spelt.get(k, [])}})
     return symbols_out, ctx_out, carried, n_fill, n_res
 
 
@@ -1802,7 +1899,15 @@ def _run(argv: Optional[List[str]] = None) -> int:
     symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior, asked, not not_its_own, held_unread)
     still_unread = list(apply_sticky.unread)
     if still_unread:
-        _out(f"reports that were not read: {len(still_unread)} security(ies) stay unread until their report is read anew")
+        # Ruling 3 on 28a1adda: the list has no expiry - its size in the run's record is said on every run, and loudly once it
+        # takes a real part of the record's one cell. Where the record is short of room the copy of the dates is what goes
+        # (plan_publication.producer_record): the names of the unread securities stay.
+        size = len(json.dumps(still_unread, ensure_ascii=False, separators=(",", ":")))
+        _out(f"reports that were not read: {len({class_key(x) for x in still_unread})} security(ies) stay unread until their report is read anew "
+             f"({size} characters of the run's record)")
+        if size > UNREAD_WARN:
+            _out(f"WARN: the list of unread securities takes {size} characters of the run's record (the cell holds 50,000): "
+                 f"look at why their reports are not read anew")
     n_class = reconcile_classes(symbols, ctx, carried)      # P1-7 of a66133c9: the spellings of one share class have one next report
     if n_class:
         _out(f"share classes: {n_class} row(s) took the earlier report of another spelling of their class")
@@ -1849,6 +1954,15 @@ def _run(argv: Optional[List[str]] = None) -> int:
         rows = [r + [""] * len(LAST_REPORT_HEADERS) for r in rows]
         last_col = "J"
         _out("last_report: off - clearing H:J left by an earlier ON run")
+
+    if evidence_on and still_unread:
+        # Ruling 3 on 28a1adda: a run whose record cannot hold the securities that it holds unread publishes nothing. The tab and
+        # the record of the last run stay a pair, and that record still names its unread securities.
+        full = record_room(headers, rows, harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread))
+        if full:
+            _out(f"ERROR: the run's record cannot hold the {len({class_key(x) for x in still_unread})} security(ies) whose report was not read ({full}). "
+                 f"Nothing is published and the tab is preserved: the record of the last run keeps its own list")
+            return 2
 
     try:
         extent = max(1000, len(rows) + 1, prior_extent)

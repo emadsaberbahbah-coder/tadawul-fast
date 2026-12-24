@@ -26,6 +26,20 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of 28a1adda (P1-3, P1-4, P2), still 1.5.0: A CODE THAT IS A
+REQUESTED ONE WITH SOMETHING AMISS IS NOBODY'S (_earnings_read): the requested
+code with its end left off ("QQA.B", "QQA.B.U" beside QQA.B.US - the class
+letter is not a venue), one that goes on after it, one with more than one class
+sign or with nothing between two signs ("QQA..B.US", "QQA---B.US"), and the
+requested code's letters with its signs set otherwise ("QQAB.US"). Its entry is
+no report (malformed). The answer is another request's only for a whole code
+of ANOTHER ticker or venue. A FIELD GIVEN TWICE IS A MARKER THAT IS NO VALUE
+(_get_json): a tuple, which no JSON value decodes to - two "earnings" fields
+of one object each no longer make a list of two entries. A field that the
+reader reads, written in another case beside it or alone ("EARNINGS",
+"Report_Date"), stands in that field's place as such a marker too. ONE ENTRY
+UNDER BOTH SPELLINGS OF A REQUESTED CLASS, both asked, is that security's and
+is given to each (P2).
 After the review of 49f8b279 (P1-1, P1-3), still 1.5.0: ONE CLOCK - a caller
 hands its own day in (fetch_event_context_report(symbols, today),
 fetch_earnings_report(today=), both Yahoo readers) and every reading of the
@@ -519,12 +533,20 @@ async def _get_json(client: httpx.AsyncClient, path: str,
 
     # After ChatGPT's review of 49f8b279 (additional hardening): an object of an earnings answer that gives ONE field twice with
     # two values says two things, and a decoder that keeps the last of them lets the order of the fields decide - 12 Nov then
-    # 24 Dec cleared, 24 Dec then 12 Nov blocked. Neither value is taken: the field holds both, as a list, which no reader of
-    # a code or of a date accepts - the entry is no report (malformed). A field that is given twice with the same value is one.
+    # 24 Dec cleared, 24 Dec then 12 Nov blocked. Neither value is taken: the field holds a marker which no reader of a code,
+    # of a date or of a list accepts - an entry with it is no report (malformed), an answer whose list is given twice is no
+    # earnings list (failed: what was known stands). A field that is given twice with the same value is one.
     def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         for k, v in pairs:
-            out[k] = [out[k], v] if (k in out and out[k] != v) else v
+            # P1-4 of 28a1adda: the marker is a TUPLE - no JSON value decodes to one, so nothing can take it for a value of the
+            # provider's. (A list did: two "earnings" fields with one object each became a list of two entries, a whole answer.)
+            # And a field that the reader reads, written in another case ("Earnings", "Report_Date"), is neither taken for the
+            # field nor passed over beside it: it stands in the field's place as a marker too - {"earnings": [], "EARNINGS":
+            # [an entry]} is no whole, empty answer.
+            if k != k.lower() and k.lower() in ("earnings", "symbols", "code", "symbol", "ticker", "report_date"):
+                k, v = k.lower(), ("named otherwise", k, v)
+            out[k] = ("given twice", out[k], v) if (k in out and out[k] != v) else v
         return out
     return r.json(object_pairs_hook=once)
 
@@ -597,11 +619,27 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     for c in batch:
         spelled.setdefault(loose(c), []).append(c)
     # a whole code names a security: a ticker (letters, digits, one class sign inside) and, after the last dot, its venue (letters)
+    # P1-3 of 28a1adda: ... and no more than ONE class sign, with letters or digits on both sides of it ("QQA..B.US" and
+    # "QQA---B.US" are no codes). And a text that is a requested code with its END LEFT OFF - "QQA.B" or "QQA-B" or "QQA" beside
+    # a requested QQA.B.US - names no other security, however whole it looks: the class letter is not a venue. Nor does a text
+    # that goes on where a requested code ends, or one that has a requested code's letters and digits with the signs set otherwise
+    # ("QQAB.US" beside QQA.B.US): whose it is, is not known.
     def shaped(code: str) -> bool:
         head, dot, venue = code.rpartition(".")
         plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        return (bool(dot) and 1 <= len(venue) <= 8 and all(ch in plain[:26] for ch in venue) and 1 <= len(head) <= 14
-                and head[0] in plain and head[-1] in plain and all(ch in plain + "-." for ch in head))
+        parts = head.replace("-", ".").split(".")
+        if not (bool(dot) and 1 <= len(venue) <= 8 and all(ch in plain[:26] for ch in venue) and 1 <= len(head) <= 14):
+            return False
+        if not (1 <= len(parts) <= 2 and all(part and all(ch in plain for ch in part) for part in parts)):
+            return False
+        flat, tight = code.replace("-", "."), [ch for ch in code if ch in plain]
+        for c in list(batch) + list(also or {}):
+            mine = c.upper().replace("-", ".")
+            if mine != flat and (mine.startswith(flat) or flat.startswith(mine)):
+                return False                        # one is the other with its end left off: "QQA.B", "QQA.B.U" beside QQA.B.US
+            if loose(c) != loose(code) and [ch for ch in c.upper() if ch in plain] == tight:
+                return False                        # the same letters and digits, the signs set otherwise: "QQAB.US" beside QQA.B.US
+        return True
     days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
     own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
     whole = ""                                     # what is wrong with the answer as a whole
@@ -647,30 +685,35 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             # - a ticker and its venue - is a stranger's.
             entry = entry or "the answer holds an entry whose issuer cannot be told"
             continue
-        if len(found) != 1:
+        if len({loose(x) if isinstance(x, str) else x[1] for x in found}) != 1:
             # P1-5 of ab5c4d2e: an entry that names TWO securities is the report of neither - whether both are codes of this request
             # or one of them is a stranger. It is no report (malformed), not another request's answer: what was known before it does
             # not clear on. Only an entry whose every name is ONE code that was not asked is unambiguously a stranger's.
             entry = entry or "the answer holds an entry whose names are of two codes"
             continue
-        mine = found.pop()
-        if isinstance(mine, tuple):
+        # (P2 of 28a1adda: the two spellings of ONE share class, both asked and both named by one entry, are one security - its
+        # report is given to each of them, and is not thrown away as a contradiction.)
+        mines = sorted(x for x in found if isinstance(x, str))
+        if not mines:
             whole = whole or "the answer holds a code that was not asked"      # its issuer is known, and is not this request's: the answer is not this request's own
             continue
         if damaged:                                 # its issuer is not in doubt: the report is this code's, it is malformed, and its day is still read (it must block)
-            own.setdefault(mine, "the answer holds an entry with a name that is no name")
+            for mine in mines:
+                own.setdefault(mine, "the answer holds an entry with a name that is no name")
         # P1-2 of 91494745 (ruling 8): the report's day is "report_date". The provider's "date" is the fiscal period's end and is
         # never read in its place; an entry without the field has no report date.
         raw_date = it.get("report_date") if "report_date" in it else None
         t = raw_date.strip() if isinstance(raw_date, str) else ""           # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
         d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
         if d is None:
-            own.setdefault(mine, "its report date is not a date" if "report_date" in it else "it has no report date")
+            for mine in mines:
+                own.setdefault(mine, "its report date is not a date" if "report_date" in it else "it has no report date")
             continue
         if d < today:
             continue
-        if _iso(d) not in days.setdefault(mine, []):
-            days[mine].append(_iso(d))
+        for mine in mines:
+            if _iso(d) not in days.setdefault(mine, []):
+                days[mine].append(_iso(d))
     for c in days:
         days[c].sort()
     if more is not None:
@@ -792,7 +835,7 @@ async def _earnings_items_split(client: httpx.AsyncClient, base: Dict[str, Any],
         right = await _earnings_items_split(client, base, batch[mid:], state)
         return left + right
     items = payload.get("earnings") if isinstance(payload, dict) else payload
-    return list(items or [])
+    return list(items) if isinstance(items, list) else []      # (a field that was given twice is a marker, not a list: _get_json)
 
 
 async def _earnings_split_payload(client: httpx.AsyncClient, base: Dict[str, Any],
@@ -1050,7 +1093,7 @@ async def fetch_last_earnings_map(symbols: List[str],
                                  safe_error_text(e, secret_values=(_api_key(),)))
                     continue
                 items = payload.get("earnings") if isinstance(payload, dict) else payload
-                for it in items or []:
+                for it in (items if isinstance(items, list) else []):      # (a field that was given twice is a marker, not a list: _get_json)
                     if not isinstance(it, dict):
                         continue
                     code = str(it.get("code") or it.get("symbol") or "").strip().upper()

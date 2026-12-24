@@ -844,3 +844,102 @@ its own clock. The reviewed cases of both reviews are draws of the model (`test_
 - The reviewer's: a pick of the morning, then a reading of its report that is no report BEFORE its first economic seal - the seal is
   still an economic BUY. "Preserve the original cut and refuse economic authorization on that newly known fault."
 - The three of ruling 6, and the readers of the calendar outside the plan (ruling 5).
+
+## After the review of 28a1adda
+
+ChatGPT ran 1,430 tests itself, the widened model among them: *"The four previous corrections pass their original cases. I found
+four remaining P1s and one P2. The remaining failures concern evidence belonging to one security across multiple answers."* As its
+workflow asks (a 404 is split down to its code; every venue has a request of its own), the calendar puts the two spellings of a
+share class into **two requests**, and each has an answer of its own. It agreed with three of four points (a malformed reading
+prevents replacement - *"across the entire security"*; the unread list without expiry - *"monitor its serialized size and preserve
+it on capacity failure"*; the ex-dividend clock in its own change before the freeze), changed one (a foreign issuer by the shape of
+its code) and named the model's blind spot: *"each run draws one primary outcome under one spelling. Add independently drawn
+outcomes for both spellings, including a valid date beside a malformed report and a rejection beside an outage."* Still the same
+versions; no scoring weight, entry level or order of the candidates changes.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh) | 28a1adda | This head |
+|---|---|---|
+| **P1-1** 8 Nov: `QQA.B.US` has 12 Nov. 9 Nov: `QQA.B.US` reports 12 Nov with a trailing character, `QQA-B.US` reports 24 Dec whole. 10 Nov: a whole, empty answer | the 12th removed on the 9th, the unread mark on the 10th: PICK, bought | 12 Nov kept throughout: **BLOCK** (both orientations) |
+| **P1-2** the report was unread under `QQA-B.US`; both spellings on the page, Yahoo names 22 Dec; the primary answers 503 and 503 | technical | technical |
+| ... 404 and 503 | bought | **technical** |
+| ... 503 and 404 | bought | **technical** |
+| ... 404 and 404 | bought | CLEAR on 22 Dec: the fallback is the only reader there is |
+| **P1-3** one request for `QQA.B.US`, 24 Dec known; an entry of 12 Nov under `QQA.B.US` | BLOCK | BLOCK |
+| ... under `QQA-B` | technical | technical |
+| ... under `QQA.B`, `QQA..B.US`, `QQA---B.US` | failed, CLEAR on the kept date, bought | **malformed**, technical |
+| **P1-4** 12 Nov known; an HTTP 200 with two top-level `earnings` fields of one object each (22 Dec, 23 Dec), in both orders | a list of two entries, a whole answer: CLEAR, bought | **failed** - no earnings list: 12 Nov kept, BLOCK |
+| **P2** the venues' batching off, both spellings in one request, one entry with code `QQA.B.US` and ticker `QQA-B.US` on 12 Nov; an empty answer the next morning | thrown away as a contradiction; bought | given to both spellings: **BLOCK** |
+
+- **One answer for the security** (`run_calendar_sync.apply_sticky`): a security of which ANY reading in the run was no report is
+  replaced under no spelling - *"a security in the malformed set cannot simultaneously belong to the replacement set."*
+- **Read anew, for the security** (`_read_anew`, `_own_word`): an unread report is read anew when the provider's own request answered
+  whole under any spelling of the security on the run's pages, or when EVERY such spelling is one that the provider rejects or does
+  not cover and the fallback answered. A rejection of one spelling beside an outage of the other shows nothing of the security.
+- **A code that is a requested one with something amiss is nobody's** (`calendar_provider._earnings_read`): the requested code with
+  its end left off (`QQA.B` - the class letter is not a venue), more than one class sign or nothing between two signs. Its entry is
+  no report (malformed). Only a whole code of another ticker or venue makes the answer another request's.
+- **A field given twice is a marker that is no value** (`_get_json`): a tuple, which no JSON value decodes to. Two `earnings` fields
+  of one object each are no list of two entries; the answer has failed and what was known stands.
+- **One entry under both spellings of a requested class** is that security's and is given to each of them (P2).
+- **The unread list** (ruling 3; `record_room`, `UNREAD_WARN`): every run says how many letters of its record the list takes, and
+  loudly from 10,000. Where the record is short of room the copy of the dates goes first and the names stay; a run whose record
+  could not hold the names even then **publishes nothing** (exit 2) - the tab and the record of the run before stay a pair, with that
+  run's list.
+
+### Found beside them
+
+Three more of the same kind, found while widening the model and by following the review's own reasoning. Each has its case.
+
+| Found | 28a1adda | This head |
+|---|---|---|
+| The report was unread under `QQA-B.US`. The page then holds `QQA.B.US` alone: the provider does not know that code (404) and Yahoo names 22 Dec | read anew - every spelling ON THE PAGE was turned away - and bought | **technical**: the spelling under which it was unread was not asked. *"Absence resolves nothing"*; *"the other spelling remains unresolved."* |
+| ... and when `QQA-B.US` is back on the page and is turned away too | - | CLEAR on 22 Dec |
+| An entry under the requested code's letters with its signs set otherwise (`QQAB.US`, `QQA.BUS` beside `QQA.B.US`), or under a code that stops inside the requested one's venue or goes on after it (`QQA.B.U`, `QQA.B.USA`) | another security's: failed, CLEAR on the kept date | **malformed**, technical |
+| An empty `earnings` beside an `EARNINGS` that holds the entries; a `report_date` beside a `Report_Date` | the field in the other case was passed over: a whole, empty answer; the later date read | the field stands in its place as a marker: **failed**, and the entry is **malformed** |
+
+- The run's record now names the unread securities **by every spelling under which they stood on the pages while unread**
+  (`harvest["unread"]`, `kept_dates`, `apply_sticky.unread`): the fallback alone reads a report anew only when each of those
+  spellings is asked in the run and turned away.
+- Two earlier expectations of this suite changed with the stricter reading, and are said here because they were reviewed:
+  `QQKB.US` beside a requested `QQK.B.US`, and `QQV.L` beside a requested `QQV.LSE` where no translation says so, were "another
+  security's" (failed) and are "an issuer that cannot be told" (malformed). `QQKC.US` and `QQV.TO` are another security's, as before.
+
+### The model, with an answer for each spelling
+
+`test_u9_the_model_of_three_days_of_runs` asks as the workflow asks and draws, for every run: which spellings are on the plan's page;
+what the primary says to EACH spelling's request (eight more kinds: a code that it does not know; the requested code with its venue
+left off; two class signs, in the requested code and in another ticker; the requested code's letters with other signs; a list given
+twice; a list under the field's name in another case; one entry under both spellings); the spelling that its entries carry; what the
+fallback says of EACH spelling (to Yahoo the two are two tickers, `QQA.B` and `QQA-B`); what happened to the tab; when the run is; whether midnight falls inside it; and how the requests are
+made (each spelling apart, or - the venues' batching off - both in one request). The account that it is held to (`Security`) knows
+the five rules as before and, of the security, the spellings under which it has stood unread.
+
+Three seeded parts of 800 sequences each (2,400 sequences of three runs). On 28a1adda's code they give **1,420 faults** of all five
+rules (A 385, B 348, C 240, D 437, E 10) in 312 sequences; on this head **none**. A further 9,000 sequences on other seeds (3,000
+of them four days long) give none. Ten deliberate breaks - each correction above undone by itself - are each caught by all three
+parts of the drawn model, and each by at least one directed case; three more that lie outside what the model draws (the two
+places of the last-report lane that walked through the marker, and a run without room that publishes anyway) by their own cases. The reviewed cases of the three reviews are draws of the model
+(`test_u9_the_reviewed_cases_are_draws_of_the_model`, 42 draws; 15 of them fail on 28a1adda's code).
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 a reading that is no report prevents replacement | Agree - "across the entire security" | `apply_sticky`: `replaced -= bad` |
+| 2 a foreign issuer by the shape of its code | **Change** (P1-3) | a requested code with something amiss is nobody's |
+| 3 the unread list has no expiry | Agree - "monitor its serialized size and preserve it on capacity failure" | the size is said; a record without room publishes nothing |
+| 4 the ex-dividend clock | Agree - its own change before the freeze | not here |
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 292. The CI lean list:
+12,361 passed, 26 skipped, none failed. The 36 other test files that touch the changed scripts, with the request-outcomes file:
+1,076 passed, 10 skipped. The repository's workflow audit: errors=0 warnings=0. No existing test outside
+`tests/test_calendar_request_outcomes.py` changed in this step.
+
+### Not covered here (before the O1 freeze)
+
+- As before: the pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of
+  O1; the readers of the calendar outside the plan; the ex-dividend evidence with its clock.
