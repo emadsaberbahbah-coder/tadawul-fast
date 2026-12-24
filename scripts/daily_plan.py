@@ -230,8 +230,9 @@ before it asks the provider (run_calendar_sync 1.3.7) beside the last run's reco
 shown to be the whole of what is known, and the main list's day is technical, whatever its names say, until a run has published.
 After ChatGPT's review of 0ee57970: what a run says after the cut counts too, until the day is sealed. calendar_since() holds the main list's
 picks to the calendar as it stands at a later moment: a run that asked and published nothing, an answer that was no report, a nearer
-report, another dividend inside the days of the two rules. The receipt asks it (decision_receipt 1.0.5). The cut, its later looks and the
-status of a pick are as they were: a near report withdraws a pick by the plan's own rule. Pure: calendar_since. Rollback: git revert.
+report, another dividend inside the days of the two rules, a dividend tab that the run's record does not bear out (dividend_tab_fault: one
+rule for the cut and for this). The receipt asks it (decision_receipt 1.0.5). The cut, its later looks and the status of a pick are as they
+were: a near report withdraws a pick by the plan's own rule. Pure: calendar_since, dividend_tab_fault. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -2269,20 +2270,25 @@ def read_calendar_run(book: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Dic
         return None, {"at": None, "run_id": None, "id": None}
 
 
-def calendar_since(made: Dict[str, Any], grid: Sequence[Sequence[Any]], made_by: Optional[Dict[str, Any]], begun: Optional[Dict[str, Any]], now: _dt.datetime) -> Dict[str, Any]:
+def calendar_since(made: Dict[str, Any], grid: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]], made_by: Optional[Dict[str, Any]], begun: Optional[Dict[str, Any]],
+                   now: _dt.datetime) -> Dict[str, Any]:
     """1.40.1 [FAILED-PUBLICATION] PURE: the earnings calendar as it stands NOW against what the day's cut (made: its record) stands on - {"at",
     "page_sha256", "producer", "begun", "fault": '' when the page is shown to be the whole work of the last run that asked, "names":
     {SYMBOL: '' or why its purchase does not stand on it} of each pick of the main list}.
     P1-1 of ChatGPT's review of 0ee57970: "Preserve the cut. Require current publication evidence through the first economic seal". The cut is
     not changed and nothing is chosen anew. But a run that asked after the cut and published nothing, an answer that was no report, a
     nearer report or another dividend say something about a purchase that nobody has authorized yet: the receipt does not seal it
-    (decision_receipt 1.0.5). A near report withdraws the pick by the plan's own rule at its next look."""
+    (decision_receipt 1.0.5). A near report withdraws the pick by the plan's own rule at its next look.
+    div: the dividend tab as it stands now. It is held to the run's record by the rule of the cut (dividend_tab_fault), and as a table of its own
+    (plan_publication.table_state), as the cut holds it."""
     from scripts.decision_receipt import source_of  # noqa: PLC0415
     cal, part = ((made.get("evidence") or {}).get("calendar")) or {}, ((made.get("considered") or {}).get("primary")) or {}
     page, today = text(cal.get("page")), now.astimezone(RIYADH).date()
     state = plan_publication.calendar_state(grid, now, made_by, page or "-", begun)
     out = {"at": plan_publication.stamp(now), "page_sha256": state.get("page_sha256"), "producer": state.get("producer"), "begun": begun, "fault": state["complete_why"], "names": {}}
-    rows = read_earnings(grid)
+    if not out["fault"] and not plan_publication.table_state("Dividend_Events", div)["whole"]:
+        out["fault"] = "its dividend tab is damaged, contradicts itself or was not read"
+    rows, shown, wrote = read_earnings(grid), dividend_rows(div), plan_publication.dividend_tab_written(state.get("producer"))
     for row in plan_publication.originals(made):
         sym = text(row.get("Symbol")).upper()
         if row.get("Kind") != "PICK" or source_of(row.get("Labels")) != "primary":      # the rebound list has a rule of its own
@@ -2298,6 +2304,8 @@ def calendar_since(made: Dict[str, Any], grid: Sequence[Sequence[Any]], made_by:
             why = earn["why"]
         elif word != "answered":
             why = "the calendar's last request for its dividend gave no answer (%s)" % word
+        elif dividend_tab_fault(shown.get(sym) or [], known, wrote, today):
+            why = dividend_tab_fault(shown.get(sym) or [], known, wrote, today)
         elif near([[a, b, c.upper()] for a, b, c in known]) != near(x.get("days") or []):
             why = "its dividends are no longer those that it was sized on"
         else:
@@ -2727,6 +2735,16 @@ def dividend_rows(div: Sequence[Sequence[Any]]) -> Dict[str, List[Tuple[Optional
     return out
 
 
+def dividend_tab_fault(rows: Sequence[Tuple[Optional[_dt.date], Optional[float], str]], known: Sequence[Sequence[Any]], wrote: bool, today: _dt.date) -> str:
+    """1.40.1 PURE: '' when what the dividend tab shows of a name (dividend_rows) is what the record of the calendar's run holds of it (known), else
+    that the two do not agree. wrote: that run wrote the tab. One rule for the cut (dividend_evidence) and for every reading of the
+    calendar after it (calendar_since; P1-3 of ChatGPT's review of b30e26fd)."""
+    held = [(parse_date(x[0]), x[1], x[2].upper()) for x in known]
+    same = lambda a, b: a[0] == b[0] and a[2] == b[2] and ((a[1] is None and b[1] is None) or (a[1] is not None and b[1] is not None and abs(a[1] - b[1]) <= 1e-6))  # noqa: E731
+    strange = any(not any(same(r, x) for x in held) and (wrote or r[0] is None or r[0] >= today) for r in rows)
+    return "the calendar's dividend tab and the record of its run do not agree on its dividends" if strange or (wrote and not rows and any(x[1] is not None for x in held)) else ""
+
+
 def dividend_evidence(symbol: str, ccy: str, price: Any, rows: Sequence[Tuple[Optional[_dt.date], Optional[float], str]], today: Optional[_dt.date], days_max: float,
                       offset: int, calendar: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """1.40.0 [DIVIDEND-EVIDENCE] PURE: one name of the main list against what the calendar's run KNOWS of its dividends - {"state": CLEAR (none in
@@ -2757,12 +2775,8 @@ def dividend_evidence(symbol: str, ccy: str, price: Any, rows: Sequence[Tuple[Op
         out["why"] = "the record of the calendar's run does not say how its dividend requests went"
         return out
     ahead = [(day, amount, money.upper()) for day, amount, money in ((parse_date(x[0]), x[1], x[2]) for x in known) if day >= today]
-    held = [(parse_date(x[0]), x[1], x[2].upper()) for x in known]
-    same = lambda a, b: a[0] == b[0] and a[2] == b[2] and ((a[1] is None and b[1] is None) or (a[1] is not None and b[1] is not None and abs(a[1] - b[1]) <= 1e-6))  # noqa: E731
-    wrote = plan_publication.dividend_tab_written(cal.get("producer"))
-    strange = [r for r in rows if not any(same(r, x) for x in held) and (wrote or r[0] is None or r[0] >= today)]
-    if strange or (wrote and not rows and any(x[1] is not None for x in held)):
-        out["why"] = "the calendar's dividend tab and the record of its run do not agree on its dividends"
+    out["why"] = dividend_tab_fault(rows, known, plan_publication.dividend_tab_written(cal.get("producer")), today)
+    if out["why"]:
         return out
     usable = lambda x: x[1] is not None and x[1] > 0 and x[2] == own  # noqa: E731
     left = lambda x: (x[0] - today).days  # noqa: E731

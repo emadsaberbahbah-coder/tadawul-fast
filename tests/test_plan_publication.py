@@ -441,7 +441,8 @@ def test_b17_a_purchase_of_the_rebound_list_alone_is_a_plan(monkeypatch):
         whole = {"Global_Markets": Sheet([head] + [list(r) + [""] * (len(head) - len(r)) for r in MORE[1:]]), "Market_Leaders": Sheet(LEADERS),
                  "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Calendar_Events": Sheet([CAL_HEAD, ["ZQZ.US", "", "", "", "", "", NO_DATE]]),
                  "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}
-        b = book(Top_10_Investments=Sheet(board(qual=[])), **dict(whole, **more))
+        ran = pp.producer_record("calendar_sync", {}, ROOT, NOW - dt.timedelta(hours=18), whole["Calendar_Events"].values)
+        b = book(Top_10_Investments=Sheet(board(qual=[])), **marked(dict(whole, **{pp.producer_tab("calendar_sync"): Sheet(ran)}, **more)))      # 1.1.2: seats are given out beside one run's page, record and mark
         assert dp.run_once(False, book=b, now=NOW, regime=FALLING)[0] == 0
         return b, [r for r in b.tabs["_Daily_Plan"].values[1:] if r[4] == "PICK"]
     made = pp.producer_record("rebound_watch", {"TFB_A": "1"}, ROOT, NOW - dt.timedelta(hours=1), page())

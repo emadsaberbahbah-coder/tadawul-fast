@@ -772,21 +772,21 @@ def test_s4_the_receipt_measures_the_absence_again(monkeypatch):
                    lambda c: c["producer"]["harvest"].update(pages={"My_Portfolio": 2}), lambda c: c["producer"]["files"].update({"scripts/run_calendar_sync.py": None}), lambda c: c.update(page="")):
         cut = copy.deepcopy(record(b)["cut"])
         change(cut["evidence"]["calendar"])
-        assert pp.technical(cut) == {"primary": rowed}                        # P1-5 of a66133c9: QQA was cleared by its row's date - on a page that is nobody's
+        assert pp.names_fault(cut, "primary") == rowed and pp.technical(cut)["primary"]      # P1-5 of a66133c9: QQA was cleared by its row's date - on a page that is nobody's
         cut["considered"]["primary"]["QQA.US"]["earn_needed"] = False
-        assert pp.technical(cut) == {"primary": word}                         # and QQB waited as "not asked"
+        assert pp.names_fault(cut, "primary") == word and pp.technical(cut)["primary"]       # and QQB waited as "not asked"
     cut = copy.deepcopy(record(b)["cut"])
     for sym in ("QQA.US", "QQB.US"):
         cut["considered"]["primary"][sym].update(earn_needed=False, dividend=dict(cut["considered"]["primary"][sym]["dividend"], needed=False))               # a name that another rule had turned away rests on nothing of the calendar
     cut["evidence"]["calendar"].update(producer=None, begun=None)
-    assert pp.technical(cut) == {"primary": ""}
+    assert pp.names_fault(cut, "primary") == "" and pp.technical(cut) == {"primary": "the run that made the calendar left no record"}      # 1.1.2: whom it would have taken instead is another matter
     cut = copy.deepcopy(record(b)["cut"])                                     # a block needs no page of anybody's: it is the one word that stands without
     cut["considered"]["primary"]["QQA.US"].update(earn="BLOCK", earn_eligible=False)
     cut["considered"]["primary"]["QQB.US"]["earn_needed"] = False
     for sym in ("QQA.US", "QQB.US"):
         cut["considered"]["primary"][sym]["dividend"]["needed"] = False        # ... and where the report blocks, nothing rests on the dividend (daily_plan 1.40.0)
     cut["evidence"]["calendar"].update(producer=None, begun=None)
-    assert pp.technical(cut) == {"primary": ""}
+    assert pp.names_fault(cut, "primary") == "" and "left no record" in pp.technical(cut)["primary"]      # of the name; the list's seats are another matter (1.1.2)
 
 
 def test_s4_a_mark_that_no_record_answers_holds_the_list_whatever_its_names_say(monkeypatch):
@@ -796,7 +796,9 @@ def test_s4_a_mark_that_no_record_answers_holds_the_list_whatever_its_names_say(
     made_ = record(b)["cut"]
     assert pp.technical(made_) == {"primary": ""} and {x["earn"] for x in made_["considered"]["primary"].values()} == {"BLOCK"}
     for change, word in ((lambda c: c["begun"].update(id="cd" * 16), "a later run of the calendar"), (lambda c: c["begun"].update(id=None), "the mark of the calendar's last run is not there"),
-                         (lambda c: c.update(producer=None), "a later run of the calendar"), (lambda c: c["producer"].update(attempt=None), "a later run of the calendar"),
+                         (lambda c: c.update(producer=None), "left no record"), (lambda c: c["producer"].update(attempt=None), "a later run of the calendar"),
+                         (lambda c: c.update(begun=None), "the mark of the calendar's last run is not there"), (lambda c: c.update(page_sha256="0" * 64), "not the page that its run's record speaks of"),
+                         (lambda c: (c.update(page_sha256=None), c["producer"].update(page_sha256=None)), "not the page that its run's record speaks of"),
                          (lambda c: c["begun"].update(at="2026-11-09T12:18:00Z"), "of an earlier time than the mark of its own run")):
         cut = copy.deepcopy(made_)
         change(cut["evidence"]["calendar"])

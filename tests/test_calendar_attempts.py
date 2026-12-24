@@ -157,7 +157,7 @@ def test_a3_a_mark_that_could_not_be_read_shows_nothing(monkeypatch, capsys):
     for cal in (S.CAL_TWO, near):                                             # ... nor what the main list would have left to the other
         b = S.tabs(forecast=False, cal=cal, **{pp.ATTEMPT_TAB: Shut([])})
         assert S.run(b, monkeypatch=monkeypatch) == 0 and "PICK" not in S.kinds(b).values() and "was not read (RuntimeError)" in capsys.readouterr().out
-        assert "the mark of the calendar's last run is not there" in pp.technical(S.record(b)["cut"])["primary"] if cal is near else pp.technical(S.record(b)["cut"])["primary"]
+        assert "the run that made the calendar left no record" in pp.technical(S.record(b)["cut"])["primary"]
 
 
 # ----------------------------------------------------------------------------- A4: end to end
@@ -303,6 +303,64 @@ def test_a5_a_run_that_fails_after_the_seal_changes_nothing(bench, monkeypatch, 
     assert not R.withdrawals_of(S.stored(store), "2026-11-10", True)
 
 
+def falls(b, to="40"):
+    """The price of QQA goes from 50 to `to` at 11:55; its stop is over 40."""
+    return Sheet([S.HEAD] + [[(to if c == "50" and r[0] == "QQA.US" else c.replace("2026-11-10 06:30:00", "2026-11-10 11:55:00") if r[0] == "QQA.US" else c) for c in r] for r in S.SOURCES[1:]])
+
+
+@pytest.mark.parametrize("what,gone", [
+    ("nothing", True), ("the calendar tab is damaged", True), ("the dividend tab is damaged", True), ("the decision of the session before is not read", True), ("the pages of the prices are damaged", False),
+    ("a table that is not named", False)])
+def test_a5_what_a_stop_is_withdrawn_on(bench, monkeypatch, tmp_path, what, gone):
+    """P1-2 of b30e26fd: "Separate the evidence required to authorize a purchase from the evidence required to withdraw an existing purchase"."""
+    got, store = sealed(bench, monkeypatch, tmp_path)
+    assert got == "BUY"
+    bench.tabs["Global_Markets"] = falls(bench)
+    if what == "the calendar tab is damaged":
+        bench.tabs["Calendar_Events"] = Sheet([list(r) for r in bench.tabs["Calendar_Events"].values] + [["", "2026-12-24", 44, "", "", "", ""]])
+    if what == "the dividend tab is damaged":
+        bench.tabs["Dividend_Events"] = Sheet([["Symbol", "Amount"]])
+    if what == "the decision of the session before is not read":
+        monkeypatch.setattr(R, "retention_fault", lambda *a: "it could not be read")
+    if what == "the pages of the prices are damaged":
+        bench.tabs["Global_Markets"].values.append([""] * 3 + ["9"] * 5)
+    if what == "a table that is not named":
+        monkeypatch.setattr(pp, "tables_fault", lambda t, real=pp.tables_fault: "" if real(t) == "" and "x" in (t or {}) else "not said")
+    sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")
+    assert S.ledger(bench, "2026-11-10")[0]["Status"] == "INVALIDATED" and [r["kind"] for r in store.seals()] == ["rehearsal-primary"]
+    assert list(R.withdrawals_of(S.stored(store), "2026-11-10", True)) == ([("primary", "QQA.US")] if gone else [])
+
+
+def test_a5_any_other_change_needs_the_plans_own_evidence_whole(bench, monkeypatch, tmp_path):
+    """A report that has come near withdraws the pick at the next look; the calendar's run after it fails, and the withdrawal stands. Beside a
+    damaged calendar that look says nothing."""
+    got, store = sealed(bench, monkeypatch, tmp_path)
+    assert got == "BUY" and step(monkeypatch, tmp_path, "11:30", 2, dates="2026-11-12") == 0
+    assert S.run(bench, now=S.utc("11:40"), monkeypatch=monkeypatch) == 0 and S.ledger(bench, "2026-11-10")[0]["Status"] == "INVALIDATED"
+    assert step(monkeypatch, tmp_path, "11:45", 3, refuse=True) == 3
+    whole = copy.deepcopy(store)
+    sealed(bench, monkeypatch, tmp_path, store, None, "11:50")
+    assert list(R.withdrawals_of(S.stored(store), "2026-11-10", True)) == [("primary", "QQA.US")]
+    monkeypatch.setattr(R, "retention_fault", lambda *a: "it could not be read")
+    sealed(bench, monkeypatch, tmp_path, whole, None, "11:50")
+    assert not R.withdrawals_of(S.stored(whole), "2026-11-10", True)
+
+
+@pytest.mark.parametrize("fails", ["the calendar stands", "a run failed after the seal", "a run with a mark and no record, twice"])
+def test_a5_a_stop_withdraws_a_sealed_purchase_whatever_the_calendar_does(bench, monkeypatch, tmp_path, fails):
+    """The reviewer's finding of b30e26fd: the calendar of a later moment is no evidence for or against a withdrawal by the plan's own chain."""
+    got, store = sealed(bench, monkeypatch, tmp_path)
+    assert got == "BUY"
+    if fails != "the calendar stands":
+        assert step(monkeypatch, tmp_path, "11:30", 2, refuse=True) == 3
+    if fails.endswith("twice"):
+        assert sealed(bench, monkeypatch, tmp_path, store, "11:40", "11:45")[0] == "BUY" and not R.withdrawals_of(S.stored(store), "2026-11-10", True)      # nothing has happened to the name yet
+    bench.tabs["Global_Markets"] = falls(bench)
+    sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")             # 50 fell to 40, under its stop
+    assert S.ledger(bench, "2026-11-10")[0]["Status"] == "INVALIDATED" and list(R.withdrawals_of(S.stored(store), "2026-11-10", True)) == [("primary", "QQA.US")]
+    assert [r["kind"] for r in store.seals()] == ["rehearsal-primary"]
+
+
 @pytest.mark.parametrize("name,known,day", [
     ("one inside the days", [["2026-11-13", 0.5, "USD"]], "technical"), ("one whose amount nobody knows", [["2026-11-20", None, ""]], "technical"), ("one beyond them", [["2026-11-21", 0.5, "USD"]], "BUY"),
     ("the request failed", None, "technical")])
@@ -350,12 +408,87 @@ def test_a5_the_calendar_is_read_once_more_before_the_seal(bench, monkeypatch, t
     assert sealed(bench, monkeypatch, tmp_path, store, "11:30", "11:35")[0] == "BUY" and [r["kind"] for r in store.seals()] == ["rehearsal-primary"]
 
 
+def test_a5_a_seal_that_an_earlier_run_left_is_proved_on_the_calendar_of_that_moment(bench, monkeypatch, tmp_path, capsys):
+    """The step stops between the seal and its proof, and then a calendar run fails: the seal has authorized nothing yet, and is not proved."""
+    assert S.run(bench, now=S.utc("11:00"), monkeypatch=monkeypatch) == 0
+    store, real, mark_ = S.T.Store(), S.T.Store.add, bench.tabs[pp.ATTEMPT_TAB]
+
+    def add(self, r, job_id):
+        if r["row_kind"] == "proof":
+            raise RuntimeError("503")
+        return real(self, r, job_id)
+    with monkeypatch.context() as m:
+        m.setattr(S.T.Store, "add", add)
+        assert S.receipt_step(bench, store, S.utc("11:05"), tmp_path) == 1
+    assert [r["row_kind"] for r in store.data] == ["body", "seal"]
+    bench.tabs[pp.ATTEMPT_TAB] = Sheet(mark("2026-11-10T11:10:00Z", OTHER))
+    assert sealed(bench, monkeypatch, tmp_path, store, "11:15", "11:20")[0] == "technical"
+    assert "rehearsal-primary" not in R.sealed(S.stored(store), "2026-11-10") and [r["kind"] for r in store.data if r["row_kind"] == "proof"] == ["rehearsal-technical"]
+    bench.tabs[pp.ATTEMPT_TAB] = mark_
+    assert sealed(bench, monkeypatch, tmp_path, store, None, "14:25")[0] == "technical"      # nor by a run whose own evidence of the list is not whole for another reason: the plan's last look is 3 hours old
+    assert sealed(bench, monkeypatch, tmp_path, store, "14:26", "14:28")[0] == "BUY" and "rehearsal-primary" in R.sealed(S.stored(store), "2026-11-10")
+
+
+@pytest.mark.parametrize("kind", ["a seal of its own", "a seal that an earlier run left"])
+def test_a5_the_calendar_changes_between_the_receipt_and_its_seal(bench, monkeypatch, tmp_path, kind):
+    """Both are looked at once more: the one that is about to be written, and the one that has no proof yet."""
+    assert S.run(bench, now=S.utc("11:00"), monkeypatch=monkeypatch) == 0
+    store, real = S.T.Store(), S.T.Store.add
+    if kind != "a seal of its own":
+        with monkeypatch.context() as m:
+            m.setattr(S.T.Store, "add", lambda self, r, job: (_ for _ in ()).throw(RuntimeError("503")) if r["row_kind"] == "proof" else real(self, r, job))
+            assert S.receipt_step(bench, store, S.utc("11:05"), tmp_path) == 1
+    seen, asked = R.calendar_now, []
+    with monkeypatch.context() as m:
+        m.setattr(R, "calendar_now", lambda *a: asked.append(1) or (seen(*a) if len(asked) == 1 else {"fault": "a later run", "names": {}}))
+        assert S.receipt_step(bench, store, S.utc("11:10"), tmp_path) == 0
+    assert len(asked) == 2 and "rehearsal-primary" not in R.sealed(S.stored(store), "2026-11-10")
+    assert sealed(bench, monkeypatch, tmp_path, store, None, "11:15")[0] == "BUY"
+
+
+@pytest.mark.parametrize("name,grid,day", [
+    ("as the run left it", None, "BUY"), ("without its columns", [["Symbol", "Amount"]], "technical"), ("gone", False, "technical"),
+    ("one name twice, and not alike", [list(pp.TABLES["Dividend_Events"]), ["QQZ.US", "2026-11-12", 2, 1.0, "USD"], ["QQZ.US", "2026-11-13", 3, 1.0, "USD"]], "technical"),
+    ("a day of another name", [list(pp.TABLES["Dividend_Events"]), ["QQZ.US", "2026-11-12", 2, 1.0, "USD"]], "BUY"), ("a day of the pick", [list(pp.TABLES["Dividend_Events"]), ["QQA.US", "2026-11-20", 10, 1.0, "USD"]], "technical")])
+def test_a5_the_dividend_tab_is_held_again_by_the_rule_of_the_cut(bench, monkeypatch, tmp_path, name, grid, day):
+    """P1-3 of b30e26fd: "Use one validation function at both readings, including frozen settings, code and dividend-tab reconciliation"."""
+    assert S.run(bench, now=S.utc("11:00"), monkeypatch=monkeypatch) == 0
+    if grid is False:
+        del bench.tabs["Dividend_Events"]
+    elif grid is not None:
+        bench.tabs["Dividend_Events"] = Sheet(grid)
+    assert sealed(bench, monkeypatch, tmp_path, look=None)[0] == day, name
+
+
+def test_a5_one_rule_of_the_dividend_tab():
+    """PURE: daily_plan.dividend_tab_fault()."""
+    d, today = lambda s_, a=1.0, c="USD": (dt.date.fromisoformat(s_), a, c), dt.date(2026, 11, 10)
+    known = [["2026-11-12", 1.0, "usd"], ["2026-12-14", None, ""]]
+    for rows, wrote, whole in (([d("2026-11-12")], True, True), ([], True, False), ([], False, True), ([d("2026-12-14", None, "")], True, True), ([d("2026-11-12", 1.1)], True, False), ([d("2026-11-12", c="EUR")], False, False),
+                               ([d("2026-11-09")], False, True), ([d("2026-11-09")], True, False), ([d("2026-11-10")], False, False), ([(None, 1.0, "USD")], False, False), ([d("2026-11-12"), d("2026-11-13")], True, False)):
+        assert (dp.dividend_tab_fault(rows, known, wrote, today) == "") is whole, (rows, wrote)
+    assert dp.dividend_tab_fault([], [["2026-12-14", None, ""]], True, today) == dp.dividend_tab_fault([], [], True, today) == ""
+
+
+def test_a5_the_last_look_asks_a_frozen_registry_too(tmp_path, monkeypatch):
+    """The reviewer's case of b30e26fd: the calendar that was published between the body and the seal ran with other settings than the registry's."""
+    root, day1 = S.T.frozen_root(tmp_path), dt.date(2027, 1, 4)
+    reg = R.registry_stamp(root)
+    own = {"fault": "", "names": {"QQA.US": ""}, "producer": S.T.EVIDENCE["calendar"]["producer"]}
+    other = dict(own, producer=dict(own["producer"], settings={"TFB_CALENDAR_ENABLED": "0"}))
+    assert R.since_faults(own, [], reg) == [] and R.since_faults(other, [], reg) == ["calendar_sync ran with other settings or code than the registry's"] and R.since_faults(other, [], {}) == []
+    seen, real = [], R.since_faults
+    monkeypatch.setattr(R, "since_faults", lambda *a: seen.append(a[2]) or real(*a))
+    R.build(S.T.bound(cut=S.T.ofr()), day1, S.T.NOW, S.T.ENV, root, since=own)
+    assert seen and seen[0].get("status") == "frozen"
+
+
 def test_a5_only_the_main_list_waits_for_the_calendar():
     """PURE: what the receipt makes of calendar_now()."""
     rows = [{"Symbol": "QQA.US", "Kind": "PICK", "Status": "OPEN"}, {"Symbol": "QQB.US", "Kind": "PICK", "Status": "INVALIDATED"}, {"Symbol": "QQC.US", "Kind": "PICK", "Status": "EXECUTED"}]
     said = lambda fault="", **names: {"fault": fault, "names": {s + ".US": w for s, w in names.items()}}  # noqa: E731
-    assert R.since_faults(None, rows) == R.since_faults(said(), rows) == R.since_faults(said(QQA="", QQB="near", QQC="near"), rows) == []
-    assert "near" in R.since_faults(said(QQA="near"), rows)[0] and "left no record" in R.since_faults(said("left no record", QQA=""), rows)[0] and R.since_faults({}, rows)
+    assert R.since_faults(None, rows, {}) == R.since_faults(said(), rows, {}) == R.since_faults(said(QQA="", QQB="near", QQC="near"), rows, {}) == []
+    assert "near" in R.since_faults(said(QQA="near"), rows, {})[0] and "left no record" in R.since_faults(said("left no record", QQA=""), rows, {})[0] and R.since_faults({}, rows, {})
 
 
 def test_a5_a_pick_of_the_rebound_list_is_held_to_its_own_rule(bench):
@@ -364,7 +497,7 @@ def test_a5_a_pick_of_the_rebound_list_is_held_to_its_own_rule(bench):
     row = dict(zip(head, made["original"]["rows"][0]))
     made["original"]["rows"].append([dict(row, Symbol="FALA.US", Labels="SECOND SOURCE · rebound list").get(c, "") for c in head])
     assert [R.source_of(x["Labels"]) for x in pp.originals(made) if x["Kind"] == "PICK"] == ["primary", "rebound_list"]
-    assert dp.calendar_since(made, bench.tabs["Calendar_Events"].values, *of_record(bench), S.utc("11:00"))["names"] == {"QQA.US": ""}
+    assert dp.calendar_since(made, bench.tabs["Calendar_Events"].values, bench.tabs["Dividend_Events"].values, *of_record(bench), S.utc("11:00"))["names"] == {"QQA.US": ""}
 
 
 def test_a5_under_a_frozen_registry_the_later_run_is_the_registrys_own(tmp_path):

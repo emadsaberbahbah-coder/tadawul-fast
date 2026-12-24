@@ -3,9 +3,10 @@
 
 v1.1.2 (2026-12-24) - A RUN OF THE CALENDAR THAT ASKED AND PUBLISHED NOTHING (ChatGPT's ruling before the freeze: "a known failed
 publication must prevent fresh economic authorization"). The run leaves a mark before it asks the provider (ATTEMPT_TAB, attempt_cells)
-under a name of its own; its record carries the same name, and the cut keeps both. attempt_fault() holds the calendar to them: a mark
-that is not the record's own says that a run read something that no page and no record holds - a nearer report, perhaps. The list that the
-calendar serves then decides nothing, whatever its names say, and leaves no seat to the rebound list (technical). The calendar's record is
+under a name of its own; its record carries the same name, and the cut keeps both. one_run_fault() holds the calendar to them: a page, a
+record and a mark that are not of ONE run, or not there, say that a run may have read something that no page and no record holds - a nearer
+report, perhaps. The list that the calendar serves then decides nothing, whatever its names say, and leaves no seat to the rebound list
+(technical; P1-4 of ChatGPT's review of b30e26fd for a mark that is missing and for a page of another run). The calendar's record is
 written for every run that wrote its page, also when the page reads as before, and by no run that a newer one has overtaken (main).
 v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
 name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
@@ -658,6 +659,18 @@ def attempt_fault(producer: Any, begun: Any) -> str:
     return "the calendar's record is of an earlier time than the mark of its own run" if at is None or at < when_utc(begun["at"]) else ""
 
 
+def one_run_fault(cal: Dict[str, Any]) -> str:
+    """1.1.2 PURE: '' when the page of the calendar that was read, the record of the run that made it and the mark of the last run that asked are of ONE run
+    (cal: calendar_state()'s), else which is not. P1-4 of ChatGPT's review of b30e26fd: "Require the page, producer record and attempt to
+    agree before seat allocation, independently of the exemption for a protective earnings BLOCK"."""
+    made = cal.get("producer")
+    if not isinstance(made, dict):
+        return "the run that made the calendar left no record"
+    if not cal.get("page_sha256") or made.get("page_sha256") != cal["page_sha256"]:
+        return "the calendar is not the page that its run's record speaks of"
+    return attempt_fault(made, cal.get("begun"))
+
+
 def producer_kept(producer: Any) -> Optional[Dict[str, Any]]:
     """The calendar's run record as a CUT keeps it: everything that says whose page the calendar is and what the run harvested
     (harvest_fault reads no more) - without the run's own copy of its page's dates ("dates", "sources", "unread": run_calendar_sync.kept_dates),
@@ -862,11 +875,12 @@ def technical(cut: Dict[str, Any]) -> Dict[str, str]:
     both = both or (str(kept_.get("fault") or "") if isinstance(kept_, dict) else "")      # P1-2 of da2b4d5e: the ledger contradicts the proved decision of the session before
     out["primary"] = both or ("" if (said.get("primary") or {}).get("whole") is True else "the main page's table was not whole at the cut")
     cal = (cut.get("evidence") or {}).get("calendar") if isinstance(cut.get("evidence"), dict) else None
-    if isinstance(cal, dict) and cal.get("begun") is not None:
-        # 1.1.2 (P1-2 of 0ee57970): a run that asked and published nothing may have read that the report of a name has MOVED: the page that
-        # was left blocked QQA on it, nothing else of the main list needed the calendar, and its seat went to the rebound list. Whom the
-        # main list would have taken is not known, so neither is what it leaves.
-        out["primary"] = out["primary"] or attempt_fault(cal.get("producer"), cal["begun"])
+    if isinstance(cal, dict):
+        # 1.1.2 (P1-2 of 0ee57970, P1-4 of b30e26fd): a run that asked and published nothing may have read that the report of a name has MOVED: the
+        # page that was left blocked QQA on it, nothing else of the main list needed the calendar, and its seat went to the rebound list.
+        # Whom the main list would have taken is not known, so neither is what it leaves. Without a mark, or beside another run's record,
+        # nobody can say that this did not happen.
+        out["primary"] = out["primary"] or one_run_fault(cal)
     second = said.get("rebound_list") or {}
     if second.get("mode") != "off":
         out["rebound_list"] = both or ("" if second.get("whole") is True else "the rebound list was not whole at the cut: %s" % (second.get("why") or "not read"))
