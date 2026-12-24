@@ -360,6 +360,17 @@ withdrawal, sealed quantity, missing receipt and separate-source cases now pass"
         plan_publication's (board_head: the table is read and judged by ONE header; producer_kept). read_qualified() takes its
         header from plan_publication.board_head().
 
+AFTER THE REVIEW OF ab5c4d2e (23 Dec: "the five previous cases pass"; six more, of "how evidence survives across dates, suppliers and
+successive runs" - the calendar's and the provider's; ruling 2: no bound on the reports that a row names):
+  P1-1  THE EARLIEST OF ALL THAT A ROW NAMES (earnings_evidence, read_earnings, read_calendar, next_after). A calendar is read for 36
+        hours: one written late on the 9th still stands on the morning of the 11th, when two of its dates have passed. A row's note
+        names EVERY report that is known after its date ("; then d1, d2, ..."), and the name's next report at the cut is the earliest
+        of all of them that has not passed - wherever it stands: a day of the note that comes before the row's own date blocks like
+        any other. Inside the window it BLOCKS, whoever named it; a day of the note never clears.
+  The rest is run_calendar_sync's ((19) to (22) there) and calendar_provider's: every known report stays known until an answer of the
+        provider's own names another (P1-2, P1-6), a time belongs to one date (P1-3), the fallback does not answer a reading that was
+        no report - in the same run or in a later one (P1-4), and an entry that names two securities is no report (P1-5).
+
 AFTER THE REVIEW OF 91494745 (23 Dec: "the retention corrections pass"; five more cases, all of the earnings calendar, one of them a
 regression; rulings on eight points - "preserving earnings evidence across time and conflicting readings"):
   P1-1  THE EARLIEST REPORT THAT REMAINS AT THE CUT (earnings_evidence, read_earnings, read_calendar). The calendar held ONE date - the
@@ -2171,9 +2182,9 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
                 ed = _days_until(cell(r, col.get("Next Earnings Date")), cell(r, col.get("Days To Earnings")), today)
                 # 1.38.0 (P1-1 of 91494745): the row's own date has passed since the calendar ran and its note names the report after
                 # it - that one is the name's next report, for every reader of this count (the block, the status of a pick)
-                then = parse_date(plan_publication.earnings_answer(cell(r, col.get("Source"))).get("then")) if today is not None and (ed is None or ed < 0) else None
-                if then is not None and then >= today:
-                    ed = float((then - today).days)
+                after = next_after(plan_publication.earnings_answer(cell(r, col.get("Source"))).get("then"), today)
+                if after is not None and (ed is None or ed < 0 or (after - today).days < ed):      # the EARLIEST of all that the row names and that has not passed
+                    ed = float((after - today).days)
                 out[sym] = {"earn_days": ed,
                             "exdiv_days": _days_until(cell(r, col.get("Next Ex-Div Date")),
                                                       cell(r, col.get("Days To ExDiv")), today),
@@ -2194,7 +2205,8 @@ def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
     stored day count or None, "failed": its row says that the provider gave nothing, "answer": how the calendar's own request for it went
     and when its date was seen (plan_publication.earnings_answer, earnings_seen), "seen": the row's Updated At (Riyadh) or None - ONE
     time for the row's two dates, kept for a reader and read by no rule (P1-7 of 5b57d31b) - "source": whose answer its earnings date is,
-    or '', "then": the report after the row's own date that its note names, or None}}. The first row of a symbol speaks for it."""
+    or '', "then": the report(s) after the row's own date that its note names - a list of days, when there are any}}. The first row of a
+    symbol speaks for it."""
     out: Dict[str, Dict[str, Any]] = {}
     h, col = table_index(cal, ("Symbol", "Days To Earnings"))
     for r in list(cal)[h + 1:] if h is not None else []:
@@ -2206,14 +2218,23 @@ def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
             except ValueError:
                 seen = None
             ans = plan_publication.earnings_answer(src)
-            then = parse_date(ans.get("then"))                        # the report after the row's own, when its note names one (P1-1 of 91494745)
+            then = [d for d in (parse_date(x) for x in text(ans.get("then")).split(",")) if d is not None]      # the report(s) after the row's own, when its note names any (P1-1 of 91494745)
             out[sym] = {"date": parse_date(cell(r, col.get("Next Earnings Date"))), "count": num(cell(r, col.get("Days To Earnings"))),
                         "failed": plan_publication.calendar_failed(src), "answer": ans, "seen": seen,
-                        "source": plan_publication.earnings_source(src), **({"then": then} if then is not None else {})}
+                        "source": plan_publication.earnings_source(src), **({"then": then} if then else {})}
     return out
 
 
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")
+
+
+def next_after(then: Any, today: Optional[_dt.date]) -> Optional[_dt.date]:
+    """1.38.0 PURE (P1-1 of 91494745): of the reports that a calendar row names AFTER its own date - a day, a list of days, or the
+    note's own text ("d1, d2") - the earliest that has not passed on `today`; None when none remains or the day is not known."""
+    if today is None or then is None:
+        return None
+    days = [parse_date(x) for x in then.split(",")] if isinstance(then, str) else list(then) if isinstance(then, (list, tuple)) else [then]
+    return min((d for d in days if isinstance(d, _dt.date) and d >= today), default=None)
 
 
 def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], days_max: float, calendar: Optional[Dict[str, Any]],
@@ -2228,9 +2249,10 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
     NOTHING BUT A BLOCK is taken from a page that is not shown to be the whole work of the run its record speaks of (calendar["complete"]:
     the record of the run, the digest of the page as it was read, its time, its code, its harvest - P1-5 of a66133c9): no date clears on
     it, no answer excuses and no rule turns away - the name has no answer.
-    THE EARLIEST REPORT THAT REMAINS AT THE CUT (P1-1 of 91494745): the row's own date, or - when that has passed since the calendar ran -
-    the report that its note names after it ("then"). That one BLOCKS inside the window, whoever named it; beyond the window it clears
-    nothing by itself, and the name is judged on its own request.
+    THE EARLIEST REPORT THAT REMAINS AT THE CUT (P1-1 of 91494745, P1-1 of ab5c4d2e): of the row's own date and EVERY report that its
+    note names after it ("then": a calendar is read for 36 hours and crosses two midnights), the earliest that has not passed - wherever
+    it stands on the row. A day of the note BLOCKS inside the window, whoever named it; beyond the window it clears nothing by itself,
+    and the name is judged on its own date, or on its own request.
     NO DATE CLEARS A NAME WHOSE LAST READING WAS NO REPORT (P1-4 of 91494745; "malformed": a value that is no date, an entry that is
     nobody's): what it stood for may be a nearer report. A date that was known before still blocks when it is near; an outage of the
     provider ("failed") is not this - what was known then stands for its time.
@@ -2249,15 +2271,18 @@ def earnings_evidence(row: Optional[Dict[str, Any]], today: Optional[_dt.date], 
     seen, source = plan_publication.earnings_seen(ans), bool((row or {}).get("source"))
     out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": False, "answer": ans["outcome"], "asked": ans.get("at"), "kept": bool(ans.get("kept")), "seen": seen, "absent": False,
            "note": text(ans.get("why"))}
-    then, after = (row or {}).get("then"), None
-    if today is not None and then is not None and then >= today and (d is None or d < today):
+    then, after = next_after((row or {}).get("then"), today), None
+    if then is not None and d is not None and today <= d <= then:
+        then = None                                                   # the row's own date is still the earliest of all that it names: it is judged below
+    if then is not None:
         # P1-1 of 91494745: THE EARLIEST REPORT THAT REMAINS AT THE CUT. The row's own date has passed since the calendar ran (or the
         # row has none); the report that its note names after it has not - that one is the name's next report. Inside the window it
         # BLOCKS, whoever named it. Beyond the window it is known and clears nothing by itself: the name is judged on its own request.
         if (then - today).days <= days_max:
             out.update(state="BLOCK", why="its next report is on %s" % then.isoformat())
             return out
-        after, n = then, None                                         # the stored count is the passed date's
+        if d is None or d < today:
+            after, n = then, None                                     # the stored count is the passed date's
     unread = ans["outcome"] == plan_publication.EARNINGS_UNREAD      # P1-4 of 91494745: a report of the name was read and is no report
     days = (d - today).days if d is not None and today is not None else None
     beyond = ""                                                       # a date beyond the window that could not clear, in words

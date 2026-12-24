@@ -633,7 +633,7 @@ def test_s4_the_note_names_the_report_after_and_every_reader_takes_it():
     assert pp.earnings_source(note) == pp.earnings_source(kept) == src       # whose answer the date is: without the notes
     grid = [CAL_HEAD, ["QQA.US", "2026-11-09", 0, "", "", EVE, note], ["QQB.US", "2026-12-21", 41, "", "", OLD, kept], ["QQC.US", "", "", "", "", "", src + " [earnings: answered at %s; then 2026-11-12]" % EVE]]
     rows = dp.read_earnings(grid)
-    assert (rows["QQA.US"]["date"], rows["QQA.US"]["then"]) == (D(2026, 11, 9), D(2026, 11, 12)) and rows["QQB.US"]["then"] == DATE and rows["QQC.US"]["then"] == D(2026, 11, 12)
+    assert (rows["QQA.US"]["date"], rows["QQA.US"]["then"]) == (D(2026, 11, 9), [D(2026, 11, 12)]) and rows["QQB.US"]["then"] == [DATE] and rows["QQC.US"]["then"] == [D(2026, 11, 12)]
     days = dp.read_calendar(grid, [], TODAY)                                  # the count that the block and a pick's status read
     assert (days["QQA.US"]["earn_days"], days["QQB.US"]["earn_days"], days["QQC.US"]["earn_days"]) == (2.0, 41.0, 2.0)
     assert dp.read_calendar(grid, [], D(2026, 11, 9))["QQA.US"]["earn_days"] == 0.0 and dp.read_calendar(grid, [])["QQA.US"]["earn_days"] == 0.0      # its own date while it stands; without a day: the stored count

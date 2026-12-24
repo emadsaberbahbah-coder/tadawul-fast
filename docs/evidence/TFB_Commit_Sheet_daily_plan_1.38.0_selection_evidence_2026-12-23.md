@@ -669,3 +669,99 @@ plan meets a `_Daily_Plan` header it does not know.
   such a reading has no time from then on.
 - An earnings entry without `report_date` no longer counts as "nothing scheduled" nor as a date.
 
+
+## After the review of ab5c4d2e
+
+ChatGPT verified the exact head and its parent, ran 1,369 tests and the two changed suites again under Riyadh time: *"The five
+previous cases pass. I reproduced six further failures through the calendar, plan and receipt. They concern how evidence survives
+across dates, suppliers and successive runs."* It agreed with four of the five design points and changed one (the bound on the
+reports that a row names), and it recommended a shape: *"keep one ordered collection of observations per security, each with its own
+date, supplier, observation time and authority to clear. Derive the displayed next report from that collection at the cut."* That is
+the design of this head. Still the same versions; no scoring weight, entry level or order of the candidates changes.
+
+### The one collection, and the one rule
+
+What the calendar knows of a name is one ordered collection: **the row's date**, with its own time and supplier - the only member
+that can clear - and after it **every other report that is known** (`; then d1, d2, ...`), each of which blocks when it is near and
+none of which clears. Three rules keep it:
+
+1. **Every report that is known stays known** until an answer of the provider's own that *names a date for the name* replaces what
+   was known of it (ruling 4). An answer that is empty for the name, a date read from an answer that failed, the fallback's date -
+   earlier or later - are put together with what was known, whichever comes first (`apply_sticky`). The same when a tab is
+   restored from its run's record (`restore_prior`), when a name stands twice (`parse_prior`) and across the spellings of one share
+   class (`reconcile_classes`).
+2. **A time belongs to one date** (`_stand`). The time in a row's note is the time of the row's own date. A report that stood after
+   it takes no time with it when the row's date has passed.
+3. **The plan takes the earliest of all that a row names** and that has not passed at the cut (`daily_plan.next_after`,
+   `earnings_evidence`, `read_calendar`) - wherever it stands on the row.
+
+### The six cases
+
+| Case (ChatGPT's words, shortened) | ab5c4d2e | This head |
+|---|---|---|
+| **P1-1** a calendar of 23:30, reports on that day, the next and two days after; the cut 34.5 hours later | UNKNOWN, bought | **BLOCK** - "its next report is on ..." (the primary alone, Yahoo alone, both) |
+| **P1-2** an authenticated report on the 12th; then HTTP 503 and Yahoo names the 9th; the cut of the 10th | UNKNOWN, bought | **BLOCK** on the 12th - also when the tab is restored from its record, and when the authenticated date comes first and the changed tab shows the later one |
+| **P1-3** an authenticated report on the 9th; a failed answer carries 24 Dec; the next day another 503 | CLEAR with the 9th's time, bought | **no clearance**: 24 Dec is carried without a time - also from the record's copy |
+| **P1-4** the primary's report date is `2026-11-12x` (or missing); Yahoo names 22 Dec | answered, CLEAR, bought | **malformed**, no clearance; a near date of Yahoo's still blocks |
+| **P1-5** one request for QQA; an entry with code QQA and ticker QQX; 23 Dec known | failed, CLEAR on the carried date | **malformed**: the entry names two securities; the kept date loses its time |
+| **P1-6** QQA.B reports the 9th, QQA-B the 12th; the cut of the 10th | one spelling bought, one blocked | **both BLOCK** on the 12th; QQAB stays another security |
+
+- **No bound** (ruling 2). `calendar_provider` hands on every report after a name's first; `run_calendar_sync` writes them all
+  (`_then_of`, `_earnings_note`), carries them all, keeps them in the run's record (`kept_dates`: `[day, seen, source, "d1,d2,..."]`).
+  Four reports on four days with a failing provider on each day after the first: on every day the next one is the row's date.
+- **The fallback does not answer a reading that was no report** (`fetch_event_context_report`): the outcome stays `malformed`, with
+  the supplier and the primary's own word beside it; the date stays on the row.
+- **An entry that names two securities** (`_earnings_read`): its own code beside a stranger's, or two strangers, is malformed like
+  two codes of the request. Only an entry whose every name is ONE code that was not asked makes the answer another request's
+  (`failed`). Two spellings of one share class are one security.
+
+### Two more, found with a model and not reviewed yet
+
+A model of three days of runs was written for this head (`test_u9_the_model_of_three_days_of_runs`): every run a draw of what the
+primary says (a whole answer with these reports or none, an outage, a failed answer that carries dates, three kinds of malformed, a
+call that raises), what the fallback says and what happened to the tab since the last run - against an account of what ought to be
+known that is kept apart from the code, and four rules (a known near report blocks; a date clears only as the first date of an
+answer that stands at the cut; a name is eligible without a date only when its last request was answered; a name whose report was
+not read is neither cleared nor eligible). On ab5c4d2e's code the test's 1,000 seeded draws give 1,457 faults; on this head none,
+and eight deliberate breaks - one for each of P1-1 to P1-5, the restoring, and the two below - are each caught. It also found:
+
+| Found by the model | ab5c4d2e | This head |
+|---|---|---|
+| the primary's reading is no report on the 9th; on the 10th the primary is down and Yahoo names 22 Dec | answered, CLEAR | **malformed** until the provider's own request answers for the name |
+| reports on the 9th and the 12th; the next run's provider call raises; then a 503 and Yahoo names 22 Dec | the 12th is forgotten, CLEAR | **BLOCK** on the 12th |
+
+- **A report that was not read stays unread** (`apply_sticky` "_unread", `build_rows`, `UNREAD_WHY`): the outcome `malformed` stands
+  on the name's row until its report is read anew (`_read_anew`): by the provider's OWN request for it - with a date or with none -
+  or, for a name that the provider cannot answer for at all (not covered, a rejected code), by the fallback, which is then the only
+  reader there is. An outage does not end it, the fallback's date beside an outage does not, a run whose provider raised does not.
+  The run's record keeps the names (`"unread"`) for a tab that was changed (`restore_prior`); one spelling of a share class has it
+  for all. A name that is on no page and has no date has no row: it is judged anew on the day it returns.
+- **A run that cannot say how its requests went** (the provider raised or is switched off) still writes the note of a row that has
+  something to keep - the reports after its date, or that its report was not read (`build_rows`) - without a time for a kept date.
+  Every other row of such a run is the row it always was.
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 secondary dates block only | Agree - "enforce this across subsequent syncs and restoration too" | `_stand`: in `parse_prior`, `restore_prior`, the two rows of one name |
+| 2 one `then` | **Change** - "the 34.5-hour case disproves the bound" | no bound |
+| 3 a malformed request | Agree, with the conflicting-identity correction | P1-5 |
+| 4 a fresh primary supersedes | Agree "for a whole, attributable primary answer that establishes the replacement date. An empty answer must preserve known upcoming reports" | `apply_sticky`: only an answer that names a date replaces |
+| 5 deferred work | Agree with all three "before the O1 freeze" | not here: the append-only calendar evidence with its first baseline; the original supplier and primary-failure details of a carried Yahoo date; the guard for the ledger's history under an unrecognized header |
+
+### What changes in behaviour
+
+- More BLOCKs and more technical days, never fewer: a report that any run read and that no answer of the provider's own has
+  replaced blocks when it is near; a date that was never the first of an answer does not clear; a name whose report was not read
+  waits for the provider's own answer.
+- The earnings note of a calendar row may name several days after `then`. A row of ab5c4d2e's form (one day) reads as before.
+- A run's record may carry `"unread"` beside the copy of its dates; a record without it reads as before.
+
+### Not covered here
+
+- The readers of the calendar tab outside the plan (the daily brief, the performance tracker, the workbook audit) read the row's
+  date alone: a report that stands after it is not shown by them. The plan's block does not depend on them.
+- A date that an answer of the provider's own has replaced can live on through the other spelling of a share class, whose row is
+  only put together: it blocks until it passes.
+

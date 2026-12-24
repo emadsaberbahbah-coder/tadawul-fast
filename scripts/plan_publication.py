@@ -56,6 +56,8 @@ After the review of da2b4d5e (six more cases, three smaller ones, rulings 1 to 7
   board_head(),           the qualified table has ONE header - the row that daily_plan.read_qualified() takes - and it is whole only
   board_state()           with every column once and no second header under it. P2.
   producer_kept()         the calendar's run record as a cut keeps it: without the run's own copy of its page's dates.
+After the review of ab5c4d2e (six more cases of the calendar; ruling 2: no bound):
+  earnings_answer()       "then" names EVERY report that is known after the row's own date ("; then d1, d2, ..."), not one. P1-1.
 After the review of 91494745 (five more cases of the calendar; rulings on eight points):
   earnings_answer()       the note may name the report AFTER the row's own date ("; then YYYY-MM-DD": "then") - the row's date may have
                           passed when the calendar is read. P1-1.
@@ -301,7 +303,7 @@ _BUILT = re.compile(r"Built (\d{4}-\d\d-\d\d \d\d:\d\d) Riyadh \| [^|]*\| [^|]*\
 _STAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d")
 _NOTE = re.compile(r"\s*\[[^\]]*\]")
 _EARNINGS_NOTE = re.compile(r"\[earnings: (answered|failed|malformed|rejected|not covered|not asked|not listed|not said)(?: at (\d{4}-\d\d-\d\d \d\d:\d\d))?(?: - ([^\];]*))?"
-                            r"(; date kept(?: from (\d{4}-\d\d-\d\d \d\d:\d\d))?)?(?:; then (\d{4}-\d\d-\d\d))?\]")
+                            r"(; date kept(?: from (\d{4}-\d\d-\d\d \d\d:\d\d))?)?(?:; then (\d{4}-\d\d-\d\d(?:, \d{4}-\d\d-\d\d)*))?\]")
 _SOURCE_NAMED = re.compile(r"\bvia calendar_provider\b")                     # how every run that fetched names whose answer a date is
 _MIXED = re.compile(r"fresh ([a-z/\-]+): (.*?); carried ([a-z/\-]+): (.*)")
 _RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -535,7 +537,8 @@ def calendar_failed(source: Any) -> bool:
 def earnings_answer(source: Any) -> Dict[str, Any]:
     """How the calendar's own request for a row's earnings date went, as the row's Source says it (run_calendar_sync 1.3.4): {"outcome": one of
     EARNINGS_OUTCOMES, "at": the time of that run (Riyadh) or None, "why", "kept": the date on the row is an earlier answer's, "kept_from":
-    when that earlier answer was seen, or None} - and, when the note names one, "then": the report after the row's own date. A source
+    when that earlier answer was seen, or None} - and, when the note names one, "then": every report that is known after the row's own
+    date ("d1, d2, ..."). A source
     without the note, or with more than one, does not say: "not said"."""
     said = _EARNINGS_NOTE.findall(str("" if source is None else source))
     if len(said) != 1:
@@ -622,12 +625,12 @@ def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], 
 
 def producer_kept(producer: Any) -> Optional[Dict[str, Any]]:
     """The calendar's run record as a CUT keeps it: everything that says whose page the calendar is and what the run harvested
-    (harvest_fault reads no more) - without the run's own copy of its page's dates ("dates", "sources": run_calendar_sync.kept_dates),
+    (harvest_fault reads no more) - without the run's own copy of its page's dates ("dates", "sources", "unread": run_calendar_sync.kept_dates),
     which is the next RUN's to restore from and would be a second copy of the calendar in every day's record and receipt."""
     if not isinstance(producer, dict):
         return None
     took = producer.get("harvest")
-    return dict(producer, harvest={k: v for k, v in took.items() if k not in ("dates", "sources")}) if isinstance(took, dict) else dict(producer)
+    return dict(producer, harvest={k: v for k, v in took.items() if k not in ("dates", "sources", "unread")}) if isinstance(took, dict) else dict(producer)
 
 
 def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None, producer: Any = None, page: str = "") -> Dict[str, Any]:
@@ -1085,7 +1088,7 @@ def producer_record(name: str, env: Dict[str, str], root: Path, now: _dt.datetim
     said = text(extra)
     took = (extra or {}).get("harvest")
     if len(said) > RECORD_MAX and isinstance(took, dict) and took.get("dates") is not None:
-        said = text(dict(extra or {}, harvest=dict(took, dates=None, sources=[])))
+        said = text(dict(extra or {}, harvest=dict({k: v for k, v in took.items() if k != "unread"}, dates=None, sources=[])))
     if len(said) > RECORD_MAX:
         raise ValueError("the record of %s is longer than its cell" % name)
     return [["Producer run", name, hashlib.sha256(said.encode("utf-8")).hexdigest()], [said, "", ""]]

@@ -26,13 +26,22 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of ab5c4d2e (P1-1, P1-4, P1-5), still 1.5.0: EVERY report
+after a name's first is handed on - there is no bound (a calendar is read
+over two midnights, and runs fail on successive days). THE FALLBACK DOES NOT
+ANSWER A READING THAT WAS NO REPORT: where the primary's own reading of a
+name is "malformed", a date that Yahoo gives stays on the row - it blocks
+when it is near - and the name stays malformed. AN ENTRY THAT NAMES TWO
+SECURITIES IS NO REPORT: its own code beside a stranger's, or two strangers,
+is "malformed" like two codes of the request; only an entry whose every name
+is ONE code that was not asked makes the answer another request's.
 After the review of 91494745 (P1-1 to P1-4; ruling 8), still 1.5.0: EVERY
 UPCOMING DAY IS HANDED ON, NOT THE EARLIEST ALONE. With reports on the 9th
 and the 12th the answer was "the 9th"; a calendar that is read a day later
 then knows of no report at all. _earnings_read() gives every upcoming day
 of a code (`more`), both Yahoo readers give every day of their reading
 (_Reading.days, _Day.days), _yahoo_calendar_fill() unites the suppliers'
-days, and asked[SYMBOL]["then"] names the (two) reports after the first.
+days, and asked[SYMBOL]["then"] names every report after the first.
 THE REPORT'S DAY IS report_date AND NOTHING ELSE: the provider's "date" is
 the end of the fiscal period - it stood in for an announcement, and a period
 that ends on 31 December cleared a name. An entry without a report_date has
@@ -596,14 +605,17 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             one = asked.get(code)
             if one is None and len(spelled.get(loose(code), [])) == 1:
                 one = spelled[loose(code)][0]
-            found.add(one)
-        if None in found:
-            whole = whole or "the answer holds a code that was not asked"      # its issuer is known, and is not this request's: the answer is not this request's own
-            continue
+            found.add(one if one is not None else (None, loose(code)))      # a code that was not asked: by its own spelling
         if len(found) != 1:
+            # P1-5 of ab5c4d2e: an entry that names TWO securities is the report of neither - whether both are codes of this request
+            # or one of them is a stranger. It is no report (malformed), not another request's answer: what was known before it does
+            # not clear on. Only an entry whose every name is ONE code that was not asked is unambiguously a stranger's.
             entry = entry or "the answer holds an entry whose names are of two codes"
             continue
         mine = found.pop()
+        if isinstance(mine, tuple):
+            whole = whole or "the answer holds a code that was not asked"      # its issuer is known, and is not this request's: the answer is not this request's own
+            continue
         if damaged:                                 # its issuer is not in doubt: the report is this code's, it is malformed, and its day is still read (it must block)
             own.setdefault(mine, "the answer holds an entry with a name that is no name")
         # P1-2 of 91494745 (ruling 8): the report's day is "report_date". The provider's "date" is the fiscal period's end and is
@@ -860,8 +872,8 @@ async def fetch_earnings_report(symbols: List[str],
     market - no run can answer for it. A symbol may carry a date AND a failed
     or malformed outcome: its answer was damaged and a date could still be
     read from it - the date must block, the answer clears nothing. A symbol
-    with more than one upcoming report also has "then": the (two) days after
-    its date, earliest first (P1-1 of 91494745)."""
+    with more than one upcoming report also has "then": every day after
+    its date, earliest first (P1-1 of 91494745, P1-1 of ab5c4d2e)."""
     syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
     asked: Dict[str, Dict[str, str]] = {}
 
@@ -919,8 +931,8 @@ async def fetch_earnings_report(symbols: List[str],
         for code, orig in code_map.items():
             outcome, why = how.get(code, ("not asked", "no request held its code"))
             asked[orig] = {"outcome": outcome, "why": why}
-            later = [d for d in every.get(orig, []) if d > out.get(orig, "")][:2] if out.get(orig) else []
-            if later:                                     # the (two) reports after the first: the first may have passed when the calendar is read
+            later = [d for d in every.get(orig, []) if d > out.get(orig, "")] if out.get(orig) else []
+            if later:                                     # EVERY report after the first (P1-1 of ab5c4d2e): a calendar is read over two midnights, and runs fail on successive days
                 asked[orig]["then"] = later
         rest("not covered", "it has no code at the provider")
         return out, asked
@@ -1614,6 +1626,12 @@ async def fetch_event_context_report(symbols: List[str]
                 # distant date that was known yesterday does not clear the name either.
                 asked[s] = {"outcome": "malformed", "supplier": "yahoo", "primary": first,
                             "why": "the Yahoo fallback's answer holds a value that is not a date, %s" % how}
+            elif str(first.get("outcome") or "") == "malformed" and ((s in blank and base[s]["next_earnings_date"] is not None) or s in earlier):
+                # P1-4 of ab5c4d2e: the primary's reading of this name's report was no report. A date of the fallback does not turn
+                # that into an answer: the date stays on the row - it blocks when it is near - and the name stays malformed. No date
+                # clears it until the provider's own request answers for the name (run_calendar_sync holds that from run to run).
+                asked[s] = {"outcome": "malformed", "supplier": "yahoo", "primary": first,
+                            "why": "%s, and a date of the Yahoo fallback does not answer it" % (str(first.get("why") or "").strip() or "the primary request's answer was no report")}
             elif s in blank and base[s]["next_earnings_date"] is not None:
                 asked[s] = {"outcome": "answered", "supplier": "yahoo", "primary": first, "why": "by the Yahoo fallback, %s" % how}
             elif s in earlier:                                      # P1-5 of da2b4d5e: an adverse date that was obtained is kept, whoever gave it
@@ -1621,7 +1639,7 @@ async def fetch_event_context_report(symbols: List[str]
                             "why": "by the Yahoo fallback, which names an earlier report than the primary request's (%s)" % earlier[s]}
             # P1-1 of 91494745: the reports after the name's first, from either supplier - the first may have passed when the calendar is read
             every = (filled.get("days") or {}).get(s) or primary_days.get(s) or []
-            later = [d for d in every if base[s]["next_earnings_date"] and d > base[s]["next_earnings_date"]][:2]
+            later = [d for d in every if base[s]["next_earnings_date"] and d > base[s]["next_earnings_date"]]
             asked[s] = dict({k: v for k, v in asked[s].items() if k != "then"}, **({"then": later} if later else {}))
         return base, {"earnings": asked}
     except Exception as e:
