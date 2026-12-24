@@ -463,6 +463,26 @@ from zoneinfo import ZoneInfo
 # was forgotten overnight. A row of a name that this run asks about, or
 # whose days its last run's record holds, is read like the others.
 # Added: 0 functions (parse_prior takes keep). Removed: 0.
+# v1.3.4, after ChatGPT's review of d8e850a2 (P1-4, P1-5, P2):
+# (33) AN AUTHENTICATED PAGE HOLDS NO JUNK (P1-4; main, parse_prior's
+# keep=True). The names that (32) keeps came from the record's copy of the
+# page's dates - which is optional, and is left out when it is longer than
+# its cell (881 dated rows). The tab was its run's own page, held to that
+# record's digest, and the guard still purged QQA: QQA.US was bought on the
+# fallback's later date. Every row of a tab that IS the page its last run's
+# record speaks of is that run's word and is read, with or without the
+# copy, and across a day on which no page names it. A tab that is not that
+# page is read as before ((32): the names of the record's copy).
+# (34) THE CODE DECIDES THE SECURITY, FOR BARE CLASS SPELLINGS TOO (P1-5;
+# class_key over calendar_provider.request_code, which now asks QQA-C as
+# QQA-C.US). QQA-C and QQA-C.US were two securities with one fallback
+# ticker: a near date known under the first was forgotten under the second.
+# (35) ABSENCE IS THE REQUEST'S, NOT THE SPELLING'S (P2; _asked_as,
+# apply_sticky). A spelling under which a security stood unread is away
+# only when the request that asks it is not made in this run: unread under
+# QQA, then QQA.US on the page and turned away with the fallback answering,
+# is read anew - the provider was asked the very same code.
+# Added: 1 function (_asked_as). Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -846,14 +866,20 @@ def class_key(symbol: str) -> str:
     one request, and so one security: what the run knows of a report is not
     held apart by the way a page happens to write the name. Of the symbol
     itself where the provider cannot say. PURE but for the provider's rule."""
+    head, dot, venue = _asked_as(symbol).rpartition(".")
+    return (head.replace("-", ".") + dot + venue) if dot else venue.replace("-", ".")
+
+
+def _asked_as(symbol: Any) -> str:
+    """The code under which the provider is asked about a symbol of the pages
+    (calendar_provider.request_code); the symbol itself where the provider
+    cannot say. QQA and QQA.US are asked as QQA.US: one request."""
     sym = str(symbol or "").strip().upper()
     try:
         from core.providers.calendar_provider import request_code  # noqa: PLC0415
-        sym = str(request_code(sym) or "").strip().upper() or sym
+        return str(request_code(sym) or "").strip().upper() or sym
     except Exception:  # noqa: BLE001 - without the provider's rule the symbol stands for itself
-        pass
-    head, dot, venue = sym.rpartition(".")
-    return (head.replace("-", ".") + dot + venue) if dot else venue.replace("-", ".")
+        return sym
 
 
 def reconcile_classes(symbols: List[str], ctx: Dict[str, Dict[str, Optional[str]]], carried: set) -> int:
@@ -1150,7 +1176,7 @@ def harvest_symbols(values: List[List[Any]]) -> List[str]:
     return [s for s in out if not (s in seen or seen.add(s))]
 
 
-def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str, str]]:
+def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str, str]]:  # keep: names that are no junk; True - no row is
     """v1.1.0: {SYM: {"e": date, "x": date}} from the existing tab —
     FUTURE dates only (rule 3: the past is never carried). "e_then": the
     reports after "e" that the row's note names (P1-1 of 91494745); a name
@@ -1190,7 +1216,7 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
         # its last run's record holds. A name of the plan's qualified table is asked about whatever its shape - QQA, QQA-B, which
         # the provider is asked about as QQA.US and QQA.B.US - and its row is the run's own word, not a leak: purged, the run
         # forgot overnight a report that it had read, and the name was bought on the fallback's later date.)
-        if _ticker_guard_enabled() and not _is_ticker_shaped(sym) and sym not in (keep or ()):
+        if _ticker_guard_enabled() and not _is_ticker_shaped(sym) and keep is not True and sym not in (keep or ()):
             parse_prior.junk_purged += 1
             continue
         rec: Dict[str, Any] = {}
@@ -1322,7 +1348,11 @@ def apply_sticky(symbols: List[str],
     # that the provider cannot answer for and the fallback answered (_read_anew) - not when one spelling is rejected and the
     # other is merely out, and not while a spelling under which it was unread is on no page of this run (it was not asked).
     replaced -= bad
-    anew = {key for key, names in spelt.items() if _read_anew(said, names, held.get(key, set()) - {str(n).strip().upper() for n in names})}
+    # (P2 of d8e850a2: "compare applicable request codes when determining absence" - a spelling under which the security stood
+    # unread is away only when the REQUEST that it was asked by is not made in this run: QQA, unread, is not away while QQA.US
+    # is on a page - the provider is asked the very same code.)
+    anew = {key for key, names in spelt.items()
+            if _read_anew(said, names, {x for x in held.get(key, set()) if _asked_as(x) not in {_asked_as(n) for n in names}})}
     # After the reviews of ab5c4d2e (P1-4, taken across runs) and 49f8b279 (P1-2): a reading of the security's report that was no
     # report - in this run or in an earlier one - stays known until its report is read anew (_read_anew): by the provider's OWN
     # request, or - for a name that the provider cannot answer for at all - by the fallback. An outage is no such reading, and
@@ -1912,11 +1942,20 @@ def _run(argv: Optional[List[str]] = None) -> int:
         state, last_run = prior_record(book)
         lost = ""
         if state == "whole":
-            # A name whose days the last run's own record holds is no junk on that run's tab either, whatever its shape and
-            # whether a page still names it: its row is read like the others (parse_prior's keep).
+            # P1-4 of ChatGPT's review of d8e850a2: "an authenticated producer page must preserve its known reports independently
+            # of whether its optional recovery copy fits." A tab that IS the page which its last run's record speaks of - the
+            # reading above, held to that record's digest - holds no junk: every row of it is that run's own word, whatever
+            # the shape of its name and whether a page still names it. (The names were taken from the record's copy of the
+            # dates; with 881 dated rows that copy did not fit, the guard discarded QQA, and QQA.US was bought on the
+            # fallback's later date.)
+            # On a tab that is NOT that page - a date was changed or erased on it - a name whose days the record's own copy
+            # holds is no junk either (as before): its row is read like the others, and what the tab alone shows of it is
+            # carried without its time.
             had = (last_run.get("harvest") or {}).get("dates") if isinstance(last_run.get("harvest"), dict) else None
             more = [str(x).strip().upper() for x in had if isinstance(x, str)] if isinstance(had, dict) else []
-            if any(x not in prior and x not in symbols and not _is_ticker_shaped(x) for x in more):
+            if getattr(parse_prior, "junk_purged", 0) and last_run.get("page_sha256") == _pub.page_sha(prior_values, "calendar_sync"):
+                prior = parse_prior(prior_values, True)
+            elif any(x not in prior and x not in symbols and not _is_ticker_shaped(x) for x in more):
                 prior = parse_prior(prior_values, list(symbols) + more)
             # That a report was not read is the SECURITY's, and is kept in the run's record whether a row survives or not: a
             # name that left the pages, or came back under the other spelling of its class, is still unread.

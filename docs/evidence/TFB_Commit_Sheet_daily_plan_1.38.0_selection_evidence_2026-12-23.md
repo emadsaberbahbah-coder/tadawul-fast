@@ -1035,3 +1035,101 @@ of them fail on b3b9da28's code).
   preserved page remains useful for recovery, but a known failed publication must prevent fresh economic authorization."*
 - As before: the pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of
   O1; the readers of the calendar outside the plan; the ex-dividend evidence with its clock.
+
+## After the review of d8e850a2
+
+ChatGPT ran 1,549 related tests on the exact head and the 13 historical comparisons with pinned sources: *"The previous three P1
+cases and both P2 cases are corrected on their original inputs. The five below are additional cases where the system permits an
+economic BUY despite a known earnings report two days away."* Of the four points of the last step one was agreed with a correction
+and three were changed. One P2 that was allowed to follow is built here; one matter joins the ex-dividend change. Still the same
+versions; no scoring weight, entry level or order of the candidates changes.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh, the known report 12 Nov) | d8e850a2 | This head |
+|---|---|---|
+| **P1-1** `QQA.US` and `QQAB.US` in one request; an entry with the code `QQA.US` and the ticker `QQA`; the next morning's answer is empty | the day given to nobody - QQA is also how QQAB begins: bought | the code's own ticker: the day is QQA's, **BLOCK** |
+| ... `QQA.US` with `QQB.US`; `QQA.US` and `QQAB.US` in separate requests | BLOCK | BLOCK |
+| **P1-2** the code `QQA.US` and `Ticker` naming `QQA.US`; the next morning's answer is empty | the marked name left the entry nobody's: bought | malformed, the day kept: **BLOCK** |
+| ... the code given twice, `QQA.B.US` and `QQA-B.US` - one security | bought | **BLOCK** |
+| ... `Ticker` naming the other requested name; the code given twice, of two securities | nobody's | nobody's |
+| **P1-3** an authenticated 24 Dec; then `earnings` holds ONE object with the 12 Nov report instead of a list | "not an earnings list", failed: CLEAR on the 24th, bought | **malformed**, the 12th read: BLOCK |
+| **P1-4** the previous calendar holds `QQA` and 880 other dated names; `QQA.US` is asked, the primary answers 503, Yahoo names 22 Dec | the record's copy of the dates did not fit; the guard purged `QQA`: CLEAR, bought | **BLOCK** on the 12th |
+| ... `QQA` and three dated names | BLOCK | BLOCK |
+| ... with a day between on which no page names it | bought | **BLOCK** |
+| **P1-5** `QQA-C`, then `QQA-C.US`; the primary out on both days; Yahoo names 12 Nov, then 22 Dec, under the one ticker | two securities: CLEAR on the 22nd, bought | one security: **BLOCK** |
+| ... `QQA-L`, then `QQA-L.US` | bought | **BLOCK** |
+| ... `QQA-B`, then `QQA-B.US` | BLOCK | BLOCK |
+| **P2** unread under `QQA`; then `QQA.US` on the page, turned away (404), and the fallback answers | technical - "QQA" was away | CLEAR - the request was the same on both days |
+
+- **Whose an entry is, is told by its readable code first** (`calendar_provider._earnings_read`; ruling 1). Beside a code that can
+  be read, two kinds of second name are missing values and no more: an explicit placeholder (`-`, `#N/A`) and the code's **own
+  ticker** without its venue. The own ticker is told before any weaker likeness: that `QQA` is also the beginning of `QQAB.US` does
+  not make the entry two codes'. Any other text that is no code leaves the entry nobody's; one that is cut from another requested
+  code names two. *"Genuine conflicting identities remain unresolved."*
+- **A name that is a marker is read** (ruling 3). When every identity that can be read in the entry is one requested security the
+  entry is its own - still malformed, and its day is kept for blocking. Identities that conflict give the day to nobody.
+- **A report in the wrong place is read.** An object that gives a report date and is no entry of the earnings list makes the
+  answer malformed, not an ordinary failure, and its day blocks. Beyond the reviewed input the same holds for a report under its
+  code as a key (the key is its name when it gives itself none), a list under a key of that object or under another key of the
+  answer, a list within the list, an object around the report, and an answer that is itself the one report. An error's words, a
+  null or a word in the list's place are an ordinary failure, as before.
+- **An authenticated page holds no junk** (`run_calendar_sync.main`, `parse_prior`; ruling 4). Every row of a tab that IS the page
+  its last run's record speaks of - held to that record's digest - is read, with or without the record's optional copy of the
+  dates. A tab that is not that page is read as before. The 40,000-letter limit of the copy is not changed.
+- **A bare class spelling is a US class share** (`calendar_provider._us_class`, `request_code`; ruling 2). A class written with a
+  dash and no venue - the plan reads a ticker without a dot as US-listed - is asked as that spelling with `.US`, the code of the
+  page's own `QQA-C.US`, before any venue translation. `QQA.L`, with the page's dot, is still the London listing.
+- **Absence is the request's, not the spelling's** (P2; `_asked_as`, `apply_sticky`).
+
+### Found beside them
+
+| Found | d8e850a2 | This head |
+|---|---|---|
+| *"An ambiguous mapping must establish no clearance."* A US class share written with a dot and letters that are also a venue's - `QQA.L.US`, `QQA.C.US`, `QQA.V.US`, `QQA.TO.US` - strips, for the fallback, to the ticker of that venue's listing (`QQA.L`). The primary out, the fallback names the listing's 22 Dec | the class share CLEAR on another security's date | the fallback is **not asked** under a ticker that is not the symbol's own: technical |
+| A report in the list's place in the other shapes above | failed: CLEAR on what was known (a list within the list: technical, its day not read) | malformed, its day read: BLOCK |
+
+- **The fallback is asked only under a ticker that is the symbol's own** (`calendar_provider._fallback_is_its_own`): one that, read
+  as a page's spelling, this calendar asks about by the very same request code. With it, two spellings that share a source - one
+  request code, or one fallback ticker - are one security to the run **by construction**; a case holds that over a grid of 34
+  spellings. It applies to the ex-dividend fill of the same pass as well.
+- Three earlier expectations changed and are said here because they were reviewed. `QQA-B` is asked as `QQA-B.US` (it was
+  `QQA.B.US`), so the harvest-order case of the last step pairs it with `QQA-B.US`, and the model's table of codes follows. The
+  code under `Code` alone, in another case, keeps its day (P1-2's rule; it was "names no code"). And a second name that is other
+  text - neither a placeholder nor the code's own ticker - leaves the entry nobody's, where the last step read its day (ruling 1).
+
+### The model
+
+`QQA-B` is asked as `QQA-B.US`. Three more kinds of answer are drawn - one report in the list's place, the code again under
+`Ticker`, the code's own ticker beside it - and a tenth choice: whether the last run's record keeps its copy of the page's dates.
+Three seeded parts of 800 sequences: on d8e850a2's code **1,820 faults** of all five rules (A 954, B 241, C 216, D 343, E 66) in
+341 sequences; on this head **none**, and none in 9,600 further sequences on other seeds (3,200 of them four days long). Twelve
+deliberate breaks - each correction undone by itself - are each caught by a directed case. All three parts of the drawn model
+catch five of them: the own ticker, the marker that agrees, the wrong container as a whole, the authenticated page and the bare
+class spelling. The seven that it does not see: the four single branches of the wrong-container reading (the reviewed shape is
+read by two of them, each sufficient), the fallback's ticker of a venue-lettered class and other text beside a code (neither is
+drawn), and the P2, which errs on the cautious side - the model's rules see unsafe decisions only. The reviewed cases of the five
+reviews are draws of the model (72 draws; 8 of them fail on d8e850a2's code).
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 the wider reading of a missing value | **Change** - "Accept missing placeholders and an exact own ticker. Apply P1-1 before the wider ambiguity rule." | placeholders and the own ticker only, the own ticker first; other text leaves the entry nobody's |
+| 2 binding, and the security keyed by the request's code | Agree with correction - "subject to P1-5" | bare class spellings are asked as US class shares |
+| 3 a day inside a date marker is kept; inside an entry whose name is a marker it is nobody's | **Change** - "distinguish unanimous identity from conflicting identity" | unanimous: the day kept; conflicting: nobody's |
+| 4 `parse_prior` keeps the rows of asked names and of the record's copy | **Change** - "extend preservation to authenticated prior-page rows even when the optional copy is absent" | every row of an authenticated page is read |
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 399. The CI lean list:
+12,361 passed, 26 skipped, none failed. The 36 other test files that touch the changed scripts, with the request-outcomes file:
+1,183 passed, 10 skipped. The repository's workflow audit: errors=0 warnings=0. No existing test outside
+`tests/test_calendar_request_outcomes.py` changed in this step.
+
+### Not covered here (before the O1 freeze)
+
+- The reviewer's **ex-dividend follow-up**: *"an order-dependent earnings result with QQA.NS and QQA.NSE when the real dividend
+  reader was enabled"* - it joins the agreed ex-dividend change, before the freeze.
+- As before: failed-publication freshness in the append-only calendar evidence; the pick of the morning and a reading that is no
+  report before its first economic seal; the three prerequisites of O1; the readers of the calendar outside the plan.

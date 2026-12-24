@@ -26,6 +26,27 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of d8e850a2 (P1-1, P1-2, P1-3, P1-5), still 1.5.0: WHOSE AN
+ENTRY IS, IS TOLD BY ITS READABLE CODE FIRST (_earnings_read). Beside a code
+that can be read, two kinds of second name are missing values and no more: an
+explicit placeholder ("-", "#N/A") and the code's OWN ticker without its venue
+(QQA beside QQA.US) - and the own ticker is told before any weaker likeness
+(QQA is also how QQAB.US begins: it does not make the entry two codes'). Any
+other text that is no code leaves the entry nobody's. A NAME THAT IS A MARKER
+IS READ: when every identity that can be read in the entry is ONE requested
+security the entry is its own - malformed, and its day is kept; identities
+that conflict give the day to nobody. A REPORT IN THE WRONG PLACE IS READ: an
+object that gives a report date and is no entry of the earnings list - in the
+list's place, under a key (its name, when it gives itself none), in a list
+within the list, or as the answer itself - makes the answer malformed, not an
+ordinary failure, and its day blocks. A BARE CLASS SPELLING IS A US CLASS
+SHARE (_us_class): QQA-C and QQA-L are asked as QQA-C.US and QQA-L.US, the
+code of the page's own QQA-C.US, before any venue translation - QQA.L, with
+the page's dot, is still the London listing. THE FALLBACK IS ASKED ONLY UNDER
+A TICKER THAT IS THE SYMBOL'S OWN (_fallback_is_its_own): QQA.L.US strips to
+QQA.L, the London listing's ticker; under a ticker that this calendar would
+ask about by another request code the fallback's word establishes nothing,
+and it is not asked. Two spellings that share a source are one security.
 After the review of b3b9da28 (P1-1 to P1-3, P2), still 1.5.0: A FIELD THAT IS
 A MARKER WAS SAID, AND IS NO ORDINARY FAILURE (_earnings_read). The earnings
 list given twice or under "Earnings" is no report for the request (malformed:
@@ -514,6 +535,23 @@ def _parse_date(raw: Any) -> Optional[_dt.date]:
         return None
 
 
+def _us_class(symbol: str) -> str:
+    """P1-5 of ChatGPT's review of d8e850a2: a share class written with a dash
+    and NO venue - QQA-C, QQA-L - is a US class share by the pages' own
+    convention (a venue stands after a dot), and is asked as that spelling
+    with its venue: QQA-C.US, the code of the page's QQA-C.US itself. The
+    shared normalizer turns a one-letter class into a dot first and then
+    reads QQA.L as a London listing and QQA.C as no US listing at all: QQA-C
+    and QQA-C.US were two securities under one Yahoo ticker, and QQA-L was
+    asked about in London. A class of several letters already gets .US there;
+    a symbol with a dot is the page's own word for its venue and is left as
+    it is. PURE."""
+    head, dash, cls = symbol.partition("-")
+    if dash and "." not in symbol and head.isalnum() and len(cls) == 1 and cls.isalpha():
+        return symbol + ".US"
+    return symbol
+
+
 def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
     """Return (eodhd_code -> ORIGINAL upper symbol) for non-KSA symbols, plus
     the KSA list (skipped from EODHD by policy — no Saudi coverage)."""
@@ -527,7 +565,7 @@ def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
             ksa.append(sym)
             continue
         try:
-            code = (_to_eodhd(sym) or "").strip().upper()
+            code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
         except Exception:
             code = ""
         if code:
@@ -672,6 +710,25 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         if not isinstance(value, tuple):
             return [value]
         return [x for part in value[1:] for x in within(part)]
+
+    # P1-3 of d8e850a2: "an identifiable report object in the wrong container". A report is an object that gives a report date;
+    # wherever the answer holds one that is no entry of its earnings list - in the list's place, under a key, inside a list
+    # within the list, or as the answer itself - the answer is no report for the request (malformed), and the object is READ
+    # like an entry: its day blocks. One that gives itself no name stands for the key that it is under.
+    def misplaced(value: Any, under: Any = None, depth: int = 0) -> List[Any]:
+        if depth > 6:
+            return []
+        if isinstance(value, tuple):
+            return [x for part in value[1:] for x in misplaced(part, under, depth + 1)]
+        if isinstance(value, list):
+            return [x for part in value[:5000] for x in misplaced(part, under, depth + 1)]
+        if not isinstance(value, dict):
+            return []
+        if "report_date" in value:
+            named = any(k in value for k in ("code", "symbol", "ticker"))
+            return [value if named or not isinstance(under, str) else dict(value, code=under)]
+        return [x for k, part in list(value.items())[:5000] for x in misplaced(part, k, depth + 1)]
+    astray = "the answer gives a report where its earnings list should stand"
     days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
     own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
     whole = ""                                     # what is wrong with the answer as a whole
@@ -684,6 +741,19 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # a report that is near blocks.
         twice = "the answer gives its earnings list twice or under another name"
         items = [x for part in within(items) for x in (part if isinstance(part, list) else [part] if isinstance(part, dict) else [])]
+    elif isinstance(items, dict) and ("report_date" in items or any(
+            isinstance(v, tuple) or (isinstance(v, str) and v.strip()) for v in (items.get(k) for k in ("code", "symbol", "ticker")))):
+        # ONE report where the list of them should stand. It read "not an earnings list", an ordinary failure, and a date that
+        # was known before cleared on it; under "Earnings", or beside an empty list, the same object blocked. (An object that
+        # names a code and gives no date is no report either: malformed.) An object that names nothing and dates nothing - an
+        # error's words - is no list, as before.
+        twice = astray
+        items = [items]
+    elif not isinstance(items, list):
+        found = misplaced(payload)                 # ... under a key, in a list under one, or as the answer itself
+        if found:
+            twice = astray
+            items = found
     if not isinstance(items, list):
         return {c: ("failed", "not an earnings list", "") for c in batch}
     if isinstance(payload, dict):
@@ -698,27 +768,33 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             elif not isinstance(echo, str) or not echo.strip() or (
                     {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
                 whole = whole or "the answer is of another request"
+    if any(not isinstance(it, dict) or not ("report_date" in it or any(k in it for k in ("code", "symbol", "ticker"))) for it in items):
+        flat: List[Any] = []                       # an element of the list that is no entry, and holds one: a list in the list, an object around the report
+        for it in items:
+            inner = [] if (isinstance(it, dict) and ("report_date" in it or any(k in it for k in ("code", "symbol", "ticker")))) else misplaced(it)
+            twice = twice or (astray if inner else "")
+            flat.extend(inner or [it])
+        items = flat
     for it in items:
         # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
         # that says QQB in one field and QQA in another is the report of neither
         # (P2 of da2b4d5e: a name field that is THERE and holds a null, an empty text or anything that is no text is no name - it is not skipped)
         given = [it[k] for k in ("code", "symbol", "ticker") if k in it] if isinstance(it, dict) else []
-        if any(isinstance(g, tuple) for g in given):
-            # P1-2 of b3b9da28: a name that was given twice, or under its field's name in another case ("Ticker"), may say whose
-            # report this is - and is not read. Dropping it left the entry with the one issuer that its other field named, and
-            # the other code of the request cleared. The entry is nobody's: the doubt is the whole request's.
-            entry = entry or "the answer holds an entry with a name that is given twice or under another name"
-            continue
-        names = [n for n in given if isinstance(n, str) and n.strip()]
+        # P1-2 of b3b9da28, refined by P1-2 of d8e850a2: a name that was given twice, or under its field's name in another case
+        # ("Ticker"), is no name that can be relied on - and what it holds was said. Every value of it is read with the other
+        # names: when all that can be read name ONE requested security, the entry is that security's - malformed, and its day
+        # is kept for blocking; when they conflict, it is nobody's, and the doubt is the whole request's.
+        marked = any(isinstance(g, tuple) for g in given)
+        told = [x for g in given for x in within(g)]
+        names = [n for n in told if isinstance(n, str) and n.strip()]
         if not names:
             entry = entry or "the answer holds an entry that names no code"
             continue
-        damaged = len(names) != len(given)          # P1-3 of 91494745: a name field beside the readable one(s) is null, empty or no text
+        damaged = len(names) != len(told)           # P1-3 of 91494745: a name field beside the readable one(s) is null, empty or no text
         if damaged:
             whole = whole or "the answer holds an entry with a name that is no name"
         found: set = set()                          # whose the entry is, by each name that is a code: a requested code, or (None, another security's)
-        leans: set = set()                          # the requested securities that a text which is no code is cut from or has the letters of
-        vague = False                               # a name of the entry is a text that is no code
+        texts: List[str] = []                       # the names that are no code
         for n in names:
             code = n.strip().upper()
             one = asked.get(code)
@@ -729,8 +805,7 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             elif shaped(code):
                 found.add((None, loose(code)))      # a code that was not asked: by its own spelling
             else:
-                vague = True                        # P1-3 of 49f8b279: "QQA", "QQA.", "-", "#N/A" name no security at all
-                leans |= {loose(asked.get(c, c)) for c in kin(code)}
+                texts.append(code)                  # P1-3 of 49f8b279: "QQA", "QQA.", "-", "#N/A" name no security at all
         whose = {loose(x) if isinstance(x, str) else x[1] for x in found}
         mines = sorted(x for x in found if isinstance(x, str))
         if not found:
@@ -739,6 +814,15 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             # whole code of a security that was not asked - a ticker and its venue - is a stranger's.
             entry = entry or "the answer holds an entry whose issuer cannot be told"
             continue
+        # Ruling 1 on d8e850a2, and its P1-1: of the names that are no code, two kinds say nothing against the entry's readable
+        # code and are MISSING VALUES, as a null is - an explicit placeholder ("-", "#N/A"), and the code's OWN TICKER without
+        # its venue (QQA beside QQA.US; QQA-B beside QQA.B.US). The own ticker is told FIRST: that QQA is also the beginning of
+        # another requested code, QQAB.US, does not overrule that it is this code's very ticker. Any other text may name
+        # another security: where it is cut from another requested code, the entry names two; else its issuer cannot be told.
+        tickers = {(x if isinstance(x, str) else x[1]).upper().replace("-", ".").rpartition(".")[0] for x in found}
+        odd = [t for t in texts if "".join(ch for ch in t if ch in plain) not in ("", "NA", "NAN", "NULL", "NONE", "NIL")
+               and t.replace("-", ".") not in tickers]
+        leans = {loose(asked.get(c, c)) for t in odd for c in kin(t)}      # the requested securities that such a text is cut from or has the letters of
         if len(whose) != 1 or (leans - whose):
             # P1-5 of ab5c4d2e: an entry that names TWO securities is the report of neither - whether both are codes of this request
             # or one of them is a stranger. It is no report (malformed), not another request's answer: what was known before it does
@@ -747,20 +831,24 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             # the code QQA.US, with QQB.US asked.)
             entry = entry or "the answer holds an entry whose names are of two codes"
             continue
+        if odd:
+            entry = entry or "the answer holds an entry whose issuer cannot be told"
+            continue
         # (P2 of 28a1adda: the two spellings of ONE share class, both asked and both named by one entry, are one security - its
         # report is given to each of them, and is not thrown away as a contradiction.)
         if not mines:
             # (... also with a missing value beside it - a null, a blank, "-", "#N/A": the same either way)
             whole = whole or "the answer holds a code that was not asked"      # its issuer is known, and is not this request's: the answer is not this request's own
             continue
-        # P1-2 of b3b9da28: "explicit missing-value placeholders" are missing values. A second name that is no code and points to
-        # no other requested security - "-", "#N/A", the code's own ticker without its venue - is a name that is no name, as a
-        # null or an empty one is: the issuer is not in doubt, the report is this code's, it is malformed, and ITS DAY IS READ.
-        # (It was given to nobody: the day was lost, and the next whole, empty answer let the name be bought before its report.)
-        if damaged or vague:                        # its issuer is not in doubt: the report is this code's, it is malformed, and its day is still read (it must block)
-            whole = whole or "the answer holds an entry with a name that is no name"
+        # P1-2 of b3b9da28: "explicit missing-value placeholders" are missing values. A second name that is a placeholder or the
+        # code's own ticker is a name that is no name, as a null or an empty one is: the issuer is not in doubt, the report is
+        # this code's, it is malformed, and ITS DAY IS READ. (It was given to nobody: the day was lost, and the next whole,
+        # empty answer let the name be bought before its report.) So is a name that was marked, when all names agree.
+        if damaged or texts or marked:              # its issuer is not in doubt: the report is this code's, it is malformed, and its day is still read (it must block)
+            amiss = "the answer holds an entry with a name that is %s" % ("given twice or under another name" if marked else "no name")
+            whole = whole or amiss
             for mine in mines:
-                own.setdefault(mine, "the answer holds an entry with a name that is no name")
+                own.setdefault(mine, amiss)
         # P1-2 of 91494745 (ruling 8): the report's day is "report_date". The provider's "date" is the fiscal period's end and is
         # never read in its place; an entry without the field has no report date.
         raw_date = it.get("report_date") if "report_date" in it else None
@@ -1125,7 +1213,7 @@ def request_code(symbol: str) -> str:
     if not sym:
         return ""
     try:
-        code = (_to_eodhd(sym) or "").strip().upper()
+        code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
     except Exception:
         code = ""
     if not code:
@@ -1437,6 +1525,25 @@ def _yahoo_symbol_for_cal(symbol: str) -> str:
     return s
 
 
+def _fallback_is_its_own(symbol: str) -> bool:
+    """P1-5 of ChatGPT's review of d8e850a2 ("an ambiguous mapping must
+    establish no clearance"): the fallback is asked about a symbol only under
+    a ticker that is ITS OWN - one that, read as a page's spelling, this
+    calendar asks about by the very same request code. QQA.L.US, a US class
+    share, strips to QQA.L: to Yahoo, and to this calendar, the London
+    listing; QQA.C.US strips to QQA.C, QQA.TO.US to the Toronto one. Under
+    such a ticker the fallback's word is another listing's, or nobody's, and
+    it is not asked. So two spellings that share a fallback ticker are one
+    request, and one security: what is known of a report under one of them
+    is not forgotten under the other. A symbol that has no request code is
+    asked as before. PURE."""
+    try:
+        mine = request_code(symbol)
+        return (not mine) or request_code(_yahoo_symbol_for_cal(symbol)) == mine
+    except Exception:  # noqa: BLE001 - a mapping that cannot be told is not its own
+        return False
+
+
 class _YahooNotADate(ValueError):
     """v1.5.0 (P1-6 of ChatGPT's review of da2b4d5e): a Yahoo reading held a
     value that is no date. It carries what could be read beside it (earn,
@@ -1680,6 +1787,11 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
         missing = [s for s, d in base.items()
                    if (d.get("next_earnings_date") is None
                        or d.get("next_ex_div_date") is None)]
+        strange = [s for s in missing if not _fallback_is_its_own(s)]
+        if strange:                            # P1-5 of d8e850a2: a ticker that is another listing's establishes nothing
+            missing = [s for s in missing if s not in strange]
+            logger.info("[calendar_provider v%s] yahoo fallback not asked about %d symbol(s) "
+                        "whose ticker there is another listing's", __version__, len(strange))
         if not missing:
             return 0, 0
         sem = asyncio.Semaphore(_env_int("TFB_CALENDAR_CONCURRENCY", 4,
