@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement before the freeze). A receipt is of record only for a
+session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
+and registry_fault() take the session: the daily plan asks for its plan day, the step after the open for the session that has begun. The
+earnings calendar's run is a producer of the registry like the others: it holds its settings and its files, and a cut of record that
+rested on a calendar made with other ones is a technical day of the main list.
 v1.0.2 (2026-12-23) - MISSING EVIDENCE OF THE SELECTION IS NO DECISION (ChatGPT's ruling of 23 Dec 2026, with daily_plan 1.38.0 and
 plan_publication 1.1.0). A source that needed the forecast record at the cut and did not have it whole has a technical day
 (plan_publication.source_faults); the rebound list is held with it when it was bought from with the seats that the main list left, as for
@@ -114,7 +119,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 FORMAT = "1"
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")                                          # 1.0.2: daily_plan.earnings_state
 UTC = _dt.timezone.utc
@@ -128,7 +133,7 @@ WINDOW_H = plan_publication.WINDOW_H
 SOURCES = ("primary", "rebound_list")
 WHOLE_DAYS = ("BUY", "NO BUY")                                                          # a day of a source on whole evidence
 PRODUCER_MAX_H = {"exit_plan": 3.0, "rebound_watch": 120.0}                             # how old the run that made a page may be when it is read
-PRODUCERS = ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan")
+PRODUCERS = ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan", "calendar_sync")      # 1.0.3: the calendar's run too: a pick of the main list rests on it
 QUOTE_MAX_H = 96.0                                                                      # no older price sizes a pick, whatever the plan allows
 CAPTURE_MAX_H = 30.0                                                                    # an older capture is no reading of the broker
 _SYMBOL = re.compile(r"^[A-Z0-9][A-Z0-9.\-]*\.[A-Z]{1,6}$")
@@ -241,14 +246,24 @@ def registry_stamp(root: Path = ROOT) -> Dict[str, Any]:
     raw = p.read_bytes()
     reg = json.loads(raw.decode("utf-8"))
     return {"read": True, "id": reg.get("id"), "version": reg.get("version"), "status": reg.get("status"),
-            "sha256": hashlib.sha256(raw).hexdigest(), "parents": reg.get("parents") or {}, "settings": reg.get("settings") or {}}
+            "first_session": (reg.get("starts") or {}).get("first_session"), "sha256": hashlib.sha256(raw).hexdigest(), "parents": reg.get("parents") or {}, "settings": reg.get("settings") or {}}
 
 
-def registry_fault(reg: Dict[str, Any], root: Path = ROOT) -> List[str]:
-    """What keeps a decision from being one of record under O1: the registry is frozen, names every file the decision comes from with
-    its digest, those are the files here, and it holds the settings. Empty: nothing. It is judged without any evidence of the day,
-    so a day whose evidence fails is a technical day of record and not a rehearsal."""
+def registry_fault(reg: Dict[str, Any], root: Path, day: _dt.date) -> List[str]:
+    """What keeps a decision of the session `day` from being one of record under O1: the registry is frozen, `day` is not before the first
+    session that it is for, it names every file the decision comes from with its digest, those are the files here, and it holds the
+    settings. Empty: nothing. It is judged without any evidence of the day, so a day whose evidence fails is a technical day of record
+    and not a rehearsal. 1.0.3: a registry that was frozen for 4 January made a decision of 24 December one of record."""
     out = [] if reg.get("read") and reg.get("status") == "frozen" else ["the operating registry is not frozen"]
+    if not out:
+        try:
+            first = _dt.date.fromisoformat(str(reg.get("first_session")))
+        except ValueError:
+            first = None
+        if first is None or session_open(first) is None:
+            out.append("the registry names no first session")
+        elif day < first:
+            out.append("the session is before the registry's first one")
     parents = reg.get("parents") or {}
     short = [f for f in sorted({*FILES, *plan_publication.FILES}) if not parents.get(f)] + [f for f, sha in parents.items() if not sha]
     if short:
@@ -420,6 +435,8 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
         list_ = (made.get("sources") or {}).get("rebound_list") or {}
         if "rebound_list" in own and list_.get("page_sha256"):               # its page was read at the cut: made by whom, when and with what?
             own["rebound_list"] += producer_fault("rebound_watch", list_.get("producer"), list_["page_sha256"], _when_iso(made.get("at")), reg or {})
+        if "primary" in own:                                                 # 1.0.3: the earnings evidence of the main list is the calendar's: made by the frozen code and settings?
+            own["primary"] += calendar_fault(((made.get("evidence") or {}).get("calendar") or {}).get("producer"), reg or {})
         first, last = names_faults(record, now)
         for source in own:
             own[source] += first.get(source, [])
@@ -476,9 +493,10 @@ def preceding_session(day: _dt.date) -> Optional[_dt.date]:
     return None
 
 
-def klass_of(reg: Dict[str, Any], root: Path = ROOT) -> str:
-    """"of record" when the registry binds this code and nothing speaks against it, else "rehearsal": the two never give each other anything."""
-    return "rehearsal" if registry_fault(reg, root) else "of record"
+def klass_of(reg: Dict[str, Any], root: Path, day: _dt.date) -> str:
+    """"of record" when the registry binds this code on the session `day` and nothing speaks against it, else "rehearsal": the two never
+    give each other anything."""
+    return "rehearsal" if registry_fault(reg, root, day) else "of record"
 
 
 def proved_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False) -> Dict[str, Any]:
@@ -596,6 +614,19 @@ def producer_fault(name: str, said: Optional[Dict[str, Any]], page: str, read_at
         return ["the settings or the code of %s are not known" % name]
     if reg.get("status") == "frozen" and (said["settings"] != (reg.get("settings") or {}).get(name) or any((reg.get("parents") or {}).get(f) != sha for f, sha in files_.items())):
         return ["%s ran with other settings or code than the registry's" % name]
+    return []
+
+
+def calendar_fault(said: Any, reg: Dict[str, Any]) -> List[str]:
+    """1.0.3: under a frozen registry, was the calendar that the cut rested on made with the registry's settings and code? Whose page it is,
+    how old, and what its run harvested is plan_publication.calendar_state()'s to say, frozen or not."""
+    if reg.get("status") != "frozen":
+        return []
+    files_ = said.get("files") if isinstance(said, dict) else None
+    if not files_ or not said.get("settings") or set(files_) != set(plan_publication.PRODUCERS["calendar_sync"]):
+        return ["the settings or the code of calendar_sync are not known"]
+    if said["settings"] != (reg.get("settings") or {}).get("calendar_sync") or any((reg.get("parents") or {}).get(f) != sha for f, sha in files_.items()):
+        return ["calendar_sync ran with other settings or code than the registry's"]
     return []
 
 
@@ -769,7 +800,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
     decision of the session before, as this step read it (main(): {"store": ...} of a run that writes, {"tab": ...} of one that only
     looks, {"error": ...}); without it a cut that kept anything cannot be held to it (retention_fault)."""
     reg = registry_stamp(root)
-    klass = klass_of(reg, root)
+    klass = klass_of(reg, root, day)
     fault = faults(run, day, now, reg, klass, proved)
     d = (run or {}).get("d") or {}
     final = {str(r.get("symbol")): r for r in d.get("final") or []}
@@ -803,7 +834,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
     holdings = [{"symbol": sym, "lots": [{k: h.get(k) for k in HOLDING if k in h} for h in x["lots"]], "qty": x["qty"], "stop": x["stop"], "decision": x["decision"],
                  "quantity_touched": x["touched"], "quantity_remaining": x["left"], "said_on_the_page": x["do"], "order": x["order"]} for sym, x in held.items()]
     mine, wrong = file_digests(root), sorted({w for v in fault.values() for w in v})
-    because, here = registry_fault(reg, root), settings(env)
+    because, here = registry_fault(reg, root, day), settings(env)
     late = producer_fault("exit_plan", plan_publication.read_producer(((run or {}).get("producers") or {}).get("exit_plan") or [], "exit_plan"),
                                                                                 (run or {}).get("exit_page_sha256") or "", _when_iso((run or {}).get("at")), reg)
     if "Exit_Plan" in (d.get("missing") or []):
@@ -1248,8 +1279,9 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
                     from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
                     store = Store(make_session(), env.get("TFB_BQ_PROJECT", ""), env.get("TFB_BQ_DATASET", ""), env.get("TFB_BQ_LOCATION", ""))
                 from zoneinfo import ZoneInfo  # noqa: PLC0415
-                session = now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
-                said = proved_of(store.rows(session)[0], session, klass_of(registry_stamp(ROOT), ROOT) == "rehearsal")
+                begun = now.astimezone(ZoneInfo("America/New_York")).date()
+                session = begun.isoformat()
+                said = proved_of(store.rows(session)[0], session, klass_of(registry_stamp(ROOT), ROOT, begun) == "rehearsal")
                 _out("proved decision left for the next cut: %s" % leave_proved(said, book))
             except Exception as exc:  # noqa: BLE001
                 _out("the proved decision was NOT left for the next cut: %s" % type(exc).__name__)
@@ -1259,7 +1291,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         run = json.loads(Path(a.input).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         _out("the action plan's run was not read: %s" % type(exc).__name__)
-    before, klass = preceding_session(day), klass_of(registry_stamp(ROOT), ROOT)
+    before, klass = preceding_session(day), klass_of(registry_stamp(ROOT), ROOT, day)
     try:                                                                      # 1.0.2: the proved decision of the session before - the cut's kept picks are held to it
         if write:                                                             # as the STORE itself holds it
             if store is None:                                                 # pragma: no cover - needs a real key
