@@ -83,6 +83,34 @@ def fee_of(shares: Any, rules: Dict[str, Any]) -> Decimal:
     return max(D(rules["fee_min"]), D(rules["fee_per_share"]) * D(shares)) * (1 + D(rules["fee_vat_pct"]) / 100) if shares > 0 else Decimal(0)
 
 
+def round_trip_fees(shares: int, rules: Dict[str, Any]) -> Tuple[Decimal, Decimal]:
+    """The commissions of a purchase of `shares` with its sale under the tariff: (with the sale in one order, with the sale in the most
+    orders that the exit plan makes of it). The first target sells half (shares // 2) where there is a half to sell and the rest goes in
+    an order of its own - three charged orders; a single share is sold in one. Each order pays the tariff's minimum by itself."""
+    buy, half = fee_of(shares, rules), shares // 2
+    one = buy + fee_of(shares, rules)
+    return one, (buy + fee_of(half, rules) + fee_of(shares - half, rules) if half >= 1 else one)
+
+
+TARIFF = "infeasible under the tariff"
+
+
+def feasibility(capital: Any, limits: Dict[str, Any], rules: Dict[str, Any]) -> Dict[str, Any]:
+    """What the tariff's minimum leaves of a commission ceiling at the start, in the account's currency: the largest first ticket that
+    the line of a name allows, what one purchase with two minimum-fee sales costs of it, and the smallest ticket that passes the ceiling
+    with three charged orders and with two. `word` is TARIFF where no first ticket of more than one share can pass: a result that says
+    nothing of the selection, for or against. None where the limits have no commission ceiling."""
+    if limits.get("cost_pct") is None or limits.get("name_pct") is None:
+        return {"word": None}
+    least = fee_of(1, dict(rules, fee_per_share=0))                              # one order at the minimum, with its tax
+    ticket, part = D(capital) * D(limits["name_pct"]) / 100, D(limits["cost_pct"]) / 100
+    cents = lambda v: float(v.quantize(Decimal("0.01"), rounding="ROUND_CEILING"))  # noqa: E731
+    return {"largest_first_ticket": float((ticket).quantize(Decimal("0.01"), rounding="ROUND_FLOOR")), "one_order_at_least": float(least),
+            "purchase_and_two_sales_at_least": float(3 * least), "bp_of_the_largest_ticket": float((3 * least / ticket * 10000).quantize(Decimal("0.01"))),
+            "ceiling_bp": float(part * 10000), "smallest_ticket_three_orders": cents(3 * least / part), "smallest_ticket_two_orders": cents(2 * least / part),
+            "word": TARIFF if 3 * least > part * ticket else "feasible"}
+
+
 def decisions_of(receipt: Dict[str, Any], source: str) -> List[Dict[str, Any]]:
     """The names of one source on a day of its own that was whole (BUY or NO BUY); a technical day or a source that is off has none."""
     part = (receipt.get("sources") or {}).get(source) or {}
@@ -376,8 +404,17 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
             n = min(o["qty"], cap)
             while not why and _fits(n, o, x, known):                       # every line is easier to keep with a share less
                 n -= 1
-            if not why and x["cost_pct"] is not None and 2 * fee_of(n, x) > D(x["cost_pct"]) * D(n) * D(o["limit"]) / 100:
-                why = "the commissions are too large for the ticket"
+            if not why and x["cost_pct"] is not None:
+                # ChatGPT's ruling on the commissions (before F1 is frozen): "F1 tests the applicable single-sale and split-sale paths
+                # on the final quantity." The screen had counted two orders; a position of more than one share can leave in two sales
+                # (the first target sells half), and each order pays the minimum by itself. A ticket that no path of the tariff lets
+                # under the ceiling is turned away with that word: it says nothing of the name, for or against.
+                one, most = round_trip_fees(n, x)
+                most_allowed = D(x["cost_pct"]) * D(n) * D(o["limit"]) / 100
+                if one > most_allowed:
+                    why = "the commissions are too large for the ticket: " + TARIFF
+                elif most > most_allowed:
+                    why = "the commissions are too large for the ticket where its sale takes two orders: " + TARIFF
             if why:
                 say(s, o, "turned_away", why=why, recommended=o["qty"])
                 continue

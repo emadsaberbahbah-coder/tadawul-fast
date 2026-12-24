@@ -205,8 +205,11 @@ def test_l5_a_withdrawn_purchase_and_the_feasibility_arm():
     got = L.compute([r], market(names("KD1.US", "KD2.US")), 20000.0, DAYS[30])
     assert [x["event"] for x in rows(got, "portfolio", "KD1.US") if x["way"] == "primary"] == ["withdrawn"]
     assert body(rows(got, "name", "KD1.US", "filled")[0])["withdrawn"]                                       # its outcome is told, with that word
-    two = L.compute([receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2})])], market(names("KD1.US", "KD2.US")), 20000.0, DAYS[30])
+    two = L.compute([receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2})])], market(names("KD1.US", "KD2.US")), 40000.0, DAYS[30])
     f1 = [(x["symbol"], x["event"]) for x in rows(two, "portfolio") if x["way"] == "F1" and x["symbol"]]
+    # (with 20,000 the arm's largest ticket is 1,400, and a purchase with two minimum-fee sales is over 0.35 % of it: the arm says so of both)
+    small = L.compute([receipt(primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2})])], market(names("KD1.US", "KD2.US")), 20000.0, DAYS[30])
+    assert [body(x)["why"].rpartition(": ")[2] for x in rows(small, "portfolio") if x["way"] == "F1" and x["event"] == "turned_away"] == ["infeasible under the tariff"] * 2
     assert ("KD1.US", "bought") in f1 and ("KD2.US", "turned_away") in f1 and not [x for x in rows(two, "portfolio") if x["way"] == "F1" and x["source"] != "primary"]
 
 

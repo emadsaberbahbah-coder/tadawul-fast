@@ -365,8 +365,16 @@ def test_p8_a_reservation_that_does_not_fill_keeps_its_place_and_its_risk():
 
 def test_p8_commissions_against_the_ticket_and_the_end_of_a_pilot():
     fees = {"fee_min": 1.99, "fee_per_share": 0.0199}
-    assert why(go([order()], {"KD1.US": name(flat())}, through=E, cost_pct=0.35, **fees))[0][1] == "the commissions are too large for the ticket"            # 4.58 of 1,010
-    assert why(go([order(qty=13)], {"KD1.US": name(flat())}, through=E, cost_pct=0.35, **fees)) == []                                                      # 4.58 of 1,313
+    one = {"KD1.US": name(flat())}
+    assert why(go([order()], one, through=E, cost_pct=0.35, **fees))[0][1] == "the commissions are too large for the ticket: infeasible under the tariff"   # 4.58 of 1,010
+    # ChatGPT's ruling on the commissions: "F1 tests the applicable single-sale and split-sale paths on the final quantity." 13 shares pass
+    # with one sale (4.58 of 1,313 = 0.349 %) and not with the sale in two orders (6.87 = 0.523 %): each order pays the minimum by itself
+    assert why(go([order(qty=13)], one, through=E, cost_pct=0.35, **fees))[0][1] == "the commissions are too large for the ticket where its sale takes two orders: infeasible under the tariff"
+    assert why(go([order(qty=19)], one, through=E, cost_pct=0.35, **fees))[0][1].endswith("two orders: infeasible under the tariff")                        # 6.87 of 1,919 = 0.358 %
+    assert why(go([order(qty=20)], one, through=E, cost_pct=0.35, **fees)) == []                                                                            # 6.87 of 2,020 = 0.340 %
+    assert why(go([order(qty=1)], one, through=E, cost_pct=4.6, **fees)) == []                                                                              # one share leaves in one order: 4.58 of 101
+    assert why(go([order(qty=2)], one, through=E, cost_pct=2.3, **fees))[0][1].endswith("two orders: infeasible under the tariff")                          # 4.58 passes 4.65; 6.87 does not
+    assert [tuple(float(v) for v in P.round_trip_fees(n, dict(P.RULES, **fees))) for n in (1, 2, 15, 300)] == [(4.577, 4.577), (4.577, 6.8655), (4.577, 6.8655), (13.731, 13.731)]
     fall = {"d%d" % n: (80, 81, 79, 80) for n in range(26, 60)}
     names = {"KD1.US": name(flat(**fall)), "KD2.US": name(flat()), "KD3.US": name(flat())}
     orders = [order(limit=101), order("KD2.US", day=DAYS[28]), order("KD3.US", day=DAYS[35])]
@@ -455,3 +463,19 @@ def test_p9_a_sale_with_slippage_is_exact_money():
     got = go([order(qty=1, limit=100.0, stop=92.0)], {"KD1.US": name(flat(d26=(89.08, 89.5, 88.5, 89.0)))}, capital=100.0, through=DAYS[26], fee_min=0.0, fee_per_share=0.0, slip=0.002, floor_pct=0.0)
     sold = [r for r in got["rows"] if r["event"] == "stopped"][0]
     assert sold["price"] == 88.90184 and got["cash"] == 88.90184
+
+
+
+def test_p8_the_tariff_leaves_the_feasibility_arm_no_first_ticket_of_three_orders():
+    """ChatGPT's ruling of 24 December: "F1's feasibility constraint belongs in three places before the freeze: the commit sheet, O1's
+    registered feasibility assumptions, an executable regression test in the paper portfolio, with the reason visible in its results ...
+    If F1 cannot admit a ticket under its registered assumptions, report infeasible under the tariff. Do not count that as evidence that
+    its stock selection failed or succeeded." At the registered start (SAR 80,000 at 3.75) and F1's registered lines."""
+    from scripts import paper_ledger as pl
+    said = P.feasibility(80000 / 3.75, pl.F1, P.RULES)
+    assert said == {"largest_first_ticket": 1493.33, "one_order_at_least": 2.2885, "purchase_and_two_sales_at_least": 6.8655, "bp_of_the_largest_ticket": 45.97,
+                    "ceiling_bp": 35.0, "smallest_ticket_three_orders": 1961.58, "smallest_ticket_two_orders": 1307.72, "word": "infeasible under the tariff"}
+    assert P.feasibility(40000.0, pl.F1, P.RULES)["word"] == "feasible" and P.feasibility(80000 / 3.75, P.LIMITS, P.RULES) == {"word": None}
+    # ... and the portfolio says so of the largest ticket that F1 allows there: 14 shares at 101 are 1,414 of 1,493.33
+    got = go([order(qty=14)], {"KD1.US": name(flat())}, capital=80000 / 3.75, through=E, **dict(pl.F1, fee_min=1.99, fee_per_share=0.0199))
+    assert why(got) == [("KD1.US", "the commissions are too large for the ticket where its sale takes two orders: infeasible under the tariff")] and not got["open"]
