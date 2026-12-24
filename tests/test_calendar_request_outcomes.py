@@ -2834,15 +2834,15 @@ def test_zb2_every_code_key_above_a_report_is_read(name, payload, want):
     ("two requested securities in one box", {"code": ["QQA.US", "QQB.US"], "report_date": _N}, ("malformed", "the answer holds an entry whose names are of two codes", "")),
     ("another security in the box of a second name", {"code": "QQA.US", "ticker": {"value": "QQB.US"}, "report_date": _N},
      ("malformed", "the answer holds an entry whose names are of two codes", "")),
-    ("a text that is no code and like no requested code, in the box: description, not a name", {"code": ["QQA.US", "common stock"], "report_date": _N},
-     ("malformed", "the answer holds an entry with a name that is no name", _N)),
+    ("a text that is no code in a LIST: the list's values are names, as the field's own", {"code": ["QQA.US", "common stock"], "report_date": _N},
+     ("malformed", "the answer holds an entry whose issuer cannot be told", "")),
     ("an object with the code and what describes it", {"code": {"value": "QQA.US", "exchange": "US", "name": "QQA Corp"}, "report_date": _N},
      ("malformed", "the answer holds an entry with a name that is no name", _N)),
     ("... the same text in a plain name field beside the box: whose it is cannot be told", {"code": ["QQA.US"], "ticker": "common stock", "report_date": _N},
      ("malformed", "the answer holds an entry whose issuer cannot be told", "")),
     ("the other requested security's ticker in the box: of two", {"code": ["QQA.US", "QQB"], "report_date": _N}, ("malformed", "the answer holds an entry whose names are of two codes", "")),
     ("the code with its end left off, in the box: its own ticker", {"code": ["QQA.US", "QQA"], "report_date": _N}, ("malformed", "the answer holds an entry with a name that is no name", _N)),
-    ("only description in the box: it names no code", {"code": {"name": "QQA Corp"}, "report_date": _N}, ("malformed", "the answer holds an entry whose issuer cannot be told", "")),
+    ("only description in the box: it names no code", {"code": {"name": "QQA Corp"}, "report_date": _N}, ("malformed", "the answer holds an entry that names no code", "")),
     ("an empty box", {"code": [], "report_date": _N}, ("malformed", "the answer holds an entry that names no code", "")),
     ("an empty box beside the code", {"code": "QQA.US", "ticker": {}, "report_date": _N}, ("malformed", "the answer holds an entry with a name that is no name", _N)),
     ("a boxed code and no date of its own, a report inside the entry", {"code": ["QQA.US"], "data": {"report_date": _N}},
@@ -3026,7 +3026,8 @@ def test_zc4_the_record_establishes_the_names_of_its_harvest_on_a_changed_tab():
     # ... and from this version on the record NAMES its harvested names that have no venue - only those, and only when there are any
     assert record["harvest"]["bare"] == ["QQA"]
     assert "bare" not in sync.harvest_record([("Top_10_Investments", 1)], ["QQB.US"], "2026-11-08 15:16", True)["harvest"]
-    assert "bare" not in sync.harvest_record([("Top_10_Investments", 400)], ["QQ%03d" % n for n in range(400)], "2026-11-08 15:16", True)["harvest"]      # too long a list is not kept: the digest remains
+    many = ["QQ%03d" % n for n in range(400)]                                 # (P2 of ac0eff29) the list has the record's own room, and no limit of its own
+    assert sync.harvest_record([("Top_10_Investments", 400)], many, "2026-11-08 15:16", True)["harvest"]["bare"] == many
 
 
 @pytest.mark.parametrize("renamed", ["FORECAST", "QQD.US"])
@@ -3194,6 +3195,168 @@ def test_zc6_what_a_report_inherits_drawn(seed):
     assert not given_, "%d answer(s) gave a day that is another's or nobody's; the first: %r" % (len(given_), given_[0])
 
 
+# ----------------------------------------------------------------------------------------------------------------------------------- #
+# After ChatGPT's review of ac0eff29 (the fourteenth): "All five previous P1 corrections and A, B and C pass their original cases. The
+# single identity resolver is the right direction. I found three remaining blockers and one capacity issue." Its 42 cases stand in
+# tests/test_calendar_review_ac0eff29.py as they were given. "I recommend keeping the next change narrow. Carry security-key context
+# through list containers. Preserve the roles of fields inside boxed identities. Use the plan's header selection for prior-calendar
+# recovery and refuse unresolved ambiguity."
+# ----------------------------------------------------------------------------------------------------------------------------------- #
+_FISCAL = {"date": "2026-09-30"}
+
+
+@pytest.mark.parametrize("name,payload,a,b", [
+    ("a fiscal-only object in a list under the security's key, beside the list", {"earnings": [{"code": "QQA.US", "report_date": _F}], "QQA.US": [_FISCAL]}, ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    ("... through two lists", {"earnings": [{"code": "QQA.US", "report_date": _F}], "QQA.US": [[_FISCAL]]}, ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    ("... through a field that was given twice", {"earnings": [{"code": "QQA.US", "report_date": _F}], "QQA.US": ("given twice", [_FISCAL], [])}, ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    ("... inside its own entry", {"earnings": [{"code": "QQA.US", "report_date": _F, "QQA.US": [_FISCAL]}]}, ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    ("... inside another security's entry", {"earnings": [{"code": "QQB.US", "report_date": _F, "QQA.US": [_FISCAL]}, {"code": "QQA.US", "report_date": _F}]},
+     ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, _F)),
+    ("... under data", {"earnings": [{"code": "QQA.US", "report_date": _F}], "data": {"QQA.US": [_FISCAL]}}, ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    ("... in a list inside another's report date", {"earnings": [{"code": "QQB.US", "report_date": {"QQA.US": [_FISCAL]}}, {"code": "QQA.US", "report_date": _F}]},
+     ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    # ... and what a list under a key does NOT make: an object of a list that is under NO security's key, a report (it has its own rule), a plain value
+    ("an unnamed object in a list under a key that is no code: nothing", {"earnings": [{"code": "QQA.US", "report_date": _F}], "data": [_FISCAL]}, ("answered", "", _F), ("answered", "", "")),
+    ("an object of the list that holds the fiscal one under a key of its own: it is the key's, whatever it holds", {"earnings": [{"code": "QQA.US", "report_date": _F}], "QQA.US": [{"x": _FISCAL}]},
+     ("malformed", _ASTRAY, _F), ("malformed", _ASTRAY, "")),
+    ("a report in a list under the security's key: a report of its own, read", {"earnings": [], "QQA.US": [{"report_date": _N}]}, ("malformed", _ASTRAY, _N), ("malformed", _ASTRAY, "")),
+    ("plain values in a list under the security's key: they say nothing", {"earnings": [{"code": "QQA.US", "report_date": _F}], "QQA.US": ["x", 5, None]}, ("answered", "", _F), ("answered", "", ""))])
+def test_zd1_a_security_key_names_the_objects_of_a_list_under_it(name, payload, a, b):
+    """P1-1 of ac0eff29: "A list wrapper removes the identity of a dateless report ... The cause is that told propagates to a dictionary
+    immediately under the security key. A list between the key and the object loses that information. Keep the enclosing security
+    identity through lists until the relevant object is examined. The fiscal date itself still establishes no announcement date." """
+    got = cp._earnings_read(payload, ["QQA.US", "QQB.US"], TODAY)
+    assert (got["QQA.US"], got["QQB.US"]) == (a, b), (name, got)
+
+
+_NAMED_SO = "the answer holds an entry with a name that is no name"
+
+
+@pytest.mark.parametrize("other", ["QQB.US", "USB.US", "US.US", "USFD.US", "QQAC.US", "CORP.US"])
+@pytest.mark.parametrize("name,box,want", [
+    # an object: its security keys, its identifier fields, and of every other field only a whole code
+    ("the code under a field that is no identifier, the exchange and the company's name beside it", {"value": "QQA.US", "exchange": "US", "name": "QQA Corp"}, ("malformed", _NAMED_SO, _N)),
+    ("the code as a key of the box", {"QQA.US": {"exchange": "US"}}, ("malformed", _NAMED_SO, _N)),
+    ("the code in an identifier field of the box", {"symbol": "QQA.US", "exchange": "US", "currency": "USD"}, ("malformed", _NAMED_SO, _N)),
+    ("... and its own ticker in another identifier field", {"code": "QQA.US", "ticker": "QQA", "type": "Common Stock"}, ("malformed", _NAMED_SO, _N)),
+    ("a ticker without its venue under a field that is no identifier: description", {"value": "QQA.US", "short": "QQA", "listing": "QQ"}, ("malformed", _NAMED_SO, _N)),
+    ("a report inside the box is no part of the name", {"value": "QQA.US", "next": {"code": "QQH.US", "report_date": _F}}, ("malformed", _ASTRAY, _N)),
+    ("... nor an unnamed one, which is the entry's own", {"value": "QQA.US", "next": {"report_date": _F}}, ("malformed", _ASTRAY, _N)),
+    ("only description: the box names no code", {"exchange": "US", "name": "QQA Corp"}, ("malformed", _NONE, "")),
+    ("a ticker without its venue under a field that is no identifier, and the exchange: description, the box names no code", {"value": "QQA", "exchange": "US"}, ("malformed", _NONE, "")),
+    ("a ticker without its venue in an identifier field, and no code: whose it is cannot be told", {"ticker": "QQA", "exchange": "US"}, ("malformed", _UNTOLD, ""))])
+def test_zd2_a_boxed_name_is_read_by_the_roles_of_its_fields_whatever_else_is_asked(name, box, want, other):
+    """P1-2 of ac0eff29 (A, C; ruling 4): "Your own example changes with the batch ... US is being considered a ticker or the beginning
+    of a ticker. Here it is explicitly the exchange. Adding an unrelated security to a batch cannot remove QQA's known report."
+    "Preserve the structural role of values when reading a boxed name. Recognize explicit identifier fields and security keys. Keep
+    exchange and descriptive metadata separate. Stop borrowing identifiers when entering a separately identified report. Continue to
+    mark the enclosing boxed name malformed." The same answer, with six other securities asked beside QQA.US - one whose ticker IS the
+    exchange's text, three that begin with it or with the company's words: QQA.US reads the same."""
+    for batch in (["QQA.US", other], [other, "QQA.US"]):
+        got = cp._earnings_read({"earnings": [{"code": box, "report_date": _N}]}, batch, TODAY)
+        assert got["QQA.US"] == want and got[other][2] == "", (name, batch, got)
+        if want[1] == _NAMED_SO:
+            assert got[other][:2] == ("failed", _NAMED_SO), (name, batch, got)      # nothing but the name is amiss: no report was found beside the entry
+
+
+@pytest.mark.parametrize("name,box,why", [
+    ("another security's key around this one's code", {"QQB.US": {"code": "QQA.US"}}, _TWO),
+    ("this security's key around another's code", {"QQA.US": {"symbol": "QQB.US"}}, _TWO),
+    ("two securities' keys", {"QQA.US": {}, "QQB.US": {}}, _TWO),
+    ("two codes in a list", ["QQA.US", "QQB.US"], _TWO),
+    ("a whole code of another security under a field that is no identifier", {"value": "QQA.US", "parent": "QQB.US"}, _TWO),
+    ("the other security's ticker in an identifier field of the box", {"code": "QQA.US", "ticker": "QQB"}, _TWO),
+    ("a code that was not asked as a key around this one's", {"QQX.US": {"code": "QQA.US"}}, _TWO)])
+def test_zd2_two_securities_in_a_boxed_name_establish_no_issuer(name, box, why):
+    """P1-2 of ac0eff29 (B): "Security keys inside the name box are ignored ... The converse also fails. The reader assigns the date to
+    QQA. There are two conflicting securities, so neither should receive it." """
+    got = cp._earnings_read({"earnings": [{"code": box, "report_date": _N}]}, ["QQA.US", "QQB.US"], TODAY)
+    assert all(v == ("malformed", why, "") for v in got.values()), (name, got)
+    # ... and with the other security not asked, the report is not QQA.US's either: an identifier field keeps the plain rules
+    alone = cp._earnings_read({"earnings": [{"code": box, "report_date": _N}]}, ["QQA.US", "QQH.US"], TODAY)
+    assert alone["QQA.US"][2] == "" and alone["QQA.US"][0] != "answered", (name, alone)
+
+
+def _zd3_tab(change):
+    """The tab that a run left, QQA.US with an authenticated 24 December - and what a person did to it: the 12th written into B2, and
+    the header changed in one of the reviewed ways."""
+    tab = [list(sync.HEADERS), ["QQA.US", _N, 3, "", "", "2026-11-08 15:16", "EODHD via calendar_provider [earnings: answered at 2026-11-08 15:16]"]]
+    if change == "a row above the header":
+        tab.insert(0, ["Symbol", "Comment"])
+    elif change == "five blank rows":
+        tab[:0] = [[] for _ in range(5)]
+    elif change == "seven rows above":
+        tab[:0] = [["Calendar"], [], ["as of"], [], [], [], []]
+    elif change == "the ex-dividend header renamed Next Earnings Notes":
+        tab[0][3] = "Next Earnings Notes"
+    elif change == "a second Next Earnings Date":
+        tab[0][3] = "Next Earnings Date"
+        tab[1][3] = _F
+    elif change == "a second Symbol column":
+        tab[0][4], tab[1][4] = "Symbol", "QQH.US"
+    return tab
+
+
+@pytest.mark.parametrize("change", ["nothing", "a row above the header", "five blank rows", "seven rows above", "the ex-dividend header renamed Next Earnings Notes",
+                                    "a second Next Earnings Date", "a second Symbol column"])
+def test_zd3_the_prior_tab_is_read_where_and_as_the_plan_reads_it(change, monkeypatch):
+    """P1-3 of ac0eff29: "Worksheet date agreement still depends on choosing the same header ... The plan finds the first header in eight
+    rows with both required columns and reads the exact date column. The sync selects the first Symbol header within five rows and lets
+    the last column containing next earnings win. Sharing the date parser fixed one half of the worksheet boundary. Share the header
+    selection as well." Whatever was done to the header: the day that the plan reads of QQA.US is the day that the sync reads."""
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: NINTH)
+    tab = _zd3_tab(change)
+    plan = dp.read_earnings(tab)
+    assert plan["QQA.US"]["date"].isoformat() == _N, change                    # the plan blocks on the 12th
+    prior = sync.parse_prior(tab)
+    assert prior["QQA.US"]["e"] == _N and set(prior) == set(plan), (change, prior)
+    h, col = dp.table_index(tab, ("Symbol", "Days To Earnings"))
+    assert sync._prior_table(tab)[:3] == (h, col["Symbol"], col["Next Earnings Date"]), change
+    record = sync.harvest_record([("Top_10_Investments", 1)], ["QQA.US"], "2026-11-08 15:16", True)      # ... and so are the names that the record's count and digest establish
+    assert sync.harvest_names(tab, record) == ["QQA.US"], change
+
+
+def test_zd3_a_tab_that_the_plan_cannot_read_is_read_as_before(monkeypatch):
+    """... and only where the plan finds NO table - it then reads nothing of the tab: no date, and no block that could be lost - is
+    the tab read as before: by the first row of the top five that has a Symbol, and the columns by their kind."""
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: NINTH)
+    old = [["Symbol", "Next Earnings Date", "Ex-Div Date"], ["QQA.US", _N, _F]]      # no Days To Earnings: no table of the plan's
+    assert dp.read_earnings(old) == {} and sync._prior_table(old) == (0, 0, 1, 2, -1, -1)
+    assert (sync.parse_prior(old)["QQA.US"]["e"], sync.parse_prior(old)["QQA.US"]["x"]) == (_N, _F)
+    deep = [[] for _ in range(8)] + [list(sync.HEADERS), ["QQA.US", _N, 3, "", "", "", ""]]      # the header below the plan's eight rows: neither reads it
+    assert dp.read_earnings(deep) == {} and sync.parse_prior(deep) == {} and sync.harvest_names(deep, {"harvest": {"symbols": 1, "keys": "x"}}) == []
+
+
+@pytest.mark.parametrize("change", ["a row above the header", "five blank rows", "the ex-dividend header renamed Next Earnings Notes", "a second Next Earnings Date"])
+@pytest.mark.parametrize("status,falls", [(200, None), (503, "2026-12-22")])
+def test_zd3_a_changed_header_does_not_let_the_record_restore_the_later_day(change, status, falls, monkeypatch, capsys):
+    """... on the chain: QQA.US has an authenticated 24 December; the 12th is written into its cell and the header is changed. The
+    primary is empty, or out with the fallback's later day: the 12th stands on the page that the run writes, and the plan blocks."""
+    as_the_workflow_asks(monkeypatch)
+    first = runs(monkeypatch, (("QQA.US",), dict(respond=each({"QQA.US": _F}), today=NINTH, day=NINTH)))
+    record_ = ran(first, ("QQA.US",))
+    page = [list(r) for r in first]
+    page[1][1] = _N
+    if change == "a row above the header":
+        page.insert(0, ["Symbol", "Comment"])
+    elif change == "five blank rows":
+        page[:0] = [[] for _ in range(5)]
+    else:
+        page[0][3] = "Next Earnings Notes" if "Notes" in change else "Next Earnings Date"
+    yf = Yahoo({"Earnings Date": [D(*map(int, falls.split("-")))]}) if falls else None
+    code, grid, _w = synced(monkeypatch, earnings({"earnings": []}, status=status), yf=yf, main=("QQA.US",), held_=(), calendar=page, run_of=record_, day=TODAY, today=TODAY)
+    capsys.readouterr()
+    seen, kind = cut_reads(grid, monkeypatch, names=("QQA.US",))
+    assert code == 0 and grid[0] == list(sync.HEADERS)[:len(grid[0])] and grid[1][1] == _N and seen["QQA.US"]["earn"] == "BLOCK" and kind["QQA.US"] != "PICK", (change, status)
+
+
+def test_zd4_the_plan_s_file_is_part_of_the_calendar_producer_s_record():
+    """The fourteenth review's note for O1: "_sheet_day() now imports scripts/daily_plan.py. Include that file in the calendar
+    producer's registered code identity." The record of a calendar run names the plan's file with the sync's and the provider's."""
+    assert {"scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", "scripts/daily_plan.py"} <= set(pp.PRODUCERS["calendar_sync"])
+    assert sync._plan() is dp or sync._plan().__name__ == "scripts.daily_plan"
+
+
 @pytest.mark.parametrize("venue,order", [("IS", 0), ("IS", 1), ("LS", 0), ("LS", 1)])
 def test_za2_a_requested_code_is_no_alias_of_another_request(venue, order, monkeypatch):
     """P1-1 of d816c215: "The outbound requests are now separate. The inbound alias map still accepts one security's explicit code as
@@ -3278,7 +3441,7 @@ CODE = {"QQA.B.US": C1, "QQA.B": C1, "QQA-B": C2, "QQA-B.US": C2}
 TICKER = {"QQA.B.US": "1", "QQA.B": "1", "QQA-B": "2", "QQA-B.US": "2"}       # and the two tickers that Yahoo knows it by (QQA.B, QQA-B): which of the fallback's two words is its
 PAGES_ = ["1", "1", "2", "12", "12", "21", "13", "31", "3", "4", "14", "41", "23", "32", "24", "34", "43", "123", "321", "1234", "4321", "0", "0"]      # the spellings on the plan's page, in its order
 SAYS = ["A:", "A:", "A:a", "A:b", "A:d", "A:z", "A:ab", "A:az", "A:bd", "A:cz", "A:bcd", "A:zw", "F", "F", "F", "R", "R", "R", "R", "Fd:a", "Fd:d", "Fd:z", "M", "M", "Md:z", "X",
-        "T:d", "U:d", "V:d", "S:d", "G:d", "K:d", "W:zw", "Wl:d", "We:d", "Wl:z", "C:d", "Cn:d", "I:d", "L:d", "Mp:d", "Mq:z", "Dd:dz", "Dd:zd", "Sy:d", "Sy:z", "O:d", "O:z", "It:d", "Mo:d", "Bs:d", "Bs:z", "Ky:d", "Ky:zd", "Bx:d", "Bx:z", "Nx:zd", "Nx:wd", "Rt:d", "Rt:z", "Cp:zd", "Cp:wd", "Fb:d", "Fb:z", "P:d", "P:bz"]      # the primary, to one request
+        "T:d", "U:d", "V:d", "S:d", "G:d", "K:d", "W:zw", "Wl:d", "We:d", "Wl:z", "C:d", "Cn:d", "I:d", "L:d", "Mp:d", "Mq:z", "Dd:dz", "Dd:zd", "Sy:d", "Sy:z", "O:d", "O:z", "It:d", "Mo:d", "Bs:d", "Bs:z", "Ky:d", "Ky:zd", "Bx:d", "Bx:z", "Nx:zd", "Nx:wd", "Rt:d", "Rt:z", "Cp:zd", "Cp:wd", "Fb:d", "Fb:z", "Fk:d", "Fk:z", "Bn:d", "Bn:z", "P:d", "P:bz"]      # the primary, to one request
 UNDER = ["own", "own", "1", "2"]                                              # the spelling that the primary's entries carry
 FALLS = ["-", "-", "y:a", "y:b", "y:d", "y:z", "y:cd", "y:w", "y!"]           # the fallback
 TABS = ["ok", "ok", "ok", "erase", "set:d", "set:z", "set:c"]                 # the tab since the last run
@@ -3331,6 +3494,10 @@ def model_answer(word, code):
         return {"type": "Earnings", "earnings": [{"code": code, "report_date": days[0], "next": [{"ticker": None, "report_date": d} for d in days[1:]]}]}
     if kind == "Fb":                                                          # its reports - and an object that names it, with a fiscal date, inside the report date of another's entry: no report for it
         return {"type": "Earnings", "earnings": [{"code": code, "report_date": d} for d in days] + [{"code": "QQH.US", "report_date": {"code": code, "date": "2026-11-10"}}]}
+    if kind == "Fk":                                                          # its reports - and beside the list, under its code as a key, a LIST that holds an object with a fiscal date: no report for it
+        return {"type": "Earnings", "earnings": [{"code": code, "report_date": d} for d in days], code: [{"date": "2026-09-30"}]}
+    if kind == "Bn":                                                          # its name in an object, with the exchange and the company's name beside the code: no name - malformed, its day read
+        return {"type": "Earnings", "earnings": [{"code": {"value": code, "exchange": "US", "name": "QQA Corp"}, "report_date": d} for d in days]}
     if kind == "Bs":                                                          # an empty earnings list, and the reports under another key beside it: no report - and they are read
         return ('{"type":"Earnings","earnings":[],"data":[%s]}' % listed).encode()
     if kind == "Ky":                                                          # the reports under their code as a key, a null for a name in each: the key's - and they are read
@@ -3443,13 +3610,13 @@ class Security:
             kind, _, ds = w.partition(":")
             read = sorted(POOL[x] for x in ds if POOL[x] >= today)
             named = SPELT[under] if SPELT.get(under) in holds else holds[0]   # the code that the entries are given to (the other spelling of the one asked code is its own)
-            twice = kind in ("W", "Wl", "We", "C", "Cn", "Sy", "O", "Bs", "Ky", "Nx", "Cp", "Fb")      # the list - or the symbols - given twice or under another name, or a report that is no entry of the list: no report for the request, and its days are read
+            twice = kind in ("W", "Wl", "We", "C", "Cn", "Sy", "O", "Bs", "Ky", "Nx", "Cp", "Fb", "Fk")      # the list - or the symbols - given twice or under another name, or a report that is no entry of the list: no report for the request, and its days are read
             for c in holds:
                 me = c == named
                 word_[c] = ("answered" if kind in ("A", "P") or (kind in ("M", "Dd", "Bx") and not me) else "rejected" if kind == "R" else        # the primary's own word for each code
-                            "malformed" if twice or kind in ("T", "I", "L") or kind in NOBODY or (kind in ("M", "Md", "Mp", "Mq", "Mo", "It", "Dd", "Bx", "Rt") and me) else "failed")
+                            "malformed" if twice or kind in ("T", "I", "L") or kind in NOBODY or (kind in ("M", "Md", "Mp", "Mq", "Mo", "It", "Dd", "Bx", "Rt", "Bn") and me) else "failed")
                 own_[c] = read if (kind == "P" or (kind == "A" and me)) else []               # the primary's own valid dates (an entry under both spellings is each one's)
-                loose__[c] = read if (me and (twice or kind in ("Fd", "Md", "Mp", "Mq", "Mo", "It", "Dd", "Bx", "Rt"))) else []      # dates read from an answer that failed or was no report
+                loose__[c] = read if (me and (twice or kind in ("Fd", "Md", "Mp", "Mq", "Mo", "It", "Dd", "Bx", "Rt", "Bn"))) else []      # dates read from an answer that failed or was no report
         word, own, loose_ = ({s: d[CODE[s]] for s in on} for d in (word_, own_, loose__))
         falls = {s: (falls1 if TICKER[s] == "1" else falls2) for s in on}                   # the fallback's word on each spelling: to Yahoo they are two tickers
         other = {s: (sorted(POOL[x] for x in falls[s].partition(":")[2] if POOL[x] >= today) if falls[s] not in ("-", "y!") else []) for s in on}
@@ -3641,7 +3808,11 @@ def two(first, second, falls="-", tab="ok", clock="eve", falls2=None):
     ("P1-3: named with a fiscal date inside another's report date - what was known of it does not clear on that answer", (both("1", "A:d"), both("1", "Fb:z"), both("1", "A:z"))),
     ("P1-4: a date written into the row of QQA-B, a day on which no page names it, and QQA-B.US in an outage", (both("4", "A:"), both("0", "A:", tab="set:d"), both("2", "F", "y:z"))),
     ("P1-4: ... of QQA.B, and QQA.B.US comes back", (both("3", "A:"), both("0", "A:", tab="set:d"), both("1", "F", "y:z"))),
-    ("P1-4: ... with a record that keeps no copy of its page's days on the last day", (both("4", "A:"), both("0", "A:", tab="set:d"), both("2", "F", "y:z", copy_="none")))])
+    ("P1-4: ... with a record that keeps no copy of its page's days on the last day", (both("4", "A:"), both("0", "A:", tab="set:d"), both("2", "F", "y:z", copy_="none"))),
+    # the reviewed cases of ac0eff29
+    ("P1-1: a fiscal-only object in a list under the security's key - what was known of it does not clear on that answer", (both("1", "A:d"), both("1", "Fk:z"), both("1", "A:z"))),
+    ("P1-2: the name in an object, the exchange beside the code - the day is read, and outlives the next whole answer", (both("1", "A:z"), both("1", "Bn:d"), both("1", "A:"))),
+    ("P1-2: ... under both spellings, in one request", (both("12", "A:z", asks="together"), both("12", "Bn:d", asks="together"), both("12", "A:", asks="together")))])
 def test_u9_the_reviewed_cases_are_draws_of_the_model(name, draws, monkeypatch, capsys):
     assert model_faults(monkeypatch, draws) == [], name
 
@@ -3678,4 +3849,13 @@ if _REVIEW is None or hasattr(_REVIEW, "test_incomplete_scan_cannot_authorize_a_
         test_root,
         test_unchanged_name,
         test_unresolved_parent,
+    )
+    # ... and its 42 for ac0eff29 (24 of them failed on that head), as they were given (sha256 167d3d9466897ba4d98aff03a489848fec2eee8cd1e84ce3c81cc60b3ebb00f7)
+    from tests.test_calendar_review_ac0eff29 import (  # noqa: E402,F401
+        test_box,
+        test_capacity,
+        test_exchange,
+        test_header,
+        test_keyed,
+        test_two,
     )

@@ -125,7 +125,8 @@ FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/market_regime
          ".github/workflows/daily_plan.yml")
 PRODUCERS = {"exit_plan": ("scripts/exit_plan.py", "scripts/daily_plan.py", "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", ".github/workflows/exit_plan.yml"),
              "rebound_watch": ("scripts/rebound_watch.py", "scripts/daily_plan.py", ".github/workflows/rebound_watch.yml"),
-             "calendar_sync": ("scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", ".github/workflows/calendar_sync.yml")}      # 1.1.0
+             "calendar_sync": ("scripts/run_calendar_sync.py", "core/providers/calendar_provider.py", "scripts/daily_plan.py",      # (review of ac0eff29: the sync reads the tab's
+                               ".github/workflows/calendar_sync.yml")}      # 1.1.0                                                       header and its date cells with the plan's own reader)
 PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60"),      # what a reader of the plan takes of each
          "calendar_sync": ("Calendar_Events", "A1:J")}                          # 1.1.0: the calendar to its last row, as the Daily Plan's own cut reads it
 BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12M)", "Rel", "Risk", "Score", "Selected", "Why Not Selected")      # daily_plan.read_qualified

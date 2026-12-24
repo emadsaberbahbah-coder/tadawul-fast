@@ -1464,3 +1464,102 @@ cell in the plan - changes the plan, and is put to the reviewer.
 As before: the ex-dividend evidence with its follow-up (its clock, the binding of symbols to one request, the order dependence of
 `QQA.NS` / `QQA.NSE`), and failed-publication freshness in the append-only calendar evidence. With ruling 4: a manual rewrite of
 the tab that nothing identifies, with O1's append-only baseline.
+
+## After the review of ac0eff29
+
+ChatGPT confirmed the head and held it: *"All five previous P1 corrections and A, B and C pass their original cases. The single
+identity resolver is the right direction. I found three remaining blockers and one capacity issue that may follow separately before
+the O1 freeze."* Its copy check of the third suite matched by SHA-256. It gave 42 further cases as source (24 failed on that head)
+and asked for a narrow step: *"Carry security-key context through list containers. Preserve the roles of fields inside boxed
+identities. Use the plan's header selection for prior-calendar recovery and refuse unresolved ambiguity. The capacity correction
+may accompany those if straightforward."* That is what this step does, and no more. Still the same versions; no scoring weight,
+entry level or order of the candidates changes.
+
+### The reviewer's fourth suite
+
+`tests/test_calendar_review_ac0eff29.py` holds the 42 cases as they were given (SHA-256
+`167d3d9466897ba4d98aff03a489848fec2eee8cd1e84ce3c81cc60b3ebb00f7`, the reviewer's own figure). On ac0eff29: 24 failed, 18
+passed - the reviewer's baseline, reproduced here group by group (keyed fiscal objects 6 of 15, exchange metadata 6 of 8, boxed
+names 2 of 3, conflicting boxed identities 1 of 2, worksheet headers 8 of 10, capacity 1 of 4). On this head: **42 passed**, and
+the 94 of the first three suites as before. `tests/test_calendar_request_outcomes.py` imports all four.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh) | ac0eff29 | This head |
+|---|---|---|
+| **P1-1** QQA.US has an authenticated 12 Nov; the answer is its entry (24 Dec) and `"QQA.US": [{"date": "2026-09-30"}]` beside the list; also under `data`, inside an entry, through two lists | a list between the key and the object lost the key: answered, the 12th replaced, bought | the key names the objects of the list: QQA malformed, the 12th stands, **BLOCK** |
+| **P1-2 A** `{"code": {"value": "QQA.US", "exchange": "US", "name": "QQA Corp"}, "report_date": 12 Nov}` with `USB.US`, `US.US` or `USFD.US` asked beside it, then an honest empty answer | "US" read as a ticker or the beginning of one: nobody's, bought | the exchange's field is description, whatever else is asked: QQA's, **BLOCK** |
+| **P1-2 B** `{"code": {"QQA.US": {"exchange": "US"}}, ...}`; and `{"code": {"QQB.US": {"code": "QQA.US"}}, ...}` | the key in the box ignored: nobody's, bought; the converse given to QQA | a key in the box names its security: **BLOCK**; two securities, nobody's |
+| **P1-2 C** `{"code": {"value": "QQA.US", "next": {"code": "QQB.US", "report_date": 24 Dec}}, "report_date": 12 Nov}` | the inner report's name taken into the outer: two codes, QQA bought | the inner report is its own; the outer is QQA's: **BLOCK** |
+| **P1-3** QQA.US has an authenticated 24 Dec, its cell changed to 12 Nov, and the header: D1 renamed `Next Earnings Notes`, or a second `Next Earnings Date`, or a row `Symbol, Comment` above it, or five blank rows above it | the sync chose another header or column than the plan: the 12th dropped, 24 Dec restored, bought | the plan's own selection: the 12th is read and kept, **BLOCK** |
+| **P2** 251 names without a venue, a date written into one row and another row renamed, a day on which no page lists the first | the list of bare names left out above 2,000 letters: the row purged, bought | the list has the record's room: **BLOCK** |
+
+- **A security's key names the objects of a list under it** (`calendar_provider._earnings_read`, `examine`; P1-1, ruling 1): what
+  stands under a key that is a security's code is that security's - an object, or the objects of a list there and of a list
+  within it. One that gives no report date is a report of its issuer that has no date. The fiscal `date` still dates nobody.
+- **A boxed name is read by the roles of its fields** (`named`; P1-2, ruling 4). Of a marker or a list in a name field: each
+  value, in the role of the field - they are names, as before. Of an object: a *key* that is a security's code names that
+  security; what its identifier fields (`code`, `symbol`, `ticker`) hold are names; and of every other field (`value`,
+  `exchange`, `name`) only a text that is a whole code is taken - an exchange's `US`, a company's name or a ticker without its
+  venue under such a field is description, which neither names the report nor puts it in doubt, whatever other security is
+  asked beside it. A report inside the box is no part of the name: it has its own identity and day, and the examination finds
+  it for itself; of what else stands in a name's box the examination finds nothing (it is the name's). The boxed name is
+  malformed all the same. The rule of the last step ("a text that is like no requested code is description") is gone: it made
+  the reading of one security depend on which others were asked.
+- **The tab's table is found as the plan finds it** (`run_calendar_sync._prior_table`, `_plan`, `parse_prior`, `harvest_names`;
+  P1-3): `daily_plan.table_index` with the plan's two required headers - the first of the top eight rows that carries both
+  `Symbol` and `Days To Earnings` - and the columns by the exact names that the sync writes, the first of a name that stands
+  twice. The sync's own selection (the first row of five with a `Symbol`, the last column whose header holds "next earnings")
+  is used only where the plan finds no table: the plan then reads nothing of the tab, no date and no block that could be lost.
+- **The bare names have the record's room** (`harvest_record`; P2): no limit of their own. Where the record is short of room
+  the copy of the dates is what goes; a record that is too long even without it is not written, and the run publishes nothing
+  (the existing rule for the unread securities). The list is never left out silently.
+- **The plan's file is part of the calendar producer's record** (`plan_publication.PRODUCERS`; the review's note for O1): the
+  sync now reads the tab with `scripts/daily_plan.py`, and a calendar run's record names that file's digest with the sync's and
+  the provider's.
+
+### What this does not reach
+
+`parse_prior_last`, the reader of the last-report columns (H:J, its own lane and switch), still finds its header itself: it
+carries past reports, no upcoming day. A header that stands below the plan's eight rows is read by neither the plan nor the
+sync. A record of an earlier version AND a symbol column that no longer has the harvest's names: as before (ruling 4 of the
+last review).
+
+### The model
+
+Two more kinds of answer are drawn - a fiscal-only object in a list under the security's key beside the list, and the name in an
+object with the exchange beside the code. Three seeded parts of 800 sequences: on ac0eff29's code **375 faults** (A 105, B 106,
+C 29, D 135) in 46 sequences; on this head **none**, and none in 9,600 further sequences on other seeds (3,200 of them four days long). The reviewed cases of the nine reviews are draws of it: 90
+draws, 1 of them fails on ac0eff29's code (the exchange case needs a security that begins with the exchange's letters, which the
+model's page does not hold; the directed cases ask six such securities beside it).
+
+Ten deliberate breaks - each correction undone by itself - are each caught by a directed case. The reviewer's 136 cases catch six
+of them (the key through lists; every value of a boxed object taken for a name; a key in the box; a report in the box; the
+sync's own header selection; the limit on the bare names), the model's reviewed draws two. The four that the reviewer's suites do
+not see are held by the cases here: the examination not quiet in a name's box, a list under a security's key in a report date,
+the harvest's names looked for by the sync's own header, and the plan's file in the producer's record.
+
+### Rulings
+
+1 (identified dateless objects everywhere): AGREE WITH CHANGE - "preserve the identity through intervening lists": P1-1. 2
+(root-named answer): AGREE - unchanged. 3 (enclosing key and parent): AGREE - unchanged. 4 (descriptive text inside a box):
+CHANGE - "preserve field roles. An explicit exchange field must not become an issuer merely because another ticker begins with
+its text": P1-2. 5 (digest and bare names): AGREE WITH FOLLOW-UP - "correct the capacity behavior before O1 freezes": done here.
+6 (the existing sticky-contract test): AGREE - "the replacement test is justified for blocking evidence. Keep supplier dates
+strict and never grant clearance authority solely from a permissively parsed manual cell": a day that only the tab shows is
+carried without a time, so it blocks when near and clears nothing.
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 852, the reviewer's 136
+among them. The CI lean list: 12,360 passed, 26 skipped, none failed. The 36 other test files that touch the changed scripts, with
+the request-outcomes file: 1,636 passed, 10 skipped. The repository's workflow audit: errors=0 warnings=0. No existing test
+outside `tests/test_calendar_request_outcomes.py` changed in this step - there, three expectations of the last step follow the
+ruling on the box's roles (a text that is no code in a LIST is a name and leaves the entry nobody's; a box that holds only
+description names no code; the bare names have no limit of their own). One test file is new, the reviewer's.
+
+### Not covered here (before the O1 freeze)
+
+As before: the ex-dividend evidence with its follow-up, failed-publication freshness in the append-only calendar evidence, and
+a manual rewrite of the tab that nothing identifies. For O1's registry: the calendar producer's code identity now includes
+`scripts/daily_plan.py`.

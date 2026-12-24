@@ -520,6 +520,22 @@ from zoneinfo import ZoneInfo
 # harvest_record) - "retain the non-ticker spellings of authenticated rows
 # in the producer record" - so that their rows are kept by name also where
 # another row of the tab was renamed and the digest establishes nothing.
+# v1.3.4, after ChatGPT's review of ac0eff29 (P1-3, P2):
+# (40) THE TAB'S TABLE IS FOUND AS THE PLAN FINDS IT (P1-3; _prior_table,
+# _plan, parse_prior, harvest_names). (39) shared the reading of a date
+# cell; the header was still chosen apart - the first row of five with a
+# Symbol, the last column with "next earnings" in its header - while the
+# plan takes the first row of eight that has both Symbol and Days To
+# Earnings and the exact column. A header renamed "Next Earnings Notes", a
+# second "Next Earnings Date", a row above the header or five blank ones:
+# the sync read another cell than the plan, dropped the day that the plan
+# blocked on and restored the record's later one. The plan's own selection
+# (daily_plan.table_index) is used; the old one only where the plan finds
+# no table and so reads nothing of the tab.
+# (41) THE BARE NAMES HAVE THE RECORD'S ROOM (P2; harvest_record): no limit
+# of their own - a record that is too long stops the publication, as it
+# does for the unread securities.
+# Added: 2 functions (_plan, _prior_table). Removed: 0.
 # (39) A CELL OF THE TAB IS READ AS THE PLAN READS IT (P1-5; _sheet_day,
 # parse_prior). The plan read 11/13/2026 and "2026-11-13 00:00:00" in the
 # cell and blocked; the sync read the cell by the supplier's strict form,
@@ -981,13 +997,20 @@ def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str,
     authenticated rows in the producer record"): "bare" - the harvested names
     that have no venue (QQA, QQA-B), which the guard against junk cannot tell
     from a leaked token by their shape. The next run keeps their rows by
-    name, whatever else was changed on the tab. Only when there are any, and
-    while the list is short: a record of pages whose names all carry a venue
-    is what it was. PURE."""
+    name, whatever else was changed on the tab. Only when there are any: a
+    record of pages whose names all carry a venue is what it was. After the
+    review of ac0eff29 (P2: "the 2,000-character limit on bare still has a
+    predictable failure boundary ... use available record capacity"): the
+    list has the record's own room, like the list of the unread securities -
+    where the record is short of room the copy of the dates is what goes
+    (plan_publication.producer_record), and a record that is too long even
+    without it is not written: the run then publishes nothing (record_room),
+    and the last page and its record stand. The list is never left out
+    silently. PURE."""
     import hashlib  # noqa: PLC0415
     names = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
     bare = [n for n in names if not _is_ticker_shaped(n)]
-    said = {"bare": bare} if (bare and len(json.dumps(bare, ensure_ascii=False, separators=(",", ":"))) <= 2000) else {}
+    said = {"bare": bare} if bare else {}
     return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
                         "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports), **said,
                         **(kept_dates(rows, unread) if rows is not None else {})}}
@@ -1143,6 +1166,64 @@ def _future_date(value: Any) -> Optional[str]:
         return None
 
 
+def _plan() -> Any:
+    """The Daily Plan's own module (scripts/daily_plan.py), whose reading of
+    the calendar tab this sync shares: its date reader and its header
+    selection. Run as a file without the repository on its path
+    (--selftest), the sync puts it there as the plan itself does."""
+    try:
+        from scripts import daily_plan  # noqa: PLC0415
+    except ModuleNotFoundError:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from scripts import daily_plan  # noqa: PLC0415
+    return daily_plan
+
+
+def _prior_table(values: Any) -> Tuple[int, int, int, int, int, int]:
+    """Where the calendar tab's table stands and which of its columns are
+    read: (header row, Symbol, Next Earnings Date, Next Ex-Div Date, Updated
+    At (Riyadh), Source) - -1 for what is not there.
+    P1-3 of ChatGPT's review of ac0eff29: "Sharing the date parser fixed one
+    half of the worksheet boundary. Share the header selection as well." The
+    plan finds the first of the top eight rows that carries both Symbol and
+    Days To Earnings and reads the columns by their exact names, the first
+    of a name that stands twice (daily_plan.table_index, read_earnings).
+    This reader took the first row of the top five with a Symbol and let the
+    last column whose header holds "next earnings" win: a header renamed
+    "Next Earnings Notes", a second "Next Earnings Date", a row above the
+    header or five blank ones made it read another cell than the plan - the
+    day that the plan blocked on was dropped, the later one of the record
+    restored, and clearance published. THE PLAN'S OWN SELECTION is used:
+    daily_plan.table_index with the plan's two required headers, and the
+    columns by the names that this sync writes. Only where the plan finds NO
+    table - it then reads nothing of the tab: no date, and no block that
+    could be lost - is the tab read as before. PURE."""
+    rows = list(values or [])
+    try:
+        h, col = _plan().table_index(rows, ("Symbol", "Days To Earnings"))
+    except Exception:  # noqa: BLE001 - a tab that the plan's reader cannot take is read as before
+        h, col = None, {}
+    if h is not None:
+        return (h, col.get("Symbol", -1), col.get("Next Earnings Date", -1), col.get("Next Ex-Div Date", -1),
+                col.get("Updated At (Riyadh)", -1), col.get("Source", -1))
+    hdr_i, cs, ce, cx, ca, cp = -1, -1, -1, -1, -1, -1
+    for i, row in enumerate(rows[:5]):
+        low = [str(c or "").strip().lower() for c in row]
+        if "symbol" in low:
+            hdr_i, cs = i, low.index("symbol")
+            for j, h_ in enumerate(low):
+                if "next earnings" in h_:
+                    ce = j
+                elif "ex-div" in h_ or "ex div" in h_:
+                    cx = j
+                elif h_ == "updated at (riyadh)":
+                    ca = j
+                elif h_ == "source":
+                    cp = j
+            break
+    return hdr_i, cs, ce, cx, ca, cp
+
+
 def _sheet_day(value: Any) -> Optional[str]:
     """A day that a CELL OF THE CALENDAR TAB holds and that is still ahead,
     read AS THE DAILY PLAN READS IT (daily_plan.parse_date), or None.
@@ -1158,12 +1239,7 @@ def _sheet_day(value: Any) -> Optional[str]:
     INSIDE a cell's text ("2026-10-20junk" is the 20th to it, and it blocks
     on it): so does this reader - until now such a cell was dropped here
     while the plan went on blocking on it. PURE but for the run's day."""
-    try:
-        from scripts.daily_plan import parse_date  # noqa: PLC0415
-    except ModuleNotFoundError:                # run as a file without the repository on its path (--selftest): as the plan itself does
-        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from scripts.daily_plan import parse_date  # noqa: PLC0415
-    day = parse_date(value)
+    day = _plan().parse_date(value)
     return day.isoformat() if (day is not None and day >= _run_day()) else None
 
 
@@ -1192,16 +1268,11 @@ def harvest_names(values: List[List[Any]], record: Optional[Dict[str, Any]]) -> 
     if not (isinstance(count, int) and not isinstance(count, bool) and count > 0 and isinstance(keys, str) and keys):
         return []
     names: List[str] = []
-    cs = -1
-    for i, row in enumerate((values or [])[:5]):
-        low = [str(c or "").strip().lower() for c in row]
-        if "symbol" in low:
-            cs = low.index("symbol")
-            for r in values[i + 1:]:
-                sym = str(r[cs] if cs < len(r) else "").strip().upper()
-                if sym and sym != "SYMBOL" and sym not in names:
-                    names.append(sym)
-            break
+    hdr_i, cs = _prior_table(values)[:2]      # (P1-3 of ac0eff29: the symbol column of the table that the plan reads)
+    for r in (list(values or [])[hdr_i + 1:] if (hdr_i >= 0 and cs >= 0) else []):
+        sym = str(r[cs] if cs < len(r) else "").strip().upper()
+        if sym and sym != "SYMBOL" and sym not in names:
+            names.append(sym)
     for some in (names, names[:count]):
         if len(some) == count and hashlib.sha256("\n".join(sorted(some)).encode("utf-8")).hexdigest() == keys:
             return list(some)
@@ -1309,21 +1380,7 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
     if not values:
         return out
     kept_keys = {class_key(k) for k in keep} if isinstance(keep, (list, tuple, set)) else set()      # the securities that are kept, by any spelling
-    hdr_i, cs, ce, cx, ca, cp = -1, -1, -1, -1, -1, -1
-    for i, row in enumerate(values[:5]):
-        low = [str(c or "").strip().lower() for c in row]
-        if "symbol" in low:
-            hdr_i, cs = i, low.index("symbol")
-            for j, h in enumerate(low):
-                if "next earnings" in h:
-                    ce = j
-                elif "ex-div" in h or "ex div" in h:
-                    cx = j
-                elif h == "updated at (riyadh)":
-                    ca = j
-                elif h == "source":
-                    cp = j
-            break
+    hdr_i, cs, ce, cx, ca, cp = _prior_table(values)      # (P1-3 of ac0eff29: the table and its columns as the plan finds them)
     if hdr_i < 0 or cs < 0:
         return out
     for row in values[hdr_i + 1:]:
