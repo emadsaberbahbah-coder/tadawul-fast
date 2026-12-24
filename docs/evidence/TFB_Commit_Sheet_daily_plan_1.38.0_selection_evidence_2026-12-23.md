@@ -1664,3 +1664,78 @@ write, exit 2, and the last page and record stand.
   of them, the 136 before them none.
 - Local runs on this tree: the CI lean list - 12,360 passed, 26 skipped, none failed; the 36 non-lean files that touch the changed scripts, with the request-outcomes file:
   1,738 passed, 10 skipped.
+
+## After the review of eb40a90f
+
+ChatGPT confirmed the head and held it: *"All three previous P1 corrections and the capacity P2 pass their original cases. I found
+three remaining blockers and two smaller findings."* It gave 32 further cases as source (18 failed on that head). The second
+finding is a regression that the last step introduced, and it is said so here. Its direction for this step: *"I would keep the
+next correction narrow. The important invariant is that a change of container alone cannot erase a uniquely attributable adverse
+report, and a count cannot cease to matter merely because an earlier report has passed."* Still the same versions; no scoring
+weight, entry level or order of the candidates changes.
+
+### The reviewer's sixth suite
+
+`tests/test_calendar_review_eb40a90f.py` is the reviewer's source as it was given (SHA-256
+`9be7d22381a9a160ce9a69ff7fbd6e37e7c014270670cd9983731b4326bc81dc`, the reviewer's own figure; the pasted copy was checked line by
+line against the reviewer's page). On eb40a90f it gives 18 failed and 14 passed here too, group by group as in the reviewer's table
+(count across midnight 4/4, sole security key 8/4, fiscal values 2/2, descriptive names 3/2, two erasures 1/2). On this head all
+32 pass, with the 163 before them.
+
+### P1-1 - a count is answered by its own day or by the original publication
+
+*"The remaining problem is the comparison days <= n ... The sync restores 9 November, accepts zero days as sufficiently near to
+answer the count of three, and publishes. The restored date has passed by the cut. The unresolved count has disappeared."* The
+last step let any carried day that was at least as near as the count answer it. *"An unproven count needs an independently
+established matching day, or proof that the count belongs to the original publication. An earlier report can coexist with a later
+one. It cannot dispose of the evidence of that later report."*
+
+`count_alone()` now decides in this order:
+
+- **The original publication.** With the plan's own name back on a header that was read by likeness, and the record's copy of
+  its date back on every row whose date cell is blank, the tab is the page that the record speaks of (its digest). Then only the
+  header's name or dates were taken off: every count is the last run's own, and the record restores what is still ahead. P2-2
+  (*"it needs to restore every erased original date together"*) is closed by the same step: two erased dates no longer stop the
+  run.
+- **Else a matching day, row by row.** The day that the run carries for the symbol is exactly the count's own day: the run's day
+  and the count's days after it. An earlier day, or a later one, answers nothing.
+- Every other such row is named by its row and symbol (ruling 1), nothing is published and the run exits 2.
+
+### P1-2 - the sole key of a box names its entry (a regression of the last step)
+
+*"The parent ticker, security key and child code all agree. The only complete code available to establish the parent's identity
+is removed because its value contains a report."* The last step made a security's key over nothing but reports the label of those
+reports, and no name of the box. An entry whose only code was that key then named no code at all, and its near day was nobody's.
+*"Retain the sole consistent security key for adverse evidence when the enclosing name has no independently established
+conflicting identity. Preserve the separation of an independently identified child where the parent already has its own
+established identity. This should be a two-stage resolution within the existing resolver."*
+
+`named()` hands such keys to its caller apart, as labels. The one resolver decides in two stages: first what the report's names
+establish without them; then, only where they establish no security at all, the labels are its names too. An entry with a code of
+its own keeps the label apart, as in the last step; two labels of two securities with no other identity are still of two codes.
+
+### P1-3 - a day in a list is a day
+
+*"A list changes whether the distant report obtains replacement authority ... Carry the indication that a calendar day was
+encountered through the existing bounded traversal, including scalar values inside lists. Avoid another independent search."* The
+search of an object's own fields (`dated`) is gone. The mark that a calendar day stands in an object of a name's box is set by the
+one examination, in the object's fields and in the lists under them, as deep as it goes (`seen`, `a_day`).
+
+### P2-1 - every field that ends in "name" is description
+
+*"issuerName, displayName, legalName ... Recognize these explicit descriptive roles. Keep actual identifier fields subject to the
+conflict rule."* `describes()` takes every key whose letters end in "name", in any case. The identifier fields (code, symbol,
+ticker) are no such key; they and every other field still put an entry in doubt when they hold a second code.
+
+### Evidence
+
+- The reviewer's 32 cases: 18 failed and 14 passed on eb40a90f; 32 pass here. The 163 before them pass.
+- `tests/test_calendar_request_outcomes.py` holds 1,022 cases: the 954 of the last step, the reviewer's 32 and 36 of this step
+  (zf1: six changes of a two-row tab under an honest empty answer and under a 503; zf2: eight entries with one key, two keys, and
+  a code of their own; zf3: seven boxes with a day in a list, and without; zf4: nine keys beside the code).
+- Expectations of the last step that changed, in that file: the rows that count alone are named by row and symbol, and one day no
+  longer answers a count of 2 and a count of 5 together (the reviewer asked for that reconsideration); the diagnostic's words.
+- Twelve deliberate breaks of the new lines are each caught by a directed case of this file; the reviewer's 32 cases catch
+  eight of them.
+- Local runs on this tree: the CI lean list - 12,360 passed, 26 skipped, none failed; the 36 non-lean files that touch the changed scripts, with the request-outcomes file:
+  1,806 passed, 10 skipped.

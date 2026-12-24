@@ -3402,7 +3402,7 @@ def test_ze1_a_count_that_stands_alone_is_carried_or_refused(monkeypatch, capsys
                                 run_of=ran(original, ("QQA.US",)), day=TODAY, today=TODAY)
     said = capsys.readouterr().err
     if want == 2:
-        assert code == 2 and not writes and grid == page and "count the days to a report and give no date that can be carried (QQA.US)" in said, (name, code)
+        assert code == 2 and not writes and grid == page and "count the days to a report and give no date that answers the count (row 2: QQA.US)" in said, (name, code)
         return
     assert code == 0 and writes == 1 and "count the days to a report" not in said, (name, code)
     seen, kind = cut_reads(grid, monkeypatch, names=("QQA.US",))
@@ -3415,25 +3415,114 @@ def test_ze1_a_count_that_stands_alone_is_carried_or_refused(monkeypatch, capsys
 
 
 def test_ze1_which_rows_count_alone(monkeypatch):
-    """count_alone(): every row of the table is looked at - also one whose symbol is no ticker, since the plan reads them all; a row
-    is resolved by a date in the plan's own column, or by a carried day that is at least as near as its count."""
+    """count_alone(): every row of the table is looked at - also one whose symbol is no ticker, since the plan reads them all - and
+    each is named by its row and symbol (ruling 1 on eb40a90f). A row is resolved by a date in the plan's own column, or by a carried
+    day that is EXACTLY the count's own day (P1-1 of eb40a90f: "an earlier report can coexist with a later one. It cannot dispose of
+    the evidence of that later report" - one day no longer answers a count of 2 and a count of 5 together)."""
     monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY)
     tab = [list(sync.HEADERS), ["QQA.US", "", 2], ["QQB.US", _N, 2], ["QQH.US", "", ""], ["QQK.US", "", -1], ["TOTAL", "", 3], ["QQA.US", "", 5],
            ["QQM.US", "11/12/2026", 0], ["QQP.US", "no date", "2 days"]]
-    assert sync.count_alone(tab) == ["QQA.US", "TOTAL", "QQP.US"]
-    assert sync.count_alone(tab, {"QQA.US": {"e": _N}, "TOTAL": {"e": "2026-11-14"}, "QQP.US": {"e": "2026-11-12"}}) == ["TOTAL"]      # the 14th is later than three days from the 10th
-    assert sync.count_alone(tab, {"QQA.US": {"e": "2026-11-13"}}) == ["QQA.US", "TOTAL", "QQP.US"]      # the 13th answers the count of 5, and not the count of 2
+    assert sync.count_alone(tab) == ["row 2: QQA.US", "row 6: TOTAL", "row 7: QQA.US", "row 9: QQP.US"]
+    assert sync.count_alone(tab, {"QQA.US": {"e": _N}, "TOTAL": {"e": "2026-11-13"}, "QQP.US": {"e": "2026-11-12"}}) == ["row 7: QQA.US"]      # the 12th is two days from the 10th, not five
+    assert sync.count_alone(tab, {"QQA.US": {"e": "2026-11-15"}, "TOTAL": {"e": "2026-11-12"}}) == ["row 2: QQA.US", "row 6: TOTAL", "row 9: QQP.US"]      # an EARLIER day than the count's answers nothing
     assert sync.count_alone([["Symbol", "Next Earnings Date"], ["QQA.US", ""]]) == [] and sync.count_alone([]) == [] and sync.count_alone(None) == []
-    like = [["Symbol", "Next Earnings", "Days To Earnings"], ["QQA.US", _N, 2], ["QQB.US", _F, 2], ["QQH.US", "2026-11-09", 0]]
+    like = [["Symbol", "Next Earnings", "Days To Earnings"], ["QQA.US", _N, 2], ["QQB.US", _F, 2], ["QQH.US", "2026-11-09", 0], ["QQK.US", "2026-11-11", 3]]
     assert sync._prior_table(like)[2:3] + sync._prior_table(like)[6:] == (1, 2, True)
     prior = sync.parse_prior(like)
-    assert prior["QQA.US"]["e"] == _N and prior["QQA.US"].get("e_seen", "") == "" and sync.count_alone(like, prior) == ["QQB.US", "QQH.US"]      # a later day, and a day that has passed
+    assert prior["QQA.US"]["e"] == _N and prior["QQA.US"].get("e_seen", "") == ""
+    assert sync.count_alone(like, prior) == ["row 3: QQB.US", "row 4: QQH.US", "row 5: QQK.US"]      # a later day, a day that has passed, and a nearer day beside a count of three
     # a day that is read by likeness is carried WITHOUT the time that the row's note gives: under the plan's own header the same row keeps it
     note = "EODHD via calendar_provider [earnings: answered at 2026-11-08 15:16]"
     own = [list(sync.HEADERS), ["QQA.US", _N, 2, "", "", "2026-11-08 15:16", note]]
     renamed = [["Next Earnings" if c == "Next Earnings Date" else c for c in own[0]], list(own[1])]
     assert sync.parse_prior(own)["QQA.US"]["e_seen"] == "2026-11-08 15:16" and sync.parse_prior(renamed)["QQA.US"]["e_seen"] == ""
     assert sync.parse_prior(renamed)["QQA.US"]["e"] == _N and sync._prior_table(renamed)[7] is True and sync._prior_table(own)[7] is False
+
+
+# ---- after ChatGPT's review of eb40a90f (the sixteenth HOLD: three P1, two P2; its 32 cases are imported at the end) ----
+
+@pytest.mark.parametrize("status", [200, 503])
+@pytest.mark.parametrize("name,done,names,want", [
+    # the original publication: with the header's own name and every erased date back, the tab is the record's page
+    ("the header renamed and nothing else: the counts are the run's own, a day old", dict(b1="Next Earnings"), ("QQA.US", "QQB.US"), "RECORD"),
+    ("the header renamed and both dates erased", dict(b1="Next Earnings", b2="", b3=""), ("QQA.US", "QQB.US"), "RECORD"),
+    ("both dates erased under the plan's own header", dict(b2="", b3=""), ("QQA.US", "QQB.US"), "RECORD"),
+    # a count that is not the publication's own needs its own day, exactly
+    ("a nearer day by likeness beside a count of three: no row's count is shown to be the publication's", dict(b1="Next Earnings", b2="2026-11-11", c2=3), ("QQA.US", "QQB.US"), "row 2: QQA.US, row 3: QQB.US"),
+    ("one date erased, and the count of the OTHER row changed: neither is the publication's", dict(b2="", c3=7), ("QQA.US", "QQB.US"), "row 2: QQA.US"),
+    ("both dates erased and one count changed: both rows stand open", dict(b2="", b3="", c3=9), ("QQA.US", "QQB.US"), "row 2: QQA.US, row 3: QQB.US")])
+def test_zf1_a_count_is_answered_by_its_own_day_or_by_the_original_publication(monkeypatch, capsys, name, done, names, want, status):
+    """P1-1 of eb40a90f: "An unproven count needs an independently established matching day, or proof that the count belongs to the
+    original publication ... For the conflicting cases above, exit 2 with no writes." P2-2: "It needs to restore every erased
+    original date together before comparing the reconstructed page with the stored digest." On the 9th QQA.US has an authenticated
+    24 December and QQB.US the 12th; a person changes the tab; the next run is on the 10th."""
+    as_the_workflow_asks(monkeypatch)
+    original = runs(monkeypatch, (names, dict(respond=each({"QQA.US": _F, "QQB.US": _N}), day=NINTH, today=NINTH)))
+    assert [r[:3] for r in original[1:]] == [["QQA.US", _F, 45], ["QQB.US", _N, 3]]
+    page = [list(r) for r in original]
+    for (r, c), key in (((0, 1), "b1"), ((1, 1), "b2"), ((2, 1), "b3"), ((1, 2), "c2"), ((2, 2), "c3")):
+        if key in done:
+            page[r][c] = done[key]
+    capsys.readouterr()
+    code, grid, writes = synced(monkeypatch, earnings({"earnings": []}, status=status), main=names, held_=(), calendar=[list(r) for r in page],
+                                run_of=ran(original, names), day=TODAY, today=TODAY)
+    said = capsys.readouterr().err
+    if want == "RECORD":
+        assert code == 0 and writes == 1 and "count the days to a report" not in said and [r[:3] for r in grid[1:]] == [["QQA.US", _F, 44], ["QQB.US", _N, 2]], (name, code, grid)
+    else:
+        assert code == 2 and not writes and grid == page and ("give no date that answers the count (%s)" % want) in said, (name, code, said[-300:])
+
+
+_ZF_OWN = {"code": "QQA.US", "report_date": _F}
+
+
+@pytest.mark.parametrize("name,entry,mine,its", [
+    # no security is established without it: the label of the box's reports is the entry's name too
+    ("the sole key over its own report", {"code": {"QQA.US": _ZF_OWN}}, _N, ""),
+    ("... over a report that names itself by the key alone", {"code": {"QQA.US": {"report_date": _F}}}, _N, ""),
+    ("... beside a ticker without its venue and the company's name", {"ticker": "QQA", "code": {"QQA.US": [_ZF_OWN], "name": "QQA.com"}}, _N, ""),
+    ("the sole key is another requested security's: the entry is that security's", {"code": {"QQB.US": {"code": "QQB.US", "report_date": _F}}}, "", _N),
+    # the entry has an identity of its own: the label stays the child's (the last step's rule)
+    ("a code of its own beside the box", {"symbol": "QQA.US", "code": {"QQB.US": {"code": "QQB.US", "report_date": _F}}}, _N, _F),
+    ("a whole code in the box itself", {"code": {"value": "QQA.US", "QQB.US": {"code": "QQB.US", "report_date": _F}}}, _N, _F),
+    # no single security: refused, as before
+    ("two labels and no other identity", {"code": {"QQA.US": _ZF_OWN, "QQB.US": {"code": "QQB.US", "report_date": _F}}}, _F, _F),
+    ("the sole key beside another security's ticker", {"ticker": "QQB", "code": {"QQA.US": _ZF_OWN}}, _F, "")])
+def test_zf2_the_sole_key_of_a_box_names_its_entry(name, entry, mine, its):
+    """P1-2 of eb40a90f, a regression of that step: "The only complete code available to establish the parent's identity is removed
+    because its value contains a report." "Retain the sole consistent security key for adverse evidence when the enclosing name has
+    no independently established conflicting identity. Preserve the separation of an independently identified child where the parent
+    already has its own established identity." The entry's own day is the 12th; a report under the key says 24 December."""
+    got = cp._earnings_read({"earnings": [dict(entry, report_date=_N)]}, ["QQA.US", "QQB.US"], TODAY)
+    assert (got["QQA.US"][0], got["QQA.US"][2], got["QQB.US"][0], got["QQB.US"][2]) == ("malformed", mine, "malformed", its), (name, got)
+
+
+@pytest.mark.parametrize("name,box,want", [
+    ("the day in a list", {"code": "QQA.US", "date": ["2026-09-30"]}, "malformed"),
+    ("... in a list of a list", {"code": "QQA.US", "date": [["2026-09-30"]]}, "malformed"),
+    ("... among other values of a list", {"value": "QQA.US", "periods": ["Q3", 2026, "2026-09-30T00:00:00"]}, "malformed"),
+    ("... in a list under the security's key", {"QQA.US": ["2026-09-30"]}, "malformed"),
+    ("... in an object of a list", {"value": "QQA.US", "reports": [{"period": "2026-09-30"}]}, "malformed"),
+    ("a list that holds no day: quiet", {"code": "QQA.US", "date": ["Q3 2026", 2026, None]}, "answered"),
+    ("identity in lists: quiet", {"value": ["QQA.US"], "exchange": ["US"]}, "answered")])
+def test_zf3_a_day_in_a_list_of_a_name_s_box_is_a_day(name, box, want):
+    """P1-3 of eb40a90f: "A list changes whether the distant report obtains replacement authority. The fiscal field establishes no
+    announcement date in any of those forms. Carry the indication that a calendar day was encountered through the existing bounded
+    traversal, including scalar values inside lists." Under the answer's own symbol, beside a list entry of 24 December."""
+    got = cp._earnings_read({"earnings": [dict(_ZE_FA)], "symbol": box}, ["QQA.US", "QQB.US"], TODAY)
+    assert got["QQA.US"][0] == want and got["QQA.US"][2] == _F, (name, got)
+    near = cp._earnings_read({"earnings": [{"code": box, "report_date": _N}]}, ["QQA.US", "QQB.US"], TODAY)      # ... and as the name of an entry: its near day is kept
+    assert near["QQA.US"][0] == "malformed" and near["QQA.US"][2] == _N, (name, near)
+
+
+@pytest.mark.parametrize("key,want", [("issuerName", _NAMED_SO), ("displayName", _NAMED_SO), ("legalName", _NAMED_SO), ("security_name", _NAMED_SO),
+                                      ("Short Name", _NAMED_SO), ("NAME", _NAMED_SO), ("symbol", _TWO), ("ticker", _TWO), ("alias", _TWO)])
+def test_zf4_every_field_that_ends_in_name_is_description(key, want):
+    """P2-1 of eb40a90f: "These equivalent descriptive fields still lose the near report ... Recognize these explicit descriptive
+    roles. Keep actual identifier fields subject to the conflict rule." A key whose letters end in "name" is description; an
+    identifier field, or any other field, that holds a text of a foreign code's shape still puts the entry in doubt."""
+    got = cp._earnings_read({"earnings": [{"code": {"code": "JD.US", key: "JD.com"}, "report_date": _N}]}, ["JD.US", "QQB.US"], TODAY)
+    assert got["JD.US"] == ("malformed", want, _N if want == _NAMED_SO else ""), (key, got)
 
 
 _ZE_FA = {"code": "QQA.US", "report_date": _F}
@@ -4034,4 +4123,12 @@ if _REVIEW is None or hasattr(_REVIEW, "test_incomplete_scan_cannot_authorize_a_
         test_count_ground,
         test_description,
         test_fiscal_box,
+    )
+    # ... and its 32 for eb40a90f (18 of them failed on that head), as they were given (sha256 9be7d22381a9a160ce9a69ff7fbd6e37e7c014270670cd9983731b4326bc81dc)
+    from tests.test_calendar_review_eb40a90f import (  # noqa: E402,F401
+        test_caption,
+        test_fiscal_values,
+        test_only_key,
+        test_rollover,
+        test_two_erasures,
     )

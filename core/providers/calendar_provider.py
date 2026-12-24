@@ -26,6 +26,15 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of eb40a90f (P1-2, P1-3, P2-1), still 1.5.0, all in
+_earnings_read: THE SOLE KEY OF A BOX NAMES ITS ENTRY (named, the resolver) -
+a key over nothing but reports is handed to the resolver apart, as a label,
+and where the entry's names establish no security without it the label is
+its name too (the last step had left such an entry with no code at all, and
+its near day was nobody's). A DAY IN A LIST IS A DAY (examine, a_day): the
+mark that a calendar day stands in an object of a name's box is set by the
+one traversal, also inside the object's lists; the search of its own
+(dated) is gone. EVERY FIELD THAT ENDS IN "NAME" IS DESCRIPTION (describes).
 After the review of a23f06d2 (P1-2, P1-3), still 1.5.0, all in _earnings_read:
 A DAY IN A NAME'S BOX IS A REPORT WITHOUT A REPORT DATE (examine, dated): what
 stands in a name's box stays quiet only while it is identity - an object there
@@ -868,12 +877,14 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     #      entry "of two codes", and QQA's near day was lost. A key over anything else - an object with content of its
     #      own, a plain value, an empty list - names its security for the box, as before, and a second security there is
     #      still refused ("continue refusing genuine identity conflicts within the same report").
-    DESCRIBES = ("name", "companyname", "longname", "shortname", "fullname", "description", "exchange", "exchangename", "exchangecode",
-                 "exchangeshortname", "market", "venue", "mic", "country", "currency", "type", "sector", "industry")
+    DESCRIBES = ("name", "description", "exchange", "exchangecode", "market", "venue", "mic", "country", "currency", "type", "sector", "industry")
 
     def describes(key: Any) -> bool:
-        """Whether a field says what a security is called or where it trades: its role is description (A)."""
-        return isinstance(key, str) and "".join(ch for ch in key.lower() if "a" <= ch <= "z") in DESCRIBES
+        """Whether a field says what a security is called or where it trades: its role is description (A). Every field
+        whose key ends in "name" is one (P2-1 of eb40a90f: issuerName, displayName, legalName, as companyName was) -
+        the identifier fields (code, symbol, ticker) are no such key, and stay under the rule of conflict."""
+        letters = "".join(ch for ch in key.lower() if "a" <= ch <= "z") if isinstance(key, str) else ""
+        return letters in DESCRIBES or letters.endswith("name")
 
     def reports_only(value: Any, depth: int = 0) -> bool:
         """Whether a value is a report, or holds nothing but reports - in a list, a marker or an object (B)."""
@@ -884,8 +895,17 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             return 0 < len(parts) <= 5000 and depth < 6 and all(reports_only(x, depth + 1) for x in parts)
         return False
 
-    def named(value: Any, depth: int = 0, name: bool = True) -> List[Any]:
-        """Every value that a name field holds by its role (name: the role is a name's - else only a whole code is taken)."""
+    # P1-2 of eb40a90f - B took the parent's SOLE identity: {"code": {"QQA.US": {a report of QQA}}, "report_date": near} named
+    # no code at all once its key was the child's alone, and the near day was nobody's. "Retain the sole consistent
+    # security key for adverse evidence when the enclosing name has no independently established conflicting identity.
+    # Preserve the separation of an independently identified child where the parent already has its own established
+    # identity ... a two-stage resolution within the existing resolver. Determine the enclosing identity and the child
+    # identities before deciding which keys contribute to each." named() hands such keys to the caller apart (labels),
+    # and the ONE resolver decides: first what the report's names establish without them; then, only where they
+    # establish no security at all, the labels are its names too.
+    def named(value: Any, depth: int = 0, name: bool = True, labels: Optional[List[Any]] = None) -> List[Any]:
+        """Every value that a name field holds by its role (name: the role is a name's - else only a whole code is taken).
+        labels: takes the keys that stand over nothing but report(s) - the labels of those reports, no names here."""
         if not isinstance(value, (tuple, list, dict)):
             return [value] if (name or is_code(value)) else []
         if depth > 6 or len(value) > (5001 if isinstance(value, tuple) else 5000):
@@ -898,11 +918,14 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             for k, part in value.items():
                 if describes(k):
                     continue                       # what it is called, where it trades: description (A)
-                if is_code(k) and not reports_only(part):
-                    out.append(k)                  # a security's code as a key - unless it stands over nothing but report(s) (B)
-                out += named(part, depth + 1, k in NAMES)
+                if is_code(k):
+                    if not reports_only(part):
+                        out.append(k)              # a security's code as a key ...
+                    elif labels is not None:
+                        labels.append(k)           # ... unless it stands over nothing but report(s) (B): their label
+                out += named(part, depth + 1, k in NAMES, labels)
             return out
-        return [x for part in (value[1:] if isinstance(value, tuple) else value) for x in named(part, depth + 1, name)]
+        return [x for part in (value[1:] if isinstance(value, tuple) else value) for x in named(part, depth + 1, name, labels)]
 
     def in_box(value: Any) -> bool:
         """Whether a name field stands in a list or an object (also inside a marker)."""
@@ -921,33 +944,33 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         "message": ...}) give none: they name nothing and date nothing."""
         return any(isinstance(x, str) and x.strip() for g in names_of(value) for x in named(g))
 
-    def dated(value: Dict[str, Any]) -> bool:
-        """Whether an object gives a calendar day in a field of its own - a fiscal date, or any other: 2026-09-30, also with
-        a time after it. With no report date beside it, it is a report that says no day of announcement."""
-        for k, x in value.items():
-            for one in (within(x) if isinstance(x, tuple) else [x]):
-                t = one.strip() if isinstance(one, str) else ""
-                if (len(t) >= 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:10])
-                        and (len(t) == 10 or t[10] in "T ") and _parse_date(t[:10]) is not None):
-                    return True
-        return False
+    def a_day(text: Any) -> bool:
+        """Whether a text is a calendar day: 2026-09-30, also with a time after it."""
+        t = text.strip() if isinstance(text, str) else ""
+        return (len(t) >= 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:10])
+                and (len(t) == 10 or t[10] in "T ") and _parse_date(t[:10]) is not None)
 
     def lent(value: Dict[str, Any], around: List[Any]) -> List[Any]:
         """All the identities of an object: its own names - and before them, when none of those is a code, the ones around it."""
         return names_of(value) if says_a_code(value) else list(around) + names_of(value)
 
     def examine(value: Any, under: Any = None, depth: int = 0, keys: Tuple[str, ...] = (), around: Tuple[Any, ...] = (),
-                box: Optional[List[Any]] = None, told: bool = False, quiet: bool = False) -> List[Any]:
+                box: Optional[List[Any]] = None, told: bool = False, quiet: bool = False, seen: Optional[List[bool]] = None) -> List[Any]:
         """Every report that a value holds, each with all its identities (KEY) and its own days (DAYS).
         under: the key that the value stands under; keys: the keys above it that are a security's code; around: the names
         that it inherits - those of the object it stands inside; box: when the value is (part of) a report date, the list
         that takes the values found in it - the days of the report whose date it is; told: it stands under a security's
         code - directly, or through lists (P1-1 of ac0eff29: "keep the enclosing security identity through lists until the
         relevant object is examined"); quiet: it stands inside a NAME's box, where only a report is found - what else
-        stands there is the name's, and is read by its role (named)."""
+        stands there is the name's, and is read by its role (named); seen: the mark of the nearest object above it inside
+        a name's box - set where a calendar day stands in that object, directly or inside its lists (P1-3 of eb40a90f:
+        "carry the indication that a calendar day was encountered through the existing bounded traversal, including scalar
+        values inside lists")."""
         if not isinstance(value, (tuple, list, dict)):
             if box is not None:
                 box.append(value)
+            if seen is not None and a_day(value):
+                seen[0] = True
             return []
         looked[0] += 1
         if depth > 6 or looked[0] > 20000:
@@ -973,25 +996,23 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             if not mine:
                 mine.append(None)                  # a report date that holds no value of its own
             return out
-        # P1-2 of a23f06d2 ("a fiscal-only report disappears inside a name field"): quiet had hidden EVERY object of a name's
-        # box that gave no report date - also {"code": QQA, "date": "2026-09-30"}, under the answer's own "symbol": a report
-        # of QQA that says its fiscal day and no day of announcement. The far date of the list then replaced the near one
-        # that was known. "Ordinary identity metadata may remain quiet. A separately identifiable report carrying a fiscal
-        # date without an announcement date must still make the answer malformed": in a name's box, an object that gives a
-        # calendar day in a field of its own is such a report - whoever names it (itself, a security's key above it, the
-        # box, the entry). The day dates nobody. I cannot tell a fiscal day from another one: every day there counts.
-        if isinstance(value, dict) and depth and (dated(value) if quiet else (told or identified(value))):
-            # AN IDENTIFIED OBJECT THAT GIVES NO REPORT DATE - one that gives a name, or stands under a security's code - is a
-            # report of its issuer that has no date, wherever the examination finds it: in a report date (P1-3 of 6c6d7cee),
-            # beside the list, inside an entry. In a report date it is no value of that date either - whatever it dates is
-            # not the report whose box it stands in. (The object that an examination STARTS from is not one: the answer's own
-            # names are what its entries inherit, and an entry of the list is read by the list's own rules.)
+        if isinstance(value, dict) and depth and not quiet and (told or identified(value)):
             if box is not None:
                 box.append(None)
             box = None
             dateless: Dict[Any, Any] = dict(value)
             dateless[KEY], dateless[DAYS] = every, [None]
             out.append(dateless)
+        # P1-2 of a23f06d2 ("a fiscal-only report disappears inside a name field"): quiet had hidden EVERY object of a name's
+        # box that gave no report date - also {"code": QQA, "date": "2026-09-30"}, under the answer's own "symbol": a report
+        # of QQA that says its fiscal day and no day of announcement. "Ordinary identity metadata may remain quiet. A
+        # separately identifiable report carrying a fiscal date without an announcement date must still make the answer
+        # malformed": in a name's box, an object in which a calendar day stands is such a report - whoever names it. The
+        # day dates nobody. I cannot tell a fiscal day from another one: every day there counts. P1-3 of eb40a90f: the day
+        # was looked for in the object's own fields alone, and "date": ["2026-09-30"] hid it again - "a list changes
+        # whether the distant report obtains replacement authority". The mark is set by this one traversal, in the
+        # object's fields and in the lists under them, as deep as it goes (seen).
+        mark = [False] if (quiet and isinstance(value, dict) and depth) else seen
         for k, part in parts:
             hush = quiet or (isinstance(value, dict) and k in NAMES)      # a name's box: of what stands in it only a report is found
             if k is not None and is_code(k):
@@ -1002,9 +1023,15 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
                     box.append(None)
                     if not isinstance(part, dict) and not hush:
                         out.append({KEY: list(mine_) + list(dict.fromkeys(keys + (k,))), DAYS: [None]})
-                out += examine(part, k, depth + 1, keys + (k,), mine_, None, True, hush)
+                out += examine(part, k, depth + 1, keys + (k,), mine_, None, True, hush, mark)
                 continue
-            out += examine(part, under if k is None else k, depth + 1, keys, mine_, box, told and k is None, hush)
+            out += examine(part, under if k is None else k, depth + 1, keys, mine_, box, told and k is None, hush, mark)
+        if mark is not seen and mark[0]:           # an object of a name's box in which a day stands: a report without a report date
+            if box is not None:
+                box.append(None)
+            marked: Dict[Any, Any] = dict(value)
+            marked[KEY], marked[DAYS] = every, [None]
+            out.append(marked)
         return out
     astray = "the answer holds a report that is no entry of its earnings list"
     days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
@@ -1107,7 +1134,10 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # names: when all that can be read name ONE requested security, the entry is that security's - malformed, and its day
         # is kept for blocking; when they conflict, it is nobody's, and the doubt is the whole request's.
         marked = any(isinstance(g, tuple) for g in given)
-        told = [x for g in given for x in named(g)]      # (a name in a marker, a list or an object: every value that it holds)
+        labels: List[Any] = []
+        told = [x for g in given for x in named(g, 0, True, labels)]      # (a name in a marker, a list or an object: every value that it holds)
+        if labels and not any(is_code(x) for x in told):      # P1-2 of eb40a90f: no security is established without them - the labels of the box's reports are its names
+            told += list(dict.fromkeys(labels))
         names = [n for n in told if isinstance(n, str) and n.strip()]
         if not names:
             entry = entry or "the answer holds an entry that names no code"

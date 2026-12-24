@@ -552,6 +552,19 @@ from zoneinfo import ZoneInfo
 # (43) THE RECORD'S ROOM IS LOOKED AT ON EVERY RUN OF THE EVIDENCE (P2;
 # main): since (41) a record can be too long with no unread security at all.
 # Added: 1 function (count_alone). Removed: 0.
+# After ChatGPT's review of eb40a90f (three P1, two P2), still 1.3.4:
+# (44) A COUNT IS ANSWERED BY ITS OWN DAY OR BY THE ORIGINAL PUBLICATION
+# (P1-1, P2-2; count_alone). (42) let any carried day at least as near as
+# the count answer it: a report of today answered a count of three that a
+# person had written, was published, had passed by the next cut, and the
+# count was gone. A carried day answers a count only when it is exactly the
+# count's own day. Before that the tab is held to the original publication:
+# with the plan's name back on a header read by likeness and the record's
+# copy of its date back on EVERY row whose date cell is blank, its digest is
+# the record's - then every count is the last run's own (two erased dates
+# no longer stop the run). The rows that stand open are named by row and
+# symbol.
+# Added: 0. Removed: 0.
 # (39) A CELL OF THE TAB IS READ AS THE PLAN READS IT (P1-5; _sheet_day,
 # parse_prior). The plan read 11/13/2026 and "2026-11-13 00:00:00" in the
 # cell and blocked; the sync read the cell by the supplier's strict form,
@@ -1261,9 +1274,10 @@ def _prior_table(values: Any) -> Tuple[int, int, int, int, int, int, int, bool]:
 
 
 def count_alone(values: Any, prior: Optional[Dict[str, Dict[str, Any]]] = None, record: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The symbols of the calendar tab's rows whose COUNT OF DAYS TO THE
-    REPORT STANDS ALONE: a count of nought or more, no date that the plan
-    reads beside it, and nothing that says which day it stands for.
+    """The rows of the calendar tab whose COUNT OF DAYS TO THE REPORT STANDS
+    ALONE, each as "row N: SYMBOL" (N as the sheet counts its rows): a count
+    of nought or more, no date that the plan reads beside it, and nothing
+    that says which day it stands for.
     P1-1 of ChatGPT's review of a23f06d2: "a changed table with a readable
     near count and a missing or ambiguous date column must preserve the
     adverse evidence or refuse publication ... Do not manufacture an
@@ -1275,29 +1289,40 @@ def count_alone(values: Any, prior: Optional[Dict[str, Dict[str, Any]]] = None, 
     could be gone, and nobody would have said that the report moved.
     prior: what this run carries from the tab, AFTER its record's copy was
     restored (main); record: the last run's whole record, when there is one.
-    A row is resolved, and not named here, when
-      - the plan reads a date in its own column (it then judges by the date,
-        as this run does), or
-      - the day that the run carries for the symbol - read from the one
-        column found by likeness, or restored from the record's copy - is AT
-        LEAST AS NEAR as the count says: carried, it blocks as the count
-        did. A later day does not answer a nearer count; or
-      - the counts are THE LAST RUN'S OWN: with the record's copy of its
-        date put back on each such row, the tab IS the page that the record
-        speaks of (its digest). Only dates were taken off; the record says
-        which day each count stood for, and restores what is still ahead of
-        it (a tab whose date was erased gets it back, as before). A count
-        that a person wrote is on no page of the run's.
+    P1-1 of the review of eb40a90f: "An unproven count needs an
+    independently established matching day, or proof that the count belongs
+    to the original publication. An earlier report can coexist with a later
+    one. It cannot dispose of the evidence of that later report." That step
+    let any carried day that was AT LEAST AS NEAR as the count answer it: a
+    report of today (nought days) answered a count of three that a person
+    had written, was published, had passed by the next cut - and the count
+    was gone. So:
+      - THE ORIGINAL PUBLICATION. With the plan's own name back on a header
+        that was read by likeness, and the record's copy of its date back
+        on EVERY row whose date cell is blank (P2-2: all of them together,
+        not only the rows that are still open), the tab is the page that
+        the record speaks of (its digest). Then only the header's name or
+        dates were taken off: every count is the last run's own, the record
+        says which day each stood for and restores what is still ahead of
+        it. No row is named.
+      - Else A MATCHING DAY, row by row: the day that the run carries for
+        the symbol - read from the one column found by likeness, or
+        restored from the record's copy - is EXACTLY the count's own day,
+        the run's day and the count's days after it. An earlier day, or a
+        later one, answers nothing.
     Every other such row is named: main() then publishes nothing and exits 2,
-    and the tab and the last run's record stay as they are. A count below
-    nought blocks nothing at the plan and is not looked at. Every row is
-    looked at, whatever its symbol's shape: the plan reads them all. PURE but
-    for the run's day."""
+    and the tab and the last run's record stay as they are. A row where the
+    plan reads a date in its own column is judged by the date, by the plan
+    as by this run, and is not looked at; nor is a count below nought, which
+    blocks nothing at the plan. Every other row is looked at, whatever its
+    symbol's shape (ruling 1: "an unresolved count must be visible. Name the
+    offending row and symbol in the diagnostic"). PURE but for the run's
+    day."""
     rows = list(values or [])
     h, cs, ce, _cx, _ca, _cp, cn, like = _prior_table(rows)
     if h < 0 or cs < 0 or cn < 0:
         return []
-    plan, own, out, where = _plan(), (-1 if like else ce), [], []
+    plan, own, open_ = _plan(), (-1 if like else ce), []
     for i, row in enumerate(rows[h + 1:], h + 1):
         sym = str(row[cs] if cs < len(row) else "").strip().upper()
         n = plan.num(row[cn] if cn < len(row) else "")
@@ -1305,31 +1330,37 @@ def count_alone(values: Any, prior: Optional[Dict[str, Dict[str, Any]]] = None, 
             continue
         if own >= 0 and plan.parse_date(row[own] if own < len(row) else "") is not None:
             continue
-        carried = str(((prior or {}).get(sym) or {}).get("e") or "")
-        try:
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", carried) and (_dt.date.fromisoformat(carried) - _run_day()).days <= n:
-                continue
-        except ValueError:
-            pass
-        where.append(i)
-        if sym not in out:
-            out.append(sym)
+        open_.append((i, sym, n))
+    if not open_:
+        return []
     took = (record or {}).get("harvest") if isinstance((record or {}).get("harvest"), dict) else {}
     copy = {str(k).strip().upper(): v for k, v in took["dates"].items()} if isinstance(took.get("dates"), dict) else {}
-    if out and own >= 0 and (record or {}).get("page_sha256"):
+    if ce >= 0 and (record or {}).get("page_sha256"):      # the original publication: the header's own name and every erased date put back
         back = [list(r) for r in rows]
-        for i in where:
-            was = copy.get(str(back[i][cs]).strip().upper())
-            if not (isinstance(was, list) and was and isinstance(was[0], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", was[0])):
-                return out
-            back[i] += [""] * (own + 1 - len(back[i]))
-            back[i][own] = was[0]
+        back[h] += [""] * (ce + 1 - len(back[h]))
+        back[h][ce] = "Next Earnings Date"
+        for i in range(h + 1, len(back)):
+            sym = str(back[i][cs] if cs < len(back[i]) else "").strip().upper()
+            was = copy.get(sym)
+            if sym and str(back[i][ce] if ce < len(back[i]) else "").strip() == "" and (
+                    isinstance(was, list) and was and isinstance(was[0], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", was[0])):
+                back[i] += [""] * (ce + 1 - len(back[i]))
+                back[i][ce] = was[0]
         try:
             from scripts import plan_publication as _pub  # noqa: PLC0415
             if _pub.page_sha(back, "calendar_sync") == record["page_sha256"]:
                 return []
         except Exception:  # noqa: BLE001 - a page that cannot be held to the record is not the record's
-            return out
+            pass
+    out = []
+    for i, sym, n in open_:
+        carried = str(((prior or {}).get(sym) or {}).get("e") or "")
+        try:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", carried) and (_dt.date.fromisoformat(carried) - _run_day()).days == n:
+                continue
+        except ValueError:
+            pass
+        out.append("row %d: %s" % (i + 1, sym))
     return out
 
 
@@ -2289,7 +2320,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
             _out(f"prior calendar: {not_its_own} - the dates that only the tab holds are carried without their time (they block when near and clear nothing)")
     alone = count_alone(prior_values, prior, last_run if (evidence_on and state == "whole") else None)
     if alone:      # P1-1 of a23f06d2: "must preserve the adverse evidence or refuse publication ... exit 2 with no writes"
-        _out(f"ERROR: {len(alone)} row(s) of {tab} count the days to a report and give no date that can be carried ({', '.join(alone[:5])}"
+        _out(f"ERROR: {len(alone)} row(s) of {tab} count the days to a report and give no date that answers the count ({', '.join(alone[:5])}"
              f"{', ...' if len(alone) > 5 else ''}): the plan blocks on such a count, and this run cannot say which day it stands for. "
              f"Nothing is published and the tab is preserved; restore the header 'Next Earnings Date' and the dates under it, or clear those counts")
         return 2
