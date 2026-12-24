@@ -262,7 +262,7 @@ def test_l9_a_dividend_of_a_day_without_trading_is_not_paid_in_a_horizon():
 
 
 def test_l9_a_bar_on_a_verified_day_without_trading_is_told():
-    got = L.one_source({"deep": RAW(DAYS[:40])}, [DAYS[30]], NONE)
+    got = L.one_source({"deep": RAW(DAYS[:40])}, [DAYS[30]], NONE, DAYS[:26])
     assert DAYS[30] in {r[0] for r in got.rows} and got.halts == {DAYS[30]}
     m = market({"KD1.US": got._replace(volume={d: 1e9 for d in DAYS[:40]}), L.SPY: name(flat())}, sessions=DAYS[:40])
     made = L.compute([receipt(primary=[("KD1.US", "BUY")])], m, 20000.0, DAYS[33])
@@ -300,10 +300,13 @@ def test_l9_bound_to_its_settings_and_to_each_receipt():
     ties = L.bind([], [r], [r], has, "of record")
     assert [x["event"] for x in ties] == ["settings", "decision"] and L.bind(ties, [r], [r], has, "of record") == []
     assert set(ties[0]) == {c["name"] for c in L.SCHEMA} - {"written_at", "run_id", "script_version"}
-    for every, settings, why in (([r], dict(has, capital=200000.0), "settings"), ([], has, "cannot be proven"), ([dict(r, parts={"primary": {"receipt_id": "r2"}})], has, "another one"),
+    for every, settings, why in (([r], dict(has, capital=200000.0), "settings"), ([dict(r, parts={"primary": {"receipt_id": "r2"}})], has, "another one"),
                                  ([dict(r, withdrawn={("primary", "KD1.US"): "x"})], has, "another one")):
         with pytest.raises(L.Unbound, match=why):
             L.bind(ties, every, every, settings, "of record")
+    later = dict(receipt(DAYS[27], primary=[("KD2.US", "BUY")]), parts={"primary": {"receipt_id": "r3"}}, withdrawn={})      # the first one's proof is away: the other is bound, and no session with a decision is called one without
+    assert [(x["event"], x["session"]) for x in L.bind(ties, [later], [later], has, "of record", {E.isoformat(): "missing", DAYS[26].isoformat(): "conflict"})] == [
+        ("decision", DAYS[27].isoformat()), ("conflict", DAYS[26].isoformat())]
     assert L.to_append(ties, []) == []                                       # what binds is no stream
     assert [x["event"] for x in L.bind(ties, [r], [r], dict(has, capital=1.0), "rehearsal")] == ["settings"]        # the rehearsals have settings of their own
 
@@ -427,24 +430,24 @@ def test_l8_main(monkeypatch, capsys):
     rc, said = _run(monkeypatch, capsys, t, now)
     assert rc == 0 and "nothing written" in said and t.loads == 0 and t.ledger is None
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 0 and t.loads == 1 and "read them back" in said, said
+    assert rc == 0 and t.loads == 2 and "read them back" in said, said        # what is bound first, and what became of it
     for word in ("KD1", "KD2", "k-e-y", "21333", "80000"):
         assert word not in said
     n = len(t.ledger)
     tied = [r["event"] for r in t.ledger if r["row_kind"] == "bound"]
     without = dr.missing_sessions([day.isoformat()], dt.date(2026, 11, 2), DAYS[33])
-    assert {e: tied.count(e) for e in set(tied)} == {"decision": 1, "settings": 1, "source": 3, "ties": 1, "missing": len(without), "state": 10} and len(without) > 5      # the session before the decision, and the nine told
+    assert {e: tied.count(e) for e in set(tied)} == {"decision": 1, "settings": 1, "source": 3, "ties": 2, "missing": len(without), "state": 10} and len(without) > 5      # the session before the decision, and the nine told
     assert {r["class"] for r in t.ledger} == {"of record"} and L.verify(t.ledger) == [] and "rehearsal: no decision of a finished session since 2026-11-02" in said
     t.bars = [x for x in bars if x["symbol"] != "KD1.US"] + [dict(x, source="research") for x in bars if x["symbol"] == "KD1.US"]      # the source that it was first followed on is gone: another one takes no place of it
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
     marks = t.ledger[n:]
     assert rc == 0 and {r["row_kind"] for r in marks} == {"evidence", "bound"} and {r["event"] for r in marks} == {"absent", "ties"} and "0 stream(s) told again" in said and "evidence that an earlier run had is missing" in said
     assert "primary, primary: no figure is said today" in said and "%" not in said.split("primary, primary:")[1].splitlines()[0]
-    t.bars, t.ledger, t.loads = bars, t.ledger[:n], 1
+    t.bars, t.ledger, t.loads = bars, t.ledger[:n], 2
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_START_SAR="800000")
     assert rc == 1 and "the settings are not those" in said and len(t.ledger) == n
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 0 and t.loads == 1 and len(t.ledger) == n and "0 new; 0 stream(s) told again" in said
+    assert rc == 0 and t.loads == 2 and len(t.ledger) == n and "0 new; 0 stream(s) told again" in said
     t.ledger = None
     monkeypatch.setattr(L, "append", lambda *a: setattr(t, "ledger", []))
     assert _run(monkeypatch, capsys, t, now, lost=True, TFB_PAPER_LEDGER_WRITE="on")[0] == 1                                                         # not read back: a failure
@@ -493,7 +496,7 @@ def test_l10_a_decision_whose_proofs_are_gone_is_not_no_decision(monkeypatch, ca
     t.sealed = _sealed(E, BUY1(), proofs=False)
     assert _run(monkeypatch, capsys, t, now)[0] == 1 and len(t.ledger) == n          # with the switch off nothing is written, not even the stop
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 1 and "of record: stopped: Unbound: a decision that the ledger follows cannot be proven any more" in said and [r["event"] for r in t.ledger[n:]] == ["absent", "ties"] and t.loads == 2
+    assert rc == 1 and "of record: stopped: Unbound: a decision that the ledger follows cannot be proven any more" in said and [r["event"] for r in t.ledger[n:]] == ["absent", "ties"] and t.loads == 3
     assert "no decision of a finished session" not in said.split("rehearsal:")[0] and "%" not in said      # no figure of the class was said
     t.sealed = []                                                            # and with every receipt gone
     assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 1
@@ -531,7 +534,7 @@ def test_l10_a_session_without_a_decision_never_gets_one_afterwards(monkeypatch,
     n, both = len(t.ledger), [*_sealed(E, BUY1()), *_sealed(later, BUY1(later))]
     t.sealed = both
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 1 and "a session that the ledger holds as without a decision has one now" in said and [r["event"] for r in t.ledger[n:]] == ["contradicted", "ties"] and t.loads == 2
+    assert rc == 1 and "a session that the ledger holds as without a decision has one now" in said and [r["event"] for r in t.ledger[n:]] == ["contradicted", "ties"] and t.loads == 3
     t.sealed = _sealed(later, BUY1(later))                                   # as it was: "an established contradiction stays blocked even if the evidence returns"
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
     assert rc == 1 and "stopped for good: a session that the ledger holds as without a decision has one now" in said and len(t.ledger) == n + 2 and L.verify(t.ledger) == []
@@ -545,7 +548,7 @@ def test_l10_a_session_without_a_decision_never_gets_one_afterwards(monkeypatch,
 
 
 @pytest.mark.parametrize("gone,word", [("settings", "not those that it sealed last"), ("decision", "not those that it sealed last"), ("missing", "not those that it sealed last"),
-                                       ("source", "not those that it sealed last"), ("ties", "were never sealed")])
+                                       ("source", "not those that it sealed last"), ("ties", "are not one chain")])
 def test_l10_a_tie_that_is_taken_away_is_not_made_again(gone, word, monkeypatch, capsys):
     """Its third case: the settings row was removed and the capital changed: the run ended well and told seven streams again."""
     t, now, _said = _ledger(monkeypatch, capsys, (E, BUY1()))
@@ -553,7 +556,7 @@ def test_l10_a_tie_that_is_taken_away_is_not_made_again(gone, word, monkeypatch,
     t.ledger = [r for r in whole if r is not next(x for x in whole if x["event"] == gone)]
     n = len(t.ledger)
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_START_SAR="800000")
-    assert rc == 1 and word in said and len(t.ledger) == n and t.loads == 1 and "%" not in said.split("rehearsal:")[0]
+    assert rc == 1 and word in said and len(t.ledger) == n and t.loads == 2 and "%" not in said.split("rehearsal:")[0]
     assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 1      # with the capital it was begun with too
     t.ledger = whole
     assert _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")[0] == 0
@@ -595,18 +598,19 @@ def test_l11_a_decision_of_record_changes_nothing_of_the_rehearsal(monkeypatch, 
     """A rehearsal's names were sized on the equity of the one portfolio, and a later decision of record changed that portfolio."""
     later = DAYS[DAYS.index(E) + 2]
     trial = receipt(E, primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], cls="rehearsal", prices={"KD2.US": 100.0})
-    t, now, said = _ledger(monkeypatch, capsys, (E, trial))
+    before = {"TFB_PAPER_REHEARSAL_FROM": "2026-11-02"}
+    t, now, said = _ledger(monkeypatch, capsys, (E, trial), TFB_PAPER_LEDGER_FROM="2027-01-04", **before)      # the decisions of record have not begun
     assert {r["class"] for r in t.ledger} == {"rehearsal"} and "1 decision(s) (rehearsal)" in said and "of record: no decision of a finished session" in said
     first = [dict(r) for r in t.ledger]
     t.sealed = [*_sealed(E, trial), *_sealed(later, BUY1(later))]
-    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on")
+    rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", **before)
     assert rc == 0 and "rehearsal: %d row(s) written before; 0 new; 0 stream(s) told again" % len(first) in said, said
     assert t.ledger[: len(first)] == first                                     # not one row of the rehearsal moved
     mine = lambda c: [r for r in t.ledger if r["class"] == c]  # noqa: E731
     record = mine("of record")
     assert record and L.verify(record) == [] and L.verify(mine("rehearsal")) == []
     count = lambda rows_, e: sum(1 for r in rows_ if r["event"] == e)  # noqa: E731
-    assert (count(record, "settings"), count(record, "decision"), count(record, "ties")) == (1, 1, 1) and count(mine("rehearsal"), "settings") == 1
+    assert (count(record, "settings"), count(record, "decision"), count(record, "ties")) == (1, 1, 2) and count(mine("rehearsal"), "settings") == 1
     assert {r["symbol"] for r in record if r["event"] == "source"} == {"KD1.US", L.SPY} and {r["symbol"] for r in mine("rehearsal") if r["event"] == "source"} == {"KD1.US", "KD2.US", L.SPY}
     assert {r["decision_session"] for r in record if r["row_kind"] == "name"} == {later.isoformat()} and {r["decision_session"] for r in mine("rehearsal") if r["row_kind"] == "name"} == {E.isoformat()}
     held = {(r["class"], r["session"]): r["event"] for r in t.ledger if r["event"] in L.WITHOUT}
@@ -619,7 +623,7 @@ def test_l11_a_decision_of_record_changes_nothing_of_the_rehearsal(monkeypatch, 
 def test_l11_what_stops_one_class_leaves_the_other(monkeypatch, capsys):
     later = DAYS[DAYS.index(E) + 2]
     trial = receipt(E, primary=[("KD1.US", "BUY")], cls="rehearsal")
-    t, now, _said = _ledger(monkeypatch, capsys, (E, trial))
+    t, now, _said = _ledger(monkeypatch, capsys, (E, trial), TFB_PAPER_LEDGER_FROM="2027-01-04", TFB_PAPER_REHEARSAL_FROM="2026-11-02")
     n = len(t.ledger)
     t.sealed = [*_sealed(E, trial), *_sealed(later, BUY1(later))]
     rc, said = _run(monkeypatch, capsys, t, now, TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM="2026-11-03")      # the rehearsals were begun from another day
@@ -694,7 +698,7 @@ def test_l12_a_source_is_bound_with_the_first_decision_that_is_told(monkeypatch,
     at = lambda k: dt.datetime.combine(DAYS[k], dt.time(23, 50), tzinfo=dt.timezone.utc)  # noqa: E731
     t = Tables(sealed, first)
     rc, said = _run(monkeypatch, capsys, t, at(26), TFB_PAPER_LEDGER_WRITE="on")
-    assert rc == 0 and {r["symbol"] for r in t.ledger if r["event"] == "source"} == {"KD1.US", L.SPY}, said
+    assert rc == 0 and {r["symbol"] for r in t.ledger if r["event"] == "source"} == {"KD1.US"}, said      # no return has passed yet: nothing was measured on the index
     assert not [r for r in t.ledger if r["symbol"] == "KD2.US"] and [str(r["session"]) for r in t.ledger if r["event"] == "decision"] == [E.isoformat(), later.isoformat()]      # its decision is bound the same evening (P1-1 of 1724b16a)
     t.bars = whole
     assert _run(monkeypatch, capsys, t, at(33), TFB_PAPER_LEDGER_WRITE="on")[0] == 0
@@ -1069,7 +1073,7 @@ def test_l15_a_name_is_bound_to_a_source_with_the_first_thing_that_is_measured_o
     whole, t.ledger = t.bars, None
     t.bars = [x if x["symbol"] != "KD1.US" or x["date"] == DAYS[10].isoformat() else dict(x, adj_close=None) for x in whole]
     rc, said = _on(monkeypatch, capsys, t, 33)
-    assert rc == 0 and {r["symbol"] for r in t.ledger if r["event"] == "source"} == {L.SPY} and [r["event"] for r in t.ledger if r["row_kind"] == "name"] == ["not_measurable"] and L.verify(t.ledger) == []
+    assert rc == 0 and not [r for r in t.ledger if r["event"] == "source"] and [r["event"] for r in t.ledger if r["row_kind"] == "name"] == ["not_measurable"] and L.verify(t.ledger) == []
     t.bars = t.bars + [dict(x, source="research") for x in whole if x["symbol"] == "KD1.US"]
     assert _on(monkeypatch, capsys, t, 34)[0] == 0
     assert [body(r)["source"] for r in t.ledger if r["event"] == "source" and r["symbol"] == "KD1.US"] == ["research"] and [r["revision"] for r in t.ledger if r["event"] == "filled"] == [1]
@@ -1080,7 +1084,7 @@ def test_l15_no_source_without_a_usable_day_in_the_window():
     good, blind, late = [day(d) for d in DAYS[:30]], [day(d, adj_close=None) for d in DAYS[:30]], [day(d) for d in DAYS[26:40]]
     assert L.choose({"deep": blind}, [], need) is L.choose({"deep": late}, [], need) is L.choose({"deep": blind}, need[:3], need) is None      # a day without trading is no observation of a price
     assert L.choose({"deep": blind, "research": good}, [], need) == L.choose({"deep": late, "research": good}, [], need) == "research" and L.choose({"deep": good, "research": good}, [], need) == "deep"
-    assert L.one_source({"deep": late}, [], None, need).rows and L.one_source({}, [], None, need) is None      # the cause is told on what there is; nothing is bound
+    assert L.one_source({"deep": late}, [], None, need) is L.one_source({}, [], None, need) is None      # P1-2 of 7293e9cf: no price of a source that cannot be chosen is anybody's
 
 
 def test_l15_the_index_that_is_missing_is_said_beside_the_share_s_own_result(monkeypatch, capsys):
@@ -1118,3 +1122,131 @@ def test_l15_a_stored_row_says_what_it_was_written_with(monkeypatch, capsys, eve
     t.ledger.remove(row)
     assert event == "after_1" or L.verify(t.ledger) != []                      # taken away: a mark of the evidence too
 
+
+# ---------------------------------------------------------------- L16: after the review of 7293e9cf
+def _rows(day, r):
+    return [dict(json.loads(x["row_json"]), written_at=dr._micros(json.loads(x["row_json"])["written_at"])) for x in _sealed(day, r)]
+
+
+HAS = L.settings_of(20000.0, E.isoformat(), "s")
+D1, D2 = DAYS[26], DAYS[27]
+BEGUN = L.observe("of record", E.isoformat(), HAS, [], {E.isoformat(): _rows(E, BUY1())}, E.isoformat())["rows"]
+
+
+@pytest.mark.parametrize("name,by_day,events,sort", [
+    ("each session of its own", {E: BUY1(), D1: OTHER(D1)}, ["decision", "missing", "ties"], None),
+    ("the older proof is away", {D1: OTHER(D1)}, ["decision", "ties", "absent", "ties"], "absent"),            # and that the 9th had none is not said by a store that has just lost the 5th
+    ("it is away, and nothing else is there", {}, ["absent", "ties"], "absent"),
+    ("it is away, and another one's seals conflict", {D1: (OTHER(D1), BUY1(D1))}, ["conflict", "ties", "absent", "ties"], "absent"),
+    ("it is another one now", {E: OTHER(), D1: OTHER(D1)}, ["contradicted", "ties"], "contradiction")])
+def test_l16_what_is_seen_is_bound_whatever_became_of_an_older_proof(name, by_day, events, sort):
+    """P1-1: "A suspended class must preserve what it observes without continuing its economic simulation"."""
+    store = {d.isoformat(): [x for one in (r if isinstance(r, tuple) else (r,)) for x in _rows(d, one)] for d, r in by_day.items()}
+    got = L.observe("of record", E.isoformat(), HAS, BEGUN, store, D2.isoformat())
+    assert [r["event"] for r in got["rows"]] == events and (got["stop"].sort if got["stop"] else None) == sort and L.verify([*BEGUN, *got["rows"]]) == [], name
+    more = L.observe("of record", E.isoformat(), HAS, [*BEGUN, *got["rows"]], store, D2.isoformat())      # and once: a second run of the same evening adds nothing
+    assert more["rows"] == [] and (more["stop"] is None) is (sort is None)
+    back = L.observe("of record", E.isoformat(), HAS, [*BEGUN, *got["rows"]], {**store, E.isoformat(): _rows(E, BUY1())}, D2.isoformat())
+    assert [r["event"] for r in back["rows"]] == {None: [], "absent": ["missing"] * (3 - len(events) // 2 - (not by_day)) + ["answers", "ties"], "contradiction": []}[sort] or sort == "absent" and back["rows"][-2]["event"] == "answers", name
+
+
+def test_l16_from_the_configured_first_session_on():
+    """An absence, or a conflict, is an observation like a decision - of the decisions of record always, of the rehearsals from their own first day."""
+    none = L.observe("of record", E.isoformat(), HAS, [], {}, D1.isoformat())
+    assert [r["event"] for r in none["rows"]] == ["settings", "missing", "missing", "ties"] and none["stop"] is None and none["every"] == []
+    later = L.observe("of record", E.isoformat(), HAS, none["rows"], {E.isoformat(): _rows(E, BUY1())}, D1.isoformat())
+    assert later["stop"].sort == "contradiction" and [r["event"] for r in later["rows"]] == ["contradicted", "ties"]
+    assert L.observe("of record", D2.isoformat(), HAS, [], {}, D1.isoformat())["rows"] == []                   # it has not begun
+    assert L.observe("rehearsal", E.isoformat(), HAS, [], {}, D1.isoformat(), False)["rows"] == [] and len(L.observe("rehearsal", E.isoformat(), HAS, [], {}, D1.isoformat(), True)["rows"]) == 4
+    trial = {E.isoformat(): _rows(E, receipt(E, primary=[("KD1.US", "BUY")], cls="rehearsal"))}
+    assert [r["event"] for r in L.observe("rehearsal", E.isoformat(), HAS, [], trial, D1.isoformat(), False)["rows"]] == ["settings", "decision", "missing", "ties"]
+
+
+@pytest.mark.parametrize("broken", ["the market's states", "the prices", "the live rule"])
+def test_l16_both_classes_are_bound_before_anything_that_can_fail(monkeypatch, capsys, broken):
+    trial = receipt(E, primary=[("KD2.US", "BUY")], cls="rehearsal")
+    t = Tables([*_sealed(E, BUY1()), *_sealed(D1, trial | {"session": D1.isoformat()})], [])
+    if broken == "the prices":
+        t.query = lambda sql, real=t.query: real(sql) if L.TABLE in sql or dr.TABLE in sql else (_ for _ in ()).throw(RuntimeError("503"))
+    if broken == "the market's states":
+        t.states = {"ok": False, "why": "x"}
+    if broken == "the live rule":
+        monkeypatch.setattr(L.xr, "rule_digest", lambda *a: "another")
+    rc, said = _on(monkeypatch, capsys, t, 33)
+    assert rc == 1 and "stopped: RuntimeError" in said and {(r["class"], r["event"]) for r in t.ledger if r["event"] == "decision"} == {("of record", "decision"), ("rehearsal", "decision")}, said
+    assert all(L.verify([r for r in t.ledger if r["class"] == c]) == [] for c in L.CLASSES) and not [r for r in t.ledger if r["row_kind"] != "bound"]
+
+
+def test_l16_nothing_is_executed_or_compared_without_a_bound_source(monkeypatch, capsys):
+    """P1-2: "Verify the proposed combined ledger before appending. Extend source verification to portfolio executions and benchmark measurements"."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    lacking = lambda sym, **kw: L.verify([r for r in t.ledger if not (r["event"] == "source" and r["symbol"] == sym) and all(r[k] == v for k, v in kw.items())])  # noqa: E731
+    assert "a purchase of the ledger's portfolios has no bound price source" in lacking("KD1.US") and "a name of the ledger has no bound price source" in lacking("KD1.US")
+    assert "a return of the index in the ledger has no bound price source" in lacking(L.SPY) and "a purchase of the ledger's portfolios has no bound price source" not in lacking(L.SPY)
+    real, t.ledger, loads = L.measured, None, t.loads
+    for lost, word in (("KD1.US", "a name of the ledger has no bound price source"), (L.SPY, "a return of the index")):
+        monkeypatch.setattr(L, "measured", lambda rows, lost=lost: real(rows) - {lost})
+        rc, said = _on(monkeypatch, capsys, t, 33)
+        assert rc == 1 and "the rows of this run would not hold: %s" % word in said and {r["row_kind"] for r in t.ledger} == {"bound"} and t.loads == loads + 1      # what was observed, and no more
+
+
+def test_l16_a_source_is_chosen_for_the_first_decision_that_has_one():
+    a, b = [E.isoformat(), DAYS[47].isoformat()], RAW(DAYS[26:60])
+    assert L.source_of({"deep": b}, [], DAYS, a) == ("deep", a[1]) and L.source_of({"deep": b}, [], DAYS, a[:1]) == (None, a[0]) and L.source_of({}, [], DAYS, a) == (None, a[0])
+    assert L.source_of({"deep": b, "research": RAW(DAYS[:30])}, [], DAYS, a) == ("research", a[0])
+
+
+def test_l16_only_what_was_measured_takes_the_ledger_back():
+    """P1-3: "A new candidate with insufficient history must not move the completion date backwards for previously measured streams"."""
+    upto = lambda n: name([r for r in flat() if r[0] <= DAYS[n]])  # noqa: E731
+    m = lambda **by: P.Market(DAYS[:51], {k.replace("_", "."): v for k, v in by.items()}, {}, {})  # noqa: E731
+    at = lambda reached, bound, **by: DAYS.index(L.settled(m(**by), DAYS[50], bound, None if reached is None else DAYS[reached]))  # noqa: E731
+    assert at(None, None, KD1_US=upto(50), KD2_US=upto(44)) == 44                 # nothing told yet: every name is waited for
+    assert at(48, {"KD1.US"}, KD1_US=upto(50), KD2_US=upto(44)) == 48             # a new one holds the ledger where it is, and takes nothing back
+    assert at(48, {"KD1.US", "KD2.US"}, KD1_US=upto(50), KD2_US=upto(44)) == 44   # what was measured on it lacks its evidence
+    assert at(48, {"KD1.US"}, KD1_US=upto(50), KD2_US=upto(50)) == 50 and at(48, {"KD1.US"}, KD1_US=upto(46), KD2_US=upto(50)) == 46
+
+
+def test_l16_a_name_that_can_never_be_measured_holds_nothing_back(monkeypatch, capsys):
+    """KD2 has five bars before its decision, the last of them a week old: whatever comes, its ticket cannot be made. The ledger goes on."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    whole = t.bars
+    t.sealed += _sealed(DAYS[34], receipt(DAYS[34], primary=[("KD2.US", "NO BUY")], prices={"KD2.US": 100.0}))
+    t.bars = [x for x in whole if x["symbol"] != "KD2.US" or DAYS[24].isoformat() <= x["date"] <= DAYS[28].isoformat()]
+    rc, said = _on(monkeypatch, capsys, t, 34)
+    assert rc == 0 and "prices are whole to %s" % DAYS[34].isoformat() in said and [body(r)["why"] for r in t.ledger if r["symbol"] == "KD2.US" and r["row_kind"] == "name"] == ["too few days before the entry"]
+    assert "absent" not in _events(t, "evidence")
+    t.bars = [x for x in whole if x["symbol"] != "KD2.US" or x["date"] <= DAYS[33].isoformat()]      # one with a whole history whose last day is late is waited for
+    t.ledger = [r for r in t.ledger if r["row_kind"] == "x"] or None
+    assert "prices are whole to %s" % DAYS[33].isoformat() in _on(monkeypatch, capsys, t, 34)[1]
+
+
+def test_l16_the_worth_of_a_portfolio_that_is_not_told():
+    """P1-4: PURE - the closes that stand, and only the one right before the decision."""
+    from decimal import Decimal
+    a, b, c = (DAYS[n].isoformat() for n in (25, 26, 27))
+    book = {"exact": {a: Decimal("20000.1000000000001"), b: Decimal("20100.5")}, "not_whole_from": None}
+    assert L.equity_before(book, c, 20000.0) == Decimal("20100.5") and L.equity_before(book, a, 20000.0) == L.equity_before(book, a, 20000.0, {}, "") == 20000.0
+    assert L.equity_before(book, b, 20000.0, {a: 20000.1}, a) == Decimal("20000.1000000000001")      # as it was calculated, when it is the figure that stands
+    assert L.equity_before(book, b, 20000.0, {a: 19000.0}, a) == 19000.0 and L.equity_before(book, c, 20000.0, {a: 20000.1}, b) is None and L.equity_before(book, c, 20000.0, {}, b) is None
+    assert L.equity_before(dict(book, not_whole_from=a), b, 20000.0, {a: 20000.1}, a) == Decimal("20000.1000000000001") and L.equity_before(dict(book, not_whole_from=a), b, 20000.0) is None
+    row = lambda rev, day, eq, way="primary", event="close": {"row_kind": "portfolio", "way": way, "event": event, "source": "primary", "revision": rev, "session": day, "body": json.dumps({"equity": eq})}  # noqa: E731
+    assert L.closes_of([row(0, a, 1.0), row(0, b, 2.0), row(1, a, 3.0), row(1, b, 4.0, "F1"), row(2, b, 5.0, event="bought")]) == {"primary": {a: 3.0}}
+
+
+def test_l16_a_name_is_sized_by_the_close_that_stands_while_its_portfolio_is_away(monkeypatch, capsys):
+    """KD1's prices end the day before KD2's decision, which rests on the last close that was told. KD1 comes back with another price for a day in
+    between: until the portfolio is told again KD2's order is the same, and afterwards it is a revision."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    whole = t.bars
+    t.sealed += _sealed(DAYS[34], receipt(DAYS[34], primary=[("KD2.US", "NO BUY")], prices={"KD2.US": 100.0}))
+    t.bars = [x for x in whole if x["symbol"] != "KD1.US" or x["date"] <= DAYS[20].isoformat()]
+    assert _on(monkeypatch, capsys, t, 34)[0] == 0 and "absent" in _events(t, "evidence")
+    first = [body(r)["ticket"] for r in t.ledger if r["symbol"] == "KD2.US" and r["event"] == "filled"]
+    assert len(first) == 1 and L.verify(t.ledger) == []
+    t.sealed += _sealed(DAYS[36], receipt(DAYS[36], primary=[("KD2.US", "NO BUY")], prices={"KD2.US": 100.0}))
+    assert _on(monkeypatch, capsys, t, 36)[0] == 0
+    assert [body(r)["why"] for r in t.ledger if r["symbol"] == "KD2.US" and r["decision_session"] == DAYS[36].isoformat() and r["event"] == "not_measurable"] == ["the equity of the source's own portfolio is not known"]
+    t.bars = whole
+    assert _on(monkeypatch, capsys, t, 37)[0] == 0 and "answers" in _events(t, "evidence")
+    assert [r["revision"] for r in t.ledger if r["symbol"] == "KD2.US" and r["decision_session"] == DAYS[36].isoformat() and r["event"] == "filled"] == [1] and L.verify(t.ledger) == []
