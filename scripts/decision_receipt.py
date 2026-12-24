@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.5 (2026-12-24) - THE CALENDAR AS IT STANDS WHEN THE DAY IS SEALED (P1-1 of ChatGPT's review of 0ee57970: "Preserve the
+cut. Require current publication evidence through the first economic seal of each source. An existing valid economic seal remains governed
+by the existing withdrawal rules."). The step reads the calendar's page, its run's record and the mark of the last run that asked
+(calendar_now), and holds the main list's purchases to them (daily_plan.calendar_since): a run that asked and published nothing after the cut, an answer that was no report, a
+report or a dividend that no look has acted on make the day of the main list technical. It reads them once more just before the first
+economic seal of that list (record): what has changed since is sealed by the next run of the step, not by this one. The receipt keeps
+what it read ("calendar_now"); a decision that is sealed already follows the plan's withdrawals, as before.
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
 v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement before the freeze). A receipt is of record only for a
 session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
@@ -121,7 +128,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 FORMAT = "1"
 DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")                                              # 1.0.4: daily_plan.dividend_evidence
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")                                          # 1.0.2: daily_plan.earnings_state
@@ -371,7 +378,7 @@ def _riyadh(minute: Any, second: Any = None) -> Optional[_dt.datetime]:
 
 
 def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg: Optional[Dict[str, Any]] = None, klass: Optional[str] = None,
-           proved: Any = None) -> Dict[str, List[str]]:
+           proved: Any = None, since: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
     """What keeps the evidence of each source from being whole: {"primary": [...], "rebound_list": [...]}; a source that is switched off
     is not in it. A fault of the plan's record or of the cut is a fault of both."""
     both: List[str] = []
@@ -386,7 +393,7 @@ def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg:
         both.append("the run of the action plan began after the open, or before the plan's last look")
     if "_Daily_Plan" in ((run.get("d") or {}).get("missing") or []):          # the other pages are no evidence of a purchase
         both.append("not read: _Daily_Plan")
-    return record_faults(record, run.get("ledger_grid") or [], day, now, reg or {}, both, klass, proved)
+    return record_faults(record, run.get("ledger_grid") or [], day, now, reg or {}, both, klass, proved, since)
 
 
 def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any], klass: Optional[str] = None, proved: Any = None) -> Dict[str, str]:
@@ -410,8 +417,9 @@ def settled(record: Dict[str, Any], day: _dt.date, reg: Dict[str, Any], klass: O
 
 
 def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]], day: _dt.date, now: _dt.datetime, reg: Dict[str, Any], both: List[str],
-                  klass: Optional[str] = None, proved: Any = None) -> Dict[str, List[str]]:
-    """What the plan's own record says against each source; `both` begins with what the run itself has against both. klass, proved: the
+                  klass: Optional[str] = None, proved: Any = None, since: Optional[Dict[str, Any]] = None) -> Dict[str, List[str]]:
+    """What the plan's own record says against each source; `both` begins with what the run itself has against both. since (1.0.5): the
+    calendar as this step read it (calendar_now). klass, proved: the
     class of this run's receipt and the proved decision of the session before (retention_fault); a cut that is judged without them - an
     earlier empty cut, in settled() - kept nothing and is not held to them."""
     opens = session_open(day)
@@ -455,6 +463,8 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
             own["rebound_list"].append("it was bought from with the seats that the primary list left, and that list's evidence was not whole")
         for source in own:
             own[source] += last.get(source, [])
+        if "primary" in own:                                                 # 1.0.5: after the seats - what the rebound list was left, it was left at the cut
+            own["primary"] += since_faults(since, plan_publication.by_name(grid, day.isoformat())) + (calendar_fault(since.get("producer"), reg or {}) if since and since.get("fault") == "" else [])
         done = settled(record, day, reg, klass, proved)
         own = {s: [] if s in done else [*later, *v] for s, v in own.items()}
         moved: Dict[int, List[str]] = {}
@@ -636,6 +646,17 @@ def calendar_fault(said: Any, reg: Dict[str, Any]) -> List[str]:
     return []
 
 
+def since_faults(since: Optional[Dict[str, Any]], rows: Sequence[Dict[str, Any]]) -> List[str]:
+    """1.0.5 PURE: what the calendar as it stands now (calendar_now) has against sealing the main list's decision. A purchase that the plan has
+    withdrawn, or that was made, is no longer one to be authorized."""
+    if since is None:
+        return []
+    if since.get("fault") != "":
+        return ["the earnings calendar as it stands now: %s" % (since.get("fault") or "not read")]
+    over = {str(r.get("Symbol") or "").strip().upper() for r in rows if r.get("Kind") == "PICK" and str(r.get("Status") or "").strip().upper() in ("INVALIDATED", "EXECUTED")}
+    return ["a pick is not borne out by the calendar as it stands now, and no look of the plan has withdrawn it: %s" % w for s, w in sorted((since.get("names") or {}).items()) if w and s not in over]
+
+
 def ticket_fault(row: Dict[str, Any]) -> str:
     """The plan's own test of a ticket, and a whole number of shares."""
     from scripts import daily_plan as dp  # noqa: PLC0415 - one rule
@@ -801,13 +822,13 @@ HOLDING = ("symbol", "action", "why", "qty", "stop", "target", "last", "broker_s
            "broker_unread", "broker_unsure", "review_reason", "closed_at_broker", "open_sells", "exit_not_read")
 
 
-def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: Dict[str, str], root: Path = ROOT, proved: Any = None) -> Dict[str, Any]:
+def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: Dict[str, str], root: Path = ROOT, proved: Any = None, since: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The receipt of `day`. Nothing in it is computed anew: rows and words are the plan's and the exit plan's own. proved: the proved
     decision of the session before, as this step read it (main(): {"store": ...} of a run that writes, {"tab": ...} of one that only
-    looks, {"error": ...}); without it a cut that kept anything cannot be held to it (retention_fault)."""
+    looks, {"error": ...}); without it a cut that kept anything cannot be held to it (retention_fault). since: calendar_now()."""
     reg = registry_stamp(root)
     klass = klass_of(reg, root, day)
-    fault = faults(run, day, now, reg, klass, proved)
+    fault = faults(run, day, now, reg, klass, proved, since)
     d = (run or {}).get("d") or {}
     final = {str(r.get("symbol")): r for r in d.get("final") or []}
     picks = {str(p.get("symbol")): p for p in d.get("picks") or []}
@@ -853,7 +874,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
     return {"format": FORMAT, "session": day.isoformat(), "opens": session_open(day).isoformat(), "built_at": now.isoformat(),
             "kind": "technical" if wrong else "economic", "faults": wrong, "class": "rehearsal" if because else "of record", "rehearsal_because": because,
             "sources": sources, "holdings": holdings, "holdings_faults": late, "readiness": readiness(run, fault, day, sources, held, late),
-            "evidence": {"publication": record or None, "producers": producers, "run_at": (run or {}).get("at"), "ages_h": d.get("ages"), "stale": d.get("stale"), "not_read": d.get("missing"),
+            "evidence": {"publication": record or None, "calendar_now": since, "producers": producers, "run_at": (run or {}).get("at"), "ages_h": d.get("ages"), "stale": d.get("stale"), "not_read": d.get("missing"),
                          "broker_capture": {k: cap.get(k) for k in ("ok", "reason", "name", "as_of", "sha256", "positions", "stops", "limits", "buys", "day_buys", "stops_unsure", "unread")},
                          "news_gate": {k: (d.get("news") or {}).get(k) for k in ("read", "verdict", "at", "age_h", "fault", "companies")}},
             "mode": "paper" if d.get("paper") else "unknown", "registry": reg,
@@ -1087,8 +1108,10 @@ def _put(store: Any, row: Dict[str, Any], name: str) -> None:
     raise RuntimeError("every job of this name has failed")
 
 
-def record(store: Any, receipt: Dict[str, Any], run_id: str) -> str:
-    """Body, read back; a seal for each source that is whole and has none yet (else the technical one), read back; proofs, read back.
+def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Callable[[], List[str]]] = None) -> str:
+    """still (1.0.5): what the calendar has against the main list's purchases NOW, read just before that list's first economic seal; anything
+    but nothing leaves the list unsealed for the next run of the step.
+    Body, read back; a seal for each source that is whole and has none yet (else the technical one), read back; proofs, read back.
     Returns the word of what happened; raises when a step is not known to have worked. A seal that an earlier run left without its
     proof is proved here, whoever's it is. Of a source that is sealed already only the purchases that the plan has withdrawn since are added."""
     day, ns = receipt["session"], "" if receipt.get("class") == "of record" else REHEARSAL
@@ -1122,6 +1145,11 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str) -> str:
             raise RuntimeError("the receipt was not read back whole; it is not sealed")
         if now >= opens:
             return "too late: the body has no seal and does not count"
+        if still is not None and ns + "primary" in new and still():
+            want, new = [k for k in want if k != ns + "primary"], [k for k in new if k != ns + "primary"]
+            _out("the main list is not sealed: the earnings calendar has changed since this receipt was built; the next run of the step reads it anew")
+            if not want and not left:
+                return "not sealed: the body does not count"
         for k in new:
             _put(store, dict(mine, kind=k, row_kind="seal", written_at=_stamp(now), body=None), base % "seal" + "_" + k)
         rows, now, _job = store.rows(day)
@@ -1228,6 +1256,22 @@ def _book(book: Any) -> Any:
     return sheets_quota.call(_open_book, time.sleep, _out, "opening the workbook")      # pragma: no cover
 
 
+def calendar_now(made: Any, book: Any, now: _dt.datetime) -> Dict[str, Any]:
+    """1.0.5: the earnings calendar as the workbook holds it at `now`, against what the day's cut (made) stands on: daily_plan.calendar_since().
+    The page first, then its run's record, then the mark of the last run that asked: a run that begins or publishes in between is seen. What
+    cannot be read is not known, and says so."""
+    try:
+        from scripts import daily_plan as dp  # noqa: PLC0415
+        from scripts import sheets_quota  # noqa: PLC0415
+        book = _book(book)
+        tab, rng = plan_publication.PAGES["calendar_sync"]
+        grid = sheets_quota.call(lambda: dp._read(book, tab, rng), time.sleep, _out, "reading the earnings calendar") or []
+        return dp.calendar_since(made if isinstance(made, dict) else {}, grid, *dp.read_calendar_run(book), now)
+    except Exception as exc:  # noqa: BLE001 - a calendar that was not read authorizes nothing
+        _out("the earnings calendar was not read: %s" % type(exc).__name__)
+        return {"at": plan_publication.stamp(now), "fault": "it was not read (%s)" % type(exc).__name__, "names": {}}
+
+
 def read_proved(book: Any = None) -> Optional[List[Dict[str, Any]]]:
     """The entries of the workbook's tab of proved decisions; None when the tab is not there or not whole. A read that fails raises."""
     from scripts import sheets_quota  # noqa: PLC0415
@@ -1274,6 +1318,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
     ap = argparse.ArgumentParser(description="The day's decision, written once before the US open")
     ap.add_argument("--input", required=True, help="the file today_action_plan.py left (TFB_RECEIPT_OUT)")
     a = ap.parse_args(list(argv) if argv is not None else None)
+    clock = (lambda: now) if now is not None else (lambda: _dt.datetime.now(UTC))
     env, now = dict(os.environ) if env is None else env, now or _dt.datetime.now(UTC)
     day, why = due(now)
     write = (env.get("TFB_RECEIPT_WRITE") or "off").strip().lower() == "on"
@@ -1317,7 +1362,9 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         except Exception as exc:  # noqa: BLE001 - grounds that cannot be read hold nothing: the day's lists have decided nothing
             proved["ledger"] = {"error": type(exc).__name__}
             _out("the ledger of the session before was not read: %s" % type(exc).__name__)
-    receipt = build(run if isinstance(run, dict) else None, day, now, env, proved=proved)
+    published = plan_publication.read((run or {}).get("publication") or []) if isinstance(run, dict) else None
+    since = calendar_now((published or {}).get("cut"), book, clock())         # 1.0.5: as late as it can be read
+    receipt = build(run if isinstance(run, dict) else None, day, now, env, proved=proved, since=since)
     _out("%s receipt for %s: %s" % (receipt["kind"], day, "; ".join(
         "%s %d name(s), %d to buy" % (n, len(s["decisions"]), s["bought"]) for n, s in sorted(receipt["sources"].items()))))
     _out("%d holding(s); %d setting(s); registry %s %s" % (len(receipt["holdings"]), len(receipt["settings_now"]),
@@ -1335,7 +1382,8 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
     try:
         if store is None:
             raise RuntimeError("the store was not opened")
-        word = record(store, receipt, env.get("GITHUB_RUN_ID", ""))
+        rows_ = plan_publication.by_name((run or {}).get("ledger_grid") or [], day.isoformat()) if isinstance(run, dict) else []
+        word = record(store, receipt, env.get("GITHUB_RUN_ID", ""), lambda: since_faults(calendar_now((published or {}).get("cut"), book, clock()), rows_))
     except Exception as exc:  # noqa: BLE001 - the page is written; a receipt that is not sealed does not count
         _out("NOT RECORDED: %s" % type(exc).__name__)
         print("::warning::Decision receipt: not recorded (%s)" % type(exc).__name__, flush=True)

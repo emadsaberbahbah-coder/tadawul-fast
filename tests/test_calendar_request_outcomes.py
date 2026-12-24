@@ -46,7 +46,7 @@ from core.providers import calendar_provider as cp  # noqa: E402
 from scripts import plan_publication as pp  # noqa: E402
 from scripts import run_calendar_sync as sync  # noqa: E402
 from tests.test_daily_plan import _env  # noqa: E402,F401  (autouse)
-from tests.test_plan_publication import ANSWERED, CAL_HEAD, NO_DATE, div_said, record, run  # noqa: E402
+from tests.test_plan_publication import ANSWERED, CAL_HEAD, NO_DATE, RAN, div_said, record, run  # noqa: E402
 from tests.test_daily_plan import NOW, QH, ROOT, Sheet, book, qrow  # noqa: E402
 from tests.test_selection_evidence import EVE, OLD, RUN_TAB, TODAY, earn_cut, held, kinds, ledger, made, picks, tabs  # noqa: E402
 from scripts import daily_plan as dp  # noqa: E402
@@ -156,7 +156,7 @@ def ran(page, main=("QQA.US", "QQB.US"), copy_=True, unread=None, **change):
     unread: the securities that the run still held unread - also those without a row (run_calendar_sync.apply_sticky.unread)."""
     said = sync.harvest_record([("Top_10_Investments", len(main))], list(main), "2026-11-08 15:16", True, [list(r) for r in page[1:]] if copy_ else None, unread)
     said["harvest"].update(change)
-    return pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=42), page, said)
+    return pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=42), page, dict(said, attempt=RAN))
 
 
 def plan_page(names, declared=None):

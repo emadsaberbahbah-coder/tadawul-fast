@@ -52,7 +52,7 @@ from scripts import today_action_plan as tap
 from tests import test_daily_plan_v1310_rebound as RB
 from tests import test_decision_receipt as T
 from tests.test_daily_plan import K, NOW, OK_LINE, QH, ROOT, Sheet, _env, board, book, lots, qrow  # noqa: F401  (_env: autouse)
-from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, div_said, record, run
+from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, RAN, div_said, marked, record, run
 
 TODAY = NOW.astimezone(dp.RIYADH).date()                                  # 2026-11-10; the cut is at 10:00 Riyadh
 HEAD = list(pp.TABLES["Global_Markets"])
@@ -125,7 +125,7 @@ def made(cal, at="2026-11-09T12:17:00Z", pages=("Top_10_Investments", "My_Portfo
     """The record that the calendar's run leaves of the page `cal` (_Run_calendar_sync): written a minute after its notes' time, 9 Nov
     15:16 Riyadh - 18.7 hours before the cut."""
     when = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    said = dict({"harvest": {"at": "2026-11-09 15:16", "pages": {p: 2 for p in pages}, "symbols": 2, "keys": "ab" * 32, "reports": reports, "dividends": div_said([r[0] for r in cal[1:]])}}, **change)
+    said = dict({"harvest": {"at": "2026-11-09 15:16", "pages": {p: 2 for p in pages}, "symbols": 2, "keys": "ab" * 32, "reports": reports, "dividends": div_said([r[0] for r in cal[1:]])}, "attempt": RAN}, **change)
     return pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, when, cal, said)
 
 
@@ -137,7 +137,7 @@ def tabs(qual=TWO, forecast=None, cal=CAL_TWO, run_of=True, **over):
         all_["Forecast_Record"] = Sheet(page() if forecast is None else forecast)
     if run_of is not False:
         all_[RUN_TAB] = Sheet(made(cal) if run_of is True else run_of)
-    return book(**dict(all_, **over))
+    return book(**marked(dict(all_, **over)))
 
 
 def one_seat(monkeypatch, honest="enforce"):
@@ -512,11 +512,18 @@ def test_s3_the_rebound_list_is_not_asked_for_a_score(monkeypatch):
 
 # ----------------------------------------------------------------------------- S4
 D = dt.date
-WHOLE_RUN = pp.read_producer(made(CAL_TWO), "calendar_sync")              # the calendar's run left its record of the page: 9 Nov 15:17 Riyadh
+
+
+def of_run(grid, at="2026-11-09T12:16:00Z", name=RAN):
+    """The record of a calendar's run with the mark of the last run that asked beside it, as a cut reads them (daily_plan.read_calendar_run)."""
+    return dict(pp.read_producer(grid, "calendar_sync"), begun={"at": at, "run_id": None, "id": name})
+
+
+WHOLE_RUN = of_run(made(CAL_TWO))                                             # the calendar's run left its record of the page: 9 Nov 15:17 Riyadh
 FRESH = pp.calendar_state(CAL_TWO, NOW, WHOLE_RUN, "Top_10_Investments")  # last run 9 Nov 15:16: 18.7 hours before the cut, and shown whole
 BARE = pp.calendar_state(CAL_TWO, NOW, None, "Top_10_Investments")        # the same page, and nothing that shows whose work it is
 _OLD_PAGE = [CAL_HEAD, ["QQZ.US", "2026-12-24", 44, "", "", "2026-11-08 15:16", ANSWERED.replace("2026-11-09 15:16", "2026-11-08 15:16")]]
-STALE = pp.calendar_state(_OLD_PAGE, NOW, pp.read_producer(made(_OLD_PAGE, at="2026-11-08T12:17:00Z"), "calendar_sync"), "Top_10_Investments")      # 42.7 hours
+STALE = pp.calendar_state(_OLD_PAGE, NOW, of_run(made(_OLD_PAGE, at="2026-11-08T12:17:00Z"), "2026-11-08T12:16:00Z"), "Top_10_Investments")      # 42.7 hours
 SEEN = dt.datetime(2026, 11, 9, 15, 16, tzinfo=dp.RIYADH)
 EVE, OLD = "2026-11-09 15:16", "2026-11-08 15:16"                         # 18.7 and 42.7 hours before the cut
 DATE = D(2026, 12, 24)
@@ -760,7 +767,8 @@ def test_s4_the_receipt_measures_the_absence_again(monkeypatch):
     assert run(b, monkeypatch=monkeypatch) == 0 and held(b) == {"primary": []}
     word = "a name waited as one the calendar was not asked about, and the calendar is not shown to be the whole work of a run that read the plan's page"
     rowed = "a name was cleared, excused or turned away on a calendar page that is not shown to be the whole work of the run its record speaks of"
-    for change in (lambda c: c.update(producer=None), lambda c: c.update(page_sha256="0" * 64), lambda c: c["producer"].update(at="2026-11-08T18:59:00Z"),
+    old = {"at": "2026-11-08T18:58:00Z", "run_id": None, "id": RAN}
+    for change in (lambda c: c.update(producer=None, begun=None), lambda c: c.update(page_sha256="0" * 64), lambda c: (c["producer"].update(at="2026-11-08T18:59:00Z", begun=old), c.update(begun=old)),
                    lambda c: c["producer"]["harvest"].update(pages={"My_Portfolio": 2}), lambda c: c["producer"]["files"].update({"scripts/run_calendar_sync.py": None}), lambda c: c.update(page="")):
         cut = copy.deepcopy(record(b)["cut"])
         change(cut["evidence"]["calendar"])
@@ -770,15 +778,29 @@ def test_s4_the_receipt_measures_the_absence_again(monkeypatch):
     cut = copy.deepcopy(record(b)["cut"])
     for sym in ("QQA.US", "QQB.US"):
         cut["considered"]["primary"][sym].update(earn_needed=False, dividend=dict(cut["considered"]["primary"][sym]["dividend"], needed=False))               # a name that another rule had turned away rests on nothing of the calendar
-    cut["evidence"]["calendar"]["producer"] = None
+    cut["evidence"]["calendar"].update(producer=None, begun=None)
     assert pp.technical(cut) == {"primary": ""}
     cut = copy.deepcopy(record(b)["cut"])                                     # a block needs no page of anybody's: it is the one word that stands without
     cut["considered"]["primary"]["QQA.US"].update(earn="BLOCK", earn_eligible=False)
     cut["considered"]["primary"]["QQB.US"]["earn_needed"] = False
     for sym in ("QQA.US", "QQB.US"):
         cut["considered"]["primary"][sym]["dividend"]["needed"] = False        # ... and where the report blocks, nothing rests on the dividend (daily_plan 1.40.0)
-    cut["evidence"]["calendar"]["producer"] = None
+    cut["evidence"]["calendar"].update(producer=None, begun=None)
     assert pp.technical(cut) == {"primary": ""}
+
+
+def test_s4_a_mark_that_no_record_answers_holds_the_list_whatever_its_names_say(monkeypatch):
+    """P1-2 of ChatGPT's review of 0ee57970: "A known unmatched attempt must make the primary technical before seat allocation. The protective
+    earnings block can remain." (plan_publication 1.1.2: technical)."""
+    b = earn_cut([CAL_HEAD, ["QQA.US", "2026-11-12", 2, "", "", "2026-11-09 15:16", ANSWERED], ["QQB.US", "2026-11-12", 2, "", "", "2026-11-09 15:16", ANSWERED]], monkeypatch)
+    made_ = record(b)["cut"]
+    assert pp.technical(made_) == {"primary": ""} and {x["earn"] for x in made_["considered"]["primary"].values()} == {"BLOCK"}
+    for change, word in ((lambda c: c["begun"].update(id="cd" * 16), "a later run of the calendar"), (lambda c: c["begun"].update(id=None), "the mark of the calendar's last run is not there"),
+                         (lambda c: c.update(producer=None), "a later run of the calendar"), (lambda c: c["producer"].update(attempt=None), "a later run of the calendar"),
+                         (lambda c: c["begun"].update(at="2026-11-09T12:18:00Z"), "of an earlier time than the mark of its own run")):
+        cut = copy.deepcopy(made_)
+        change(cut["evidence"]["calendar"])
+        assert word in pp.technical(cut)["primary"] and all(x["earn"] == "BLOCK" for x in cut["considered"]["primary"].values())
 
 
 def test_s4_an_answer_that_is_not_needed_spoils_no_day(monkeypatch):
@@ -2034,13 +2056,13 @@ def test_t5_the_receipt_measures_every_clearance_again_at_the_cuts_own_time(monk
 
 # ----------------------------------------------------------------------------- S6
 def test_s6_pins_and_ci():
-    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__, fr.__version__) == ("1.40.1", "1.1.2", "1.0.4", "1.3.7", "1.0.2")
+    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__, fr.__version__) == ("1.40.1", "1.1.2", "1.0.5", "1.3.7", "1.0.2")
     assert '__version__ = "1.6.0"' in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8")      # read, not imported: this suite runs without an HTTP library
     assert "[SELECTION-EVIDENCE]" in dp.__doc__ and "fa11e129" in dp.__doc__ and "fa11e129" in pp.__doc__ and "fa11e129" in R.__doc__
     assert all("5b57d31b" in (m.__doc__ or "") for m in (dp, pp, R, fr, paper_book)) and "5b57d31b" in (ROOT / "scripts/run_calendar_sync.py").read_text(encoding="utf-8")
     assert "5b57d31b" in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8") and paper_book.__version__ == "1.9.1"
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert all(p in pins for p in ('("daily_plan", "1.40.1", ', '("plan_publication", "1.1.2", ', '("decision_receipt", "1.0.4", ', '("run_calendar_sync", "1.3.7", ',
+    assert all(p in pins for p in ('("daily_plan", "1.40.1", ', '("plan_publication", "1.1.2", ', '("decision_receipt", "1.0.5", ', '("run_calendar_sync", "1.3.7", ',
                                    '("forecast_record", "1.0.2", ', '("core.providers.calendar_provider", "__version__", "1.6.0",', '("paper_book", "1.9.1", '))
     cal_wf = (ROOT / ".github/workflows/calendar_sync.yml").read_text(encoding="utf-8")      # the calendar's run leaves its record: one command, after a run that wrote
     assert 'if [[ "$MODE" == "--write" ]]; then python scripts/plan_publication.py --producer calendar_sync; fi' in cal_wf and cal_wf.index("python scripts/run_calendar_sync.py $MODE") < cal_wf.index("--producer calendar_sync; fi")

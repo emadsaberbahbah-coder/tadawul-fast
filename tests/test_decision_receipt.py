@@ -25,7 +25,7 @@ import yaml
 from scripts import daily_plan as dp
 from scripts import decision_receipt as R
 from scripts import plan_publication as pp
-from tests.test_plan_publication import div_said
+from tests.test_plan_publication import RAN, div_said
 from tests.test_tap_v1170_plan_caution import DAY, HDR, OPEN, book, capture, lrow  # noqa: F401
 from tests.test_today_action_plan import NOW as TAP_NOW, _env  # noqa: F401
 
@@ -53,11 +53,12 @@ WHOLE = {"titles": 1, "declared": 2, "header": True, "read": 2, "whole": True}
 CLEARED = {"state": "CLEAR", "eligible": True, "failed": False, "needed": True, "answer": "answered", "days": [], "on": "2027-01-04", "within": 10}      # daily_plan 1.40.0
 CAL_PAGE = [["Symbol", "Next Earnings Date"], ["QQA.US", "2027-02-10"]]       # the calendar as the cut read it, and the record of the run that wrote it
 CAL_RUN = pp.read_producer(pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, dt.datetime(2027, 1, 3, 12, 17, tzinfo=UTC), CAL_PAGE,
-                                              {"harvest": {"at": "2027-01-03 15:16", "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True, "dividends": div_said("%s.US" % x for x in ("QQA", "QQB", "QQF", "QQZ"))}}), "calendar_sync")
+                                              {"harvest": {"at": "2027-01-03 15:16", "pages": {"Top_10_Investments": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True, "dividends": div_said("%s.US" % x for x in ("QQA", "QQB", "QQF", "QQZ"))}, "attempt": RAN}), "calendar_sync")
+BEGUN = pp.read_attempt(pp.attempt_cells(dt.datetime(2027, 1, 3, 12, 16, tzinfo=UTC), None, RAN))      # the mark of that run (plan_publication 1.1.2)
 EVIDENCE = {"forecast_record": {"mode": "enforce", "profit_test": True, "required": {"primary": True, "rebound_list": True}, "read": True, "whole": True, "why": "", "faults": [],
                                 "built": "2027-01-04T00:28:00Z", "through": "2026-12-31", "sha256": "cd" * 32, "rows": 8, "markets": 1, "applied": {}},
             "calendar": {"said": True, "rows": 3, "failed": 0, "newest": "2027-01-03 15:16", "page": "Top_10_Investments", "page_sha256": pp.page_sha(CAL_PAGE, "calendar_sync"),
-                         "producer": CAL_RUN, "complete": True, "complete_why": ""},      # 1.0.2: what the rules of the cut rested on - and whose work the calendar page was
+                         "producer": dict(CAL_RUN, begun=BEGUN), "begun": BEGUN, "earn_days": 7, "complete": True, "complete_why": ""},      # 1.0.2: what the rules of the cut rested on - and whose work the calendar page was
             "retention": {"session": "2026-12-31", "class": "rehearsal", "source": "primary", "receipt_id": None, "sha256": None,      # and which picks it kept, by what:
                           "why": "the session before left no proved decision", "rights": {}, "names": {}, "dropped": {}, "ledger_differs": []}}      # 4 Jan 2027 follows the session of 31 Dec
 
@@ -1068,7 +1069,7 @@ def test_d8_the_step_has_every_setting_of_the_four_workflows_with_its_own_expres
 
 def test_d8_pins_and_ci():
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert R.__version__ == "1.0.4" and '("decision_receipt", "1.0.4", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.1.2", ' in pins and '("daily_plan", "1.40.1", ' in pins
+    assert R.__version__ == "1.0.5" and '("decision_receipt", "1.0.5", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.1.2", ' in pins and '("daily_plan", "1.40.1", ' in pins
     assert "tests/test_decision_receipt.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 

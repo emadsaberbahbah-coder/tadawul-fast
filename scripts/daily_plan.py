@@ -226,8 +226,12 @@ of each rule are on the page, so a blocked name always says why.
 1.40.1 (2026-12-24): A CALENDAR RUN THAT ASKED AND PUBLISHED NOTHING STANDS IN THE WAY [FAILED-PUBLICATION] (ChatGPT's ruling before the
 freeze). A run whose record would not fit its cell published nothing, as it should - and had just read a report of 12 November, while
 the page that was left said 24 December; the cut that followed bought on the older page. The cut now reads the mark that a run leaves
-before it asks the provider (run_calendar_sync 1.3.7) beside the last run's record: when the mark is the later of the two the calendar is
-not shown to be the whole of what is known, and the day of a list that needed it is technical until a run has published. Rollback: git revert.
+before it asks the provider (run_calendar_sync 1.3.7) beside the last run's record: when the two are not of ONE run the calendar is not
+shown to be the whole of what is known, and the main list's day is technical, whatever its names say, until a run has published.
+After ChatGPT's review of 0ee57970: what a run says after the cut counts too, until the day is sealed. calendar_since() holds the main list's
+picks to the calendar as it stands at a later moment: a run that asked and published nothing, an answer that was no report, a nearer
+report, another dividend inside the days of the two rules. The receipt asks it (decision_receipt 1.0.5). The cut, its later looks and the
+status of a pick are as they were: a near report withdraws a pick by the plan's own rule. Pure: calendar_since. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -2249,6 +2253,56 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
                 e = out.setdefault(sym, {"earn_days": None, "exdiv_days": None, "div_amount": None})
                 e["exdiv_days"] = _days_until(cell(r, col.get("Ex-Div Date")), cell(r, col.get("Days To ExDiv")), today)
                 e["div_amount"] = dividend_amount(cell(r, col.get("Amount")))
+    return out
+
+
+def read_calendar_run(book: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """1.40.1 [FAILED-PUBLICATION]: (the record of the run that made the calendar, the mark of the last run that asked the provider). The mark is read
+    LAST: a run that begins while this reads is seen. What could not be read is not known: no record, and a mark without a name."""
+    from scripts import sheets_quota  # noqa: PLC0415
+    read = lambda tab, rng: sheets_quota.call(lambda: _read(book, tab, rng), _SLEEP, _out, "reading the run of the calendar") or []  # noqa: E731
+    try:
+        made_by = plan_publication.read_producer(read(plan_publication.producer_tab("calendar_sync"), "A1:C2"), "calendar_sync")
+        return made_by, plan_publication.read_attempt(read(plan_publication.ATTEMPT_TAB, plan_publication.ATTEMPT_RANGE))
+    except Exception as e:  # noqa: BLE001 - a record that was not read shows nothing: names without a row cannot wait by rule
+        _out("calendar: the record of the run that made it was not read (%s)" % type(e).__name__)
+        return None, {"at": None, "run_id": None, "id": None}
+
+
+def calendar_since(made: Dict[str, Any], grid: Sequence[Sequence[Any]], made_by: Optional[Dict[str, Any]], begun: Optional[Dict[str, Any]], now: _dt.datetime) -> Dict[str, Any]:
+    """1.40.1 [FAILED-PUBLICATION] PURE: the earnings calendar as it stands NOW against what the day's cut (made: its record) stands on - {"at",
+    "page_sha256", "producer", "begun", "fault": '' when the page is shown to be the whole work of the last run that asked, "names":
+    {SYMBOL: '' or why its purchase does not stand on it} of each pick of the main list}.
+    P1-1 of ChatGPT's review of 0ee57970: "Preserve the cut. Require current publication evidence through the first economic seal". The cut is
+    not changed and nothing is chosen anew. But a run that asked after the cut and published nothing, an answer that was no report, a
+    nearer report or another dividend say something about a purchase that nobody has authorized yet: the receipt does not seal it
+    (decision_receipt 1.0.5). A near report withdraws the pick by the plan's own rule at its next look."""
+    from scripts.decision_receipt import source_of  # noqa: PLC0415
+    cal, part = ((made.get("evidence") or {}).get("calendar")) or {}, ((made.get("considered") or {}).get("primary")) or {}
+    page, today = text(cal.get("page")), now.astimezone(RIYADH).date()
+    state = plan_publication.calendar_state(grid, now, made_by, page or "-", begun)
+    out = {"at": plan_publication.stamp(now), "page_sha256": state.get("page_sha256"), "producer": state.get("producer"), "begun": begun, "fault": state["complete_why"], "names": {}}
+    rows = read_earnings(grid)
+    for row in plan_publication.originals(made):
+        sym = text(row.get("Symbol")).upper()
+        if row.get("Kind") != "PICK" or source_of(row.get("Labels")) != "primary":      # the rebound list has a rule of its own
+            continue
+        earn = earnings_evidence(rows.get(sym), today, num(cal.get("earn_days")) if num(cal.get("earn_days")) is not None else 7.0, state, now)
+        x = (part.get(sym) or {}).get("dividend") or {}
+        word, known = plan_publication.dividend_answer(state.get("producer"), sym)
+        by = parse_date(x.get("on")) + _dt.timedelta(days=int(num(x["within"]))) if parse_date(x.get("on")) and num(x.get("within")) is not None else today
+        near = lambda days: [list(d) for d in days if today <= parse_date(d[0]) <= by]  # noqa: B023,E731 - in the days that a rule looks at
+        if out["fault"]:
+            why = "the calendar is not shown to be the whole work of the last run that asked the provider: %s" % out["fault"]
+        elif earn["state"] == "BLOCK" or not earn["eligible"]:
+            why = earn["why"]
+        elif word != "answered":
+            why = "the calendar's last request for its dividend gave no answer (%s)" % word
+        elif near([[a, b, c.upper()] for a, b, c in known]) != near(x.get("days") or []):
+            why = "its dividends are no longer those that it was sized on"
+        else:
+            why = ""
+        out["names"][sym] = why
     return out
 
 
@@ -4653,16 +4707,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         _out("forecast record whole: built %s (%s h before the cut), scored through %s (%s US session(s) behind), %d row(s)" % (
                             k["record_state"].get("built"), k["record_state"].get("age_h"), k["record_state"].get("through"),
                             k["record_state"].get("sessions_behind"), k["record_state"].get("rows") or 0))
-                made_by = None                                         # ruling i on 5b57d31b: the calendar's own run, by its record
+                made_by, begun = None, None                            # ruling i on 5b57d31b: the calendar's own run, by its record
                 if k.get("evidence"):
-                    try:
-                        made_by = plan_publication.read_producer(_read(book, plan_publication.producer_tab("calendar_sync"), "A1:C2") or [], "calendar_sync")
-                        begun = plan_publication.read_attempt(_read(book, plan_publication.ATTEMPT_TAB, "A1:C2") or [])      # 1.40.1 [FAILED-PUBLICATION]
-                        made_by = dict(made_by, begun=begun) if made_by is not None and begun is not None else made_by
-                    except Exception as e:  # noqa: BLE001 - a record that was not read shows nothing: names without a row cannot wait by rule
-                        made_by = None
-                        _out("calendar: the record of the run that made it was not read (%s)" % type(e).__name__)
-                k["earnings"], k["calendar"] = read_earnings(events[0]), plan_publication.calendar_state(events[0], cut_moment, made_by, PAGE)      # 1.38.0
+                    made_by, begun = read_calendar_run(book)             # 1.40.1 [FAILED-PUBLICATION]
+                k["earnings"], k["calendar"] = read_earnings(events[0]), dict(plan_publication.calendar_state(events[0], cut_moment, made_by, PAGE, begun), earn_days=k["earn_days"])      # 1.38.0
                 if k.get("loss_limit", "off") != "off":                  # 1.19.0 [LOSS-LIMIT]: one read per cut
                     try:
                         twr = read_twr(_read(book, NAV_TAB, "A1:B3000"))

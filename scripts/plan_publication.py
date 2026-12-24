@@ -2,9 +2,11 @@
 """What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
 
 v1.1.2 (2026-12-24) - A RUN OF THE CALENDAR THAT ASKED AND PUBLISHED NOTHING (ChatGPT's ruling before the freeze: "a known failed
-publication must prevent fresh economic authorization"). The run leaves a mark before it asks the provider (ATTEMPT_TAB, attempt_cells);
-the cut keeps it beside the run's record ("begun"), and harvest_fault() holds the calendar to it: a mark of a later time than the record
-says that a run read something that no page and no record holds - a nearer report, perhaps.
+publication must prevent fresh economic authorization"). The run leaves a mark before it asks the provider (ATTEMPT_TAB, attempt_cells)
+under a name of its own; its record carries the same name, and the cut keeps both. attempt_fault() holds the calendar to them: a mark
+that is not the record's own says that a run read something that no page and no record holds - a nearer report, perhaps. The list that the
+calendar serves then decides nothing, whatever its names say, and leaves no seat to the rebound list (technical). The calendar's record is
+written for every run that wrote its page, also when the page reads as before, and by no run that a newer one has overtaken (main).
 v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
 name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
 list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
@@ -631,12 +633,8 @@ def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], 
         return "the record of the calendar's run has no time"
     if cut is None or at > cut or (cut - at).total_seconds() / 3600.0 > CALENDAR_MAX_H:
         return "the calendar's run is of a later time than the cut, or of more than %g hours before it" % CALENDAR_MAX_H
-    begun = producer.get("begun")                                             # 1.1.2: the last run that asked the provider, when one has left its mark
-    if begun is not None:
-        t = when_utc(begun.get("at")) if isinstance(begun, dict) else None
-        if t is None or t > at:
-            return "a later run of the calendar (%s) asked the provider and left no record: what it read of a report or a dividend is not known" % (
-                "begun %s" % begun["at"] if t is not None else "its mark has no time")
+    if attempt_fault(producer, producer.get("begun")):                        # 1.1.2: is the last run that asked the provider the one that this record speaks of?
+        return attempt_fault(producer, producer.get("begun"))
     files_ = producer.get("files") if isinstance(producer.get("files"), dict) else {}
     if set(files_) != set(PRODUCERS["calendar_sync"]) or None in files_.values():
         return "the code of the calendar's run is not known"
@@ -645,6 +643,19 @@ def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], 
     if page not in pages or took.get("reports") is not True:
         return "the calendar's run does not say that it harvested the page %s and how each request went" % page
     return ""
+
+
+def attempt_fault(producer: Any, begun: Any) -> str:
+    """1.1.2 PURE: '' when the last run of the calendar that asked the provider (begun: read_attempt()) is the very run whose record this is, else
+    why that is not known. The two are ONE RUN by the name that the run gave itself, and by nothing else (P1-3 of ChatGPT's review of
+    0ee57970: with times alone a run that began in the second of the last record, or whose record was written after a newer run had begun,
+    passed for the newest)."""
+    if not isinstance(begun, dict) or not begun.get("id") or when_utc(begun.get("at")) is None:
+        return "the mark of the calendar's last run is not there, or not whole: whether a later run asked the provider is not known"
+    if not isinstance(producer, dict) or producer.get("attempt") != begun["id"]:
+        return "a later run of the calendar (begun %s) asked the provider and left no record: what it read of a report or a dividend is not known" % begun["at"]
+    at = when_utc(producer.get("at"))
+    return "the calendar's record is of an earlier time than the mark of its own run" if at is None or at < when_utc(begun["at"]) else ""
 
 
 def producer_kept(producer: Any) -> Optional[Dict[str, Any]]:
@@ -657,14 +668,14 @@ def producer_kept(producer: Any) -> Optional[Dict[str, Any]]:
     return dict(producer, harvest={k: v for k, v in took.items() if k not in ("dates", "sources", "unread")}) if isinstance(took, dict) else dict(producer)
 
 
-def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None, producer: Any = None, page: str = "") -> Dict[str, Any]:
+def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None, producer: Any = None, page: str = "", begun: Any = None) -> Dict[str, Any]:
     """1.1.0: the health of the earnings calendar as its own rows say it: {"rows", "failed": the rows whose Source says that the provider gave nothing,
     "answers": how many rows of each outcome (earnings_answer), "newest": the latest time on the page - of a date that was seen or of a
     request, "age_h", "fresh", "why"}. A page without a Source column says nothing of its health: "said" is False. With `at` (the cut),
     "fresh" says that the newest time still stands (answer_age). A time on the page that is no time (P2 of 5b57d31b) is a fault of the page:
     not fresh. With `page` (the page whose names the cut judges), "complete" says whether the calendar is demonstrably the whole work of
     one run that harvested that page (harvest_fault, on `producer`: the run's own record) - what a name WITHOUT a row is read by; the
-    record and the digest of the page as read are kept beside it."""
+    record and the digest of the page as read are kept beside it, and (1.1.2) the mark of the last run that asked the provider (begun)."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in list(grid)]
     n = next((i for i, r in enumerate(rows[:8]) if "Symbol" in r and "Source" in r), None)
     if n is None:
@@ -690,7 +701,8 @@ def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = N
             out["age_h"] = round((at - when_riyadh(out["newest"])).total_seconds() / 3600.0, 2)
         out["fresh"] = not wrong
         if page:
-            out["page"], out["page_sha256"], out["producer"] = page, page_sha(grid, "calendar_sync"), producer_kept(producer)
+            out["page"], out["page_sha256"], out["begun"] = page, page_sha(grid, "calendar_sync"), begun
+            out["producer"] = producer_kept(dict(producer, begun=begun) if isinstance(producer, dict) and begun is not None else producer)
             out["complete_why"] = (wrong and "the calendar: " + wrong) or harvest_fault(out["producer"], out["page_sha256"], at, page)
             out["complete"] = not out["complete_why"]
     return out
@@ -849,6 +861,12 @@ def technical(cut: Dict[str, Any]) -> Dict[str, str]:
     kept_ = (cut.get("evidence") or {}).get("retention") if isinstance(cut.get("evidence"), dict) else None
     both = both or (str(kept_.get("fault") or "") if isinstance(kept_, dict) else "")      # P1-2 of da2b4d5e: the ledger contradicts the proved decision of the session before
     out["primary"] = both or ("" if (said.get("primary") or {}).get("whole") is True else "the main page's table was not whole at the cut")
+    cal = (cut.get("evidence") or {}).get("calendar") if isinstance(cut.get("evidence"), dict) else None
+    if isinstance(cal, dict) and cal.get("begun") is not None:
+        # 1.1.2 (P1-2 of 0ee57970): a run that asked and published nothing may have read that the report of a name has MOVED: the page that
+        # was left blocked QQA on it, nothing else of the main list needed the calendar, and its seat went to the rebound list. Whom the
+        # main list would have taken is not known, so neither is what it leaves.
+        out["primary"] = out["primary"] or attempt_fault(cal.get("producer"), cal["begun"])
     second = said.get("rebound_list") or {}
     if second.get("mode") != "off":
         out["rebound_list"] = both or ("" if second.get("whole") is True else "the rebound list was not whole at the cut: %s" % (second.get("why") or "not read"))
@@ -1138,18 +1156,24 @@ def producer_tab(name: str) -> str:
 ATTEMPT_TAB = "_Run_calendar_sync_begun"                                  # 1.1.2: private; one row: the calendar's last run that asked the provider
 
 
-def attempt_cells(at: _dt.datetime, run_id: Any = None) -> List[List[str]]:
-    """1.1.2: the mark that a run of the calendar leaves before it asks the provider."""
-    return [["Calendar run begun", stamp(at), str(run_id or "")]]
+ATTEMPT_RANGE = "A1:D2"
+_ATTEMPT_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def attempt_cells(at: _dt.datetime, run_id: Any = None, attempt: str = "") -> List[List[str]]:
+    """1.1.2: the mark that a run of the calendar leaves before it asks the provider. attempt: the name that the run gives itself, new for every
+    run (a workflow that is run again has the run id of the first); its record carries the same."""
+    return [["Calendar run begun", stamp(at), str(run_id or ""), str(attempt or "")]]
 
 
 def read_attempt(grid: Sequence[Sequence[Any]]) -> Optional[Dict[str, Any]]:
-    """1.1.2 PURE: that mark - {"at", "run_id"}; None when no run has left one. What is there and is no mark has no time ("at": None): something
-    began, and when is not known."""
-    cells = [str("" if c is None else c).strip() for r in list(grid)[:1] for c in list(r)[:3]] + ["", "", ""]
+    """1.1.2 PURE: that mark - {"at", "run_id", "id"}; None when no run has left one. What is there and is no whole mark has no name ("id": None):
+    something began, and what is not known."""
+    cells = [str("" if c is None else c).strip() for r in list(grid)[:1] for c in list(r)[:4]] + ["", "", "", ""]
     if not any(str("" if c is None else c).strip() for r in grid for c in r):
         return None
-    return {"at": cells[1] if cells[0] == "Calendar run begun" and when_utc(cells[1]) is not None else None, "run_id": cells[2] or None}
+    whole = cells[0] == "Calendar run begun" and when_utc(cells[1]) is not None
+    return {"at": cells[1] if whole else None, "run_id": cells[2] or None, "id": cells[3] if whole and _ATTEMPT_ID.fullmatch(cells[3]) else None}
 
 
 def page_sha(grid: Sequence[Sequence[Any]], name: str) -> str:
@@ -1258,10 +1282,20 @@ def main(argv: Optional[Sequence[str]] = None, *, book: Any = None, now: Optiona
         book = book if book is not None else sheets_quota.call(_open_book, time.sleep, out, "opening the workbook")
         page = sheets_quota.call(lambda: _read(book, *PAGES[a.producer]), time.sleep, out, "reading the page back")
         there = read_producer(_read(book, producer_tab(a.producer), "A1:C2") or [], a.producer)
-        if there is not None and there.get("page_sha256") == page_sha(page, a.producer):
+        same = there is not None and there.get("page_sha256") == page_sha(page, a.producer)
+        why = proved(a.producer, page, env.get(PROOF))
+        if a.producer == "calendar_sync" and not why:
+            # 1.1.2 (P1-3 of 0ee57970): a run that wrote the page anew, word for word, is still another run - it asked, and its record says
+            # so. And a run whose record comes after a newer one has begun is not the last: it leaves none, the newer run's word is awaited.
+            # (Without any mark on the workbook the record is written, and its reader refuses it: attempt_fault.)
+            mine, begun = proof_extra(env.get(PROOF)).get("attempt"), sheets_quota.call(lambda: read_attempt(_read(book, ATTEMPT_TAB, ATTEMPT_RANGE) or []), time.sleep, out, "reading the mark of the last run")
+            if begun is not None and (not mine or begun.get("id") != mine):
+                out("no record: another run of the calendar has begun since this one asked, or this one gave itself no name")
+                return 0
+            same = same and there.get("attempt") == mine
+        if same:
             out("the page is as it was: the record of the run that made it stays")
             return 0
-        why = proved(a.producer, page, env.get(PROOF))
         if why:
             out("no record: %s" % why)
             return 0

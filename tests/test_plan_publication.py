@@ -4,6 +4,7 @@ Invented symbols only."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -30,6 +31,22 @@ def div_said(names, paid=None):
     return {"answered": sorted(set(names)), "unread": {}, "never": {}, "known": {s: [list(x)] for s, x in (paid or {}).items()}, "tab": True}
 
 
+RAN = "ab" * 16                                                               # the name that a run of the calendar gave itself (run_calendar_sync 1.3.7)
+
+
+def marked(tabs_):
+    """The book's tabs with the mark of the run whose record they hold (pp.ATTEMPT_TAB): the last run that asked the provider is the one on record. A
+    record that a test made without a name gets one; a tab of marks that the test brings is its own."""
+    rec = tabs_.get(pp.producer_tab("calendar_sync"))
+    said = pp.read_producer(rec.values, "calendar_sync") if rec is not None and pp.ATTEMPT_TAB not in tabs_ else None
+    if said is None or pp.when_utc(said.get("at")) is None:
+        return tabs_
+    if not said.get("attempt"):
+        text = json.dumps(dict(said, attempt=RAN), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        rec.values = [["Producer run", "calendar_sync", hashlib.sha256(text.encode("utf-8")).hexdigest()], [text, "", ""]]
+    return dict(tabs_, **{pp.ATTEMPT_TAB: Sheet(pp.attempt_cells(pp.when_utc(said["at"]), said.get("run_id"), said.get("attempt") or RAN))})
+
+
 def tabs(qual=QUAL, paid=None, **over):
     """paid: the dividends that the calendar's run has on its record - {SYMBOL: [ex-date, amount, currency]} (run_calendar_sync 1.3.6)."""
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
@@ -39,7 +56,7 @@ def tabs(qual=QUAL, paid=None, **over):
         over.setdefault(pp.producer_tab("calendar_sync"), Sheet(pp.producer_record(
             "calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=18, minutes=43), cal,
             {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True, "dividends": div_said([q[1] for q in qual], paid)}})))
-    return book(**dict({"Top_10_Investments": Sheet(board(qual=qual)), "Calendar_Events": Sheet(cal), "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}, **over))
+    return book(**marked(dict({"Top_10_Investments": Sheet(board(qual=qual)), "Calendar_Events": Sheet(cal), "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}, **over)))
 
 
 def run(b, now=NOW, on="on", monkeypatch=None):
