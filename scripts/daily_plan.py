@@ -223,6 +223,19 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
+reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
+a row like that of a name without a dividend: the plan bought it at a price, a size and a stop that the dividend leaves the next morning.
+With the record of the cut on (TFB_PLAN_PUBLICATION), a name of the main list is read against what the calendar's run KNOWS of its
+dividend (run_calendar_sync 1.3.6, in the run's own record): dividend_evidence(). No answer that was due: the name waits, and a list that
+had to judge it has decided nothing that day, as with an earnings answer. A provider that cannot answer for it: it waits by rule. A
+dividend inside the days that the plan's two dividend rules look at, whose amount is not known in the price's own currency: it waits by
+rule (it was bought with a note to lower the levels by hand). The tabs and the run's record have to agree. What is known and near is
+judged by the plan's own rules as before, also where the day's request failed. The names of the rebound list are not on the calendar's
+pages; its own rules stand. The cut's record keeps it ("dividend"), and seals no entry for a name whose price a dividend of unknown size
+may leave. Pure: run_dividends, dividend_evidence, dividends_read. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
+run_calendar_sync 1.3.6 and calendar_provider 1.6.0 go with it). Tests: tests/test_dividend_evidence.py.
+
 1.39.0 (2026-12-24): THE CUT KEEPS THE ENTRY OF EVERY NAME [ENTRY-SEAL] (ChatGPT's ruling Q3 on the paper ledger: "seal the calculated
 hypothetical entry and its adjustment inputs for every candidate before the freeze"). The record of the cut (sizing.names) holds for each
 pick and each name that waits what 1.15.0's rule gives it: the entry, the price and its time, the dividend and the days to its ex-date as
@@ -982,7 +995,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.39.0"
+__version__ = "1.40.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -2609,6 +2622,87 @@ def dividend_tax(symbol: str, ccy: str, price: Any, ev: Dict[str, Any], days: in
             "cost_pct": amt / px * w}
 
 
+DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")
+
+
+def run_dividends(calendar: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """1.40.0 PURE: what the calendar's own run recorded of its names' dividends (run_calendar_sync 1.3.6, dividend_record), or None when its
+    record does not say it whole."""
+    took = ((calendar or {}).get("producer") or {}).get("harvest")
+    said = took.get("dividends") if isinstance(took, dict) else None
+    return said if isinstance(said, dict) and all(isinstance(said.get(x), dict) for x in ("known", "unread", "never")) else None
+
+
+def dividend_evidence(symbol: str, ccy: str, price: Any, ev: Optional[Dict[str, Any]], today: Optional[_dt.date], days_max: float, offset: int,
+                      calendar: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """1.40.0 [DIVIDEND-EVIDENCE] PURE: one name of the main list against what the calendar's run KNOWS of its next dividend - {"state": CLEAR (none
+    in the days that a rule looks at) | DUE (one is) | UNKNOWN, "why", "eligible": may it be bought as far as its dividend goes, "failed":
+    an answer that was due is not there, "answer", "asked": the time of the run's record, "ex_date", "amount": in the price's own currency or None,
+    "currency", "entry": can the price it is bought at be known}.
+    A dividend request that failed left a row like that of a name without a dividend, and the plan bought it: the limit, the stop and the
+    size then stand on a price that the dividend leaves. So nothing but the run's own record says that no dividend is near - a record of
+    the very page that the cut read, of a time that still stands (calendar["complete"]), with an answer for the name.
+    What the two tabs show has to be what that record holds. Where it is not - a cell changed since - nobody knows which is right.
+    A DIVIDEND WITHOUT AN AMOUNT IN THE PRICE'S CURRENCY inside those days makes the name wait, by rule: what leaves the price is not
+    known. Before this the plan bought it with a note to lower the levels by hand.
+    A name that the provider cannot answer for waits by rule. A dividend that is known and near is judged by the plan's own two rules,
+    also where its request failed: what is adverse stands whatever is behind it."""
+    cal, said = calendar or {}, run_dividends(calendar)
+    sym, px = text(symbol).upper(), num(price)
+    xd, amt = (ev or {}).get("exdiv_days"), (ev or {}).get("div_amount")
+    out = {"state": "UNKNOWN", "why": "", "eligible": False, "failed": True, "answer": "not said", "asked": (cal.get("producer") or {}).get("at"), "ex_date": None, "amount": amt, "currency": "", "entry": False}
+    if not cal.get("complete"):
+        out["why"] = "the calendar is not shown to be the whole work of one run (%s)" % (text(cal.get("complete_why")) or text(cal.get("why")) or "its run left no record")
+        return out
+    if said is None:
+        out["why"] = "the record of the calendar's run does not say how its dividend requests went"
+        return out
+    unread, never = text(said["unread"].get(sym)), text(said["never"].get(sym))
+    out["answer"] = (unread or never or "answered").split(":")[0]
+    row = said["known"].get(sym)
+    row = list(row) + [None, ""] if isinstance(row, (list, tuple)) and row else [None, None, ""]
+    day, paid, money = parse_date(row[0]), num(row[1]), text(row[2]).upper()
+    left = (day - today).days if day is not None and today is not None else None
+    ahead = left is not None and left >= 0
+    seen = xd if xd is not None and xd >= 0 else None
+    if (seen is None) == ahead or (ahead and abs(seen - left) > 1e-9) or (ahead and amt is not None and (paid is None or abs(paid - amt) > 1e-6)):
+        out["why"] = "the calendar's tabs and the record of its run do not agree on its next dividend"
+        return out
+    usable = paid is not None and paid > 0 and px is not None and paid < px and money == text(ccy).upper()
+    out.update(ex_date=day.isoformat() if day is not None else None, amount=paid if usable else None, currency=money)
+    due = ahead and left <= days_max
+    if unread:
+        out["why"] = "the calendar's request for its dividend gave no answer (%s)" % unread
+        return out
+    out["failed"] = False
+    if never:
+        out["why"] = "the calendar's provider cannot answer for its dividend (%s)" % never
+        return out
+    if not due:
+        out.update(state="CLEAR", eligible=True, entry=True, why="its next dividend is on %s" % day.isoformat() if ahead else "the calendar's provider was asked and names no dividend ahead")
+        return out
+    out.update(state="DUE", eligible=usable, entry=usable or left > offset,
+               why="its next dividend is on %s%s" % (day.isoformat(), "" if usable else ", and its amount is not known in %s" % (text(ccy).upper() or "the price's currency")))
+    return out
+
+
+def dividends_read(names: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], k: Dict[str, Any]
+                   ) -> Dict[str, Dict[str, Any]]:
+    """1.40.0: dividend_evidence() of every name of the main list, once for the cut - and the amount that it stands behind on the name's entry of
+    `cal`: every rule and every price of the cut then reads one amount, in the price's own currency."""
+    out = {}
+    for q in names:
+        sym = q["symbol"]
+        src = sources.get(sym) or {}
+        off = listing_offset(k, sym, src.get("ccy"))
+        d = dividend_evidence(sym, src.get("ccy") or "", src.get("price"), cal.get(sym), k.get("plan_date"),
+                              max(k["exdiv_days"], k["div_tax_days"] if k.get("div_tax") else 0, off), off, k.get("calendar"))
+        out[text(sym).upper()] = d
+        if sym in cal and (not d["failed"] or d["ex_date"]):
+            cal[sym] = dict(cal[sym], div_amount=d["amount"])
+    return out
+
+
 try:                                                                # 1.15.0: the US session follows New York's clock
     from zoneinfo import ZoneInfo as _ZoneInfo  # noqa: E402
     _NEW_YORK: _dt.tzinfo = _ZoneInfo("America/New_York")
@@ -2870,7 +2964,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         # own held it back - only then can a missing answer have changed the day
         earn = (earnings_evidence((k.get("earnings") or {}).get(text(q["symbol"]).upper()), k.get("plan_date"), k["earn_days"], k.get("calendar"),
                                   k.get("cut_at")) if k.get("evidence") and "earnings" in k and not q.get("rebound") else None)
-        deferred, gate = bool(reason), False
+        divd = (k.get("dividends") or {}).get(text(q["symbol"]).upper()) if not q.get("rebound") else None      # 1.40.0 [DIVIDEND-EVIDENCE]
+        deferred, gate, by_div = bool(reason), False, False
         if q["symbol"] in lots.get("held", {}):
             reason = "already held"
         elif q["symbol"] in lots.get("recent", {}):
@@ -2898,6 +2993,10 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 reason = ("ex-dividend in %d day(s): %s a share (%.1f%%); bought before it, %g%% is withheld = %.2f%% of the "
                           "price - buy after the ex-date" % (dt["days"], fmt(dt["amount"]), dt["yield_pct"], dt["wht_pct"],
                                                               dt["cost_pct"]))
+            elif divd is not None and not deferred and not divd["eligible"]:      # 1.40.0: no answer, no purchase
+                by_div, reason = True, "not ready: its next dividend is not known - %s" % divd["why"]
+        if divd is not None:
+            c["divd"] = dict(divd, needed=by_div or (gate and not reason))
         if dt and not reason and dt["wht_pct"] > 0:
             c["labels"].append("ex-dividend in %d day(s): %g%% withholding costs %.2f%%" % (dt["days"], dt["wht_pct"],
                                                                                          dt["cost_pct"]))
@@ -4507,6 +4606,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     k["loss"] = loss_limit_rule(twr, today, k["loss_limit"], k["loss_window_d"],
                                                 k["loss_window_pct"], k["loss_dd_pct"], k["loss_max_age_d"])
                 k["plan_date"], k["cut_at"] = today, cut_moment     # 1.15.0 [EXDIV-SHIFT]: each listing's session; 1.38.0: the cut's one instant
+                if k.get("evidence"):                                # 1.40.0 [DIVIDEND-EVIDENCE]: once, before any rule or price of the cut reads a dividend
+                    k["dividends"] = dividends_read(qualified, sources, cal, k)
                 k["retention"] = retention
                 if k.get("stop_match") == "on":                          # 1.28.0 [STOP-MATCH]: one read per cut
                     if reg is None:                                      # the wide band needs the market's state
@@ -4665,6 +4766,12 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                              ", ".join("%d %s" % (sum(1 for e in earned if e["state"] == st_), st_) for st_ in EARN_STATES),
                              sum(1 for e in earned if e["state"] == "UNKNOWN" and not e["eligible"] and not e["failed"]),
                              sum(1 for e in earned if e["failed"]), sum(1 for e in earned if e["failed"] and e["needed"])))
+                paying = [c["divd"] for c in plan["picks"] + plan["pipeline"] if c.get("divd")]
+                if k.get("evidence"):
+                    _out("dividend evidence: of %d name(s) of the main list %s; %d wait by rule, %d without an answer that was due (%d of them had to be judged)" % (
+                        len(paying), ", ".join("%d %s" % (sum(1 for d in paying if d["state"] == st_), st_) for st_ in DIV_STATES),
+                        sum(1 for d in paying if not d["eligible"] and not d["failed"]), sum(1 for d in paying if d["failed"]),
+                        sum(1 for d in paying if d["failed"] and d["needed"])))
                 if text((k.get("regime") or {}).get("note")).startswith("market regime not read"):
                     for c in plan["picks"]:                # 1.10.0: a rule that could not be applied is said
                         c["labels"].append(k["regime"]["note"])
@@ -4808,6 +4915,7 @@ def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal:
             out[sym].update(earn=earn.get("state"), earn_why=earn.get("why"), earn_failed=earn.get("failed"), earn_needed=earn.get("needed"), earn_eligible=earn.get("eligible"),
                             earn_answer=earn.get("answer"), earn_asked=earn.get("asked"), earn_kept=earn.get("kept"), earn_seen=earn.get("seen"), earn_absent=earn.get("absent"),
                             earn_note=earn.get("note"),                # P1-6 of a66133c9: whose answer it is, in the row's own words (the fallback's, and what the primary request did)
+                            dividend=dict(c["divd"]) if c.get("divd") else None,                 # 1.40.0
                             score_ok=c.get("score_ok"),
                             record={"band": read.get("band"), "reading": text((read.get("row") or {}).get("reading"))} if read and read.get("honest") is not None else None,
                             retest=dict({x: test.get(x) for x in ("verdict", "rose", "beat", "calls", "reading", "floor", "beat_min", "margin", "then_rose", "then_date", "low", "fault")},
@@ -4819,11 +4927,13 @@ def sealed_entries(said: Dict[str, Dict[str, Any]], names: Sequence[Dict[str, An
                    k: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """1.39.0 [ENTRY-SEAL] PURE: evidence_of()'s words with "planned", the entry that the plan's own rule gives each name of the cut
     (planned_entry). A name that waits is shown at its plain price and has no levels; what it would have cost beside the picks was left
-    to a later reading of the provider's dividends, which may class one otherwise. None where the cut had no price of the name."""
+    to a later reading of the provider's dividends, which may class one otherwise. None where the cut had no price of the name, or (1.40.0)
+    where the dividend that may leave that price on the session is not known."""
     for c in names:
         sym = text(c["symbol"]).upper()
         if sym in said and "planned" not in said[sym]:
-            said[sym]["planned"] = planned_entry(c, cal.get(c["symbol"]) or {}, (sources.get(c["symbol"]) or {}).get("quote_at"), k) if num(c.get("price")) else None
+            known = ((k.get("dividends") or {}).get(sym) or {"entry": True})["entry"]      # 1.40.0: a price that a dividend of unknown size may leave is no entry
+            said[sym]["planned"] = planned_entry(c, cal.get(c["symbol"]) or {}, (sources.get(c["symbol"]) or {}).get("quote_at"), k) if num(c.get("price")) and known else None
     return said
 
 

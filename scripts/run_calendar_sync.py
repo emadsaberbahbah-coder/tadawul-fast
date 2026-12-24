@@ -587,7 +587,18 @@ from zoneinfo import ZoneInfo
 # YYYY-MM-DD. "Keep the supplier's JSON date contract strict": _future_date
 # reads the supplier's answers, as before.
 # Added: 2 functions (_sheet_day, harvest_names). Removed: 0.
-__version__ = "1.3.5"
+# 1.3.6 (24 Dec 2026) - HOW EACH DIVIDEND REQUEST WENT (the pre-freeze
+# follow-up that ChatGPT's reviews of #1359 kept apart). A dividend request
+# that failed read as "no dividend". Under the record of the cut the run now
+# asks once for each name (calendar_provider 1.6.0, "dividends" and "paid"),
+# makes the rows of the dividend tab BEFORE anything is published, and
+# writes into its own record what it knows (dividend_record): the ex-date,
+# amount and currency of each name that has one, and the names whose request
+# did not answer. The daily plan reads that (daily_plan 1.40.0). Where the
+# dividend tab's prior rows cannot be read nothing is published at all.
+# Without the record of the cut the lane is 1.3.0's, request for request.
+# Added: 3 (dividend_record, dividend_read, dividend_publish). Removed: 0.
+__version__ = "1.3.6"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
 
@@ -866,6 +877,7 @@ def prior_record(book: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
     return ("whole", said) if said is not None else ("torn", None)
 
 
+_DIV_RECORD_MAX = 8000  # v1.3.6: letters of the dividend part of a run's record
 _DATES_MAX = 40000      # letters of the copy in a run's record: one cell of the workbook holds 50,000
 
 
@@ -1056,6 +1068,39 @@ def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str,
     return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
                         "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports), **said,
                         **(kept_dates(rows, unread) if rows is not None else {})}}
+
+
+def dividend_record(symbols: List[str], rows: List[List[Any]], lane: List[List[Any]], said: Optional[Dict[str, Dict[str, str]]],
+                    paid: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """v1.3.6: what this run knows of the harvested names' next dividends, for
+    its producer record (whose own time is theirs) - {"asked": how many names,
+    "known": {SYMBOL: [ex-date, amount or None, currency]}, "unread": {SYMBOL:
+    how its request went, for each that did not answer}, "never": {the same,
+    of a name that the provider cannot answer for}}. A name of the harvest in
+    none of them has an answer that names no dividend. "known" is what the
+    plan reads on the two tabs: the dividend tab's row, else the date of the
+    calendar's row - with the amount of this run's own request where the
+    dividend tab is not written; a kept date is in it too, it blocks when it
+    is near. None when the run could not say how the requests went, or where
+    it is longer than _DIV_RECORD_MAX: the plan then has no answer. PURE."""
+    if said is None:
+        return {"dividends": None}
+    names = [s for s in dict.fromkeys(str(x).strip().upper() for x in symbols) if s]
+    known: Dict[str, List[Any]] = {}
+    for r in rows:
+        if len(r) > 3 and r[3] and str(r[0]).strip().upper() in names:
+            sym, own = str(r[0]).strip().upper(), paid.get(str(r[0]).strip().upper()) or {}
+            same = own.get("ex_date") == str(r[3])
+            known[sym] = [str(r[3]), own.get("amount") if same else None, str(own.get("currency") or "") if same else ""]
+    for r in lane:
+        sym = str(r[0]).strip().upper()
+        if sym in names:
+            known[sym] = [str(r[1]), r[3] if isinstance(r[3], (int, float)) else None, str(r[4] or "")]
+    word = lambda s: ": ".join(x for x in (str((said.get(s) or {}).get("outcome") or "not said"), str((said.get(s) or {}).get("why") or "")) if x)  # noqa: E731
+    how = {s: str((said.get(s) or {}).get("outcome") or "not said") for s in names}
+    out = {"asked": len(names), "known": known, "unread": {s: word(s) for s in names if how[s] not in ("answered", "rejected", "not covered")},
+           "never": {s: word(s) for s in names if how[s] in ("rejected", "not covered")}}
+    return {"dividends": out if len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= _DIV_RECORD_MAX else None}
 
 
 def record_room(headers: List[Any], rows: List[List[Any]], left: Dict[str, Any]) -> str:
@@ -2008,19 +2053,29 @@ def build_div_rows(symbols: List[str], merged: Dict[str, Dict[str, Any]],
 def dividend_lane(book: Any, symbols: List[str], write: bool) -> int:
     """v1.3.0: fetch, merge and (write mode) publish the dividend-detail tab
     in one atomic A1:J update. Returns 0 (published, dry run or left as is)
-    or 2/3 (prior unreadable / publication unconfirmed). Never raises."""
+    or 2/3 (prior unreadable / publication unconfirmed). Never raises.
+    v1.3.6: dividend_read() and dividend_publish(), one after the other."""
+    code, lane = dividend_read(book, symbols)
+    return code if lane is None else dividend_publish(book, lane, write)
+
+
+def dividend_read(book: Any, symbols: List[str], fresh: Optional[Dict[str, Dict[str, Any]]] = None) -> Tuple[int, Optional[Tuple[Any, int, List[List[Any]]]]]:
+    """v1.3.6: the first half of the lane - (0, (the tab, its extent, the rows
+    to write)), or (0 or 2, None) when it is left as it is or its prior rows
+    could not be read. fresh: the declared dividends that this run already
+    has from its own request (fetch_event_context_report's "paid"); without
+    them they are asked for here, as before. Writes nothing."""
     tab = _dividends_sheet()
     width = len(DIV_HEADERS)
-    last_col = chr(ord("A") + width - 1)
     try:
         from core.providers.calendar_provider import (  # noqa: PLC0415
             fetch_next_exdiv_detail_sync, is_enabled, __version__ as pv)
     except Exception as e:
         _out(f"dividends: provider unavailable ({e}) - {tab} left as is")
-        return 0
+        return 0, None
     if not is_enabled():
         _out(f"dividends: provider disabled - {tab} left as is")
-        return 0
+        return 0, None
     prior: Dict[str, Dict[str, Any]] = {}
     prior_extent = 0
     ws = None
@@ -2030,7 +2085,7 @@ def dividend_lane(book: Any, symbols: List[str], write: bool) -> int:
         cols_alloc = getattr(ws, "col_count", None)
         if isinstance(rows_alloc, int) and rows_alloc > _MAX_CALENDAR_BODY_ROWS + 1:
             _out(f"dividends: ERROR prior {tab} exceeds the bounded table - preserving tab")
-            return 2
+            return 2, None
         read_rows = rows_alloc if isinstance(rows_alloc, int) and rows_alloc > 0 \
             else _MAX_CALENDAR_BODY_ROWS + 2
         read_cols = min(width, cols_alloc) if isinstance(cols_alloc, int) and cols_alloc > 0 else width
@@ -2040,17 +2095,29 @@ def dividend_lane(book: Any, symbols: List[str], write: bool) -> int:
     except Exception as e:
         if type(e).__name__ != "WorksheetNotFound":
             _out(f"dividends: ERROR prior {tab} unreadable ({e}) - preserving tab")
-            return 2
+            return 2, None
         ws = None
     source = f"eodhd /div via calendar_provider v{pv}"
-    try:
-        fresh = fetch_next_exdiv_detail_sync(symbols) or {}
-    except Exception as e:
-        _out(f"dividends: WARN fetch failed ({e}) - prior rows only")
-        fresh = {}
+    if fresh is None:
+        try:
+            fresh = fetch_next_exdiv_detail_sync(symbols) or {}
+        except Exception as e:
+            _out(f"dividends: WARN fetch failed ({e}) - prior rows only")
+            fresh = {}
     merged, n_fresh, n_carried = merge_dividends(symbols, fresh, prior)
     rows = build_div_rows(symbols, merged, source)
     _out(f"dividends: with={len(rows)} fresh={n_fresh} carried={n_carried} -> {tab}")
+    return 0, (ws, prior_extent, rows)
+
+
+def dividend_publish(book: Any, lane: Tuple[Any, int, List[List[Any]]], write: bool) -> int:
+    """v1.3.6: the second half of the lane - the rows of dividend_read() in one
+    atomic A1:J update (or printed, without write). 0, or 3 when the
+    publication is not confirmed. Never raises."""
+    ws, prior_extent, rows = lane
+    tab = _dividends_sheet()
+    width = len(DIV_HEADERS)
+    last_col = chr(ord("A") + width - 1)
     if not write:
         for r in rows[:15]:
             _out("  div " + " | ".join(str(c) for c in r))
@@ -2195,6 +2262,8 @@ def _run(argv: Optional[List[str]] = None) -> int:
     # call raised, or it is one that does not report): the rows are then 1.3.3's, and a reader holds a row without the
     # note to be unanswered.
     asked: Optional[Dict[str, Dict[str, Any]]] = None
+    div_said: Optional[Dict[str, Dict[str, Any]]] = None      # v1.3.6: the same of each name's dividend request; None: not said
+    paid: Dict[str, Dict[str, Any]] = {}                      # ... and the dividends that they named
     try:
         from core.providers.calendar_provider import (  # noqa: PLC0415
             fetch_event_context_sync, is_enabled, __version__ as pv)
@@ -2214,16 +2283,20 @@ def _run(argv: Optional[List[str]] = None) -> int:
                     takes_day = False
                 ctx, said = report(symbols, today=_run_day()) if takes_day else report(symbols)
                 asked = {s: dict((said.get("earnings") or {}).get(s) or {"outcome": "not said"}) for s in symbols}
-                went: Dict[str, int] = {}
-                for a in asked.values():
-                    went[str(a.get("outcome"))] = went.get(str(a.get("outcome")), 0) + 1
-                _out("earnings requests: " + ", ".join(f"{n} {w}" for w, n in sorted(went.items())))
+                if isinstance(said.get("dividends"), dict):      # v1.3.6: a provider that says how its dividend requests went, and what they named
+                    div_said, paid = {s: dict(said["dividends"].get(s) or {"outcome": "not said"}) for s in symbols}, dict(said.get("paid") or {})
+                for what, words in (("earnings", asked), ("dividend", div_said)):
+                    went: Dict[str, int] = {}
+                    for a in (words or {}).values():
+                        went[str(a.get("outcome"))] = went.get(str(a.get("outcome")), 0) + 1
+                    if words is not None:
+                        _out(f"{what} requests: " + ", ".join(f"{n} {w}" for w, n in sorted(went.items())))
             else:
                 ctx = fetch_event_context_sync(symbols)
             source = f"eodhd via calendar_provider v{pv}"
     except Exception as e:
         _out(f"WARN: provider failed ({e}) — writing blank dates")
-        ctx, source, asked = {}, f"provider error — blank dates", None
+        ctx, source, asked, div_said, paid = {}, f"provider error — blank dates", None, None, {}
 
     # v1.2.0: the last-report lane (DEFAULT OFF = v1.1.4 byte for byte).
     lr_on = _last_report_enabled()
@@ -2417,13 +2490,28 @@ def _run(argv: Optional[List[str]] = None) -> int:
                  f"({', '.join(theirs[:5])}{', ...' if len(theirs) > 5 else ''}). Columns A to J belong to this run: while they stand its page cannot be "
                  f"proven, NO record of this run is left, and the daily plan does not count this calendar as whole. Clear those cells by hand and run it again")
 
+    lane: Optional[Tuple[Any, int, List[List[Any]]]] = None
     if evidence_on:
+        # v1.3.6: what the dividend tab will say is part of the run's record. It is made before anything is published, from the
+        # one request of each name - and where the tab's prior rows cannot be read nothing is published: a special dividend that
+        # only they hold is not left out in silence, and the last run's pages and record stay together.
+        if _dividends_enabled():
+            code, lane = dividend_read(book, harvested, paid if div_said is not None else None)
+            if code:
+                _out(f"ERROR: the prior {_dividends_sheet()} could not be read: nothing is published and both tabs are preserved")
+                return code
+        dividends = dividend_record(harvested, rows, lane[2] if lane else [], div_said, paid)
+
+        def record_of() -> Dict[str, Any]:
+            left_ = harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread)
+            left_["harvest"].update(dividends)
+            return left_
         # Ruling 3 on 28a1adda: a run whose record cannot hold the securities that it holds unread publishes nothing. The tab and
         # the record of the last run stay a pair, and that record still names its unread securities.
         # P2 of a23f06d2: "Run record_room() whenever publication evidence is enabled" - the names that are no ticker by their
         # shape have the record's room since a23f06d2, so a record can be too long with no unread security at all (4,800 such
         # names: the tab was written, and its record then could not be).
-        full = record_room(headers, rows, harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread))
+        full = record_room(headers, rows, record_of())
         if full:
             _out(f"ERROR: the run's record cannot hold the {len({class_key(x) for x in still_unread})} security(ies) whose report was not read "
                  f"and the page's names that are no ticker by their shape ({full}). "
@@ -2460,7 +2548,7 @@ def _run(argv: Optional[List[str]] = None) -> int:
         _out(f"wrote {len(rows)} rows -> {tab}")
         try:                                   # v1.3.4: what this run wrote, for its producer record; never fails the run
             from scripts import plan_publication  # noqa: PLC0415
-            left = harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread)
+            left = record_of() if evidence_on else harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread)
             if left["harvest"].get("dates") is None:      # ruling 4 on 91494745: recovery coverage that is not there is said
                 _out("WARN: the copy of this page's earnings days is too long for the run's record and is not kept: "
                      "the next run cannot restore a changed tab from it")
@@ -2471,6 +2559,8 @@ def _run(argv: Optional[List[str]] = None) -> int:
         _out(f"ERROR: sheet publication unconfirmed: {e}; read back before retrying")
         return 3
     if _dividends_enabled():   # v1.3.0 (default off): after the calendar publication
+        if evidence_on:
+            return dividend_publish(book, lane, True) if lane is not None else 0
         return dividend_lane(book, harvested, write=True)
     return 0
 

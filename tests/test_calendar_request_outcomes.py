@@ -89,6 +89,10 @@ def provider(monkeypatch, respond, yf=None, today=None):
         return {}
     monkeypatch.setattr(cp, "fetch_next_exdiv_map", no_dividends)
 
+    async def none_declared(symbols, *a, **k):      # calendar_provider 1.6.0: the same, and how each request went (its own tests: test_dividend_evidence.py)
+        return {}, {str(s).strip().upper(): {"outcome": "answered", "why": ""} for s in symbols}
+    monkeypatch.setattr(cp, "fetch_next_exdiv_report", none_declared)
+
 
 class YahooEach:
     """yfinance with an answer of its own for each ticker (by: Yahoo's ticker -> the calendar it shows; nothing for a ticker without one). The
@@ -279,12 +283,13 @@ def test_t2_what_the_provider_says_of_each_request(monkeypatch):
     assert asked == {"QQA.US": {"outcome": "answered", "why": ""}, "QQB.US": {"outcome": "answered", "why": ""},
                      "2222.SR": {"outcome": "not covered", "why": "the provider does not cover the Saudi market"}}
     ctx, said = cp.fetch_event_context_report_sync(["QQA.US", "QQB.US"])
-    assert ctx == cp.fetch_event_context_sync(["QQA.US", "QQB.US"]) and said == {"earnings": {
+    assert ctx == cp.fetch_event_context_sync(["QQA.US", "QQB.US"]) and {"earnings": said["earnings"]} == {"earnings": {
         "QQA.US": {"outcome": "answered", "why": "", "own": ["2026-12-24"]}, "QQB.US": {"outcome": "answered", "why": ""}}}      # "own": the primary's own days, where it names any
     monkeypatch.setattr(cp, "is_enabled", lambda: False)
     assert cp._run_sync(cp.fetch_earnings_report(["QQA.US"])) == ({}, {"QQA.US": {"outcome": "not asked", "why": "the provider is switched off or has no key"}})
     monkeypatch.setattr(cp, "_flag_enabled", lambda: False)
-    assert cp.fetch_event_context_report_sync(["QQA.US"])[1] == {"earnings": {"QQA.US": {"outcome": "not asked", "why": "the calendar is switched off"}}}
+    off = {"QQA.US": {"outcome": "not asked", "why": "the calendar is switched off"}}
+    assert cp.fetch_event_context_report_sync(["QQA.US"])[1] == {"earnings": off, "dividends": off, "paid": {}}
     for exc, want in ((httpx.ReadTimeout("x"), "timeout"), (httpx.ConnectTimeout("x"), "timeout"), (ValueError("x"), "not an earnings list"), (RuntimeError("secret=abc"), "RuntimeError")):
         assert cp._why_failed(exc) == want                                    # never the error's own text: it can hold an address
     assert not hasattr(cp, "_earnings_items")                                # the list helper of the first correction: an answer is read whole by _earnings_read()
@@ -1347,7 +1352,7 @@ def cut_reads(grid, monkeypatch, names=None, at=None):
     if at:
         when = dt.datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=dp.RIYADH) + dt.timedelta(minutes=1)
         over["run_of"] = made(cal, at=when.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                              harvest={"at": at, "pages": {"Top_10_Investments": 2, "My_Portfolio": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True})
+                              harvest={"at": at, "pages": {"Top_10_Investments": 2, "My_Portfolio": 2}, "symbols": 2, "keys": "ab" * 32, "reports": True, "dividends": {"asked": 2, "known": {}, "unread": {}, "never": {}}})
     b = tabs(forecast=False, cal=cal, **over)
     assert run(b, monkeypatch=monkeypatch) == 0
     return record(b)["cut"]["considered"]["primary"], kinds(b)

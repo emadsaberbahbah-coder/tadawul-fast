@@ -182,7 +182,7 @@ def _warnings(caplog, mod):
 def cp():
     import core.providers.calendar_provider as mod
     # 2026-11-03: v1.4.0 (fetch_next_exdiv_detail, additive) stacked; pin moved
-    assert mod.__version__ == "1.5.0"      # 2026-12-23: v1.5.0 (how each request went, additive); pin moved
+    assert mod.__version__ == "1.6.0"      # 2026-12-24: v1.6.0 (how each dividend request went, additive); pin moved
     return mod
 
 

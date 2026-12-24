@@ -50,7 +50,7 @@ def _cut(monkeypatch, amount=0.8, ex="2026-11-10", picks="1"):
     monkeypatch.setenv("TFB_PLAN_PICKS", picks)
     head = list(pp.TABLES["Dividend_Events"])
     row = lambda s: [{"Symbol": s, "Ex-Div Date": ex, "Days To ExDiv": 0, "Amount": amount, "Currency": "USD"}.get(c, "") for c in head]  # noqa: E731
-    b = T.tabs(**({} if ex is None else {"Dividend_Events": Sheet([head, row("QQA.US"), row("QQB.US")])}))
+    b = T.tabs(**({} if ex is None else {"paid": {s: [ex, amount, "USD"] for s in ("QQA.US", "QQB.US")}, "Dividend_Events": Sheet([head, row("QQA.US"), row("QQB.US")])}))
     assert T.run(b, monkeypatch=monkeypatch) == 0
     one = T.record(b)
     return one["cut"], {r["Symbol"]: r for r in pp.originals(one["cut"])}

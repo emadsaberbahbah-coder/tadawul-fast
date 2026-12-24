@@ -106,7 +106,7 @@ def cp():
     # 2026-10-27: v1.3.2 (venue batches + EODHD exchange codes, both gated
     # off by default) stacked on this change; pin moved
     # 2026-11-03: v1.4.0 (fetch_next_exdiv_detail, additive) stacked; pin moved
-    assert mod.__version__ == "1.5.0"      # 2026-12-23: v1.5.0 (how each request went, additive); pin moved
+    assert mod.__version__ == "1.6.0"      # 2026-12-24: v1.6.0 (how each dividend request went, additive); pin moved
     return mod
 
 
@@ -156,7 +156,7 @@ def test_s2_last_report_split_keeps_known_codes(cp, monkeypatch, caplog):
     # 2026-10-27: the version in the line moved with v1.3.2 (pin moved; the
     # rest of the line is v1.3.1's - no translation when the suffix map is off)
     # 2026-11-03: and with v1.4.0 (version tag only)
-    assert msgs == ["[calendar_provider v1.5.0] last-earnings: 404 batches split 3 time(s), "
+    assert msgs == ["[calendar_provider v1.6.0] last-earnings: 404 batches split 3 time(s), "
                     "7 request(s); EODHD rejected 1 code(s): BAD.L"], msgs
 
 

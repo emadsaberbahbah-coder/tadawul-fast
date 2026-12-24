@@ -25,14 +25,15 @@ ANSWERED = "eodhd via calendar_provider v1.5.0 [earnings: answered at 2026-11-09
 NO_DATE = "eodhd via calendar_provider v1.5.0 [events unknown:earnings/ex-div] [earnings: answered at 2026-11-09 15:16]"      # asked, and nothing is scheduled
 
 
-def tabs(qual=QUAL, **over):
+def tabs(qual=QUAL, paid=None, **over):
+    """paid: the dividends that the calendar's run has on its record - {SYMBOL: [ex-date, amount, currency]} (run_calendar_sync 1.3.6)."""
     over = dict({"Market_Leaders": Sheet(LEADERS), "Dividend_Events": Sheet([list(pp.TABLES["Dividend_Events"])]), "Global_Markets": Sheet(ROWS)}, **over)
     asked = [[q[1], "", "", "", "", "", NO_DATE] for q in qual if q[1] != "QQA.US"]      # 1.38.0: a name the calendar was never asked about is not bought
     cal = [CAL_HEAD, ["QQA.US", "2026-12-24", 44, "", "", "2026-11-09 15:16", ANSWERED], *asked]
     if "Calendar_Events" not in over:                                      # 1.38.0: and a calendar page counts as the one its run wrote (the run's own record of it)
         over.setdefault(pp.producer_tab("calendar_sync"), Sheet(pp.producer_record(
             "calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, NOW - dt.timedelta(hours=18, minutes=43), cal,
-            {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True}})))
+            {"harvest": {"at": "2026-11-09 15:16", "pages": {"Top_10_Investments": len(qual)}, "symbols": len(qual), "keys": "ab" * 32, "reports": True, "dividends": {"asked": 2, "known": dict(paid or {}), "unread": {}, "never": {}}}})))
     return book(**dict({"Top_10_Investments": Sheet(board(qual=qual)), "Calendar_Events": Sheet(cal), "_Portfolio_CostBasis": Sheet([list(pp.TABLES["_Portfolio_CostBasis"])])}, **over))
 
 
@@ -130,7 +131,7 @@ def test_b7_no_secret_and_no_address_among_the_settings(name, kept):
 
 
 def test_b8_pins_and_ci():
-    assert pp.__version__ == "1.1.0" and dp.__version__ == "1.39.0" and "[PUBLICATION]" in dp.__doc__
+    assert pp.__version__ == "1.1.1" and dp.__version__ == "1.40.0" and "[PUBLICATION]" in dp.__doc__
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_plan_publication.py" in ci and re.search(r"TFB_PLAN_PUBLICATION: .*'on'", (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
 

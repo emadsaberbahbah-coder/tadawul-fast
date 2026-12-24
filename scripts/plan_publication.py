@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
 
+v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
+name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
+list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
 v1.1.0 (2026-12-23) - WHY: ChatGPT's ruling on the outside review of the selection criteria (23 Dec 2026, P1-3 and P1-2). The cut reads
 a third table that no record held - the Forecast_Record, which holds a name back and orders the candidates under TFB_PLAN_HONEST=enforce and
 feeds the profit test. With the tab absent, one column of it gone or a blank row before its bands the rule dropped out, another name won
@@ -115,7 +118,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from scripts import us_sessions  # noqa: E402
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 TAB = "_Plan_Publication"
 FORMAT = "1"
 COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
@@ -722,6 +725,12 @@ def names_fault(cut: Dict[str, Any], source: str) -> str:
         if x.get("earn") == "UNKNOWN" and not x.get("earn_absent") and answer_age(x.get("earn_asked"), at):      # cleared on paper, or turned away by rule: on an answer
             return "a name was cleared by an earnings answer whose time does not stand at the cut's own time" if x.get("earn_eligible") else \
                 "a name was turned away by an earnings answer whose time does not stand at the cut's own time"
+    if any(isinstance(x, dict) and isinstance(x.get("dividend"), dict) and x["dividend"].get("failed") and x["dividend"].get("needed") is not False for x in part.values()):
+        return "a name was to be judged on a dividend request that gave no answer for it: no clearance and no turning away rests on that"      # 1.1.1 (daily_plan 1.40.0)
+    for x in part.values():                                                    # 1.1.1: measured again at the cut's own time, as the earnings answer is
+        d = x.get("dividend") if isinstance(x, dict) else None
+        if at is not None and isinstance(d, dict) and not d.get("failed") and d.get("needed") is not False and harvest_fault(cal.get("producer"), cal.get("page_sha256"), at, str(cal.get("page") or "")):
+            return "a name was cleared or turned away by a dividend answer that does not stand at the cut's own time"
     if any(isinstance(x, dict) and isinstance(x.get("retest"), dict) and x["retest"].get("fault") and x["retest"].get("decides") is not False for x in part.values()):
         return "a name back after a loss was to be judged by a profit test whose numbers were not there"
     return ""
