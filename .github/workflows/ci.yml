@@ -4,6 +4,7 @@
 # ============================================================================
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
+# v1.1.235: run tests/test_entry_seal.py with them (scripts/daily_plan.py 1.39.0 [ENTRY-SEAL], scripts/decision_receipt.py 1.0.3).
 # v1.1.234: run tests/test_selection_evidence.py with the plan's publication suites (scripts/daily_plan.py 1.38.0 [SELECTION-EVIDENCE],
 # scripts/plan_publication.py 1.1.0, scripts/decision_receipt.py 1.0.2, scripts/run_calendar_sync.py 1.3.4,
 # core/providers/calendar_provider.py 1.5.0, scripts/forecast_record.py 1.0.2: a forecast record that is not whole, a score that is no
@@ -2563,6 +2564,7 @@ jobs:
             tests/test_decision_receipt.py \
             tests/test_plan_publication.py \
             tests/test_selection_evidence.py \
+            tests/test_entry_seal.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

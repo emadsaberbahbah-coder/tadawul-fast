@@ -223,6 +223,12 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.39.0 (2026-12-24): THE CUT KEEPS THE ENTRY OF EVERY NAME [ENTRY-SEAL] (ChatGPT's ruling Q3 on the paper ledger: "seal the calculated
+hypothetical entry and its adjustment inputs for every candidate before the freeze"). The record of the cut (sizing.names) holds for each
+pick and each name that waits what 1.15.0's rule gives it: the entry, the price and its time, the dividend and the days to its ex-date as
+the calendar had them, the days to the session, what was taken off and whether it was applied (planned_entry). The rule itself is the
+same and stands in one place. Nothing else changes: no pick, size, level, order or page.
+
 1.38.0 (2026-12-23): WHAT IS MISSING IS NOT A PASS [SELECTION-EVIDENCE] (an outside review of the selection criteria, 23 Dec
 2026; ChatGPT reproduced each case on main 2a0746bb and ruled that they are corrected before the paper record starts: "the selection
 freeze prevents performance-driven tuning; it still permits corrections that enforce the rules we intend to test"). Three places took
@@ -976,7 +982,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.38.0"
+__version__ = "1.39.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -2673,6 +2679,22 @@ def exdiv_shift(ev: Dict[str, Any], price: Any, offset: int) -> Tuple[Optional[f
     return float(amt), "ex-dividend on the plan's session: levels set on %s less the %s dividend" % (fmt(px), fmt(amt))
 
 
+def planned_entry(c: Dict[str, Any], ev: Dict[str, Any], quote_at: Optional[_dt.datetime], k: Dict[str, Any]) -> Dict[str, Any]:
+    """1.39.0 [ENTRY-SEAL] PURE: the entry price of one name of the cut and all that it was made of - {"entry", "price": the price the plan
+    read, "price_at", "amount" and "ex_days": the dividend and the days to its ex-date as the calendar had them, "offset": the days to
+    the listing's session, "less": what was taken off the price, "applied", "word": the pick's label}. It is build_plan()'s own rule for a
+    pick (1.15.0 [EXDIV-SHIFT]), in one place; the cut's record now keeps it for every name, a pick or one that waits."""
+    price, word, less = c["price"], "", None
+    off = listing_offset(k, c["symbol"], c.get("ccy"))
+    if k.get("exdiv_shift"):
+        less, word = exdiv_shift(ev, price, off)
+        at = quote_at or k.get("cut_at")
+        if word and not before_session(at, k.get("plan_date"), off, session_market(c["symbol"], c.get("ccy"))):
+            less, word = None, EXDIV_AFTER_OPEN                             # the price is already ex-dividend
+    return {"entry": round(price - less, 4) if less else price, "price": price, "price_at": plan_publication.stamp(quote_at) if isinstance(quote_at, _dt.datetime) and quote_at.tzinfo else None,
+            "amount": ev.get("div_amount"), "ex_days": ev.get("exdiv_days"), "offset": off, "less": less or None, "applied": bool(less), "word": word}
+
+
 _SHIFT_RE = re.compile(r"levels set on [0-9.,]+ less the ([0-9]+(?:\.[0-9]+)?) dividend")
 EXDIV_AFTER_OPEN = ("ex-dividend on the plan's session: the price is from after the open, so it already excludes the "
                     "dividend (levels not moved)")
@@ -3120,16 +3142,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
 
     def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
         """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
-        entry, word = p["price"], ""
-        if k.get("exdiv_shift"):                                   # 1.15.0 [EXDIV-SHIFT]
-            mkt, off = session_market(p["symbol"], p.get("ccy")), listing_offset(k, p["symbol"], p.get("ccy"))
-            amt, word = exdiv_shift(cal.get(p["symbol"]) or {}, entry, off)
-            price_at = (sources.get(p["symbol"]) or {}).get("quote_at") or k.get("cut_at")
-            if word and not before_session(price_at, k.get("plan_date"), off, mkt):
-                amt, word = None, EXDIV_AFTER_OPEN                  # the price is already ex-dividend
-            if amt:
-                entry = round(entry - amt, 4)
-        return entry, word
+        said = planned_entry(p, cal.get(p["symbol"]) or {}, (sources.get(p["symbol"]) or {}).get("quote_at"), k)      # 1.39.0: the one rule, 1.15.0's own
+        return said["entry"], said["word"]
 
     def whole(p: Dict[str, Any], a: float) -> float:
         """What `a` SAR buys of p in whole shares, in SAR."""
@@ -4339,7 +4353,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         session_before = decision_receipt.preceding_session(today)
         prev_day = session_before.isoformat() if session_before else ""
         root_ = Path(__file__).resolve().parents[1]
-        klass = decision_receipt.klass_of(decision_receipt.registry_stamp(root_), root_)
+        klass = decision_receipt.klass_of(decision_receipt.registry_stamp(root_), root_, today)
         try:
             proved = plan_publication.proved_entry(plan_publication.proved_read(_quota.call(
                 lambda: _read(book, plan_publication.PROVED_TAB, plan_publication.PROVED_RANGE), _SLEEP, _out, "reading the proved decision of the session before") or []), prev_day, klass)
@@ -4673,7 +4687,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                          "rebound_list": evidence_of(reb_seen.get("asked") or [], sources, cal, judged2, k)},
                           "evidence": cut_evidence(k, [q["symbol"] for q in qualified], reb_seen),
                           "tables": tables,
-                          "sizing": {"names": evidence_of(names, sources, cal), "quote_max_h": k.get("quote_max_h"), "cash": cash_evidence(
+                          "sizing": {"names": sealed_entries(evidence_of(names, sources, cal), plan["picks"] + plan["pipeline"], sources, cal, k), "quote_max_h": k.get("quote_max_h"), "cash": cash_evidence(
                               cash, cash_from, num(panel_value(board, "Cash Available (SAR)")), snap, snap_at, cap, ibkr_why)}}
                 at_cut["disposition"] = plan_publication.technical(dict(at_cut, quality=quality))
                 technical = {src_: why for src_, why in at_cut["disposition"].items() if why}
@@ -4799,6 +4813,18 @@ def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal:
                             retest=dict({x: test.get(x) for x in ("verdict", "rose", "beat", "calls", "reading", "floor", "beat_min", "margin", "then_rose", "then_date", "low", "fault")},
                                         decides=(k or {}).get("reentry_test", "off") == "on") if test else None)
     return out
+
+
+def sealed_entries(said: Dict[str, Dict[str, Any]], names: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]],
+                   k: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """1.39.0 [ENTRY-SEAL] PURE: evidence_of()'s words with "planned", the entry that the plan's own rule gives each name of the cut
+    (planned_entry). A name that waits is shown at its plain price and has no levels; what it would have cost beside the picks was left
+    to a later reading of the provider's dividends, which may class one otherwise. None where the cut had no price of the name."""
+    for c in names:
+        sym = text(c["symbol"]).upper()
+        if sym in said and "planned" not in said[sym]:
+            said[sym]["planned"] = planned_entry(c, cal.get(c["symbol"]) or {}, (sources.get(c["symbol"]) or {}).get("quote_at"), k) if num(c.get("price")) else None
+    return said
 
 
 def cut_evidence(k: Dict[str, Any], primary: Sequence[str], reb_seen: Dict[str, Any]) -> Dict[str, Any]:

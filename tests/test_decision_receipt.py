@@ -327,7 +327,7 @@ def frozen_root(tmp_path, change=None):
     for f in files:
         (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / f).write_bytes((ROOT / f).read_bytes())
-    reg = {"id": "O1", "version": "1.0.0", "status": "frozen", "settings": {"daily_plan": {"TFB_PLAN_PICKS": "3"}, "exit_plan": {"TFB_EXIT_A": "1"}, "rebound_watch": {"TFB_REBOUND_A": "1"}, "today_action_plan": {"TFB_TAP_A": "1"}},
+    reg = {"id": "O1", "version": "1.0.0", "status": "frozen", "starts": {"first_session": "2027-01-04"}, "settings": {"daily_plan": {"TFB_PLAN_PICKS": "3"}, "exit_plan": {"TFB_EXIT_A": "1"}, "rebound_watch": {"TFB_REBOUND_A": "1"}, "today_action_plan": {"TFB_TAP_A": "1"}, "calendar_sync": {"TFB_CALENDAR_ENABLED": "1"}},
            "parents": {f: hashlib.sha256((ROOT / f).read_bytes()).hexdigest() for f in files}}
     (tmp_path / "config").mkdir(exist_ok=True)
     (tmp_path / R.REGISTRY).write_text(json.dumps(dict(reg, **(change or {}))))
@@ -1066,7 +1066,7 @@ def test_d8_the_step_has_every_setting_of_the_four_workflows_with_its_own_expres
 
 def test_d8_pins_and_ci():
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert R.__version__ == "1.0.2" and '("decision_receipt", "1.0.2", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.1.0", ' in pins and '("daily_plan", "1.38.0", ' in pins
+    assert R.__version__ == "1.0.3" and '("decision_receipt", "1.0.3", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.1.0", ' in pins and '("daily_plan", "1.39.0", ' in pins
     assert "tests/test_decision_receipt.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 

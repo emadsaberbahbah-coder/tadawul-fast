@@ -130,7 +130,7 @@ def test_b7_no_secret_and_no_address_among_the_settings(name, kept):
 
 
 def test_b8_pins_and_ci():
-    assert pp.__version__ == "1.1.0" and dp.__version__ == "1.38.0" and "[PUBLICATION]" in dp.__doc__
+    assert pp.__version__ == "1.1.0" and dp.__version__ == "1.39.0" and "[PUBLICATION]" in dp.__doc__
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_plan_publication.py" in ci and re.search(r"TFB_PLAN_PUBLICATION: .*'on'", (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
 
