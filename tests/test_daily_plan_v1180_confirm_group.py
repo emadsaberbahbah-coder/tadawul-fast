@@ -119,6 +119,18 @@ def test_g2_only_sessions_of_the_names_own_market_count():
     assert dp.confirm_read("AAA.US", "USD", {"2026-11-08": ["AAA.US"], "2026-11-09": ["AAA.US"]}, DAY, 2) == (1, 1)
 
 
+def test_g2_a_session_that_the_ledger_does_not_hold_breaks_the_count():
+    """1.40.2 [CONFIRM-SESSIONS], ChatGPT's P2-1 of a66133c9: "two-session confirmation; QQA qualified 10 Nov, empty or technical 11 Nov, pipeline
+    12 Nov, qualified again 13 Nov: the rule counts 10 and 12 and permits BUY." With an unrelated row on the 11th it was one of two already."""
+    day = dt.date(2026, 11, 13)
+    for middle in ({}, {"2026-11-11": []}, {"2026-11-11": ["ZZZ.US"]}):       # no plan at all, a cut that left no row, another name's row
+        hist = dict({"2026-11-10": ["AAA.US"], "2026-11-12": ["AAA.US"]}, **middle)
+        assert dp.confirm_read("AAA.US", "USD", hist, day, 2) == (1, 1 + bool(middle)), middle
+    assert dp.confirm_read("AAA.US", "USD", {"2026-11-10": ["AAA.US"], "2026-11-11": ["AAA.US"]}, day, 2) == (0, 1)      # the newest session is the one without it
+    assert dp.confirm_read("AAA.US", "USD", {"2026-12-23": ["AAA.US"], "2026-12-24": ["AAA.US"]}, dt.date(2026, 12, 28), 2) == (2, 2)      # a closed day is no gap
+    assert dp.confirm_read("AAA.US", "USD", {"2026-10-01": ["AAA.US"]}, day, 5) == (0, 0)
+
+
 def test_g2_the_count_stops_at_the_first_miss_and_reads_no_later_day():
     gap = {"2026-11-05": ["AAA.US"], "2026-11-06": [], "2026-11-09": ["AAA.US"]}
     assert dp.confirm_read("AAA.US", "USD", gap, DAY, 3) == (1, 3)         # Mon yes, Fri no: Thu is not reached
