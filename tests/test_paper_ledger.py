@@ -873,3 +873,37 @@ def test_l14_a_half_day_is_over_at_its_own_close():
     at = lambda *a: L.last_session(dt.datetime(*a, tzinfo=dt.timezone.utc))  # noqa: E731
     assert at(2026, 12, 24, 17, 59) == "2026-12-23" and at(2026, 12, 24, 18, 0) == "2026-12-24" and at(2026, 12, 24, 19, 0) == "2026-12-24"
     assert at(2026, 12, 23, 20, 59) == "2026-12-22" and at(2026, 12, 23, 21, 0) == "2026-12-23" and at(2026, 12, 25, 22, 0) == "2026-12-24" and at(2026, 12, 28, 14, 0) == "2026-12-24"
+
+
+# ----------------------------------------------------------------------------- L15: a name that no source has a price of
+@pytest.mark.parametrize("sym", ["QQZ.US", "QQ Z"])
+def test_l15_a_name_without_any_price_stops_nothing(sym, monkeypatch, capsys):
+    """The finding of the automatic review of 4eeb1055: a passed-over name without one stored bar was told "not measurable", was bound to no
+    source - there is none - and the ledger's own check then stopped the class on every later run, also after its prices had come."""
+    bar = lambda s, days: [{"source": "deep", "symbol": s, "date": d.isoformat(), "open": 100, "high": 100.5, "low": 99.5, "close": 100, "adj_close": 100, "volume": 1e6} for d in days]  # noqa: E731
+    at = lambda k: dt.datetime.combine(DAYS[k], dt.time(23, 50), tzinfo=dt.timezone.utc)  # noqa: E731
+    r = receipt(E, primary=[("KD1.US", "BUY"), (sym, "PIPELINE")], prices={sym: 100.0})
+    t = Tables(_sealed(E, r), [*bar("KD1.US", DAYS[:60]), *bar(L.SPY, DAYS[:60])])
+    rc, said = _run(monkeypatch, capsys, t, at(33), TFB_PAPER_LEDGER_WRITE="on")
+    mine = [x for x in t.ledger if x["symbol"] == sym]
+    assert rc == 0 and [x["event"] for x in mine if x["row_kind"] == "name"] == ["not_measurable"] and not [x for x in mine if x["event"] == "source"], said
+    assert L.verify(t.ledger) == []
+    n = len(t.ledger)
+    rc, said = _run(monkeypatch, capsys, t, at(34), TFB_PAPER_LEDGER_WRITE="on")
+    assert rc == 0 and "stopped" not in said and L.verify(t.ledger) == [] and not [x for x in t.ledger[n:] if x["symbol"] == sym]      # the others go on, and it is told once
+    t.bars = [*t.bars, *bar(sym, DAYS[:60])]                                  # its history is stored later
+    n = len(t.ledger)
+    rc, said = _run(monkeypatch, capsys, t, at(35), TFB_PAPER_LEDGER_WRITE="on")
+    later = [x for x in t.ledger[n:] if x["symbol"] == sym]
+    assert rc == 0 and L.verify(t.ledger) == [], said
+    if sym == "QQZ.US":                                                       # it is bound to that source and told again, as a revision that says so
+        assert [body(x) for x in later if x["event"] == "source"] == [{"source": "deep"}] and "filled" in [x["event"] for x in later] and [x for x in later if x["row_kind"] == "revision"]
+    else:                                                                     # what is no symbol has no prices anywhere
+        assert not later
+
+
+def test_l15_a_measured_name_still_needs_its_source(monkeypatch, capsys):
+    t, _now, _said = _ledger(monkeypatch, capsys, (E, receipt(E, primary=[("KD1.US", "BUY"), ("KD2.US", "PIPELINE")])))
+    assert L.verify(t.ledger) == []
+    without = [r for r in t.ledger if not (r["event"] == "source" and r["symbol"] == "KD1.US")]
+    assert "a name of the ledger has no bound price source" in L.verify(without)
