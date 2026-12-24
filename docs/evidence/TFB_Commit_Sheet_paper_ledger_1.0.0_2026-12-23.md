@@ -59,3 +59,7 @@ a stop for good needs a registered amendment (ruling Q4); none is written, and t
 
 Tests: `tests/test_paper_portfolio.py` P13, `tests/test_paper_ledger.py` L10 and L12 to L14. Twenty-five deliberate breaks of the
 new lines are each caught.
+
+## After the automatic review of 4eeb1055 (24 December)
+
+A name that no source has one price of was told "not measurable" and bound to no source, because there is none. `verify()` asked a source of every name, so the class would have stopped on its second run and on every run after it, also when the prices had come - and any name of the list, bought or passed over, could do it. It now asks a source of every name that something was measured of. Such a name stops nothing; when its history is stored later it is bound to its source then, and told again as a revision. Cases L15; the case was reproduced before the change.

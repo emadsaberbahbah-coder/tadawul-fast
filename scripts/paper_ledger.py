@@ -495,8 +495,9 @@ def seal(written: Sequence[Dict[str, Any]], new: Sequence[Dict[str, Any]], cls: 
 def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
     """What is wrong with the ties of one class by themselves (`written`: the rows of that class): [] when they are complete. It needs
     nothing but the table's own rows, so anyone who reads the table can run it. The seals are one chain, the last one seals exactly the
-    ties that are there; the class has its settings, once; every order and every name has the decision of its session; every name has
-    its price source."""
+    ties that are there; the class has its settings, once; every order and every name has the decision of its session; every name that
+    something was measured of has its price source. A name that no source has a price of is told "not measurable" and is bound to none:
+    when its history is stored later it is bound then, and told again as a revision (the automatic review of 4eeb1055)."""
     ties, seals = _ties(written)
     out: List[str] = []
     if any(r["row_kind"] != "bound" for r in written) and not ties:
@@ -518,7 +519,7 @@ def verify(written: Sequence[Dict[str, Any]]) -> List[str]:
     told = [r for r in written if r["row_kind"] == "name" or (r["row_kind"] == "portfolio" and r.get("symbol"))]
     if any(str(r["decision_session"]) not in decided for r in told):
         out.append("a row of the ledger follows a decision that is not bound")
-    if any(r["symbol"] not in followed for r in written if r["row_kind"] == "name"):
+    if any(r["symbol"] not in followed for r in written if r["row_kind"] == "name" and r["event"] != "not_measurable"):      # what was measured was measured on a source
         out.append("a name of the ledger has no bound price source")
     states = {str(r["session"]) for r in ties if r["event"] == "state"}
     if any(str(r["session"]) not in states for r in written if r["row_kind"] == "portfolio" and r["event"] == "close"):
