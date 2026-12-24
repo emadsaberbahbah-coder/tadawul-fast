@@ -26,6 +26,24 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of 013bbe3c (P1-1 to P1-4), still 1.5.0: AN EXACT REQUESTED
+TICKER IS A NAME, AND A PLACEHOLDER IS LITERAL (_earnings_read). A text that
+is the exact ticker of a requested code names that code's security - NA beside
+the code QQA.US, with NA.US asked, is a second security and no missing value.
+A placeholder is known by a sign that no ticker holds ("#N/A", "N/A", "-");
+NA, NAN and N-A are tickers' shapes. A REPORT BESIDE THE LIST IS READ TOO: an
+empty earnings list, or one with a far date, does not answer for a report
+under another key of the answer or inside one of its entries - each is opened
+in turn. THE SEARCH IS BOUNDED AND SAYS WHEN IT WAS: by depth, by the elements
+of one list or object and by the nodes it looks at; an answer that could not
+be looked through is malformed, with or without its list - silence clears
+nothing. THE ENCLOSING KEY IS A NAME: the code that a report stands under is
+read with the names the report gives itself ({"QQA.US": {"ticker": null}} is
+QQA's; a readable name of another security beside it leaves the entry
+nobody's). THE PAGE THAT WRITES ".US" IS TAKEN AT ITS WORD (_explicit_us,
+_calendar_code): QQA.IS.US is a US class share and is asked as written - the
+repair into the Istanbul or Lisbon listing is for a ".US" that the normalizer
+introduced (QQA.IS). The two share a normalized code and are two requests.
 After the review of d8e850a2 (P1-1, P1-2, P1-3, P1-5), still 1.5.0: WHOSE AN
 ENTRY IS, IS TOLD BY ITS READABLE CODE FIRST (_earnings_read). Beside a code
 that can be read, two kinds of second name are missing values and no more: an
@@ -681,6 +699,11 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     # translated alias of another batch (a QQV.L that is asked elsewhere changed what QQA.US's own request said).
     plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     here = list(batch) + [raw for raw, cal in (also or {}).items() if cal in asked]
+    exact: Dict[str, set] = {}                     # the exact ticker of each requested code (its code without the venue) -> the securities it names
+    for c in here:
+        head = c.upper().replace("-", ".").rpartition(".")[0]
+        if head:
+            exact.setdefault(head, set()).add(loose(asked.get(c, c)))
 
     def kin(code: str) -> List[str]:
         """The requested codes that the text is cut from, goes on after, or has the letters and digits of."""
@@ -715,20 +738,41 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     # wherever the answer holds one that is no entry of its earnings list - in the list's place, under a key, inside a list
     # within the list, or as the answer itself - the answer is no report for the request (malformed), and the object is READ
     # like an entry: its day blocks. One that gives itself no name stands for the key that it is under.
-    def misplaced(value: Any, under: Any = None, depth: int = 0) -> List[Any]:
-        if depth > 6:
+    # P1-3 of 013bbe3c: "apply the identity rule to the enclosing security key and the readable names together" - the key that an
+    # object stands under is one more name of it when the object gives itself none, or when the key is a security's code (a
+    # requested one, or a whole code of another): {"QQA.US": {"ticker": null, ...}} is QQA's, with a missing value beside it.
+    # P1-2 of 013bbe3c (ruling 2): the search is bounded - by depth, by the elements of one list or object, and by the nodes it
+    # looks at - and a search that could not look at everything says so: the answer was not read whole, and clears nothing.
+    KEY = "\x00key"
+    looked = [0]                                   # the nodes that the search has looked at
+    unsearched = [False]                           # ... and whether a bound stopped it
+
+    def is_code(text: Any) -> bool:
+        code = text.strip().upper() if isinstance(text, str) else ""
+        return bool(code) and (code in asked or len(spelled.get(loose(code), [])) == 1 or shaped(code))
+
+    def misplaced(value: Any, under: Any = None, depth: int = 0, secs: Tuple[str, ...] = ()) -> List[Any]:
+        """The reports that a value holds. under: the key that the value stands under; secs: the keys above it that are a
+        security's code - {"QQA.US": {"reports": [{...}]}} is still QQA's, and a report under two securities' codes names two."""
+        if not isinstance(value, (tuple, list, dict)):
+            return []
+        looked[0] += 1
+        if depth > 6 or looked[0] > 20000:
+            unsearched[0] = True
             return []
         if isinstance(value, tuple):
-            return [x for part in value[1:] for x in misplaced(part, under, depth + 1)]
+            return [x for part in value[1:] for x in misplaced(part, under, depth + 1, secs)]
         if isinstance(value, list):
-            return [x for part in value[:5000] for x in misplaced(part, under, depth + 1)]
-        if not isinstance(value, dict):
-            return []
+            unsearched[0] = unsearched[0] or len(value) > 5000
+            return [x for part in value[:5000] for x in misplaced(part, under, depth + 1, secs)]
         if "report_date" in value:
             named = any(k in value for k in ("code", "symbol", "ticker"))
-            return [value if named or not isinstance(under, str) else dict(value, code=under)]
-        return [x for k, part in list(value.items())[:5000] for x in misplaced(part, k, depth + 1)]
-    astray = "the answer gives a report where its earnings list should stand"
+            if secs:
+                return [dict(value, **{KEY: secs[-1]}, **({KEY + "2": secs[0]} if len(secs) > 1 else {}))]
+            return [dict(value, **{KEY: under}) if (isinstance(under, str) and not named) else value]
+        unsearched[0] = unsearched[0] or len(value) > 5000
+        return [x for k, part in list(value.items())[:5000] for x in misplaced(part, k, depth + 1, secs + ((k,) if is_code(k) else ()))]
+    astray = "the answer holds a report that is no entry of its earnings list"
     days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
     own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
     whole = ""                                     # what is wrong with the answer as a whole
@@ -754,8 +798,18 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         if found:
             twice = astray
             items = found
+    too_much = "the answer is too deep or too long to be read whole"
     if not isinstance(items, list):
-        return {c: ("failed", "not an earnings list", "") for c in batch}
+        # ("a finite scan may refuse an answer at its limit. Silence cannot clear": an answer without its list that could not
+        # be looked through is no ordinary failure either - what was known does not clear on it)
+        return {c: (("malformed", too_much, "") if unsearched[0] else ("failed", "not an earnings list", "")) for c in batch}
+    if isinstance(payload, dict) and twice != astray:
+        # ... and beside a list that IS there: an empty list, or one with a far date, and the near report under another key of
+        # the answer. The list does not answer for what the answer holds beside it.
+        beside = misplaced({k: v for k, v in payload.items() if k != "earnings"})
+        if beside:
+            twice = twice or astray
+            items = list(items) + beside
     if isinstance(payload, dict):
         if any(payload.get(k) for k in payload if str(k).lower() in ("error", "errors", "message")):   # an error object's own words
             whole = "the answer carries an error"
@@ -768,18 +822,33 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             elif not isinstance(echo, str) or not echo.strip() or (
                     {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
                 whole = whole or "the answer is of another request"
-    if any(not isinstance(it, dict) or not ("report_date" in it or any(k in it for k in ("code", "symbol", "ticker"))) for it in items):
-        flat: List[Any] = []                       # an element of the list that is no entry, and holds one: a list in the list, an object around the report
-        for it in items:
-            inner = [] if (isinstance(it, dict) and ("report_date" in it or any(k in it for k in ("code", "symbol", "ticker")))) else misplaced(it)
-            twice = twice or (astray if inner else "")
-            flat.extend(inner or [it])
+    def entry_like(it: Any) -> bool:
+        return isinstance(it, dict) and ("report_date" in it or any(k in it for k in ("code", "symbol", "ticker")))
+    if any(not entry_like(it) or any(isinstance(v, (dict, list)) for k, v in it.items() if k != "report_date") for it in items):
+        # an element of the list that is no entry, and holds one (a list in the list, an object around the report) - or an entry
+        # that holds another report inside itself, under a field of its own: each is opened, and what it holds is opened in turn
+        flat: List[Any] = []
+        queue = list(items)
+        while queue:
+            it = queue.pop(0)
+            if entry_like(it):
+                flat.append(it)
+                inner = misplaced({k: v for k, v in it.items() if k not in ("report_date", KEY, KEY + "2") and isinstance(v, (dict, list))})
+            else:
+                inner = misplaced(it)
+                if not inner:
+                    flat.append(it)
+            if inner:
+                twice = twice or astray
+                queue.extend(inner)
         items = flat
+    if unsearched[0]:
+        twice = twice or too_much
     for it in items:
         # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
         # that says QQB in one field and QQA in another is the report of neither
         # (P2 of da2b4d5e: a name field that is THERE and holds a null, an empty text or anything that is no text is no name - it is not skipped)
-        given = [it[k] for k in ("code", "symbol", "ticker") if k in it] if isinstance(it, dict) else []
+        given = [it[k] for k in ("code", "symbol", "ticker", KEY, KEY + "2") if k in it] if isinstance(it, dict) else []
         # P1-2 of b3b9da28, refined by P1-2 of d8e850a2: a name that was given twice, or under its field's name in another case
         # ("Ticker"), is no name that can be relied on - and what it holds was said. Every value of it is read with the other
         # names: when all that can be read name ONE requested security, the entry is that security's - malformed, and its day
@@ -819,10 +888,16 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # its venue (QQA beside QQA.US; QQA-B beside QQA.B.US). The own ticker is told FIRST: that QQA is also the beginning of
         # another requested code, QQAB.US, does not overrule that it is this code's very ticker. Any other text may name
         # another security: where it is cut from another requested code, the entry names two; else its issuer cannot be told.
+        # P1-1 of 013bbe3c (ruling 3): "resolve exact requested tickers first". A text that is the exact ticker of a requested
+        # code names THAT code's security - NA beside the code QQA.US, with NA.US asked, is a second security and no missing
+        # value. A placeholder is recognized literally, by a sign that no ticker holds ("#N/A", "N/A", "-"): NA, NAN and N-A
+        # are tickers' own shapes, and such a text that is no requested ticker is other text.
         tickers = {(x if isinstance(x, str) else x[1]).upper().replace("-", ".").rpartition(".")[0] for x in found}
-        odd = [t for t in texts if "".join(ch for ch in t if ch in plain) not in ("", "NA", "NAN", "NULL", "NONE", "NIL")
-               and t.replace("-", ".") not in tickers]
-        leans = {loose(asked.get(c, c)) for t in odd for c in kin(t)}      # the requested securities that such a text is cut from or has the letters of
+        named_ = {sec for t in texts for sec in exact.get(t.replace("-", "."), ())}      # the securities whose exact ticker a text is
+        odd = [t for t in texts if t.replace("-", ".") not in exact and t.replace("-", ".") not in tickers and not (
+            not any(ch in plain for ch in t)
+            or (any(ch not in plain + ".-" for ch in t) and "".join(ch for ch in t if ch in plain) in ("NA", "NAN", "NULL", "NONE", "NIL")))]
+        leans = named_ | {loose(asked.get(c, c)) for t in odd for c in kin(t)}      # the requested securities that a text names, is cut from or has the letters of
         if len(whose) != 1 or (leans - whose):
             # P1-5 of ab5c4d2e: an entry that names TWO securities is the report of neither - whether both are codes of this request
             # or one of them is a stranger. It is no report (malformed), not another request's answer: what was known before it does
@@ -853,11 +928,22 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # never read in its place; an entry without the field has no report date.
         raw_date = it.get("report_date") if "report_date" in it else None
         said = []                                   # every day that the entry's report date says: one - or, of a date that was given twice, each that is a date
-        for one in within(raw_date):
+        # (a report date that stands in a list or an object is no report date - and a day that can be read in it is kept, as in a
+        # marker: "preserve unambiguously readable adverse dates for blocking")
+        boxed = isinstance(raw_date, (list, dict))
+
+        def unboxed(value: Any, depth: int = 0) -> List[Any]:
+            if isinstance(value, tuple):
+                return [x for part in value[1:] for x in unboxed(part, depth + 1)]
+            if isinstance(value, (list, dict)) and depth < 4:
+                parts = list(value.values()) if isinstance(value, dict) else value
+                return [x for part in parts[:50] for x in unboxed(part, depth + 1)] or [None]
+            return [value]
+        for one in unboxed(raw_date):
             t = one.strip() if isinstance(one, str) else ""                 # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
             d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
             said.append(d)
-        if isinstance(raw_date, tuple) or None in said:
+        if isinstance(raw_date, tuple) or boxed or None in said:
             # (P1-1 of b3b9da28: a date that was given twice, or under "Report_Date", is no report date - and each day that can be
             # read in it is still kept for the code: the issuer is not in doubt, and the nearer of two days must block.)
             for mine in mines:
@@ -1030,7 +1116,15 @@ def _suffix_map_enabled() -> bool:
     return _env_str("TFB_CALENDAR_SUFFIX_MAP").lower() in ("on", "1", "true", "yes")
 
 
-def _calendar_code(code: str) -> str:
+def _explicit_us(symbol: Any) -> bool:
+    """Whether a symbol of the pages says ".US" itself (P1-4 of ChatGPT's
+    review of 013bbe3c): QQA.IS.US is a US class share by the page's own
+    word, QQA.IS a listing in Istanbul to which the shared normalizer appends
+    its default ".US". PURE."""
+    return str(symbol or "").strip().upper().endswith(".US")
+
+
+def _calendar_code(code: str, explicit_us: bool = False) -> str:
     """The code EODHD's earnings calendar knows for a to_eodhd_symbol code.
     Evidence (calendar_sync run 40498374271, 27 Oct): EODHD rejected every
     '.L' and '.KL' code and the 'X.IS.US' / 'X.LS.US' codes the shared
@@ -1038,10 +1132,13 @@ def _calendar_code(code: str) -> str:
     suffixes, so it appends the default '.US'). EODHD's exchange codes for
     those venues: LSE (exchanges API), KLSE, IS, LS. Anything else comes back
     unchanged - '.T', '.SI' and 'IG.MI' were rejected too, but their EODHD
-    codes are not established here. PURE."""
+    codes are not established here. PURE.
+    explicit_us (P1-4 of 013bbe3c): the page itself wrote ".US" - the code is
+    a US class share's and is not repaired into the foreign listing; the
+    repair is for a ".US" that the normalizer introduced."""
     venue_code = {"L": "LSE", "KL": "KLSE"}
     parts = code.split(".")
-    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US":
+    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US" and not explicit_us:
         return parts[0] + "." + parts[1]
     if len(parts) == 2 and parts[0] and parts[1] in venue_code:
         return parts[0] + "." + venue_code[parts[1]]
@@ -1060,7 +1157,7 @@ def _earnings_codes(code_map: Dict[str, str]
     alias: Dict[str, str] = {}
     counts: Dict[str, int] = {}
     for code, orig in code_map.items():
-        cal = _calendar_code(code)
+        cal = _calendar_code(code, str(orig or "").strip().upper().endswith(".US"))      # (P1-4 of 013bbe3c: _explicit_us, said here)
         if cal != code:
             alias.setdefault(code, orig)
             rule = code.split(".", 1)[1] + "->" + cal.split(".", 1)[1]
@@ -1154,7 +1251,14 @@ async def fetch_earnings_report(symbols: List[str],
         shares: Dict[str, List[str]] = {}                # the request's code -> every symbol that it is asked for, as they were given
         for s in syms:
             if s in first_code:
-                shares.setdefault(_calendar_code(first_code[s]) if _suffix_map_enabled() else first_code[s], []).append(s)
+                # P1-4 of 013bbe3c: a symbol that says ".US" itself (QQA.IS.US) and one to which the normalizer appends it
+                # (QQA.IS) share a normalized code and are two requests under the suffix map - each is asked under its own
+                mine = _calendar_code(first_code[s], str(s or "").strip().upper().endswith(".US")) if _suffix_map_enabled() else first_code[s]
+                if mine not in code_map:
+                    code_map[mine] = s
+                    if mine != first_code[s]:
+                        alias.setdefault(first_code[s], s)
+                shares.setdefault(mine, []).append(s)
         codes = sorted(code_map)
         out: Dict[str, str] = {}
         every: Dict[str, List[str]] = {}                 # v1.5.0 (P1-1 of 91494745): symbol -> every upcoming day that was read for it
@@ -1218,7 +1322,7 @@ def request_code(symbol: str) -> str:
         code = ""
     if not code:
         return ""
-    return _calendar_code(code) if (_suffix_map_enabled() and not _is_ksa(sym)) else code
+    return _calendar_code(code, _explicit_us(sym)) if (_suffix_map_enabled() and not _is_ksa(sym)) else code
 
 
 async def fetch_earnings_map(symbols: List[str],

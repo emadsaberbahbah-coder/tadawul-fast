@@ -1133,3 +1133,100 @@ reviews are draws of the model (72 draws; 8 of them fail on d8e850a2's code).
   reader was enabled"* - it joins the agreed ex-dividend change, before the freeze.
 - As before: failed-publication freshness in the append-only calendar evidence; the pick of the morning and a reading that is no
   report before its first economic seal; the three prerequisites of O1; the readers of the calendar outside the plan.
+
+## After the review of 013bbe3c
+
+ChatGPT verified the exact head: *"All five previous P1 cases and the P2 are corrected on their original inputs. I found five
+remaining P1 issues through the provider, calendar sync, publication record, plan cut and receipt calculation."* It supplied its
+own suite - *"32 cases, 18 failures and 14 passing controls. Every failure produces a PICK and an economic BUY"* - and ruled on the
+four points of the last step: three agreed, each with a condition, and one changed. Still the same versions; no scoring weight,
+entry level or order of the candidates changes.
+
+### The reviewer's suite
+
+`tests/test_calendar_review_013bbe3c.py` is the reviewer's file byte for byte (7,553 bytes, sha256
+`12daaa29c6dd7363b1c59a973c446d96f761bf558207e335c142ec9af428b3e3`, as stated in the review). Each case runs two publications of
+the calendar, the producer's record, the plan's cut of 10 November and the receipt's calculation. On 013bbe3c: 18 failed, 14
+passed, the reviewer's own baseline, reproduced here. On this head: **32 passed**. `tests/test_calendar_request_outcomes.py`
+imports its cases, so that they run in the blocking job that runs that file; no workflow changes.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh, the known report 12 Nov) | 013bbe3c | This head |
+|---|---|---|
+| **P1-1** `NA.US` has an authenticated 24 Dec; the request holds `NA.US` and `QQA.US`; the answer: code `QQA.US`, ticker `NA`, 12 Nov. Also `NAN.US`, `N-A.US` | `NA` taken for a placeholder: NA clears on the 24th, bought (a regression against d8e850a2) | contradictory identities: **technical** |
+| ... ticker `#N/A`, `-`, null | CLEAR for NA | CLEAR for NA |
+| **P1-2** an authenticated 24 Dec; then `{"earnings": [], "data": [the 12 Nov report]}`; or a far report in `earnings` beside it; or inside an entry; or under its code beside the list | "answered": CLEAR, bought | malformed, the 12th read: **BLOCK** |
+| ... a report six lists deep; a report after 5,000 empty elements | failed: CLEAR on the 24th, bought | the search says that it was cut short: **technical** |
+| **P1-3** `{"earnings": {"QQA.US": {"ticker": null, "report_date": 12 Nov}}}`, then an honest empty answer. Also `-`, `#N/A`, `QQA`, a null code | the key ignored beside a name field: nobody's, bought | the key is a name: QQA's, **BLOCK** |
+| **P1-4** `QQA-IS.US`, then `QQA.IS.US`; both primary requests fail; Yahoo names 12 Nov, then 22 Dec. Also `LS` | `QQA.IS.US` collapsed into the Istanbul listing: CLEAR on the 22nd, bought | one US security: **BLOCK** |
+| ... `QQA-TO.US`, then `QQA.TO.US`; `L`; `C` | BLOCK | BLOCK |
+| **P1-5** `QQA` has an honest empty answer; 12 Nov is written into its cell; the page lists `QQA.US`, primary 503, Yahoo 22 Dec. Also `QQA-B`, then `QQA-B.US` | the row purged as junk: CLEAR, bought | **BLOCK** on the 12th |
+| ... `QQA.US` throughout; both spellings on the second page | BLOCK | BLOCK |
+
+- **An exact requested ticker is a name, and a placeholder is literal** (`calendar_provider._earnings_read`; ruling 3). A text
+  that is the exact ticker of a requested code names that code's security: its own code's ticker is a missing value, another
+  requested code's makes the entry two securities'. A placeholder is recognized by a sign that no ticker holds (`#N/A`, `N/A`,
+  `-`); `NA`, `NAN`, `NULL` and `N-A` have a ticker's shape, and such a text that is no requested ticker is other text.
+- **A report beside the list is read too** (ruling 2). An empty earnings list, or one with a far date, does not answer for a
+  report under another key of the answer, or inside one of its entries: each is opened, and what it holds is opened in turn.
+- **The search is bounded and says when it was** (ruling 2: *"keep the search bounded and refuse incomplete evidence"*): six
+  containers below the answer, 5,000 elements of one list or object, 20,000 nodes. An answer that could not be looked through is malformed - with its
+  list or without one. An ordinary answer is not searched at all, whatever its length.
+- **The enclosing key is a name** (P1-3): the code that a report stands under - directly, or further up - is read together with
+  the names that the report gives itself. A missing value beside it keeps it the key's; a readable name of another security, or a
+  second security's code among the keys above it, leaves the entry nobody's. A key that is no code names nothing beside a name
+  of the report's own.
+- **The page that writes `.US` is taken at its word** (`_explicit_us`, `_calendar_code`, `request_code`; ruling 4): the repair of
+  `X.IS.US` and `X.LS.US` into the Istanbul and Lisbon listings is for a `.US` that the shared normalizer introduced (`X.IS`). A
+  symbol that says `.US` itself is a US class share, is asked as written, and is one security with its dashed spelling. Both on
+  one page are two requests. Its fallback ticker (`X.IS`) is the listing's, so the fallback is not asked for it (ruling 1).
+- **Another spelling of a kept security is no junk** (`run_calendar_sync.parse_prior`; P1-5): on a tab that is not its run's page
+  a row whose name is another spelling of a security that the run asks about is read. Its date is carried without its time, as
+  every date that only the tab shows: it blocks when near and clears nothing.
+
+### Found beside them
+
+| Found | 013bbe3c | This head |
+|---|---|---|
+| A report date that stands in a list or an object (`["2026-11-12"]`, `{"date": "2026-11-12"}`) | "not a date", its day lost; cleared for buying by the next honest empty answer | still no report date - and the day in it is kept, as in a marker: **BLOCK** |
+| A report inside a report inside an entry | not looked for | opened in turn |
+
+- Four earlier expectations changed and are said here because they were reviewed. A text `NA`, `NAN`, `NULL`, `NONE` or `NIL`
+  beside a readable code was a placeholder and is other text (P1-1). A whole date in a list under `report_date` was malformed
+  without a day and keeps its day (above). The words of the wrong-container outcome are "the answer holds a report that is no
+  entry of its earnings list". The model writes a changed date into a row without one as well (P1-5).
+
+### The model
+
+Two more kinds of answer are drawn - an empty list with the report under another key, and the report under its code with a
+null for a name - and a date is written into a row that had none. Three seeded parts of 800 sequences: on 013bbe3c's code **769
+faults** of four rules (A 550, B 48, C 65, D 106) in 139 sequences; on this head **none**, and none in 9,600 further sequences on
+other seeds (3,200 of them four days long). Thirteen deliberate breaks - each correction undone by itself - are each caught by a directed case. The reviewer's own 32
+cases catch seven of them, and all three parts of the drawn model three (an exact requested ticker, a report beside the list,
+the enclosing key). The six that the reviewer's suite does not see are held by the cases here: a placeholder recognized
+without its sign (alone it changes nothing for a requested ticker), a cut search beside a list that is there, the request of
+the page's own `.US` spelling beside the listing, a boxed report date, a report opened in turn, and a code key further up. The reviewed cases of the six reviews are draws of the model (78 draws; 4 of them
+fail on 013bbe3c's code).
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 the fallback is asked only under a ticker that is the symbol's own | Agree, "subject to P1-4" | the explicit `.US` spelling keeps its own code, and its ticker is not its own |
+| 2 a misplaced report is read wherever it stands | **Change** "under P1-2 and P1-3. Keep the search bounded and refuse incomplete evidence" | beside a valid list too; the key read with the names; a cut search refuses |
+| 3 other text beside a readable code leaves the entry nobody's | Agree, "with exact requested identities taking precedence over placeholders" | exact requested tickers first; placeholders literal |
+| 4 the bare-class rule: one dash, one letter | Agree; "preserve explicit venue provenance" | `.US` written by the page is kept |
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 473, the reviewer's 32
+among them. The CI lean list: 12,361 passed, 26 skipped, none failed. The 36 other test files that touch the changed scripts, with
+the request-outcomes file: 1,257 passed, 10 skipped. The repository's workflow audit: errors=0 warnings=0. No existing test
+outside `tests/test_calendar_request_outcomes.py` changed in this step; one test file is new.
+
+### Not covered here (before the O1 freeze)
+
+- As before: the ex-dividend change with its follow-up; failed-publication freshness in the append-only calendar evidence; the
+  pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of O1; the readers
+  of the calendar outside the plan.

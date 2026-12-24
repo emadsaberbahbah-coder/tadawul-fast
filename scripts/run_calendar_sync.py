@@ -483,6 +483,15 @@ from zoneinfo import ZoneInfo
 # QQA, then QQA.US on the page and turned away with the fallback answering,
 # is read anew - the provider was asked the very same code.
 # Added: 1 function (_asked_as). Removed: 0.
+# v1.3.4, after ChatGPT's review of 013bbe3c (P1-5):
+# (36) ANOTHER SPELLING OF A KEPT SECURITY IS NO JUNK (P1-5; parse_prior).
+# On a tab that is not its run's page the guard kept the rows of the names
+# that the run asks about - by their spelling. QQA had an honest empty
+# answer; a date was written into its cell; the next page listed QQA.US, and
+# the row was purged: bought on the fallback's later date. A row whose name
+# is another spelling of a security that is kept (class_key) is read; its
+# date is carried without its time, as every date that only the tab shows.
+# Added: 0 functions. Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -1188,6 +1197,7 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
     parse_prior.junk_purged = 0
     if not values:
         return out
+    kept_keys = {class_key(k) for k in keep} if isinstance(keep, (list, tuple, set)) else set()      # the securities that are kept, by any spelling
     hdr_i, cs, ce, cx, ca, cp = -1, -1, -1, -1, -1, -1
     for i, row in enumerate(values[:5]):
         low = [str(c or "").strip().lower() for c in row]
@@ -1216,7 +1226,10 @@ def parse_prior(values: List[List[Any]], keep: Any = None) -> Dict[str, Dict[str
         # its last run's record holds. A name of the plan's qualified table is asked about whatever its shape - QQA, QQA-B, which
         # the provider is asked about as QQA.US and QQA.B.US - and its row is the run's own word, not a leak: purged, the run
         # forgot overnight a report that it had read, and the name was bought on the fallback's later date.)
-        if _ticker_guard_enabled() and not _is_ticker_shaped(sym) and keep is not True and sym not in (keep or ()):
+        # (P1-5 of 013bbe3c: ... nor is a row whose name is another spelling of a security that is kept - QQA beside the
+        # page's QQA.US, QQA-B beside QQA-B.US: on a changed tab its date is the security's, carried without its time)
+        if _ticker_guard_enabled() and not _is_ticker_shaped(sym) and keep is not True and sym not in (keep or ()) and (
+                class_key(sym) not in kept_keys):
             parse_prior.junk_purged += 1
             continue
         rec: Dict[str, Any] = {}

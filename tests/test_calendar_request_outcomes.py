@@ -853,10 +853,13 @@ def test_u5_an_answer_is_its_requests_own_by_every_name_it_gives(name):
     assert cp._earnings_read(same, ["QQA.US", "QQB.US"], TODAY) == {"QQA.US": ("answered", "", "2026-11-12"), "QQB.US": ("answered", "", "")}      # names that agree, an echo that is the request's
 
 
-@pytest.mark.parametrize("date", ["2026-12-24x", "2026-12-24 00:00:00", "2026-12-24T00:00:00", "24-12-2026", "2026-1-5", "20261224", "2026-11-31", 20261224, ["2026-12-24"]])
+@pytest.mark.parametrize("date", ["2026-12-24x", "2026-12-24 00:00:00", "2026-12-24T00:00:00", "24-12-2026", "2026-1-5", "20261224", "2026-11-31", 20261224, ["2026-12-24x"], []])
 def test_u5_a_report_date_is_one_whole_date(date):
     got = cp._earnings_read({"earnings": [{"code": "QQA.US", "report_date": date}]}, ["QQA.US", "QQB.US"], TODAY)
     assert got == {"QQA.US": ("malformed", "its report date is not a date", ""), "QQB.US": ("answered", "", "")}
+    # (after the review of d8e850a2: a whole date that stands in a list is still no report date - and the day in it is kept, as in a marker)
+    boxed = cp._earnings_read({"earnings": [{"code": "QQA.US", "report_date": ["2026-12-24"]}]}, ["QQA.US", "QQB.US"], TODAY)
+    assert boxed == {"QQA.US": ("malformed", "its report date is not a date", "2026-12-24"), "QQB.US": ("answered", "", "")}
     assert cp._earnings_read({"earnings": [{"code": "QQA.US", "report_date": " 2026-12-24 "}]}, ["QQA.US"], TODAY) == {"QQA.US": ("answered", "", "2026-12-24")}
 
 
@@ -2334,6 +2337,15 @@ def test_y2_an_identity_marker_that_agrees_keeps_the_day(name, more, batch, keep
     ("a list in the list", '{"type":"Earnings","earnings":[[{"code":"QQA.US","report_date":"2026-11-12"}]]}', "malformed", "BLOCK"),
     ("an object around the report in the list", '{"type":"Earnings","earnings":[{"data":{"code":"QQA.US","report_date":"2026-11-12"}}]}', "malformed", "BLOCK"),
     ("a report under a key that is no code", '{"type":"Earnings","earnings":{"first":{"report_date":"2026-11-12"}}}', "malformed", "technical"),
+    # ... beside a list that IS there, and inside an entry of it
+    ("an empty list, and the report under another key", '{"type":"Earnings","earnings":[],"data":[{"code":"QQA.US","report_date":"2026-11-12"}]}', "malformed", "BLOCK"),
+    ("an empty list, and the report under its code beside it", '{"type":"Earnings","earnings":[],"QQA.US":{"report_date":"2026-11-12"}}', "malformed", "BLOCK"),
+    ("a far date in the list, and the near report under another key", '{"type":"Earnings","earnings":[{"code":"QQA.US","report_date":"2026-12-24"}],"data":[{"code":"QQA.US","report_date":"2026-11-12"}]}', "malformed", "BLOCK"),
+    ("an entry with a far date that holds the near report inside itself", '{"type":"Earnings","earnings":[{"code":"QQA.US","report_date":"2026-12-24","next":{"code":"QQA.US","report_date":"2026-11-12"}}]}', "malformed", "BLOCK"),
+    ("a report date that stands in a list", '{"type":"Earnings","earnings":[{"code":"QQA.US","report_date":["2026-11-12"]}]}', "malformed", "BLOCK"),
+    ("a report date that stands in an object", '{"type":"Earnings","earnings":[{"code":"QQA.US","report_date":{"date":"2026-11-12","time":"before the open"}}]}', "malformed", "BLOCK"),
+    ("a report date in a list that holds no date", '{"type":"Earnings","earnings":[{"code":"QQA.US","report_date":["soon"]}]}', "malformed", "technical"),
+    ("an honest answer with its usual fields beside the list", '{"type":"Earnings","description":"synthetic","from":"2026-11-09","to":"2026-11-23","symbols":"QQA.US","earnings":[{"code":"QQA.US","report_date":"2026-11-12","date":"2026-09-30","before_after_market":null,"currency":"USD","actual":null,"estimate":1.5,"difference":0,"percent":null}]}', "answered", "BLOCK"),
     ("a report under another name's code", '{"type":"Earnings","earnings":{"QQX.US":{"report_date":"2026-11-12"}}}', "malformed", "technical"),      # the shape is wrong whoever it names
     ("an error's words as the whole answer", '{"code":"unauthorized","message":"synthetic"}', "failed", "CLEAR"),
     ("an error's words where the list should stand", '{"type":"Earnings","earnings":{"error":"synthetic limit"}}', "failed", "CLEAR"),
@@ -2429,7 +2441,8 @@ def test_y5_spellings_that_share_a_source_are_one_security(monkeypatch):
     """The rule behind P1-5, over a grid of spellings: two spellings that are asked by one request code, or that the fallback is asked
     about under one ticker, are one security to the run - whatever is known of a report under one is known under the other."""
     as_the_workflow_asks(monkeypatch)
-    heads = ["QQA", "QQA.B", "QQA-B", "QQA.C", "QQA-C", "QQA.L", "QQA-L", "QQA.V", "QQA-V", "QQA.WS", "QQA-WS", "QQA.TO", "QQA-TO", "QQA.PA", "QQA.LSE", "QQA.NS", "QQA.NSE"]
+    heads = ["QQA", "QQA.B", "QQA-B", "QQA.C", "QQA-C", "QQA.L", "QQA-L", "QQA.V", "QQA-V", "QQA.WS", "QQA-WS", "QQA.TO", "QQA-TO", "QQA.PA", "QQA.LSE", "QQA.NS", "QQA.NSE",
+             "QQA.IS", "QQA-IS", "QQA.LS", "QQA-LS", "QQA.KL", "QQA-KL", "QQA.KLSE"]      # (after the review of 013bbe3c: the venues that the suffix map repairs)
     names = heads + [h + ".US" for h in heads]
     for one in names:
         for two_ in names:
@@ -2453,6 +2466,120 @@ def test_y6_absence_is_told_by_the_request_not_by_the_spelling(monkeypatch):
     # ... and a spelling that is asked by ANOTHER request is still away: unread under QQA-B.US, QQA.B.US alone turned away
     grid = runs(monkeypatch, ((TWO_,), dict(respond=each({TWO_: "2026-11-12x"}), today=EIGHTH, day=EIGHTH)), ((ONE,), dict(respond=each({ONE: 404}), yf=far(), today=NINTH, day=NINTH)))
     assert sync.apply_sticky.unread == [TWO_, ONE]
+
+
+# ----------------------------------------------------------------------------------------------------------------------------------- #
+# After ChatGPT's review of 013bbe3c (the eleventh): "All five previous P1 cases and the P2 are corrected on their original inputs. I
+# found five remaining P1 issues through the provider, calendar sync, publication record, plan cut and receipt calculation. 32 cases, 18
+# failures and 14 passing controls. Every failure produces a PICK and an economic BUY." The reviewer's 32 cases stand byte for byte in
+# tests/test_calendar_review_013bbe3c.py and run with this file (the import at its end); the cases here are the pieces beside them.
+# ----------------------------------------------------------------------------------------------------------------------------------- #
+def test_z1_an_exact_requested_ticker_is_a_name_and_a_placeholder_is_literal():
+    """P1-1 of 013bbe3c, a regression against d8e850a2: "Request contains NA.US and QQA.US. The answer contains code=QQA.US, ticker=NA.
+    NA.US clears on 24 December and is bought. Required - contradictory identities, technical. NAN.US and N-A.US reproduce it too.
+    Removing punctuation before recognizing placeholders turns genuine tickers into missing values. Resolve exact requested tickers
+    first. Preserve literal #N/A, dash and null controls." """
+    read = lambda ticker, batch, code="QQA.US": cp._earnings_read({"earnings": [{"code": code, "ticker": ticker, "report_date": "2026-11-12"}]}, batch, TODAY)  # noqa: E731
+    two_ = "the answer holds an entry whose names are of two codes"
+    for name in ("NA", "NAN", "N-A", "N.A", "NULL", "NONE", "NIL", "QQX"):      # the exact ticker of ANOTHER requested code: the entry names two
+        assert read(name, [name + ".US", "QQA.US"]) == {name + ".US": ("malformed", two_, ""), "QQA.US": ("malformed", two_, "")}, name
+        # ... and of a code that is not asked: other text, which leaves the entry nobody's (ruling 3; "N.A" has a whole code's shape, and names two)
+        alone = read(name, ["QQA.US"])["QQA.US"]
+        assert alone[0] == "malformed" and alone[2] == "" and alone[1] in ("the answer holds an entry whose issuer cannot be told", two_), name
+        # ... and its own code's ticker: a missing value, the day read
+        assert read(name, [name + ".US", "QQA.US"], code=name + ".US")[name + ".US"] == ("malformed", "the answer holds an entry with a name that is no name", "2026-11-12"), name
+    for sign in ("#N/A", "N/A", "#NA", "n/a", "-", "--", ".", "?", "#NULL!", "(none)", "<NA>", None, "", "  "):      # a sign that no ticker holds, or nothing: literal
+        got = read(sign, ["NA.US", "QQA.US"])
+        assert got["QQA.US"] == ("malformed", "the answer holds an entry with a name that is no name", "2026-11-12") and got["NA.US"][0] == "failed", sign
+
+
+@pytest.mark.parametrize("name,payload,outcome,day", [
+    # P1-2: "the misplaced-report search needs to consider conflicting evidence beside a valid list"
+    ("an empty list, the report under another key", {"earnings": [], "data": [{"code": "QQA.US", "report_date": "2026-11-12"}]}, "malformed", "2026-11-12"),
+    ("a far report in the list, the near one under another key", {"earnings": [{"code": "QQA.US", "report_date": "2026-12-24"}], "data": [{"code": "QQA.US", "report_date": "2026-11-12"}]}, "malformed", "2026-11-12"),
+    ("an entry that holds the near report inside itself", {"earnings": [{"code": "QQA.US", "report_date": "2026-12-24", "data": {"code": "QQA.US", "report_date": "2026-11-12"}}]}, "malformed", "2026-11-12"),
+    ("... two entries deep, under another key", {"earnings": [], "data": [{"code": "QQA.US", "report_date": "2026-12-28", "next": {"code": "QQA.US", "report_date": "2026-12-24", "next": [{"code": "QQA.US", "report_date": "2026-11-12"}]}}]}, "malformed", "2026-11-12"),
+    # ... "its depth and 5,000-element limits must also refuse clearance when the search is incomplete"
+    ("too deep, without a list", {"data": [[[[[[{"code": "QQA.US", "report_date": "2026-11-12"}]]]]]]}, "malformed", ""),
+    ("too deep, beside a far report", {"earnings": [{"code": "QQA.US", "report_date": "2026-12-24"}], "data": [[[[[[{"code": "QQA.US", "report_date": "2026-11-12"}]]]]]]}, "malformed", "2026-12-24"),
+    ("too wide, beside an empty list", {"earnings": [], "data": [None] * 5000 + [{"code": "QQA.US", "report_date": "2026-11-12"}]}, "malformed", ""),
+    ("too wide an object", {"earnings": [], "data": dict({"k%d" % n: None for n in range(5000)}, last={"code": "QQA.US", "report_date": "2026-11-12"})}, "malformed", ""),
+    ("too many nodes", {"earnings": [], "data": [[[] for _ in range(150)] for _ in range(150)]}, "malformed", ""),
+    ("a wide list that is searched whole", {"earnings": [], "data": [None] * 4999 + [{"code": "QQA.US", "report_date": "2026-11-12"}]}, "malformed", "2026-11-12"),
+    # P1-3: "apply the identity rule to the enclosing security key and the readable names together"
+    ("under its code, a null code beside it", {"earnings": {"QQA.US": {"code": None, "report_date": "2026-11-12"}}}, "malformed", "2026-11-12"),
+    ("under its code, its own ticker beside it", {"earnings": {"QQA.US": {"ticker": "QQA", "report_date": "2026-11-12"}}}, "malformed", "2026-11-12"),
+    ("under its code, the other requested code beside it", {"earnings": {"QQA.US": {"code": "QQB.US", "report_date": "2026-11-12"}}}, "malformed", ""),
+    ("under its code, the other requested ticker beside it", {"earnings": {"QQA.US": {"ticker": "QQB", "report_date": "2026-11-12"}}}, "malformed", ""),
+    ("under another security's code, a null beside it", {"earnings": {"QQX.US": {"ticker": None, "report_date": "2026-11-12"}}}, "malformed", ""),
+    ("two keys under its code, a null inside", {"earnings": {"QQA.US": {"reports": [{"ticker": None, "report_date": "2026-11-12"}]}}}, "malformed", "2026-11-12"),
+    ("two keys under its code, nothing inside", {"earnings": {"QQA.US": {"next": {"report_date": "2026-11-12"}}}}, "malformed", "2026-11-12"),
+    ("under its code, and under the other code inside it", {"earnings": {"QQA.US": {"QQB.US": {"report_date": "2026-11-12"}}}}, "malformed", ""),
+    ("under a key that is no code, its own code inside", {"earnings": {"data": {"code": "QQA.US", "report_date": "2026-11-12"}}}, "malformed", "2026-11-12"),
+    ("under a key that is no code, a null inside", {"earnings": {"data": {"ticker": None, "report_date": "2026-11-12"}}}, "malformed", "")])
+def test_z2_a_report_beside_the_list_and_the_bounds_of_the_search(name, payload, outcome, day):
+    got = cp._earnings_read(payload, ["QQA.US", "QQB.US"], TODAY)
+    assert got["QQA.US"][0] == outcome and got["QQA.US"][2] == day and got["QQB.US"][0] == "malformed" and got["QQB.US"][2] == "", name
+    if "too" in name:
+        assert got["QQA.US"][1] == "the answer is too deep or too long to be read whole", name
+
+
+def test_z2_an_honest_answer_is_not_searched(monkeypatch):
+    """The bounds are the search's alone: an ordinary answer of any length is read as before, and nothing is looked for in it."""
+    many = [{"code": "QQA.US", "report_date": "2026-12-24"}] + [{"code": "QQB.US", "report_date": "2026-12-%02d" % (1 + n % 28)} for n in range(6000)]
+    got = cp._earnings_read({"type": "Earnings", "symbols": "QQA.US,QQB.US", "from": "2026-11-10", "to": "2026-12-31", "earnings": many}, ["QQA.US", "QQB.US"], TODAY)
+    assert got == {"QQA.US": ("answered", "", "2026-12-24"), "QQB.US": ("answered", "", "2026-12-01")}
+
+
+def test_z4_the_page_that_writes_its_venue_is_taken_at_its_word(monkeypatch):
+    """P1-4 of 013bbe3c: "The existing Istanbul and Lisbon suffix repairs collapse explicit US spellings into foreign listings. The fallback
+    identity check then compares two already-collapsed codes. Preserve whether .US was explicitly supplied or introduced by normalization.
+    Keep the existing genuine foreign-listing repairs. Where identity cannot be established, require technical." """
+    as_the_workflow_asks(monkeypatch)
+    for venue in ("IS", "LS"):
+        listing, dotted, dashed = "QQA." + venue, "QQA.%s.US" % venue, "QQA-%s.US" % venue
+        assert cp.request_code(listing) == listing and cp.request_code(dotted) == dotted and cp.request_code(dashed) == dashed      # the repair is the listing's alone
+        assert sync.class_key(dotted) == sync.class_key(dashed) != sync.class_key(listing)
+        assert cp._fallback_is_its_own(listing) and cp._fallback_is_its_own(dashed) and not cp._fallback_is_its_own(dotted)      # QQA.IS is the listing's ticker
+        assert cp._calendar_code(dotted) == listing and cp._calendar_code(dotted, True) == dotted      # (the repair itself, for a ".US" that the normalizer introduced)
+        # both on one page are two requests, in either order of the harvest, and each has its own answer
+        for names in ((listing, dotted), (dotted, listing)):
+            seen: list = []
+
+            async def respond(request, seen=seen, listing=listing):
+                if "/calendar/earnings" not in str(request.url.path):
+                    return httpx.Response(200, json=[], request=request)
+                codes = str(request.url.params.get("symbols"))
+                seen.append(codes)
+                return httpx.Response(200, json={"type": "Earnings", "symbols": codes, "earnings": [{"code": c, "report_date": "2026-11-12"} for c in codes.split(",") if c == listing]}, request=request)
+            grid = runs(monkeypatch, (names, dict(respond=respond, today=EIGHTH, day=EIGHTH)))
+            rows = {r[0]: r for r in grid[1:]}
+            assert sorted(c for c in seen if "QQA" in c) == [listing, dotted] and rows[listing][1] == "2026-11-12" and rows[dotted][1] == "", names
+            assert pp.earnings_answer(rows[listing][6])["outcome"] == pp.earnings_answer(rows[dotted][6])["outcome"] == "answered", names
+    assert cp._explicit_us("qqa.is.us ") and not cp._explicit_us("QQA.IS") and not cp._explicit_us(None)
+
+
+@pytest.mark.parametrize("old,new_", [("QQA", "QQA.US"), ("QQA-B", "QQA-B.US"), ("QQA.B", "QQA.B.US"), ("QQA-C", "QQA-C.US")])
+def test_z5_a_changed_tab_keeps_a_date_of_a_current_security_under_its_other_spelling(old, new_, monkeypatch, capsys):
+    """P1-5 of 013bbe3c: "QQA receives an honest empty answer. Change only its calendar date cell to 12 November. The page lists QQA.US,
+    primary returns 503, Yahoo supplies 22 December. Actual result is CLEAR and BUY. On a changed page, preserve an adverse date that
+    belongs to a current security through a recognized alias, without giving that date clearance authority." """
+    as_the_workflow_asks(monkeypatch)
+    first = runs(monkeypatch, ((old,), dict(respond=each({}), today=EIGHTH, day=EIGHTH)))
+    record_ = ran(first, (old,))
+    page = [list(r) for r in first]
+    row = next(n for n, r in enumerate(page) if r[0] == old)
+    assert not page[row][1]
+    page[row][1] = "2026-11-12"                                               # a person writes a date into the cell
+    code = cp.request_code(new_)
+    grid = runs(monkeypatch, ((new_,), dict(respond=each({code: 503}), yf=Yahoo({"Earnings Date": [D(2026, 12, 22)]}), today=NINTH, day=NINTH, calendar=page, run_of=record_)))
+    capsys.readouterr()
+    rows = {r[0]: r for r in grid[1:]}
+    seen, kind = cut_reads(grid, monkeypatch, names=(new_, "QQB.US"))
+    assert rows[new_][1] == "2026-11-12" and (seen[new_]["earn"], seen[new_]["earn_why"].split(" - ")[0]) == ("BLOCK", "its next report is on 2026-11-12") and kind[new_] != "PICK", old
+    # ... and a row that is the other spelling of NO current security is still junk on a changed tab
+    assert "QQA" in sync.parse_prior(page, ["QQA.US"]) or old != "QQA"
+    assert "QQZ" not in sync.parse_prior([list(page[0]), ["QQZ", "2026-11-12", 3, "", "", "", ""]], ["QQA.US"]) and sync.parse_prior.junk_purged == 1
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------- #
@@ -2495,7 +2622,7 @@ CODE = {"QQA.B.US": C1, "QQA.B": C1, "QQA-B": C2, "QQA-B.US": C2}
 TICKER = {"QQA.B.US": "1", "QQA.B": "1", "QQA-B": "2", "QQA-B.US": "2"}       # and the two tickers that Yahoo knows it by (QQA.B, QQA-B): which of the fallback's two words is its
 PAGES_ = ["1", "1", "2", "12", "12", "21", "13", "31", "3", "4", "14", "41", "23", "32", "24", "34", "43", "123", "321", "1234", "4321", "0", "0"]      # the spellings on the plan's page, in its order
 SAYS = ["A:", "A:", "A:a", "A:b", "A:d", "A:z", "A:ab", "A:az", "A:bd", "A:cz", "A:bcd", "A:zw", "F", "F", "F", "R", "R", "R", "R", "Fd:a", "Fd:d", "Fd:z", "M", "M", "Md:z", "X",
-        "T:d", "U:d", "V:d", "S:d", "G:d", "K:d", "W:zw", "Wl:d", "We:d", "Wl:z", "C:d", "Cn:d", "I:d", "L:d", "Mp:d", "Mq:z", "Dd:dz", "Dd:zd", "Sy:d", "Sy:z", "O:d", "O:z", "It:d", "Mo:d", "P:d", "P:bz"]      # the primary, to one request
+        "T:d", "U:d", "V:d", "S:d", "G:d", "K:d", "W:zw", "Wl:d", "We:d", "Wl:z", "C:d", "Cn:d", "I:d", "L:d", "Mp:d", "Mq:z", "Dd:dz", "Dd:zd", "Sy:d", "Sy:z", "O:d", "O:z", "It:d", "Mo:d", "Bs:d", "Bs:z", "Ky:d", "Ky:zd", "P:d", "P:bz"]      # the primary, to one request
 UNDER = ["own", "own", "1", "2"]                                              # the spelling that the primary's entries carry
 FALLS = ["-", "-", "y:a", "y:b", "y:d", "y:z", "y:cd", "y:w", "y!"]           # the fallback
 TABS = ["ok", "ok", "ok", "erase", "set:d", "set:z", "set:c"]                 # the tab since the last run
@@ -2538,6 +2665,10 @@ def model_answer(word, code):
         return one(ticker={"Mp": "-", "Mq": "#N/A", "Mo": code.rpartition(".")[0]}[kind])
     if kind == "O":                                                           # ONE report where the list should stand: no report for the request - and it is read
         return ('{"type":"Earnings","earnings":%s}' % (listed or "{}")).encode()
+    if kind == "Bs":                                                          # an empty earnings list, and the reports under another key beside it: no report - and they are read
+        return ('{"type":"Earnings","earnings":[],"data":[%s]}' % listed).encode()
+    if kind == "Ky":                                                          # the reports under their code as a key, a null for a name in each: the key's - and they are read
+        return ('{"type":"Earnings","earnings":{"%s":[%s]}}' % (code, ",".join('{"ticker":null,"report_date":"%s"}' % d for d in days))).encode()
     if kind == "It":                                                          # the code again under "Ticker": a marked name that agrees - malformed, its day read
         return ('{"type":"Earnings","earnings":[%s]}' % ",".join('{"code":"%s","Ticker":"%s","report_date":"%s"}' % (code, code, d) for d in days)).encode()
     if kind == "L":                                                           # an entry of the other name's code beside this code's ticker without its venue: of two securities
@@ -2579,10 +2710,11 @@ def model_run(monkeypatch, was, day, draw, stamp):
         grid, unread = was
         page = [list(r) for r in grid]
         mine = next((n for n, r in enumerate(page) if n and r[0] in SPELT.values() and r[1]), None)      # the security's first row that holds a date
+        bare = next((n for n, r in enumerate(page) if n and r[0] in SPELT.values()), None)                # ... or, to write a date into, its first row at all (P1-5 of 013bbe3c)
         if tab == "erase" and mine:
             page[mine][1] = ""
-        elif tab.startswith("set:") and mine:
-            page[mine][1] = changed = POOL[tab[4:]]
+        elif tab.startswith("set:") and (mine or bare):
+            page[mine or bare][1] = changed = POOL[tab[4:]]
         # (the last run's record may keep no copy of its page's days - too long for its cell: only on a tab that was not touched,
         # for a touched tab without the copy stops the run until a person has looked)
         less = dict(dates=None, sources=[]) if (draw[9:] == ("none",) and page == [list(r) for r in grid]) else {}
@@ -2645,7 +2777,7 @@ class Security:
             kind, _, ds = w.partition(":")
             read = sorted(POOL[x] for x in ds if POOL[x] >= today)
             named = SPELT[under] if SPELT.get(under) in holds else holds[0]   # the code that the entries are given to (the other spelling of the one asked code is its own)
-            twice = kind in ("W", "Wl", "We", "C", "Cn", "Sy", "O")           # the list - or the symbols - given twice or under another name, or one report in its place: no report for the request, and its days are read
+            twice = kind in ("W", "Wl", "We", "C", "Cn", "Sy", "O", "Bs", "Ky")      # the list - or the symbols - given twice or under another name, or a report that is no entry of the list: no report for the request, and its days are read
             for c in holds:
                 me = c == named
                 word_[c] = ("answered" if kind in ("A", "P") or (kind in ("M", "Dd") and not me) else "rejected" if kind == "R" else        # the primary's own word for each code
@@ -2825,6 +2957,35 @@ def two(first, second, falls="-", tab="ok", clock="eve", falls2=None):
     ("P1-4: ... with a day on which no page names it", (both("4", "A:d"), both("0", "A:", copy_="none"), both("2", "F", "y:z", copy_="none"))),
     ("P1-5: QQA-B becomes QQA-B.US; the primary is out, the fallback names a near day and then a far one", (both("4", "F", "y:d"), both("2", "F", "y:z"), both("2", "F", "y:z"))),
     ("P2: unread under QQA-B, then QQA-B.US alone, turned away, and the fallback answers - one request on both days", (both("4", "M"), both("2", "R", "y:z"), both("2", "R", "y:z"))),
-    ("P2: ... but unread under QQA.B, which another request asks", (both("3", "M"), both("2", "R", "y:z"), both("2", "R", "y:z")))])
+    ("P2: ... but unread under QQA.B, which another request asks", (both("3", "M"), both("2", "R", "y:z"), both("2", "R", "y:z"))),
+    # the reviewed cases of 013bbe3c
+    ("P1-2: an empty list, and the report under another key beside it", (both("1", "A:z"), both("1", "Bs:d"), both("1", "A:"))),
+    ("P1-2: ... what was known does not clear on it", (both("1", "A:z"), both("1", "Bs:w"), both("1", "F"))),
+    ("P1-3: the report under its code, a null for a name inside", (both("2", "A:z"), both("2", "Ky:d"), both("2", "A:"))),
+    ("P1-5: a date written into the row of QQA-B, and the page turns to QQA-B.US in an outage", (both("4", "A:"), both("2", "F", "y:z", tab="set:d"), both("2", "F", "y:z"))),
+    ("P1-5: ... of QQA.B, and the page turns to QQA.B.US", (both("3", "A:"), both("1", "F", "y:z", tab="set:d"), both("1", "F", "y:z"))),
+    ("P1-5: ... with both spellings on the next page", (both("4", "A:"), both("42", "F", "y:z", tab="set:d"), both("2", "F", "y:z")))])
 def test_u9_the_reviewed_cases_are_draws_of_the_model(name, draws, monkeypatch, capsys):
     assert model_faults(monkeypatch, draws) == [], name
+
+
+# ----------------------------------------------------------------------------------------------------------------------------------- #
+# The reviewer's own suite for 013bbe3c (32 cases; 18 of them failed on that head). Its source stands byte for byte in
+# tests/test_calendar_review_013bbe3c.py (sha256 12daaa29c6dd7363b1c59a973c446d96f761bf558207e335c142ec9af428b3e3); its cases are run
+# with this file, in the job that runs this file. (When that module is the one being imported first, it brings this one in and
+# collects its own cases itself.)
+# ----------------------------------------------------------------------------------------------------------------------------------- #
+import sys  # noqa: E402
+
+_REVIEW = sys.modules.get("tests.test_calendar_review_013bbe3c")
+if _REVIEW is None or hasattr(_REVIEW, "test_incomplete_scan_cannot_authorize_a_distant_date"):
+    from tests.test_calendar_review_013bbe3c import (  # noqa: E402,F401
+        assess,
+        test_changed_prior_tab_keeps_a_near_date_by_security,
+        test_exact_requested_ticker_conflicts_before_placeholder,
+        test_explicit_missing_value_does_not_implicate_na,
+        test_explicit_us_venue_survives_two_outages,
+        test_incomplete_scan_cannot_authorize_a_distant_date,
+        test_keyed_identity_survives_an_empty_answer,
+        test_known_near_report_is_independent_of_other_fields,
+    )
