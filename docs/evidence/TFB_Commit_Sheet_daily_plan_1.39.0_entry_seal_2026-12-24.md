@@ -28,12 +28,15 @@ the paper ledger (81057265) and of the calendar (#1359). No pick, size, level, o
   registry held neither: other code could make the page of a day of record.
 - **What.** `PRODUCERS` names `calendar_sync`: a frozen registry without its settings makes a rehearsal. `calendar_fault()`: a cut of record that
   rested on a calendar made with other settings or files than the registry's is a technical day of the main list. A draft binds nothing.
+- **The files too** (the bot's finding on #1364, a defect of this change). A frozen registry with the calendar's settings and without its
+  files was accepted, and each of its days was of record and technical at once. `registry_fault()` now asks for the files of every producer.
 
 ## Evidence
 
-- `tests/test_entry_seal.py` (22): the rule's nine cases; the record of a real cut with an ex-date on its session, for a pick and for a name
+- `tests/test_entry_seal.py` (23): the rule's nine cases; the record of a real cut with an ex-date on its session, for a pick and for a name
   that waits; the cut with the record taken out is the cut that was; the first session, on both sides of it, missing, unreadable and on
-  a Sunday; the kinds of the seals; the calendar's run with other settings, other code, unknown settings, and a registry that lacks them.
+  a Sunday; the kinds of the seals; the calendar's run with other settings, other code, unknown settings, and a registry that lacks them or any one
+  file of any producer.
 - Twelve deliberate breaks of the new lines are each caught by a case.
 - No existing expectation changed but for the version pins and the first session in the test's frozen registry.
 

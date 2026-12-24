@@ -5,7 +5,8 @@ v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement b
 session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
 and registry_fault() take the session: the daily plan asks for its plan day, the step after the open for the session that has begun. The
 earnings calendar's run is a producer of the registry like the others: it holds its settings and its files, and a cut of record that
-rested on a calendar made with other ones is a technical day of the main list.
+rested on a calendar made with other ones is a technical day of the main list. A frozen registry names the files of every producer, or its
+day is a rehearsal (the bot's finding on #1364: without the calendar's files the day was of record and technical at once).
 v1.0.2 (2026-12-23) - MISSING EVIDENCE OF THE SELECTION IS NO DECISION (ChatGPT's ruling of 23 Dec 2026, with daily_plan 1.38.0 and
 plan_publication 1.1.0). A source that needed the forecast record at the cut and did not have it whole has a technical day
 (plan_publication.source_faults); the rebound list is held with it when it was bought from with the seats that the main list left, as for
@@ -265,7 +266,8 @@ def registry_fault(reg: Dict[str, Any], root: Path, day: _dt.date) -> List[str]:
         elif day < first:
             out.append("the session is before the registry's first one")
     parents = reg.get("parents") or {}
-    short = [f for f in sorted({*FILES, *plan_publication.FILES}) if not parents.get(f)] + [f for f, sha in parents.items() if not sha]
+    every = {*FILES, *plan_publication.FILES, *(f for x in plan_publication.PRODUCERS.values() for f in x)}      # 1.0.3: and the files of the runs that made the pages: the calendar's, the exit plan's, the rebound list's
+    short = [f for f in sorted(every) if not parents.get(f)] + [f for f, sha in parents.items() if not sha]
     if short:
         out.append("the registry does not name every file of the decision")
     elif any(sha != (hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None) for f, sha in parents.items()):

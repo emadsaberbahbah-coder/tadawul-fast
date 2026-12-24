@@ -128,6 +128,19 @@ def test_e5_the_calendar_s_run_is_held_to_the_frozen_registry(tmp_path):
     assert R.registry_fault(R.registry_stamp(short), short, day1) == ["the registry does not hold the settings of every producer"]
 
 
+def test_e5_the_registry_names_the_files_of_every_producer(tmp_path):
+    """A finding of the bot on #1364: with the calendar's settings and without its files, the day was of record and every one of its runs a technical day."""
+    day1, root = dt.date(2027, 1, 4), frozen_root(tmp_path)
+    whole = json.loads((root / R.REGISTRY).read_text())
+    for name, files in pp.PRODUCERS.items():
+        for f in files:
+            (root / R.REGISTRY).write_text(json.dumps(dict(whole, parents={k: v for k, v in whole["parents"].items() if k != f})))
+            reg = R.registry_stamp(root)
+            assert R.klass_of(reg, root, day1) == "rehearsal" and R.registry_fault(reg, root, day1) == ["the registry does not name every file of the decision"], (name, f)
+    (root / R.REGISTRY).write_text(json.dumps(whole))
+    assert R.klass_of(R.registry_stamp(root), root, day1) == "of record"
+
+
 def test_e5_pins_and_ci():
     pins, ci = ((ROOT / f).read_text(encoding="utf-8") for f in ("scripts/verify_deployment.py", ".github/workflows/ci.yml"))
     assert '("daily_plan", "%s", ' % dp.__version__ in pins and '("decision_receipt", "%s", ' % R.__version__ in pins and "tests/test_entry_seal.py" in ci
