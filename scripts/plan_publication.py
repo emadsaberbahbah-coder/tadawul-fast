@@ -6,7 +6,8 @@ name that had to be judged on a request without an answer, or on an answer that 
 list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
 dividend_answer() reads what the calendar's record says of one name's request and dividends; the plan judges by it, and dividend_fault()
 holds what the cut says to it a second time, from the record that the cut kept (P1-1 of ChatGPT's review of 10c21c5a: a CLEAR stood beside
-"failed: timeout", and the receipt sealed the day). The dividend tab's currency is a column of the cut.
+"failed: timeout", and the receipt sealed the day). A name that a dividend turned away is held to it like one that was cleared ("decided";
+P1-3 of its review of 5bdf9f08). The dividend tab's currency is a column of the cut.
 v1.1.0 (2026-12-23) - WHY: ChatGPT's ruling on the outside review of the selection criteria (23 Dec 2026, P1-3 and P1-2). The cut reads
 a third table that no record held - the Forecast_Record, which holds a name back and orders the candidates under TFB_PLAN_HONEST=enforce and
 feeds the profit test. With the tab absent, one column of it gone or a blank row before its bands the rule dropped out, another name won
@@ -806,7 +807,7 @@ def names_fault(cut: Dict[str, Any], source: str) -> str:
             return "a name was cleared or turned away by a dividend answer that does not stand at the cut's own time"
     for sym, x in part.items():                                                # ... and held to what the calendar's record says of the name
         d = x.get("dividend") if isinstance(x, dict) else None
-        if at is not None and isinstance(d, dict) and d.get("needed") is not False and dividend_fault(d, sym, cal.get("producer"), at):
+        if at is not None and isinstance(d, dict) and (d.get("needed") is not False or d.get("decided") is not False) and dividend_fault(d, sym, cal.get("producer"), at):
             return "a name was judged on a dividend answer that its record does not bear out: %s" % dividend_fault(d, sym, cal.get("producer"), at)
     if any(isinstance(x, dict) and isinstance(x.get("retest"), dict) and x["retest"].get("fault") and x["retest"].get("decides") is not False for x in part.values()):
         return "a name back after a loss was to be judged by a profit test whose numbers were not there"

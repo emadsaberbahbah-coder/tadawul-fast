@@ -195,8 +195,11 @@ def test_d2_a_prior_tab_that_cannot_be_read_stops_the_run_before_it_writes(monke
 def test_d2_what_is_too_long_for_the_record_is_not_cut_short():
     names = ["QQ%04d.US" % n for n in range(900)]
     said = {s: {"outcome": "failed", "why": "timeout"} for s in names}
-    assert sync.dividend_record(names, {}, said, True) == {"dividends": None} and set(sync.dividend_record(names[:3], {}, said, True)["dividends"]["unread"]) == set(names[:3])
-    assert sync.dividend_record(["QQA.US"], {}, None, True) == {"dividends": None}
+    known = {"QQA.US": [{"ex_date": "2026-11-12", "amount": 8.13, "currency": "USD"}]}
+    alone = {"answered": None, "unread": None, "never": None, "known": {"QQA.US": [["2026-11-12", 8.13, "USD"]]}, "tab": True}      # what is known stays, how today's requests went is not said
+    assert sync.dividend_record(names, known, said, True) == {"dividends": alone} and set(sync.dividend_record(names[:3], {}, said, True)["dividends"]["unread"]) == set(names[:3])
+    assert sync.dividend_record(["QQA.US"], known, None, True) == {"dividends": alone} and pp.dividend_answer({"harvest": {"dividends": alone}}, "QQA.US")[0].startswith("not said")
+    assert sync.dividend_record(["QQA.US"], {s: known["QQA.US"] for s in names}, None, True) == {"dividends": None}
     assert sync.dividend_record(["QQA.US"], {}, {}, True)["dividends"]["unread"] == {"QQA.US": "not said"}      # a name without a word has no answer
 
 
@@ -522,6 +525,104 @@ def test_d6_the_receipt_reads_the_calendars_record_anew(monkeypatch):
             (None, lambda x: x["QQA.US"]["dividend"].update(state="DUE")), (None, lambda x: x["QQB.US"]["dividend"].update(state="CLEAR")), (None, lambda x: x["QQA.US"]["dividend"].update(on="2026-11-09")),
             (None, lambda x: x["QQA.US"]["dividend"].pop("within")), (None, lambda x: x["QQA.US"]["dividend"].update(answer="not asked"))]):
         assert any("dividend answer that its record does not bear out" in x for x in faults(change, of_cut)), n
+
+
+# ----------------------------------------------------------------------------- D7: after the review of 5bdf9f08
+def test_d7_what_is_known_does_not_fit_and_nothing_is_published(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(sync, "_DIV_RECORD_MAX", 100)
+    code, _g, _t, said, book_, _a, writes = ran(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 8.13)]})
+    assert code == 2 and writes == 0 and said is None and book_.tabs["Dividend_Events"].writes == 0 and "cannot hold the dividends that are known" in capsys.readouterr().err
+
+
+def test_d7_a_record_that_does_not_say_what_it_knew_stops_the_run(monkeypatch, tmp_path, capsys):
+    for bad in (None, {"known": None}, "x"):
+        code, *_rest = again_on(monkeypatch, tmp_path, lambda said: bad)
+        assert code == 2 and "does not say whole which dividends it knew" in capsys.readouterr().err, bad
+    assert again_on(monkeypatch, tmp_path, lambda said: said)[0] == 0
+
+
+def again_on(monkeypatch, tmp_path, change, second=None, broken=lambda m: None, **kw):
+    """Two runs; change: what the first one's record says of its dividends; broken: what is wrong when the second one runs."""
+    code, grid, tab, said, *_rest = ran(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-09", 0.05), paying("2026-11-12", 8.13)]})
+    assert code == 0
+    extra = pp.proof_extra(str(tmp_path / "proof.json"))
+    extra["harvest"]["dividends"] = change(extra["harvest"]["dividends"])
+    kept, synced = S.made(grid, **extra), C.synced
+    with monkeypatch.context() as m:
+        m.setattr(C, "synced", lambda *a, **k: synced(*a, run_of=kept, **k))
+        broken(m)
+        return ran(m, tmp_path, second or {}, prior=tab[1:], calendar=grid, **kw)
+
+
+@pytest.mark.parametrize("before,outcome,now_,want", [
+    ([8.18, "USD"], "answered", [0.05, "USD"], [8.18, "USD"]), ([8.18, "USD"], "malformed", [0.05, "USD"], [8.18, "USD"]), ([8.18, "USD"], "malformed", [8.18, "USD"], [8.18, "USD"]),      # never less
+    ([0.05, "USD"], "answered", [8.13, "USD"], [8.13, "USD"]), ([0.05, "USD"], "malformed", [8.13, "USD"], [None, ""]),                          # more, by a whole answer; by another one nobody knows how much
+    ([None, ""], "answered", [8.13, "USD"], [8.13, "USD"]), ([None, ""], "malformed", [8.13, "USD"], [None, ""]), (None, "answered", [0.05, "USD"], [0.05, "USD"]), (None, "malformed", [0.05, "USD"], [None, ""]),
+    ([8.18, "USD"], "answered", [None, "USD"], [8.18, "USD"]), ([8.18, "USD"], "answered", [None, None], [None, ""]), ([8.18, "USD"], "answered", [9.0, "TWD"], [None, ""]), ([8.18, "USD"], "failed", None, [8.18, "USD"])])
+def test_d7_an_answer_never_makes_a_dividend_smaller(before, outcome, now_, want):
+    """"An incomplete answer must never reduce an authenticated adverse amount"."""
+    day = "2026-11-12"
+    paid = {"QQB.US": {"every": [{"ex_date": day, "amount": now_[0], "currency": now_[1]}]}} if now_ else {}
+    last = {"known": {"QQB.US": [[day, *before]]} if before else {}}
+    got = sync.known_dividends(["QQB.US"], paid, {}, {}, {}, last, {"QQB.US": {"outcome": outcome}})
+    assert sync.dividend_record(["QQB.US"], got, None, True)["dividends"]["known"] == {"QQB.US": [[day, *want]]}
+
+
+def test_d7_an_answer_that_is_not_whole_names_a_day_and_no_amount(monkeypatch, tmp_path):
+    _c, _g, tab, said, *_rest = ran(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 0.05), paying("unreadable", 8.13)], "QQA.US": [paying("2026-11-20", 0.05)]})
+    assert said["known"] == {"QQA.US": [["2026-11-20", 0.05, "USD"]], "QQB.US": [["2026-11-12", None, ""]]} and said["unread"]["QQB.US"].startswith("malformed") and [r[3:5] for r in tab[1:]] == [[0.05, "USD"], ["", ""]]
+
+
+def test_d7_the_row_names_the_others_and_a_run_without_its_record_loses_none(monkeypatch, tmp_path):
+    """The run that read a dividend may have published its tab and left no record: the next one reads the others of the name back from its row,
+    as days without an amount. A name that no page lists keeps its row."""
+    code, grid, tab, said, *_rest = ran(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-09", 0.05), paying("2026-11-12", 8.13), paying("2026-12-14", 0.05)]})
+    assert code == 0 and tab[1][:5] == ["QQB.US", "2026-11-09", 0, 0.05, "USD"] and tab[1][9].endswith(" | also ahead: 2026-11-12 8.130000 USD; 2026-12-14 0.050000 USD")
+    code, _g, tab, said, *_rest = again_on(monkeypatch, tmp_path, lambda said: dict(said, known={}), main=("QQA.US",))      # the last RECORD is of a run before that knew none
+    assert code == 0 and said["known"] == {"QQB.US": [["2026-11-09", None, ""], ["2026-11-12", None, ""]]} and tab[1][0] == "QQB.US" and tab[1][9].endswith("+carried | also ahead: 2026-11-12 ?")
+    past = [list(sync.DIV_HEADERS), drow("QQB.US", "2026-11-12")]
+    past[1][9] += " | also ahead: 2026-11-01 1.000000 USD; 2026-12-14 ?"
+    assert [(d["ex_date"], d["amount"]) for d in sync.prior_div_rows(past)[0][sync.class_key("QQB.US")]] == [("2026-11-12", 8.13), ("2026-12-14", None)]      # what has passed is carried from nowhere
+    rows, odd = sync.prior_div_rows(tab)
+    assert odd == {} and [d["ex_date"] for d in rows[sync.class_key("QQB.US")]] == ["2026-11-09", "2026-11-12"] and sync.build_div_rows(["QQB.US"], {"QQB.US": dict(rows[sync.class_key("QQB.US")][0], carried=True)}, "x")[0][9].count("also ahead") == 0
+
+
+@pytest.mark.parametrize("fails", ["the provider raises", "the lane is off", "the provider is off"])
+def test_d7_a_run_that_cannot_ask_keeps_all_that_is_known(monkeypatch, tmp_path, fails):
+    want = {"QQB.US": [["2026-11-09", 0.05, "USD"], ["2026-11-12", 8.13, "USD"]]}
+
+    def broken(m):
+        if fails == "the provider raises":
+            m.setattr(cp, "fetch_event_context_report_sync", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+        if fails == "the provider is off":
+            provided = C.provider
+            m.setattr(C, "provider", lambda patch, *a, **k: (provided(patch, *a, **k), patch.setattr(cp, "is_enabled", lambda: False)))
+    code, _g, _t, said, *_rest = again_on(monkeypatch, tmp_path, lambda said: said, broken=broken, lane="off" if fails == "the lane is off" else "on")
+    assert code == 0 and said["known"] == want and (said["answered"] is None) is (fails != "the lane is off")
+
+
+def test_d7_sums_and_thresholds_are_exact():
+    """P1-2 of 5bdf9f08: a name whose dividends stand ON a limit waits, in one part or in two."""
+    assert float(dp.exact(0.02, 0.12)) == 0.14 and float(dp.exact(0.02, 0.21)) == 0.23 and dp.exact() == 0 and str(dp.exact(0.1, 0.2)) == "0.3"
+    for cents in range(2, 400):
+        whole = cents / 100
+        for part in {1, cents // 3, cents // 2} - {0, cents}:
+            assert float(dp.exact(part / 100, round(whole - part / 100, 2))) == whole
+    assert dp.exdiv_shift({"divs": [(0.0, 0.02), (0.0, 0.12)]}, 16.8, 0)[0] == 0.14
+
+
+def test_d7_a_name_that_a_dividend_turned_away_is_held_to_the_record(monkeypatch):
+    """P1-3 of 5bdf9f08: "A dividend that determined who lost the seat requires verification just as much as one that allowed a purchase"."""
+    _k, waits, _m, b = cut(monkeypatch, ev={"QQA.US": ["2026-11-12", 8.13, "USD"]}, picks="1")
+    made = S.record(b)["cut"]
+    mine = made["considered"]["primary"]["QQA.US"]["dividend"]
+    assert waits["QQA.US"].startswith("ex-dividend ") and (mine["needed"], mine["decided"]) == (False, True) and pp.names_fault(made, "primary") == ""
+    assert made["considered"]["primary"]["QQB.US"]["dividend"]["decided"] is False
+    for change, fault in ((lambda d: d.update(decided=True), True), (lambda d: d.pop("decided"), True), (lambda d: d.update(decided=False), False)):      # a cut that does not say it is held as one in which it did
+        one = copy.deepcopy(made)
+        one["evidence"]["calendar"]["producer"]["harvest"]["dividends"]["known"] = {}
+        change(one["considered"]["primary"]["QQA.US"]["dividend"])
+        assert bool(pp.names_fault(one, "primary")) is fault
 
 
 # ----------------------------------------------------------------------------- D5: end to end

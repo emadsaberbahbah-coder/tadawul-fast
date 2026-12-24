@@ -237,7 +237,9 @@ answered; the tab's row has to be the record's in its day, its amount and its cu
 (dividends_between) - what leaves the price inside a rule's days is their sum, and the entry gives up those alone whose ex-date is on or
 before the session (0.05 on the session took 8.00 of two days later with it, and the name was bought). The names of the rebound list are not on the calendar's
 pages; its own rules stand. The cut's record keeps it ("dividend"), and seals no entry for a name whose price a dividend of unknown size
-may leave. Pure: dividend_rows, dividend_evidence, dividends_read, dividends_between. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
+may leave. After its review of 5bdf9f08: the sums and the two limits are read on exact decimals (exact), and the cut says of which names one
+of the two rules took the seat ("decided"), so that the receipt holds that to the record too.
+Pure: dividend_rows, dividend_evidence, dividends_read, dividends_between, exact. Rollback: git revert (plan_publication 1.1.1, decision_receipt 1.0.4,
 run_calendar_sync 1.3.6 and calendar_provider 1.6.0 go with it). Tests: tests/test_dividend_evidence.py.
 
 1.39.0 (2026-12-24): THE CUT KEEPS THE ENTRY OF EVERY NAME [ENTRY-SEAL] (ChatGPT's ruling Q3 on the paper ledger: "seal the calculated
@@ -2615,6 +2617,12 @@ def withholding_pct(symbol: str, ccy: str, wht: float) -> float:
     return wht if (s.endswith(".US") or c == "USD") else 0.0
 
 
+def exact(*xs: Any) -> Decimal:
+    """1.40.0 PURE: the exact decimal sum of numbers as they are written. 0.02 and 0.12 in binary are a little less than 0.14, and a name whose two
+    dividends stood ON a threshold passed under it (P1-2 of ChatGPT's review of 5bdf9f08)."""
+    return sum((Decimal(repr(float(x))) for x in xs), Decimal(0))
+
+
 def dividend_tax(symbol: str, ccy: str, price: Any, ev: Dict[str, Any], days: int, wht: float) -> Optional[Dict[str, float]]:
     """1.4.0 [DIV-TAX]: the next ex-dividend within `days` days and what buying before it costs in withholding, as a
     percent of the price. None when there is no known dividend in the window."""
@@ -2681,7 +2689,7 @@ def dividend_evidence(symbol: str, ccy: str, price: Any, rows: Sequence[Tuple[Op
     usable = lambda x: x[1] is not None and x[1] > 0 and x[2] == own  # noqa: E731
     left = lambda x: (x[0] - today).days  # noqa: E731
     near, before = [x for x in ahead if left(x) <= days_max], [x for x in ahead if left(x) <= offset]
-    whole = lambda part: px is not None and all(usable(x) for x in part) and sum(x[1] for x in part) < px  # noqa: E731
+    whole = lambda part: px is not None and all(usable(x) for x in part) and exact(*(x[1] for x in part)) < exact(px)  # noqa: E731
     out["days"] = [[x[0].isoformat(), x[1], x[2]] for x in ahead]
     if ahead:
         out.update(ex_date=out["days"][0][0], amount=ahead[0][1] if usable(ahead[0]) and px is not None and ahead[0][1] < px else None, currency=ahead[0][2])
@@ -2793,7 +2801,7 @@ def exdiv_shift(ev: Dict[str, Any], price: Any, offset: int) -> Tuple[Optional[f
     px, due = num(price), dividends_between(ev, -1, offset)                     # 1.40.0: every one that leaves the price by then
     if not due or not px or px <= 0:
         return None, ""
-    amt = None if any(a is None or a <= 0 for _d, a in due) else sum(a for _d, a in due)
+    amt = None if any(a is None or a <= 0 for _d, a in due) else float(exact(*(a for _d, a in due)))
     if amt is None or amt >= px:
         return None, ("[check] ex-dividend on the plan's session: the amount is not on the calendar - lower the zone "
                       "and stop by the dividend")
@@ -2939,8 +2947,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         gone_by = listing_offset(k, q["symbol"], c["ccy"]) if k.get("exdiv_shift") else -1      # each listing's own session
         near = [(d, a) for d, a in dividends_between(ev, gone_by, k["exdiv_days"]) if a is not None]
         taxed = [(d, a) for d, a in dividends_between(ev, gone_by, k["div_tax_days"]) if a is not None] if k.get("div_tax") else []
-        dt = dividend_tax(q["symbol"], c["ccy"], c["price"], {"exdiv_days": taxed[0][0], "div_amount": sum(a for _d, a in taxed)}, k["div_tax_days"], k["wht"]) if taxed else None
-        amt = sum(a for _d, a in near)
+        dt = dividend_tax(q["symbol"], c["ccy"], c["price"], {"exdiv_days": taxed[0][0], "div_amount": float(exact(*(a for _d, a in taxed)))}, k["div_tax_days"], k["wht"]) if taxed else None
+        amt = exact(*(a for _d, a in near))
         # 1.21.0 [RE-ENTRY]: a name the account held and sold, back as a candidate once its cool-down is over
         back = (lots.get("sold") or {}).get(q["symbol"]) if k.get("reentry", "off") != "off" else None
         if back and q["symbol"] not in lots.get("held", {}) and q["symbol"] not in lots.get("recent", {}):
@@ -3015,9 +3023,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 reason = "earnings in %d day(s)" % ed
             elif earn is not None and not deferred and earn["state"] != "BLOCK" and not earn["eligible"]:      # 1.38.0: no answer, no purchase
                 reason = "not ready: its next report is not known - %s" % earn["why"]
-            elif near and amt / c["price"] * 100.0 >= k["exdiv_pct"]:
-                reason = "ex-dividend %.1f%% in %d day(s)%s" % (amt / c["price"] * 100.0, near[0][0], " (%d dividends by day %d)" % (len(near), near[-1][0]) if len(near) > 1 else "")
-            elif dt and dt["wht_pct"] > 0 and dt["cost_pct"] >= k["div_tax_min"]:
+            elif near and amt * 100 >= exact(k["exdiv_pct"]) * exact(c["price"]):
+                reason = "ex-dividend %.1f%% in %d day(s)%s" % (float(amt) / c["price"] * 100.0, near[0][0], " (%d dividends by day %d)" % (len(near), near[-1][0]) if len(near) > 1 else "")
+            elif dt and dt["wht_pct"] > 0 and exact(dt["amount"]) * exact(dt["wht_pct"]) >= exact(k["div_tax_min"]) * exact(c["price"]):
                 reason = ("ex-dividend in %d day(s): %s a share (%.1f%%); bought before it, %g%% is withheld = %.2f%% of the "
                           "price - buy after the ex-date" % (dt["days"], fmt(dt["amount"]), dt["yield_pct"], dt["wht_pct"],
                                                               dt["cost_pct"]))
@@ -3026,8 +3034,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         if divd is not None:
             # what turned the name away was a dividend that the run's record does not hold: that rests on nothing either, and the name after it
             # is no answer to who should have had the seat (the automatic review of 28ebb2a5)
-            loose = gate and reason.startswith("ex-dividend ") and divd["failed"] and divd["ex_date"] is None
-            c["divd"] = dict(divd, needed=by_div or loose or (gate and not reason))
+            held_by = gate and reason.startswith("ex-dividend ")
+            loose = held_by and divd["failed"] and divd["ex_date"] is None
+            c["divd"] = dict(divd, needed=by_div or loose or (gate and not reason), decided=held_by)      # decided: one of the two rules turned it away, and its seat went on
         if dt and not reason and dt["wht_pct"] > 0:
             c["labels"].append("ex-dividend in %d day(s): %g%% withholding costs %.2f%%" % (dt["days"], dt["wht_pct"],
                                                                                          dt["cost_pct"]))

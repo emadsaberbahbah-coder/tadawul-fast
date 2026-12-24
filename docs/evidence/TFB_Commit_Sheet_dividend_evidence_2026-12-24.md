@@ -27,6 +27,13 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 4. **The answer is the asked security's own (P1-4).** An entry with another security's code, or with the provider's error, makes the answer malformed.
 5. **Without the dividend tab** (`TFB_CAL_DIVIDENDS` off) the known amount comes from the last run's record, so a failed request keeps the block and leaves other names alone (P2).
 
+## After the review of 5bdf9f08 (HOLD: 11 of the reviewer's 19 cases failed)
+1. **What is known and how today's requests went are two things (P1-1).** The record always holds every dividend that is known. Where the run cannot say how its requests went (the provider raised, or is off), or where those lists are too long, the lists are empty of meaning (`None`: the plan has no answer) and the dividends stay. If the dividends alone do not fit, nothing is published.
+2. **Nothing makes a known dividend smaller before its day has passed (P1-1).** Of two amounts of one day the larger stands. An answer that was not whole names a day and no amount: how much is paid is then known only as far as the last record knew it. What only the tab holds of a name that no page lists today is kept too.
+3. **A run whose record was never written takes nothing with it.** The row of the dividend tab names the other dividends of its name in the Source column ("also ahead: ..."), and the next run reads them back.
+4. **The two limits are read on exact decimals (P1-2).** 0.02 and 0.12 are 0.14. The limits and their "at or above" are unchanged.
+5. **A name that a dividend turned away is held to the record like one that was cleared (P1-3).** The cut says which names one of the two rules decided (`decided`); a cut that does not say it is held as one in which they did.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -35,7 +42,7 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 141 cases from the provider's real code to the receipt. `tests/test_dividend_review_10c21c5a.py`: the reviewer's 23, byte for byte (sha256 1ab3f859...). 34 deliberate faults of the first version and 41 of the correction, all caught.
+`tests/test_dividend_evidence.py`: 163 cases from the provider's real code to the receipt. `tests/test_dividend_review_10c21c5a.py` and `tests/test_dividend_review_5bdf9f08.py`: the reviewer's 23 and 19, byte for byte (sha256 1ab3f859..., 5407c7e0...). Deliberate faults, all caught: 34 of the first version, 41 and 26 of the two corrections.
 
 ## Rollback
 Revert the commit: the five scripts go together.

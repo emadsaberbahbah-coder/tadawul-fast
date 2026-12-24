@@ -457,7 +457,7 @@ def test_d3_every_candidate_was_judged_at_the_cut():
     """ChatGPT P1-3 of 7353ffd9: a price of tomorrow turned one name away, and the next one was a clean BUY of record."""
     ok = {"price": 49.0, "quote_at": "2027-01-04T08:00:00Z", "dividend": CLEARED, "earn": "CLEAR", "earn_seen": "2027-01-03 15:16"}
     for source, other in (("primary", "rebound_list"), ("rebound_list", "primary")):
-        for x, fine in ((ok, True), (dict(ok, quote_at="2027-01-05T07:00:00Z"), False), (dict(ok, quote_at=None), False), (dict(ok, quote_at="2026-12-20T07:00:00Z"), False), ({"price": None, "quote_at": None, "earn": "UNKNOWN", "earn_needed": False, "dividend": {"state": "UNKNOWN", "failed": True, "needed": False}}, True)):      # a name without a price was turned away before its report was asked about
+        for x, fine in ((ok, True), (dict(ok, quote_at="2027-01-05T07:00:00Z"), False), (dict(ok, quote_at=None), False), (dict(ok, quote_at="2026-12-20T07:00:00Z"), False), ({"price": None, "quote_at": None, "earn": "UNKNOWN", "earn_needed": False, "dividend": {"state": "UNKNOWN", "failed": True, "needed": False, "decided": False}}, True)):      # a name without a price was turned away before its report was asked about
             two = [row(), GONE[1]]
             got = receipt(run(two, pub=publication(two, cut={"sources": {"primary": dict(WHOLE), "rebound_list": dict(listed(), read=0)}, "considered": {source: {"QQZ.US": x}, other: {"QQA.US": ok}}})))
             assert (got["sources"][source]["day"] != "technical") is fine and got["sources"][other]["day"] != "technical", (source, x)
