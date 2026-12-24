@@ -26,6 +26,20 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of 49f8b279 (P1-1, P1-3), still 1.5.0: ONE CLOCK - a caller
+hands its own day in (fetch_event_context_report(symbols, today),
+fetch_earnings_report(today=), both Yahoo readers) and every reading of the
+report is counted from it: the request's window, which days are ahead, which
+supplier names the earlier one. The provider's own day (UTC) is the day
+before the calendar's (Riyadh) for three hours of every night. THE PRIMARY'S
+OWN DAYS ARE SAID APART (asked[SYMBOL]["own"]): whether an answer replaces
+what was known is the caller's to decide on the primary's own word and days.
+AN ISSUER THAT CANNOT BE TOLD IS NO STRANGER: "QQA", "QQA.", "-", "#N/A" name
+no security - an entry under such a text is nobody's (malformed). Only a
+whole code - a ticker and its venue - of a security that was not asked makes
+the answer another request's. A FIELD GIVEN TWICE WITH TWO VALUES in one
+object of an earnings answer is taken as neither (_get_json): the order of
+the fields decided between a clearance and a block.
 After the review of ab5c4d2e (P1-1, P1-4, P1-5), still 1.5.0: EVERY report
 after a name's first is handed on - there is no bound (a calendar is read
 over two midnights, and runs fail on successive days). THE FALLBACK DOES NOT
@@ -500,7 +514,19 @@ async def _get_json(client: httpx.AsyncClient, path: str,
     p.setdefault("fmt", "json")
     r = await client.get(f"{_base_url()}{path}", params=p)
     r.raise_for_status()
-    return r.json()
+    if path != "/calendar/earnings":
+        return r.json()
+
+    # After ChatGPT's review of 49f8b279 (additional hardening): an object of an earnings answer that gives ONE field twice with
+    # two values says two things, and a decoder that keeps the last of them lets the order of the fields decide - 12 Nov then
+    # 24 Dec cleared, 24 Dec then 12 Nov blocked. Neither value is taken: the field holds both, as a list, which no reader of
+    # a code or of a date accepts - the entry is no report (malformed). A field that is given twice with the same value is one.
+    def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, v in pairs:
+            out[k] = [out[k], v] if (k in out and out[k] != v) else v
+        return out
+    return r.json(object_pairs_hook=once)
 
 
 def _client() -> httpx.AsyncClient:
@@ -570,6 +596,12 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     spelled: Dict[str, List[str]] = {}
     for c in batch:
         spelled.setdefault(loose(c), []).append(c)
+    # a whole code names a security: a ticker (letters, digits, one class sign inside) and, after the last dot, its venue (letters)
+    def shaped(code: str) -> bool:
+        head, dot, venue = code.rpartition(".")
+        plain = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        return (bool(dot) and 1 <= len(venue) <= 8 and all(ch in plain[:26] for ch in venue) and 1 <= len(head) <= 14
+                and head[0] in plain and head[-1] in plain and all(ch in plain + "-." for ch in head))
     days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
     own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
     whole = ""                                     # what is wrong with the answer as a whole
@@ -600,12 +632,21 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         if damaged:
             whole = whole or "the answer holds an entry with a name that is no name"
         found = set()
+        nobody = False
         for n in names:
             code = n.strip().upper()
             one = asked.get(code)
             if one is None and len(spelled.get(loose(code), [])) == 1:
                 one = spelled[loose(code)][0]
+            if one is None and not shaped(code):
+                nobody = True                       # P1-3 of 49f8b279: "QQA", "QQA.", "-", "#N/A" name no security at all
             found.add(one if one is not None else (None, loose(code)))      # a code that was not asked: by its own spelling
+        if nobody:
+            # A text that is no code cannot show that the report is ANOTHER issuer's. The entry is nobody's: it is no report
+            # (malformed), and what was known before it does not clear on. Only a whole code of a security that was not asked
+            # - a ticker and its venue - is a stranger's.
+            entry = entry or "the answer holds an entry whose issuer cannot be told"
+            continue
         if len(found) != 1:
             # P1-5 of ab5c4d2e: an entry that names TWO securities is the report of neither - whether both are codes of this request
             # or one of them is a stranger. It is no report (malformed), not another request's answer: what was known before it does
@@ -861,7 +902,8 @@ def _earnings_batches(codes: List[str], chunk: int) -> List[List[str]]:
 # Earnings calendar (batched: chunks of symbols per request)
 # ----------------------------------------------------------------------------- #
 async def fetch_earnings_report(symbols: List[str],
-                                days_ahead: Optional[int] = None
+                                days_ahead: Optional[int] = None,
+                                today: Optional[_dt.date] = None
                                 ) -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
     """v1.5.0: (dates, asked). dates: {ORIGINAL_SYMBOL: 'YYYY-MM-DD' next
     earnings date} - empty when disabled, on any error, or for symbols with
@@ -895,7 +937,7 @@ async def fetch_earnings_report(symbols: List[str],
         if not code_map:
             rest("not covered", "it has no code at the provider")
             return {}, asked
-        today = _today()
+        today = today or _today()              # ONE CLOCK: the caller's day when it hands one in (fetch_event_context_report)
         horizon = _iso(today + _dt.timedelta(
             days=days_ahead or _env_int("TFB_CALENDAR_DAYS_AHEAD", 45, hi=365)))
         chunk = _env_int("TFB_CALENDAR_EARNINGS_CHUNK", 50, lo=1, hi=200)
@@ -1322,7 +1364,7 @@ def _whole_date(v: Any) -> Tuple[Optional[_dt.date], bool]:
         return None, False
 
 
-def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date]]:
+def _yf_calendar_dates(ysym: str, today: Optional[_dt.date] = None) -> Tuple[Optional[_dt.date], Optional[_dt.date]]:
     """SYNC worker (runs in a thread): (next_earnings, next_exdiv) from
     yfinance Ticker(...).calendar. Tolerates the dict shape (yfinance
     >=0.2.28: {'Earnings Date': [date, ...], 'Ex-Dividend Date': date})
@@ -1345,7 +1387,7 @@ def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date
     if not isinstance(cal, dict) or not cal:
         return None, None
 
-    today, bad = _today(), False
+    today, bad = today or _today(), False
     days: List[_dt.date] = []
     raw_e = cal.get("Earnings Date")
     for item in (raw_e if isinstance(raw_e, (list, tuple)) else [raw_e]):
@@ -1361,7 +1403,7 @@ def _yf_calendar_dates(ysym: str) -> Tuple[Optional[_dt.date], Optional[_dt.date
     return _Reading(earn, exdiv, ahead)
 
 
-def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
+def _yf_earnings_dates_future(ysym: str, today: Optional[_dt.date] = None) -> Optional[_dt.date]:
     """v1.2.0 (F2b) SYNC worker: earliest FUTURE date from yfinance's
     get_earnings_dates — the endpoint that KEEPS WORKING from datacenter
     IPs where Ticker.calendar rate-limits (Render shell proof 2026-07-14:
@@ -1372,7 +1414,7 @@ def _yf_earnings_dates_future(ysym: str) -> Optional[_dt.date]:
     idx = getattr(df, "index", None)
     if idx is None:
         return None
-    today = _today()
+    today = today or _today()
     ahead: set = set()
     bad = False
     for x in idx:
@@ -1413,7 +1455,7 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
         # throttling that kills Ticker.calendar. Earnings only.
         try:
             earn = await asyncio.wait_for(
-                asyncio.to_thread(_yf_earnings_dates_future, ysym),
+                asyncio.to_thread(_yf_earnings_dates_future, ysym, today),
                 timeout=tmo)
             seen.update(_days_of(earn))
         except _YahooNotADate as bad:
@@ -1431,7 +1473,7 @@ async def _yahoo_calendar_one(sem: asyncio.Semaphore, orig: str,
         try:
             try:
                 got = await asyncio.wait_for(
-                    asyncio.to_thread(_yf_calendar_dates, ysym), timeout=tmo)
+                    asyncio.to_thread(_yf_calendar_dates, ysym, today), timeout=tmo)
                 c_earn, exdiv = got
                 seen.update(_days_of(got) if getattr(got, "days", None) is not None else _days_of(c_earn))
             except _YahooNotADate as bad:
@@ -1574,13 +1616,15 @@ async def fetch_event_context(symbols: List[str]) -> Dict[str, Dict[str, Optiona
         return base
 
 
-async def fetch_event_context_report(symbols: List[str]
+async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.date] = None
                                      ) -> Tuple[Dict[str, Dict[str, Optional[str]]], Dict[str, Any]]:
     """v1.5.0: (fetch_event_context's own answer, {"earnings": {SYMBOL:
     {"outcome", "why"}}}) - the same requests, with how each symbol's earnings
     request went (fetch_earnings_report). A name whose date the Yahoo fallback
     gave is answered by it; one no request answered and the fallback did not
-    fill stays as its request left it."""
+    fill stays as its request left it. today: the caller's own day - every
+    reading of the report is counted from it (ONE CLOCK); the provider's own
+    day (UTC) when it is not given."""
     syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
     base: Dict[str, Dict[str, Optional[str]]] = {
         s: {"next_earnings_date": None, "next_ex_div_date": None} for s in syms
@@ -1598,8 +1642,15 @@ async def fetch_event_context_report(symbols: List[str]
             logger.info("[calendar_provider v%s] EODHD has no Saudi coverage "
                         "for: %s — trying the v1.1.0 Yahoo fallback",
                         __version__, ",".join(ksa))
+        # ONE CLOCK (found with the model after the review of ab5c4d2e): the provider's own day is UTC, its caller's - the calendar's
+        # sync, and the plan after it - is Riyadh. Between midnight and 03:00 Riyadh the two differ, and "the fallback names an
+        # earlier report", "the primary names none", "this is the name's first date" were each decided on a day that the caller
+        # did not share: a date that had passed for the caller still stood first here, and the word that was given for it went to
+        # the date after it - another supplier's, or a failed answer's. A caller that hands its day in has every reading of this
+        # report - the request's window, both suppliers' days, who answered - counted from that one day.
+        day = today or _today()
         (earn, said), exdiv = await asyncio.gather(
-            fetch_earnings_report(syms), fetch_next_exdiv_map(syms)
+            fetch_earnings_report(syms, today=day), fetch_next_exdiv_map(syms)
         )
         for s in syms:
             if s in said:
@@ -1613,7 +1664,7 @@ async def fetch_event_context_report(symbols: List[str]
         blank = {s for s in syms if base[s]["next_earnings_date"] is None}
         primary_days = {s: [base[s]["next_earnings_date"], *(asked.get(s, {}).get("then") or [])] for s in syms if base[s]["next_earnings_date"]}
         filled: Dict[str, Any] = {"primary": primary_days}
-        await _yahoo_calendar_fill(base, _today(), filled)
+        await _yahoo_calendar_fill(base, day, filled)
         earlier, not_dates = filled.get("earlier") or {}, filled.get("not_dates") or set()
         for s in syms:
             first = {k: v for k, v in (asked.get(s) or {}).items() if k != "then"}      # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
@@ -1641,6 +1692,11 @@ async def fetch_event_context_report(symbols: List[str]
             every = (filled.get("days") or {}).get(s) or primary_days.get(s) or []
             later = [d for d in every if base[s]["next_earnings_date"] and d > base[s]["next_earnings_date"]]
             asked[s] = dict({k: v for k, v in asked[s].items() if k != "then"}, **({"then": later} if later else {}))
+            # P1-1 of 49f8b279: the days that the PRIMARY's own answer named for the name, apart from the fallback's. Whether an
+            # answer replaces what was known is decided on these and on the primary's own word alone - never on which supplier
+            # happens to name the earliest date of the run (run_calendar_sync._replaces). A name without "own" has none.
+            if primary_days.get(s):
+                asked[s]["own"] = list(primary_days[s])
         return base, {"earnings": asked}
     except Exception as e:
         logger.error("[calendar_provider v%s] fetch_event_context failed: %s",
@@ -1667,9 +1723,9 @@ def fetch_event_context_sync(symbols: List[str]) -> Dict[str, Dict[str, Optional
     return _run_sync(fetch_event_context(symbols))
 
 
-def fetch_event_context_report_sync(symbols: List[str]
+def fetch_event_context_report_sync(symbols: List[str], today: Optional[_dt.date] = None
                                     ) -> Tuple[Dict[str, Dict[str, Optional[str]]], Dict[str, Any]]:
-    return _run_sync(fetch_event_context_report(symbols))
+    return _run_sync(fetch_event_context_report(symbols, today))
 
 
 def fetch_ipos_sync(days_ahead: int = 30) -> List[Dict[str, Any]]:

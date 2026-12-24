@@ -360,6 +360,10 @@ withdrawal, sealed quantity, missing receipt and separate-source cases now pass"
         plan_publication's (board_head: the table is read and judged by ONE header; producer_kept). read_qualified() takes its
         header from plan_publication.board_head().
 
+AFTER THE REVIEW OF 49f8b279 (24 Dec: "the six previous corrections work"; four more - a fallback that took the primary's authority at
+midnight in Riyadh, an unread report that went with its row, an issuer that could not be told, midnight inside the calendar's run): all
+four are the calendar's and the provider's (run_calendar_sync (23) to (26), calendar_provider); nothing of the plan changes.
+
 AFTER THE REVIEW OF ab5c4d2e (23 Dec: "the five previous cases pass"; six more, of "how evidence survives across dates, suppliers and
 successive runs" - the calendar's and the provider's; ruling 2: no bound on the reports that a row names):
   P1-1  THE EARLIEST OF ALL THAT A ROW NAMES (earnings_evidence, read_earnings, read_calendar, next_after). A calendar is read for 36

@@ -56,6 +56,9 @@ After the review of da2b4d5e (six more cases, three smaller ones, rulings 1 to 7
   board_head(),           the qualified table has ONE header - the row that daily_plan.read_qualified() takes - and it is whole only
   board_state()           with every column once and no second header under it. P2.
   producer_kept()         the calendar's run record as a cut keeps it: without the run's own copy of its page's dates.
+After the review of 49f8b279 (four more cases of the calendar):
+  producer_record(),      the calendar's record names the SECURITIES whose report was not read ("unread") - they stay where the copy
+  producer_kept()         of the dates does not fit; a cut keeps neither. P1-2.
 After the review of ab5c4d2e (six more cases of the calendar; ruling 2: no bound):
   earnings_answer()       "then" names EVERY report that is known after the row's own date ("; then d1, d2, ..."), not one. P1-1.
 After the review of 91494745 (five more cases of the calendar; rulings on eight points):
@@ -1088,7 +1091,7 @@ def producer_record(name: str, env: Dict[str, str], root: Path, now: _dt.datetim
     said = text(extra)
     took = (extra or {}).get("harvest")
     if len(said) > RECORD_MAX and isinstance(took, dict) and took.get("dates") is not None:
-        said = text(dict(extra or {}, harvest=dict({k: v for k, v in took.items() if k != "unread"}, dates=None, sources=[])))
+        said = text(dict(extra or {}, harvest=dict(took, dates=None, sources=[])))      # (the names of the unread securities stay: they are the record's own)
     if len(said) > RECORD_MAX:
         raise ValueError("the record of %s is longer than its cell" % name)
     return [["Producer run", name, hashlib.sha256(said.encode("utf-8")).hexdigest()], [said, "", ""]]

@@ -55,6 +55,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as _dt
+import inspect
 import json
 import logging
 import os
@@ -376,6 +377,40 @@ from zoneinfo import ZoneInfo
 # report was not read. Such a run used to drop both with the note.
 # Added: _stand, _then_of, _prior_earnings_unread, _read_anew, UNREAD_WHY.
 # Removed: 0.
+# After the review of 49f8b279 (four cases; rulings 2 and 3 changed: "apply
+# replacement and resolution once per security"), still 1.3.4:
+# (23) REPLACEMENT IS THE PRIMARY'S OWN (P1-1; _replaces). What was known of
+# a security's reports is replaced by the provider's OWN request, answered
+# whole, that names a report of it which is still ahead on this run's day -
+# decided on the primary's own word and its own days (calendar_provider's
+# "own") BEFORE the suppliers are put together. A fallback that names an
+# earlier day beside such an answer does not undo it (the known 12th went on
+# blocking beside a primary 24 Dec and a Yahoo 22 Dec); a fallback's later
+# day beside a primary date that has passed here does not make one (after
+# midnight in Riyadh the primary's 9th had passed and Yahoo's 22 Dec erased
+# a known 12th). A run in which a reading of the name was no report
+# replaces nothing.
+# (24) ONE CLOCK. The provider is handed this run's own day and counts
+# every reading of its report from it (fetch_event_context_report(symbols,
+# today)): between 00:00 and 03:00 Riyadh its own day (UTC) is the day
+# before, and "the fallback names an earlier report", "the primary names
+# none" were decided on a day the run did not share.
+# (25) ONE DAY FOR THE WHOLE RUN (P1-4; main, _run_day). The day on which
+# the run begins is the day of every count in it. A run that passed
+# midnight between putting together what is known and writing the rows
+# chose the 9th as a row's date and then left it out as past, and the 12th
+# after it went with it.
+# (26) WHAT IS KNOWN IS THE SECURITY'S (P1-2; apply_sticky, class_key). The
+# spellings of one share class are one security: replacement (23) and the
+# reading anew of an unread report (21) hold for every spelling once one of
+# them has it - a spelling that is on no page any more does not bring back
+# a date that the security's own answer replaced, nor an unread mark that
+# it ended. And an unread report is kept BY SECURITY IN THE RUN'S RECORD
+# (harvest "unread": kept_dates, apply_sticky.unread), with a row or
+# without one: a name that left every page, or came back under the other
+# spelling of its class, is still unread. Absence resolves nothing. The
+# list is kept also where the copy of the dates is not.
+# Added: _replaces, _run_day, _RUN_DAY, _run (main's body). Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -484,6 +519,33 @@ def _read_anew(said: Optional[Dict[str, Dict[str, Any]]], symbol: str) -> bool:
     own = (one.get("primary") if isinstance(one.get("primary"), dict) else {}) if one.get("supplier") else one
     word = str(own.get("outcome") or "").strip().lower()
     return word == "answered" or (word in ("rejected", "not covered") and str(one.get("outcome") or "").strip().lower() == "answered")
+
+
+def _replaces(said: Optional[Dict[str, Dict[str, Any]]], symbol: str, handed: Any) -> bool:
+    """P1-1 of ChatGPT's review of 49f8b279: does this run's answer REPLACE
+    what was known of the name's reports? Only the provider's OWN request,
+    answered whole, that names at least one report of the name which is still
+    ahead on this run's day. Decided on the primary's own word and its own
+    days ("own": calendar_provider) BEFORE the suppliers are put together:
+    which of them names the earliest date of the run plays no part. A
+    fallback that names an earlier day beside such an answer does not undo
+    the replacement; a fallback's later day beside a primary date that has
+    passed here does not make one. A run in which a reading of the name was
+    no report replaces nothing. handed: the days that the provider handed
+    for the name - they stand for its own days where it does not say which
+    are its own (a provider without "own", and no supplier beside it). A
+    provider that does not say how its requests went (said None, rows as
+    1.3.3 wrote them) replaces with any date, as it always did."""
+    if said is None:
+        return bool(_days_ahead(handed))
+    one = said.get(symbol) or {}
+    word = (one.get("primary") if isinstance(one.get("primary"), dict) else {}) if one.get("supplier") else one
+    if str(word.get("outcome") or "").strip().lower() != "answered":
+        return False
+    if str(one.get("outcome") or "").strip().lower() == "malformed":
+        return False                           # a reading of the name in this run was no report (the fallback's): what it stood for may be a nearer report - nothing that was known is given up on it
+    own = one["own"] if "own" in one else ([] if (one.get("supplier") or "primary" in one) else handed)
+    return bool(_days_ahead(own))
 
 
 def _prior_earnings_then(source: Any) -> str:
@@ -610,15 +672,17 @@ def prior_record(book: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
 _DATES_MAX = 40000      # letters of the copy in a run's record: one cell of the workbook holds 50,000
 
 
-def kept_dates(rows: List[List[Any]]) -> Dict[str, Any]:
+def kept_dates(rows: List[List[Any]], unread_too: Any = None) -> Dict[str, Any]:
     """After ChatGPT's review of da2b4d5e (P1-3, P1-4): the earnings days of
     the page that a run writes, as its RECORD keeps them beside the digest
     of the page - {"dates": {SYMBOL: [day, when it was seen by its row's own
     note ('' when the row does not say), which of "sources", the reports after
     it that the row names ("d1,d2,...", '' when it names none)]}, "sources": whose answers
-    they are, and - when there are any - "unread": the names
-    whose last reading was no report (their rows say "malformed"; after the
-    review of ab5c4d2e)}. A digest shows that a page was changed; it
+    they are, and - when there are any - "unread": the SECURITIES
+    (class_key) whose report was not read: those whose rows say "malformed",
+    and unread_too - those that the run still holds unread without a row
+    (apply_sticky.unread; P1-2 of 49f8b279). That list is the record's own
+    and is kept also where the copy of the dates is not}. A digest shows that a page was changed; it
     cannot say what stood there. With this copy the next run can: a date
     that was known is not lost with the cell that held it. A copy that
     would not fit its cell is not kept ("dates": None) - the next run then
@@ -626,20 +690,21 @@ def kept_dates(rows: List[List[Any]]) -> Dict[str, Any]:
     from scripts import plan_publication  # noqa: PLC0415
     sources: List[str] = []
     dates: Dict[str, List[Any]] = {}
-    unread: List[str] = []
+    unread: List[str] = [class_key(x) for x in sorted({class_key(y) for y in (unread_too or ()) if str(y or "").strip()})]      # P1-2 of 49f8b279: also of securities that have no row
     for r in rows:
         sym, day = str(r[0] if r else "").strip().upper(), str(r[1] if len(r) > 1 and r[1] is not None else "").strip()
         note = r[6] if len(r) > 6 else ""
-        if sym and _prior_earnings_unread(note) and sym not in unread:
-            unread.append(sym)                # with or without a day: that its report was not read is what the row knows
+        if sym and _prior_earnings_unread(note) and class_key(sym) not in unread:
+            unread.append(class_key(sym))     # with or without a day: that its report was not read is what the row knows - of the SECURITY
         if not sym or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):      # the day as the row holds it (a run writes days ahead only); restore_prior leaves out what has passed
             continue
         src = plan_publication.earnings_source(note)
         if src not in sources:
             sources.append(src)
         dates[sym] = [day, _prior_earnings_seen(note), sources.index(src), _prior_earnings_then(note)]      # the day, when it was seen, whose answer, the report after it
-    out = {"dates": dates, "sources": sources, **({"unread": sorted(unread)} if unread else {})}
-    return out if len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= _DATES_MAX else {"dates": None, "sources": []}
+    names = {"unread": sorted(unread)} if unread else {}
+    out = {"dates": dates, "sources": sources, **names}
+    return out if len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= _DATES_MAX else {"dates": None, "sources": [], **names}
 
 
 def restore_prior(prior: Dict[str, Dict[str, Any]], record: Optional[Dict[str, Any]]
@@ -731,7 +796,7 @@ def reconcile_classes(symbols: List[str], ctx: Dict[str, Dict[str, Optional[str]
             if _future_date(c.get("next_earnings_date")) == dates[0]:
                 c["_then"] = after
                 continue
-            giver = next(x for x in members if _future_date((ctx.get(x) or {}).get("next_earnings_date")) == dates[0])
+            giver = next((x for x in members if _future_date((ctx.get(x) or {}).get("next_earnings_date")) == dates[0]), "another")
             fields = {f for f in str(c.get("_carried_fields") or "").split(",") if f} | {"e"}
             c.update({"next_earnings_date": dates[0], "_carried_fields": ",".join(sorted(fields)), "_carried_e_seen": "", "_then": after,
                       "_carried_source": str(c.get("_carried_source") or "") or "the other spelling of its share class (%s)" % giver})
@@ -741,18 +806,20 @@ def reconcile_classes(symbols: List[str], ctx: Dict[str, Dict[str, Optional[str]
 
 
 def harvest_record(pages: List[Tuple[str, int]], symbols: List[str], stamp: str, reports: bool,
-                   rows: Optional[List[List[Any]]] = None) -> Dict[str, Any]:
+                   rows: Optional[List[List[Any]]] = None, unread: Any = None) -> Dict[str, Any]:
     """What this run harvested, for its producer record: when (the time its
     notes carry), from which pages with how many names each, how many names
     in all with the SHA-256 of their sorted list, and whether the run could
     say how each name's request went. rows: the page's rows as this run
     writes them - their earnings days are kept in the record (kept_dates),
-    so that the next run can restore what a changed tab no longer says. PURE."""
+    so that the next run can restore what a changed tab no longer says.
+    unread: the securities whose report the run still holds unread - also
+    those that have no row (P1-2 of 49f8b279). PURE."""
     import hashlib  # noqa: PLC0415
     names = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
     return {"harvest": {"at": stamp, "pages": {p: int(n) for p, n in pages}, "symbols": len(names),
                         "keys": hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest(), "reports": bool(reports),
-                        **(kept_dates(rows) if rows is not None else {})}}
+                        **(kept_dates(rows, unread) if rows is not None else {})}}
 
 
 def _read_page(book: Any, page: str) -> List[List[Any]]:
@@ -829,12 +896,24 @@ def _today_riyadh() -> _dt.date:
     return _dt.datetime.now(_RIYADH).date()
 
 
+_RUN_DAY: Optional[_dt.date] = None      # P1-4 of 49f8b279: the ONE day that a run counts from, taken once when it begins (main)
+
+
+def _run_day() -> _dt.date:
+    """The day that every count of this run starts from: the day on which the
+    run began. A run that crosses midnight used to count its dates from one
+    day and write them from the next - a report of "today" was chosen as the
+    row's date and then left out as past, and the reports after it went with
+    it. Outside a run (a function called by itself): the day it is."""
+    return _RUN_DAY or _today_riyadh()
+
+
 def _days_until(iso: Optional[str]) -> Any:
     if not iso:
         return ""
     try:
         d = _dt.datetime.strptime(str(iso)[:10], "%Y-%m-%d").date()
-        return (d - _today_riyadh()).days
+        return (d - _run_day()).days
     except Exception:
         return ""
 
@@ -845,7 +924,7 @@ def _days_since(iso: Any) -> Any:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         return ""
     try:
-        return (_today_riyadh() - _dt.date.fromisoformat(text)).days
+        return (_run_day() - _dt.date.fromisoformat(text)).days
     except ValueError:
         return ""
 
@@ -865,7 +944,7 @@ def _future_date(value: Any) -> Optional[str]:
         return None
     try:
         day = _dt.date.fromisoformat(text)
-        return day.isoformat() if day >= _today_riyadh() else None
+        return day.isoformat() if day >= _run_day() else None
     except ValueError:
         return None
 
@@ -1057,7 +1136,8 @@ def apply_sticky(symbols: List[str],
                  ctx: Dict[str, Dict[str, Optional[str]]],
                  prior: Dict[str, Dict[str, str]],
                  said: Optional[Dict[str, Dict[str, Any]]] = None,
-                 prior_ok: bool = True
+                 prior_ok: bool = True,
+                 unread: Any = None
                  ) -> Tuple[List[str], Dict[str, Dict[str, Optional[str]]],
                             set, int, int]:
     """v1.1.0 merge: (symbols_out, ctx_out, carried_syms, n_fill, n_resur).
@@ -1072,22 +1152,46 @@ def apply_sticky(symbols: List[str],
     run's record speaks of (P1-5) - a date carried from a page that is not
     keeps no time of its own: it blocks when near and clears nothing; an
     entry that the record itself answers for ("e_ok": restore_prior) keeps
-    the time the record gives it."""
+    the time the record gives it.
+    After the review of 49f8b279 (P1-1, P1-2; rulings 2 and 3): what is known
+    belongs to the SECURITY, not to a row or a spelling (class_key).
+    REPLACEMENT is decided once for the security, on the primary's own answer
+    alone (_replaces): when it holds for any spelling of the security on this
+    run's pages, what was known of the security's reports is gone under EVERY
+    spelling - also on a row of a spelling that is on no page any more.
+    AN UNREAD REPORT is the security's as well. unread: the securities whose
+    report was not read, as the last run's record names them - with the rows
+    whose notes say so, that is what was known. It stays until the report is
+    read anew under any spelling of the security (_read_anew) and no spelling
+    of it reads as no report in this run. A security that is on no page of
+    this run keeps the word: absence resolves nothing. What stands after the
+    run is left in apply_sticky.unread for the run's record."""
     ctx_out = {s: dict(ctx.get(s) or {}) for s in symbols}
+    was_unread = {class_key(x) for x in (unread or ()) if str(x or "").strip()} | {class_key(x) for x, p in prior.items() if p.get("unread")}
+    replaced, anew, bad = set(), set(), set()      # per security, of this run
     for s, c in ctx_out.items():
         # P1-1 of 91494745: this run's days for the name - its date and the reports that the provider names after it - by the
         # SYNC'S day. The earliest that is still ahead here is the row's date; the next ones are kept beside it ("_then").
-        ahead = _days_ahead(c.get("next_earnings_date"), ((said or {}).get(s) or {}).get("then"))
+        handed = [c.get("next_earnings_date"), ((said or {}).get(s) or {}).get("then")]
+        ahead = _days_ahead(handed)
         c["next_earnings_date"] = ahead[0] if ahead else None
         c["_then"] = ",".join(ahead[1:])
         c["_days"] = ahead                    # every day that this run read for the name and that is still ahead here
         c["next_ex_div_date"] = _future_date(c.get("next_ex_div_date"))
-        # After the review of ab5c4d2e (P1-4, taken across runs): a reading of the name's report that was no report - in this run
-        # or in an earlier one - stays known until the name's report is read anew (_read_anew): by the provider's OWN request, or
-        # - for a name that the provider cannot answer for at all - by the fallback. An outage is no such reading, and neither is
-        # a date of the fallback beside one: what the unread reading stood for may be a nearer report than any that is named.
-        if str(((said or {}).get(s) or {}).get("outcome") or "").strip().lower() == "malformed" or (
-                (prior.get(s) or {}).get("unread") and not _read_anew(said, s)):
+        key = class_key(s)
+        if _replaces(said, s, handed):
+            replaced.add(key)
+        if _read_anew(said, s):
+            anew.add(key)
+        if str(((said or {}).get(s) or {}).get("outcome") or "").strip().lower() == "malformed":
+            bad.add(key)
+    # After the reviews of ab5c4d2e (P1-4, taken across runs) and 49f8b279 (P1-2): a reading of the security's report that was no
+    # report - in this run or in an earlier one - stays known until its report is read anew (_read_anew): by the provider's OWN
+    # request, or - for a name that the provider cannot answer for at all - by the fallback. An outage is no such reading, and
+    # neither is a date of the fallback beside one; a row that is gone, or the other spelling of the name, resolves nothing.
+    still = {k for k in was_unread | bad if k in bad or k not in anew}
+    for s, c in ctx_out.items():
+        if class_key(s) in still:
             c["_unread"] = True
     carried: set = set()
     n_fill = 0
@@ -1098,15 +1202,17 @@ def apply_sticky(symbols: List[str],
         c = ctx_out[s]
         fields = []
         own = True
-        d, fresh = _future_date(p.get("e")), c.get("next_earnings_date")
-        known = _days_ahead(p.get("e"), p.get("e_then"))      # what the prior row knew: its date and the reports after it
-        if not (fresh and _primary_answered(said, s)):
-            # ONE rule (ChatGPT's review of ab5c4d2e, P1-1 and P1-2; ruling 4): only an answer of the provider's own that NAMES a
-            # date for the name replaces what was known of it. Everything else - no date in this run (an answer that is empty for
-            # it too), a date read from an answer that failed, the fallback's - is put together with what was known: every day of
-            # both that is still ahead stays known, whichever comes first. The earliest is the row's date: the prior row's own
-            # (kept, with the time of its own answer - parse_prior, restore_prior) or this run's; all the others are the reports
-            # after it. They block when the row's date has passed; they clear nothing by themselves (daily_plan.earnings_evidence).
+        gone = class_key(s) in replaced       # the security's known reports were replaced in this run: nothing of them is carried
+        d, fresh = (None if gone else _future_date(p.get("e"))), c.get("next_earnings_date")
+        known = [] if gone else _days_ahead(p.get("e"), p.get("e_then"))      # what the prior row knew: its date and the reports after it
+        if not gone:
+            # ONE rule (ChatGPT's reviews of ab5c4d2e and 49f8b279; ruling 4): only an answer of the provider's own that NAMES a
+            # date of the security which is still ahead replaces what was known of it. Everything else - no date in this run
+            # (an answer that is empty for it too), a date read from an answer that failed, the fallback's - is put together
+            # with what was known: every day of both that is still ahead stays known, whichever comes first. The earliest is
+            # the row's date: the prior row's own (kept, with the time of its own answer - parse_prior, restore_prior) or this
+            # run's; all the others are the reports after it. They block when the row's date has passed; they clear nothing by
+            # themselves (daily_plan.earnings_evidence).
             days = _days_ahead(c.get("_days"), known)
             if days and days[0] != fresh:
                 c["next_earnings_date"] = days[0]     # rule 1, and P1-6 of a66133c9: the prior date fills the blank or stays the nearer one
@@ -1127,18 +1233,23 @@ def apply_sticky(symbols: List[str],
     symbols_out = list(symbols)
     n_res = 0
     for s, p in prior.items():
-        e, x = _future_date(p.get("e")), _future_date(p.get("x"))
+        gone = class_key(s) in replaced       # P1-2 of 49f8b279: a spelling that is on no page does not bring back what its security's own answer replaced
+        e, x = (None if gone else _future_date(p.get("e"))), _future_date(p.get("x"))
         if s in ctx_out or not (e or x):
             continue
         symbols_out.append(s)
-        ctx_out[s] = {"next_earnings_date": e, "next_ex_div_date": x, "_then": _then_of(p.get("e_then"), e), **({"_unread": True} if p.get("unread") else {}),
+        ctx_out[s] = {"next_earnings_date": e, "next_ex_div_date": x, "_then": _then_of(p.get("e_then"), e), **({"_unread": True} if class_key(s) in still else {}),
                       "_carried_fields": ",".join(k for k, d in (("e", e), ("x", x)) if d),
                       "_carried_asof": _prior_asof(p.get("asof")),
                       "_carried_source": str(p.get("source") or "").strip(),
                       "_carried_e_seen": str(p.get("e_seen") or "") if (prior_ok or p.get("e_ok")) else ""}      # v1.3.4; P1-5
         carried.add(s)
         n_res += 1
+    apply_sticky.unread = sorted(still)       # the securities whose report is still unread after this run - with a row or without one
     return symbols_out, ctx_out, carried, n_fill, n_res
+
+
+apply_sticky.unread = []
 
 
 def parse_prior_last(values: List[List[Any]], window: int) -> Dict[str, Dict[str, Any]]:
@@ -1492,6 +1603,19 @@ def _quiet_public_log() -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """P1-4 of ChatGPT's review of 49f8b279: ONE Riyadh day for the whole run -
+    the day on which it begins. Every count of the run (what is ahead, the
+    days to a report, the day handed to the provider) starts from it, however
+    long the run takes and whatever the clock says when it writes."""
+    global _RUN_DAY
+    _RUN_DAY = _today_riyadh()
+    try:
+        return _run(argv)
+    finally:
+        _RUN_DAY = None
+
+
+def _run(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Write the Calendar_Events tab.")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--write", action="store_true", help="write the tab (CI mode)")
@@ -1570,7 +1694,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             report = getattr(_cp, "fetch_event_context_report_sync", None)
             if callable(report):
-                ctx, said = report(symbols)
+                # ONE CLOCK: the provider counts from the day that this run counts from (Riyadh), not from its own (UTC) - see
+                # calendar_provider.fetch_event_context_report. A report function that takes no day is asked as before.
+                try:
+                    takes_day = "today" in inspect.signature(report).parameters
+                except (TypeError, ValueError):
+                    takes_day = False
+                ctx, said = report(symbols, today=_run_day()) if takes_day else report(symbols)
                 asked = {s: dict((said.get("earnings") or {}).get(s) or {"outcome": "not said"}) for s in symbols}
                 went: Dict[str, int] = {}
                 for a in asked.values():
@@ -1635,11 +1765,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     # be read, or keeps no copy leaves nothing to restore from: the tab is preserved as it is and nothing is published, so that the
     # plan goes on seeing a calendar that is not its run's own - and decides nothing on it - until a person has looked.
     not_its_own = "no run answers for it" if prior and not evidence_on else ""
+    held_unread: List[str] = []               # P1-2 of 49f8b279: the securities whose report was not read, as the last run's record names them
     if evidence_on:
         from scripts import plan_publication as _pub  # noqa: PLC0415
         state, last_run = prior_record(book)
         lost = ""
-        if state == "none":
+        if state == "whole":
+            # That a report was not read is the SECURITY's, and is kept in the run's record whether a row survives or not: a
+            # name that left the pages, or came back under the other spelling of its class, is still unread.
+            names = (last_run.get("harvest") or {}).get("unread", []) if isinstance(last_run.get("harvest"), dict) else []
+            if isinstance(names, list) and all(isinstance(x, str) and x.strip() for x in names):
+                held_unread = list(names)
+            else:
+                lost = "the record of its last run does not say whole which reports were not read"
+        if lost:
+            pass
+        elif state == "none":
             not_its_own = "its last run left no record" if prior else ""
         elif state != "whole":
             not_its_own = lost = "the record of its last run %s" % ("is not whole" if state == "torn" else "could not be read")
@@ -1658,7 +1799,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 2
         elif not_its_own:
             _out(f"prior calendar: {not_its_own} - the dates that only the tab holds are carried without their time (they block when near and clear nothing)")
-    symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior, asked, not not_its_own)
+    symbols, ctx, carried, n_fill, n_res = apply_sticky(symbols, ctx, prior, asked, not not_its_own, held_unread)
+    still_unread = list(apply_sticky.unread)
+    if still_unread:
+        _out(f"reports that were not read: {len(still_unread)} security(ies) stay unread until their report is read anew")
     n_class = reconcile_classes(symbols, ctx, carried)      # P1-7 of a66133c9: the spellings of one share class have one next report
     if n_class:
         _out(f"share classes: {n_class} row(s) took the earlier report of another spelling of their class")
@@ -1736,7 +1880,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         _out(f"wrote {len(rows)} rows -> {tab}")
         try:                                   # v1.3.4: what this run wrote, for its producer record; never fails the run
             from scripts import plan_publication  # noqa: PLC0415
-            left = harvest_record(page_counts, harvested, run_stamp, asked is not None, rows)
+            left = harvest_record(page_counts, harvested, run_stamp, asked is not None, rows, still_unread)
             if left["harvest"].get("dates") is None:      # ruling 4 on 91494745: recovery coverage that is not there is said
                 _out("WARN: the copy of this page's earnings days is too long for the run's record and is not kept: "
                      "the next run cannot restore a changed tab from it")

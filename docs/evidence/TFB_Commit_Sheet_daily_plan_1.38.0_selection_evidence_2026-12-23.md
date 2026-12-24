@@ -765,3 +765,82 @@ and eight deliberate breaks - one for each of P1-1 to P1-5, the restoring, and t
 - A date that an answer of the provider's own has replaced can live on through the other spelling of a share class, whose row is
   only put together: it blocks until it passes.
 
+
+## After the review of 49f8b279
+
+ChatGPT ran the 487 cases of the two suites itself, reproduced the model's 1,457 faults on the head before and saw both CI verdicts
+green: *"The six previous corrections work on their reported cases. I found four remaining blockers, all reproducible through the
+provider, calendar sync, plan and receipt."* It agreed with four of six points, changed two (an unread report when its name leaves
+every page; a replaced date that lives on through the other spelling of a share class: *"apply replacement and resolution once per
+security"*), and asked for the model to be widened: *"vary harvested membership, share-class spelling, UTC versus Riyadh dates, and
+midnight during publication. Check unnecessary blocks alongside missing blocks."* Still the same versions; no scoring weight, entry
+level or order of the candidates changes.
+
+### The four cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh) | 49f8b279 | This head |
+|---|---|---|
+| **P1-1** known 12 Nov; at 00:30 on 10 Nov the primary names 9 Nov, Yahoo names 22 Dec | CLEAR, bought | **BLOCK** on 12 Nov |
+| the same, Yahoo absent | BLOCK | BLOCK |
+| known 12 Nov; a fresh primary names 24 Dec, Yahoo names 22 Dec | BLOCK on 12 Nov (unnecessary) | **CLEAR** on 22 Dec |
+| the same, Yahoo absent | CLEAR | CLEAR |
+| **P1-2** 8 Nov: a report date that is no date; 9 Nov: the name is on no page; 10 Nov: back, HTTP 503, Yahoo names 22 Dec | CLEAR, PICK, bought | **technical** - still unread |
+| the same without an absence: the page changes `QQA.B.US` to `QQA-B.US` | CLEAR | **technical** |
+| the reverse: unread and 12 Nov under the old spelling; the primary answers 22 Dec under the new one | the old row brings both back | **CLEAR** on 22 Dec: replaced and read anew once, for the security |
+| **P1-3** one request for QQA, 23 Dec known; an entry of 12 Nov whose only code is `QQA`, `QQA.`, `-` or `#N/A` | failed, CLEAR on the kept date | **malformed**, technical (`QQA.US`: BLOCK; `QQX.US`: another security's, CLEAR from the kept date) |
+| **P1-4** 23:59 on 9 Nov, reports on the 9th and the 12th; midnight falls between the carry and the writing of the rows | a blank row, "answered", bought | the row of the 9th with the 12th after it: **BLOCK** |
+
+- **Replacement is the primary's own** (`run_calendar_sync._replaces`; `calendar_provider` says the primary's own days apart, under
+  `"own"`): what was known of a security's reports is replaced by the provider's OWN request, answered whole, that names a report of
+  it which is still ahead on the run's day - decided before the suppliers are put together. A fallback that names an earlier day
+  beside such an answer does not undo it; a fallback's later day beside a primary date that has passed does not make one. A run in
+  which a reading of the name was no report replaces nothing: what was known still blocks when it is near.
+- **One clock** (`fetch_event_context_report(symbols, today)`, `fetch_earnings_report(today=)`, the two Yahoo readers): the calendar's
+  run hands the provider its own day, and every reading of the report - the request's window, which days are ahead, which supplier
+  names the earlier one - is counted from it. For three hours of every night the provider's own day (UTC) is the day before the
+  calendar's.
+- **One day for the whole run** (`main`, `_run_day`): the day on which the run begins is the day of every count in it.
+- **What is known is the security's** (`apply_sticky`, `class_key`): replacement and the reading anew of an unread report hold for
+  every spelling of a share class once one of them has it; a spelling that is on no page does not bring back what the security's own
+  answer replaced or ended. An unread report is kept **by security in the run's record** (`harvest["unread"]`; `kept_dates`,
+  `apply_sticky.unread`), with a row or without one, and also where the copy of the dates does not fit: a name that left every page,
+  or returned under the other spelling, is still unread. Absence resolves nothing.
+- **An issuer that cannot be told is no stranger** (`_earnings_read`): only a whole code - a ticker and its venue - of a security
+  that was not asked makes the answer another request's (`failed`). Any other text names nobody: the entry is no report.
+- **A field given twice with two values** in one object of an earnings answer is taken as neither (`_get_json`; the reviewer's
+  "additional hardening"): `report_date` 12 Nov then 24 Dec cleared, 24 Dec then 12 Nov blocked - both are malformed now.
+
+### The model, widened
+
+`test_u9_the_model_of_three_days_of_runs` now draws ONE SECURITY under the two spellings of its share class: which spellings are on
+the plan's page (one, the other, both, none), what the primary says and under which spelling (two more kinds: an entry whose issuer
+cannot be told; all the others as before), what the fallback says, what happened to the tab, when the run is (23:30, or 01:30 - the
+provider's own clock still on the day before) and whether midnight falls inside the run. The account that it is held to (`Security`)
+is kept apart from the code and was corrected where the reviewer found it repeating an error (replacement no longer depends on
+which supplier names the earlier date). A fifth rule checks the other direction:
+
+- **E** a name blocks on nothing else: no known report is near - no block.
+
+On 49f8b279's code the 1,500 seeded draws give 503 faults of all five rules (A 49, B 58, C 49, D 69, E 278) and 136 draws in which
+a run stops with an error (midnight inside a run that holds two spellings); on this head none. Seven deliberate breaks are each
+caught. Five by the drawn model and by a reviewed draw: replacement by whatever days the run handed, a fallback's earlier day
+undoing a replacement, a spelling off the page bringing a replaced date back, any text taken for a stranger's code, the day taken
+anew at every count. Two by the reviewed draws: a run that does not read its record's unread securities, and the provider left on
+its own clock. The reviewed cases of both reviews are draws of the model (`test_u9_the_reviewed_cases_are_draws_of_the_model`).
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 a whole empty primary answer ends "unread" | Agree - "previously known dates survive" | unchanged |
+| 2 "unread" for a name that is on no page | **Change** (P1-2) | kept by security in the run's record |
+| 3 a replaced date through the other spelling | **Change** - "resolve at security level" | `apply_sticky`: replacement once for the security |
+| 4 no time in a run that cannot report | Agree | unchanged |
+| 5 other readers of the calendar | Agree as a follow-up | not here |
+| 6 three prerequisites of O1 | Agree - "keep all three before freeze" | not here |
+
+### Not covered here (before the O1 freeze)
+
+- The reviewer's: a pick of the morning, then a reading of its report that is no report BEFORE its first economic seal - the seal is
+  still an economic BUY. "Preserve the original cut and refuse economic authorization on that newly known fault."
+- The three of ruling 6, and the readers of the calendar outside the plan (ruling 5).
