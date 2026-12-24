@@ -570,6 +570,14 @@ from zoneinfo import ZoneInfo
 # tab of eight or nine columns was read to G, and what a person had moved to
 # H or I - the earnings date, the count - was not seen.
 # Added: 0. Removed: 0.
+# 1.3.5 (24 Dec 2026) - THE COLUMNS H TO J BELONG TO THE RUN (the P2 of
+# ChatGPT's last review of #1359): with the last-report lane off a note that
+# a person wrote there outlived the update of A to G, the run ended well,
+# and its page could not be proven: no record of it was left, and only the
+# record step said so, in a count. The run names the cells and says what
+# follows (reserved_cells). It erases nothing to obtain a proof, and what
+# it writes, its exit code and the proof itself are as they were.
+# Added: 1. Removed: 0.
 # (39) A CELL OF THE TAB IS READ AS THE PLAN READS IT (P1-5; _sheet_day,
 # parse_prior). The plan read 11/13/2026 and "2026-11-13 00:00:00" in the
 # cell and blocked; the sync read the cell by the supplier's strict form,
@@ -579,7 +587,7 @@ from zoneinfo import ZoneInfo
 # YYYY-MM-DD. "Keep the supplier's JSON date contract strict": _future_date
 # reads the supplier's answers, as before.
 # Added: 2 functions (_sheet_day, harvest_names). Removed: 0.
-__version__ = "1.3.4"
+__version__ = "1.3.5"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
 
@@ -1831,6 +1839,13 @@ def _stale_last_report_cols(ws: Any, first_row: Optional[List[Any]] = None) -> b
     return head == LAST_REPORT_HEADERS
 
 
+def reserved_cells(values: Any, first: int = len(HEADERS), last: int = len(HEADERS) + len(LAST_REPORT_HEADERS)) -> List[str]:
+    """The cells of the prior reading that hold something in the columns after `first` up to `last` - H to J, which belong to this run
+    although it fills A to G alone while the last-report lane is off (P2 of ChatGPT's review of 25541bd9): ["H3", ...]. What a person
+    writes there outlives the run's own update, and the page then is not the one that the run wrote."""
+    return ["%s%d" % (chr(ord("A") + c), n) for n, row in enumerate(values or [], 1) for c in range(first, min(last, len(row))) if str("" if row[c] is None else row[c]).strip()]
+
+
 def last_report_cells(symbol: str, merged: Dict[str, Dict[str, Any]]) -> List[Any]:
     """v1.2.0: [Last Earnings Date, Days Since Earnings, EPS Surprise %]."""
     m = (merged or {}).get(symbol)
@@ -2395,6 +2410,12 @@ def _run(argv: Optional[List[str]] = None) -> int:
         rows = [r + [""] * len(LAST_REPORT_HEADERS) for r in rows]
         last_col = "J"
         _out("last_report: off - clearing H:J left by an earlier ON run")
+    elif not lr_on and evidence_on:
+        theirs = reserved_cells(prior_values)
+        if theirs:
+            _out(f"WARN: {len(theirs)} cell(s) of {tab} in the columns H to J hold text that this run did not write and does not erase "
+                 f"({', '.join(theirs[:5])}{', ...' if len(theirs) > 5 else ''}). Columns A to J belong to this run: while they stand its page cannot be "
+                 f"proven, NO record of this run is left, and the daily plan does not count this calendar as whole. Clear those cells by hand and run it again")
 
     if evidence_on:
         # Ruling 3 on 28a1adda: a run whose record cannot hold the securities that it holds unread publishes nothing. The tab and
