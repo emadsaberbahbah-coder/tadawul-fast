@@ -3529,6 +3529,179 @@ _ZE_FA = {"code": "QQA.US", "report_date": _F}
 _ZE_CHILD = {"code": "QQB.US", "report_date": _F}
 
 
+# ---- after ChatGPT's review of 61ac5169 (the seventeenth HOLD: three P1; its 36 cases are imported at the end) ----
+
+def _zg1_width(monkeypatch, width, asked=None):
+    """The calendar's tab with `width` allocated columns, answering a read by its range as the sheet does - and saying what was asked."""
+    init = CalBook.__init__
+
+    def narrow(self, *args, **kw):
+        init(self, *args, **kw)
+        ws = self.tabs["Calendar_Events"]
+        ws.col_count = width
+
+        def get(q):
+            if asked is not None:
+                asked.append(q)
+            return [list(r[:ord(q[3]) - 64]) for r in ws.values]
+        ws.get = get
+    monkeypatch.setattr(CalBook, "__init__", narrow)
+
+
+@pytest.mark.parametrize("record,lr,width,want", [
+    # under the record of the cut: the tab's own width, from G up to J
+    ("on", "off", 5, "G"), ("on", "off", 7, "G"), ("on", "off", 8, "H"), ("on", "off", 9, "I"), ("on", "off", 10, "J"), ("on", "off", 12, "J"),
+    ("on", "on", 8, "H"), ("on", "on", 9, "I"), ("on", "on", 10, "J"),
+    # without it nothing changes: G, or J where the last-report columns are there
+    ("off", "on", 8, "G"), ("off", "on", 9, "G"), ("off", "on", 10, "J"), ("off", "off", 9, "G"), ("off", "off", 10, "G")])
+def test_zg1_the_prior_tab_is_read_through_its_own_width(monkeypatch, record, lr, width, want):
+    """P1-1 of 61ac5169: "The prior read chooses G or J. It never chooses H or I ... In evidence mode, read through the actual
+    allocated width up to J. Do this before resizing or writing." """
+    as_the_workflow_asks(monkeypatch)
+    monkeypatch.setenv("TFB_CAL_LAST_REPORT", "off")
+    original = runs(monkeypatch, (("QQA.US",), dict(respond=each({"QQA.US": _F}), day=NINTH, today=NINTH)))
+    asked: list = []
+    _zg1_width(monkeypatch, width, asked)
+    monkeypatch.setenv("TFB_CAL_LAST_REPORT", lr)
+    monkeypatch.setattr(cp, "fetch_last_earnings_sync", lambda *a: {})
+    provider(monkeypatch, each({"QQA.US": _F}), None, TODAY)
+    wb = CalBook(main=("QQA.US",), held_=(), calendar=[list(r) for r in original], run_of=ran(original, ("QQA.US",)))
+    resized: list = []
+    wb.tabs["Calendar_Events"].resize = lambda **kw: resized.append(len(asked))
+    monkeypatch.setattr(sync, "_open_book", lambda: wb)
+    monkeypatch.setattr(sync, "_today_riyadh", lambda: TODAY)
+    monkeypatch.setattr(sync, "_PAGE_WAIT_S", 0)
+    monkeypatch.delenv("TFB_CALENDAR_PAGES", raising=False)
+    monkeypatch.setenv("TFB_PLAN_PUBLICATION", record)
+    assert sync.main(["--write"]) == 0
+    assert asked and asked[0][:4] == "A1:" + want, (record, lr, width, asked)
+    assert all(n >= 1 for n in resized), resized                             # the tab was read before it was resized
+
+
+@pytest.mark.parametrize("status", [200, 503])
+@pytest.mark.parametrize("width", [7, 8, 9, 10])
+@pytest.mark.parametrize("name,want", [
+    ("the earnings date moved to the tab's last column, and the 12th entered there", "KEPT"),
+    ("... under a header that is only like the plan's, the counts cleared", "KEPT"),
+    ("the count moved to the tab's last column, and no date beside it", "row 2: QQA.US"),
+    ("nothing moved: the further columns are empty", "OWN"),
+    ("nothing moved, and a note stands in the tab's last column", "NOTE")])
+def test_zg1_what_stands_in_the_eighth_or_ninth_column_is_read(monkeypatch, capsys, name, want, width, status):
+    """P1-1 of 61ac5169: on a tab of eight or nine columns the day in H or I was not read, and QQA.US was bought two days before its
+    report; a count there stood unseen. "A readable near date must survive. An unresolved count must give exit 2 with no write." On
+    the 9th QQA.US has an honest answer without a report, QQB.US the 24 December; the next run is on the 10th."""
+    as_the_workflow_asks(monkeypatch)
+    monkeypatch.setenv("TFB_CAL_LAST_REPORT", "off")
+    names = ("QQA.US", "QQB.US")
+    original = runs(monkeypatch, (names, dict(respond=each({"QQA.US": None, "QQB.US": _F}), day=NINTH, today=NINTH)))
+    assert [r[:3] for r in original[1:]] == [["QQA.US", "", ""], ["QQB.US", _F, 45]]
+    page = [list(r) + [""] * (width - len(r)) for r in original]
+    if want in ("KEPT", "row 2: QQA.US"):
+        j = 1 if want == "KEPT" else 2
+        for row in page:
+            row[-1], row[j] = row[j], row[-1]
+        page[1][-1] = _N if want == "KEPT" else 2
+        if "only like" in name:
+            page[0][-1] = "Next Earnings"
+            for row in page[1:]:
+                row[2] = ""                                                    # (and no count stands beside a day that is read by likeness)
+    elif want == "NOTE" and width > 7:
+        page[1][-1] = "ask the desk"
+    _zg1_width(monkeypatch, width)
+    capsys.readouterr()
+    code, grid, writes = synced(monkeypatch, earnings({"earnings": []}, status=status), main=names, held_=(), calendar=[list(r) for r in page],
+                                run_of=ran(original, names), day=TODAY, today=TODAY)
+    said = capsys.readouterr().err
+    if want == "KEPT":
+        assert (code, writes) == (0, 1) and [r[:3] for r in grid[1:]] == [["QQA.US", _N, 2], ["QQB.US", _F, 44]], (name, width, code, grid, said[-300:])
+    elif want.startswith("row"):
+        assert (code, writes) == (2, 0) and ("give no date that answers the count (%s)" % want) in said, (name, width, code, said[-300:])
+    else:
+        assert (code, writes) == (0, 1) and [r[:2] for r in grid[1:]] == [["QQA.US", ""], ["QQB.US", _F]], (name, width, code, grid)
+        assert ("it is not the page that its last run's record speaks of" in said) == (want == "NOTE" and width > 7), (name, width, said[-300:])
+
+
+_ZG_B = {"code": "QQB.US", "report_date": _F}
+
+
+@pytest.mark.parametrize("name,payload,a,b", [
+    # the entry's own day is the 12th; the report under the key says 24 December. Its sole key names it BEFORE the answer's name is borrowed
+    ("the answer names QQB; the entry's sole key is QQA's", {"code": "QQB.US", "earnings": [{"code": {"QQA.US": _ZE_FA}, "report_date": _N}]}, _N, ""),
+    ("... beside QQA's ticker", {"code": "QQB.US", "earnings": [{"ticker": "QQA", "code": {"QQA.US": _ZE_FA}, "report_date": _N}]}, _N, ""),
+    ("... under symbol, over a list", {"symbol": "QQB.US", "earnings": [{"symbol": {"QQA.US": [_ZE_FA]}, "report_date": _N}]}, _N, ""),
+    ("... over a report that the key alone names", {"code": "QQB.US", "earnings": [{"code": {"QQA.US": {"report_date": _F}}, "report_date": _N}]}, _N, ""),
+    ("the answer names QQA itself", {"code": "QQA.US", "earnings": [{"code": {"QQA.US": _ZE_FA}, "report_date": _N}]}, _N, ""),
+    ("no answer's name at all", {"earnings": [{"code": {"QQA.US": _ZE_FA}, "report_date": _N}]}, _N, ""),
+    # what the answer's name is still for, and what the label is not
+    ("an entry that names nothing has the answer's name", {"code": "QQB.US", "earnings": [{"report_date": _N}]}, "", _N),
+    ("an entry with a code of its own: the label stays its child's", {"code": "QQB.US", "earnings": [{"symbol": "QQA.US", "code": {"QQB.US": _ZG_B}, "report_date": _N}]}, _N, _F),
+    ("two labels: no single security - and the answer's name is not borrowed over them", {"code": "QQB.US", "earnings": [{"code": {"QQA.US": _ZE_FA, "QQB.US": _ZG_B}, "report_date": _N}]}, _F, _F),
+    # the other direction: an object in a report date that is named so is its own security's, and its day dates nobody
+    ("in the report date: another security by its plain name", {"earnings": [{"code": "QQA.US", "report_date": {"code": "QQB.US", "date": _N}}]}, "", ""),
+    ("... by its sole key", {"earnings": [{"code": "QQA.US", "report_date": {"code": {"QQB.US": _ZG_B}, "date": _N}}]}, "", _F),
+    ("... by its sole key over a list", {"earnings": [{"code": "QQA.US", "report_date": {"symbol": {"QQB.US": [_ZG_B]}, "date": _N}}]}, "", _F),
+    ("... the entry's own security by its plain name: as before", {"earnings": [{"code": "QQA.US", "report_date": {"code": "QQA.US", "date": _N}}]}, "", ""),
+    ("... the entry's own security by its sole key: the same object, the same word", {"earnings": [{"code": "QQA.US", "report_date": {"code": {"QQA.US": _ZE_FA}, "date": _N}}]}, _F, "")])
+def test_zg2_one_collection_of_identities_for_every_decision(name, payload, a, b):
+    """P1-2 of 61ac5169: "You corrected the final resolver. The two earlier decisions still call named() without collecting the
+    labels." QQA.US, named by the sole key of its box, borrowed the answer's QQB.US and lost its 12th; an object in QQA.US's report
+    date that was QQB.US's by its sole key lent QQA.US its day. "Use it consistently in says_a_code(), identified() and the final
+    resolver. Establish the local identities before borrowing an enclosing identity." """
+    got = cp._earnings_read(payload, ["QQA.US", "QQB.US"], TODAY)
+    assert (got["QQA.US"][2], got["QQB.US"][2]) == (a, b) and "malformed" in (got["QQA.US"][0], got["QQB.US"][0]), (name, got)
+
+
+def test_zg2_a_date_box_that_names_nothing_is_still_the_report_s_own_date():
+    """... and the control: a box in the report date that gives no name - or only what the security is called - holds the date's own value."""
+    for box in ({"date": _N}, {"name": "QQA.com", "date": _N}):
+        got = cp._earnings_read({"earnings": [{"code": "QQA.US", "report_date": box}]}, ["QQA.US", "QQB.US"], TODAY)
+        assert got["QQA.US"][0] == "malformed" and got["QQA.US"][2] == _N and got["QQB.US"] == ("answered", "", ""), (box, got)
+
+
+_ZG_Q = "2026-09-30"
+_ZG_SOON = "2026-11-11"                                                       # a day that would be the nearest, were it read as a report's
+
+
+@pytest.mark.parametrize("name,box,want", [
+    ("a list of the code and a fiscal day", ["QQA.US", _ZG_Q], "malformed"),
+    ("... of a list", [["QQA.US", _ZG_Q]], "malformed"),
+    ("... of an object and the day", [{"code": "QQA.US"}, _ZG_Q], "malformed"),
+    ("... the day first", [_ZG_Q, "QQA.US"], "malformed"),
+    ("... the day with a time", ["QQA.US", _ZG_Q + "T00:00:00"], "malformed"),
+    ("... a day that is still to come", ["QQA.US", _ZG_SOON], "malformed"),
+    ("... the day alone", [_ZG_Q], "malformed"),
+    ("... beside another security's code", ["QQB.US", _ZG_Q], "malformed"),
+    ("a list of the code: quiet", ["QQA.US"], "answered"),
+    ("a list of an object: quiet", [{"code": "QQA.US"}], "answered"),
+    ("a list of the code and a text that is no day: quiet", ["QQA.US", "Q3 2026"], "answered"),
+    ("the name itself a day, in no list: as before", _ZG_Q, "answered")])
+def test_zg3_a_day_in_the_list_of_a_name_makes_the_answer_malformed(name, box, want):
+    """P1-3 of 61ac5169: "A calendar day directly inside a name list escapes the examination ... Start the date indication at the
+    outer name container, including a list without an intervening object." Under the answer's own symbol, beside a list entry of
+    24 December: the whole request is malformed, and the day in the list is nobody's report."""
+    got = cp._earnings_read({"earnings": [dict(_ZE_FA)], "symbol": box}, ["QQA.US", "QQB.US"], TODAY)
+    assert {got["QQA.US"][0], got["QQB.US"][0]} == {want} and (got["QQA.US"][2], got["QQB.US"][2]) == (_F, ""), (name, got)
+
+
+@pytest.mark.parametrize("name,box,a,others", [
+    ("the code and a fiscal day", ["QQA.US", _ZG_Q], _N, "malformed"),
+    ("... in a list of a list", [["QQA.US", _ZG_Q]], _N, "malformed"),
+    ("... the day first", [_ZG_Q, "QQA.US"], _N, "malformed"),
+    ("... a day that is still to come: the report's own day stays the report's", ["QQA.US", _ZG_SOON], _N, "malformed"),
+    ("... in an object's list", {"code": "QQA.US", "date": [_ZG_Q]}, _N, "malformed"),
+    ("the code alone, as before: a boxed name, and an ordinary failure for the others", ["QQA.US"], _N, "failed"),
+    ("two securities and a day: nobody's", ["QQA.US", "QQB.US", _ZG_Q], "", "malformed"),
+    ("a day and no code: nobody's", [_ZG_Q], "", "malformed")])
+def test_zg3_and_in_an_entry_s_own_name_the_day_is_no_second_name(name, box, a, others):
+    """... "The reverse path also fails. A near announcement whose name is ["QQA.US","2026-09-30"] loses its day, because the fiscal
+    day is interpreted as competing identity text ... A recognizable calendar day inside that container contributes malformed
+    evidence and cannot supply an issuer identity. Preserve the announcement date when exactly one security is established." The
+    day makes the WHOLE request malformed (ruling 3: "provided the whole affected request remains malformed"), as it does outside."""
+    got = cp._earnings_read({"earnings": [{"code": box, "report_date": _N}]}, ["QQA.US", "QQB.US", "QQC.US"], TODAY)
+    assert got["QQA.US"][0] == "malformed" and (got["QQA.US"][2], got["QQB.US"][2], got["QQC.US"][2]) == (a, "", ""), (name, got)
+    assert (got["QQB.US"][0], got["QQC.US"][0]) == (others, others), (name, got)
+
+
 @pytest.mark.parametrize("name,box,want", [
     ("a named object with its fiscal day", {"code": "QQA.US", "date": "2026-09-30"}, ("malformed", _ASTRAY, _F)),
     ("... given with a time", {"code": "QQA.US", "date": "2026-09-30T00:00:00"}, ("malformed", _ASTRAY, _F)),
@@ -4131,4 +4304,12 @@ if _REVIEW is None or hasattr(_REVIEW, "test_incomplete_scan_cannot_authorize_a_
         test_only_key,
         test_rollover,
         test_two_erasures,
+    )
+    # ... and its 36 for 61ac5169 (17 of them failed on that head), as they were given (sha256 39d46fc3663a45f35ebdd99acb3b7595086cb6d28ee6f0c94e5e0671b030f3fe)
+    from tests.test_calendar_review_61ac5169 import (  # noqa: E402,F401
+        test_fiscal_owner,
+        test_list_owner,
+        test_local_identity,
+        test_outer_list,
+        test_prior_width,
     )

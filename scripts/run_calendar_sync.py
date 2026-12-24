@@ -565,6 +565,11 @@ from zoneinfo import ZoneInfo
 # no longer stop the run). The rows that stand open are named by row and
 # symbol.
 # Added: 0. Removed: 0.
+# After ChatGPT's review of 61ac5169 (three P1), still 1.3.4:
+# (45) THE PRIOR TAB IS READ THROUGH ITS OWN WIDTH, UP TO J (P1-1; main): a
+# tab of eight or nine columns was read to G, and what a person had moved to
+# H or I - the earnings date, the count - was not seen.
+# Added: 0. Removed: 0.
 # (39) A CELL OF THE TAB IS READ AS THE PLAN READS IT (P1-5; _sheet_day,
 # parse_prior). The plan read 11/13/2026 and "2026-11-13 00:00:00" in the
 # cell and blocked; the sync read the cell by the supplier's strict form,
@@ -2233,8 +2238,16 @@ def _run(argv: Optional[List[str]] = None) -> int:
         prior_cols = getattr(prior_sheet, "col_count", None)
         # (under the record of the cut the reading is the whole page as its record's digest takes it, A to J, whenever the grid has
         # those columns: the reading that is carried from is the reading that is authenticated)
-        read_last = "J" if ((lr_on or evidence_on) and isinstance(prior_cols, int)
-                            and prior_cols >= len(HEADERS) + len(LAST_REPORT_HEADERS)) else "G"
+        # P1-1 of ChatGPT's review of 61ac5169: "The prior read chooses G or J. It never chooses H or I." On a tab of eight or
+        # nine columns a column that a person had moved to H or I - the earnings date, or the count - was not read at all: the
+        # nearer day in it was lost, or its count stood unseen, and the run published. "In evidence mode, read through the
+        # actual allocated width up to J. Do this before resizing or writing."
+        wide_cols = len(HEADERS) + len(LAST_REPORT_HEADERS)
+        if evidence_on and isinstance(prior_cols, int):
+            last_col = min(max(prior_cols, len(HEADERS)), wide_cols)      # the tab's own width: G, H, I or J
+        else:
+            last_col = wide_cols if (lr_on and isinstance(prior_cols, int) and prior_cols >= wide_cols) else len(HEADERS)
+        read_last = chr(ord("A") + last_col - 1)
         prior_values = prior_sheet.get(f"A1:{read_last}{read_rows}")
         wide_reading = read_last == "J"
         if len(prior_values) > _MAX_CALENDAR_BODY_ROWS + 1:

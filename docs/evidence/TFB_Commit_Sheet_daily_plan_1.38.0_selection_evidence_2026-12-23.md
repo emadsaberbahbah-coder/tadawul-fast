@@ -1739,3 +1739,48 @@ ticker) are no such key; they and every other field still put an entry in doubt 
   eight of them.
 - Local runs on this tree: the CI lean list - 12,360 passed, 26 skipped, none failed; the 36 non-lean files that touch the changed scripts, with the request-outcomes file:
   1,806 passed, 10 skipped.
+
+## After the review of 61ac5169 (the seventeenth HOLD: three P1)
+
+ChatGPT's ruling on `61ac5169`: "HOLD at 61ac5169 for three P1 findings ... All three previous P1 and both P2 are closed on
+their original inputs." Its 36 cases (17 failed and 19 passed on that head, reproduced group by group) are in
+`tests/test_calendar_review_61ac5169.py` as they were given (sha256
+`39d46fc3663a45f35ebdd99acb3b7595086cb6d28ee6f0c94e5e0671b030f3fe`) and are imported at the end of
+`tests/test_calendar_request_outcomes.py`. "Please keep the next commit narrow. I am not requesting another expansion of the
+three-day model." The correction is the three changes that it named, and nothing else.
+
+| Finding | What was wrong | What changed |
+|---|---|---|
+| P1-1 "A calendar with eight or nine columns loses evidence" | "The prior read chooses G or J. It never chooses H or I." On a tab of eight or nine columns the earnings date, or the count, that a person had moved to column H or I was not read: the nearer day was lost and the security was bought before its report; a count there stood unseen. | `scripts/run_calendar_sync.py`, `main()`: under the record of the cut the prior tab is read through its own allocated width, from G up to J - before anything is resized or written. Without that record the read is G, or J where the last-report columns are there, as before. A day in H or I is carried; a count there that no date answers stops the run (exit 2, no write). |
+| P1-2 "The new identity rule is missing from inheritance" | The sole-label rule of the last step was in the final resolver alone. An entry named by the sole key of its box still borrowed the name of the answer around it and lost its near day; an object in another security's report date that was named so lent it its fiscal day. | `core/providers/calendar_provider.py`: one helper, `local_ids()`, gives the identities that names establish - each name by its role and, where those establish no security, the labels of the reports in their boxes. `says_a_code()`, `identified()` and the resolver all take it. Local identities are established before an enclosing one is borrowed. |
+| P1-3 "A calendar day directly inside a name list escapes the examination" | `"symbol": ["QQA.US", "2026-09-30"]` put the day in no object of the name's box: nothing was marked, and the distant report replaced the known near one. As the name of an entry, the same list made the fiscal day a competing identity and the entry's near day nobody's. | The mark begins at the name field itself: a calendar day found under it, in no object between, makes the answer malformed (a report without a report date). A calendar day inside a name's list or object is no name. An entry whose names establish exactly one security keeps its announcement day. |
+
+Rulings in the same reply: (1) a count that is not shown to be the original publication's is stale and stops publication -
+"Agreed. Conservative and visible."; (2) a renamed header restored by the original digest - "Agreed."; (3) a day under a
+security key marks its enclosing object - "Agreed, provided the whole affected request remains malformed and no fiscal date
+becomes an announcement. Apply P1-3 to the outer list too."; (4) `tickerName` and `symbolName` are descriptions - "Agreed. Keep
+ticker, symbol and code as identifiers."
+
+What the correction does not change: scoring, ordering, selection thresholds, the model of three days of runs, the
+ex-dividend lane and the freshness of a failed publication (both stay separate, with their commitments before the freeze).
+
+Two consequences that follow from the rules and are pinned by cases:
+
+- An object in a report date that names the entry's OWN security by its sole key is read as its plain-name form already was:
+  it is identified, its day dates nobody, and the entry is malformed. The container no longer changes the word.
+- On a tab of eight to ten columns under the record, a hand-written note in a further column makes the tab "not the page that
+  its last run's record speaks of": the dates are restored from the record's own copy and the run publishes, as it already did
+  for a ten-column tab.
+
+My cases (89, in `tests/test_calendar_request_outcomes.py`): `zg1` the range that is asked for by width, with and without the
+record and the last-report lane (14), and what stands in the tab's last column at widths 7 to 10 - a moved date, a moved date
+under a header that is only like the plan's, a moved count, empty further columns, a note - each with an answer and with an
+outage (40); `zg2` one collection of identities, both directions, with the controls for an entry that names nothing, an entry
+with a code of its own and two labels (15); `zg3` a day in the list of a name under the answer's own symbol (12) and in an
+entry's own name (8), with the others' status pinned.
+
+Mutations (12, each applied alone to a scratch copy): the read is G or J again; no floor at G; no cap at J; the width is read
+without the record too; `says_a_code` without the labels; `identified` without the labels; the labels are always names; the
+labels are never names; a day in a name's list is a name again; no mark from a report's own name field; no mark from a name
+field outside a report; the mark also for a name that is a day itself. All twelve are caught by my cases; the reviewer's 36
+catch six of them.

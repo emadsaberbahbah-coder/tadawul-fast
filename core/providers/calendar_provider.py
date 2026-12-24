@@ -26,6 +26,13 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of 61ac5169 (P1-2, P1-3), still 1.5.0, in _earnings_read:
+ONE COLLECTION OF AN OBJECT'S IDENTITIES (local_ids) for every decision about
+identity - whether it names itself, whether it is identified, whose its
+report is - so that an entry named by the sole key of its box inherits
+nothing. A DAY IN A NAME'S LIST: the mark begins at the name field itself, so
+a day beside the code in a list makes the answer malformed, and such a day is
+no name (it does not put the code in doubt).
 After the review of eb40a90f (P1-2, P1-3, P2-1), still 1.5.0, all in
 _earnings_read: THE SOLE KEY OF A BOX NAMES ITS ENTRY (named, the resolver) -
 a key over nothing but reports is handed to the resolver apart, as a label,
@@ -905,8 +912,12 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     # establish no security at all, the labels are its names too.
     def named(value: Any, depth: int = 0, name: bool = True, labels: Optional[List[Any]] = None) -> List[Any]:
         """Every value that a name field holds by its role (name: the role is a name's - else only a whole code is taken).
-        labels: takes the keys that stand over nothing but report(s) - the labels of those reports, no names here."""
+        labels: takes the keys that stand over nothing but report(s) - the labels of those reports, no names here.
+        A calendar day inside a name's list or object is no name (P1-3 of 61ac5169: "cannot supply an issuer identity" -
+        ["QQA.US", "2026-09-30"] was of a code and a text that is none, and the entry's near day was nobody's)."""
         if not isinstance(value, (tuple, list, dict)):
+            if depth and a_day(value):
+                return []
             return [value] if (name or is_code(value)) else []
         if depth > 6 or len(value) > (5001 if isinstance(value, tuple) else 5000):
             unsearched[0] = True                   # the same bounds, the same account
@@ -935,14 +946,28 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         """The names that an object gives itself, each as it was given."""
         return [value[k] for k in NAMES if k in value] if isinstance(value, dict) else []
 
+    def local_ids(given: List[Any]) -> List[Any]:
+        """The identities that names establish, as every decision about identity takes them (P1-2 of 61ac5169: "Extract
+        the local identity collection, including the sole-label fallback, into one helper. Use it consistently in
+        says_a_code(), identified() and the final resolver. Establish the local identities before borrowing an enclosing
+        identity"): each name by its role (named) - and, where those establish no security at all, the labels of the
+        reports in their boxes too. The last step had the fallback in the resolver alone: an entry named by its sole key
+        still BORROWED the name of the answer around it, and an object in another's report date that was named so lent
+        its fiscal day to that report."""
+        labels: List[Any] = []
+        told = [x for g in given for x in named(g, 0, True, labels)]      # (a name in a marker, a list or an object: every value that it holds)
+        if labels and not any(is_code(x) for x in told):
+            told += list(dict.fromkeys(labels))
+        return told
+
     def says_a_code(value: Any) -> bool:
         """Whether one of an object's own names is a security's code: it is identified by itself, and inherits nothing."""
-        return any(is_code(x) for g in names_of(value) for x in named(g))
+        return any(is_code(x) for x in local_ids(names_of(value)))
 
     def identified(value: Any) -> bool:
         """Whether an object gives a name that is a text - plain, in a marker or in a box. An error's own words ({"code": 429,
         "message": ...}) give none: they name nothing and date nothing."""
-        return any(isinstance(x, str) and x.strip() for g in names_of(value) for x in named(g))
+        return any(isinstance(x, str) and x.strip() for x in local_ids(names_of(value)))
 
     def a_day(text: Any) -> bool:
         """Whether a text is a calendar day: 2026-09-30, also with a time after it."""
@@ -992,7 +1017,10 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
                 if k == "report_date":
                     out += examine(part, k, depth + 1, keys, mine_, mine)
                 elif isinstance(part, (tuple, list, dict)):
-                    out += examine(part, k, depth + 1, keys + ((k,) if is_code(k) else ()), mine_, None, is_code(k), k in NAMES)
+                    in_name = [False] if k in NAMES else None      # (P1-3 of 61ac5169: the mark begins at the name field itself)
+                    out += examine(part, k, depth + 1, keys + ((k,) if is_code(k) else ()), mine_, None, is_code(k), k in NAMES, in_name)
+                    if in_name is not None and in_name[0]:
+                        out.append({KEY: every, DAYS: [None]})      # a calendar day in the report's own name: malformed, and its day is still read
             if not mine:
                 mine.append(None)                  # a report date that holds no value of its own
             return out
@@ -1025,7 +1053,14 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
                         out.append({KEY: list(mine_) + list(dict.fromkeys(keys + (k,))), DAYS: [None]})
                 out += examine(part, k, depth + 1, keys + (k,), mine_, None, True, hush, mark)
                 continue
-            out += examine(part, under if k is None else k, depth + 1, keys, mine_, box, told and k is None, hush, mark)
+            # P1-3 of 61ac5169: "Start the date indication at the outer name container, including a list without an intervening
+            # object." "symbol": ["QQA.US", "2026-09-30"] put the day in no object of the box, and nothing was marked. A name
+            # field of an object that is itself in no name's box begins a mark of its own, and a day found under it - in no
+            # object between - makes that object's answer malformed: a report without a report date, of whom the object names.
+            in_name = [False] if (isinstance(value, dict) and k in NAMES and not quiet and isinstance(part, (tuple, list, dict))) else None
+            out += examine(part, under if k is None else k, depth + 1, keys, mine_, box, told and k is None, hush, mark if in_name is None else in_name)
+            if in_name is not None and in_name[0]:
+                out.append({KEY: every, DAYS: [None]})
         if mark is not seen and mark[0]:           # an object of a name's box in which a day stands: a report without a report date
             if box is not None:
                 box.append(None)
@@ -1134,10 +1169,7 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # names: when all that can be read name ONE requested security, the entry is that security's - malformed, and its day
         # is kept for blocking; when they conflict, it is nobody's, and the doubt is the whole request's.
         marked = any(isinstance(g, tuple) for g in given)
-        labels: List[Any] = []
-        told = [x for g in given for x in named(g, 0, True, labels)]      # (a name in a marker, a list or an object: every value that it holds)
-        if labels and not any(is_code(x) for x in told):      # P1-2 of eb40a90f: no security is established without them - the labels of the box's reports are its names
-            told += list(dict.fromkeys(labels))
+        told = local_ids(given)                     # (P1-2 of eb40a90f and of 61ac5169: the one collection, with the sole label of a box's reports)
         names = [n for n in told if isinstance(n, str) and n.strip()]
         if not names:
             entry = entry or "the answer holds an entry that names no code"
