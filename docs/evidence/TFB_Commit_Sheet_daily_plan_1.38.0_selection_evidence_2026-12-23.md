@@ -1230,3 +1230,94 @@ outside `tests/test_calendar_request_outcomes.py` changed in this step; one test
 - As before: the ex-dividend change with its follow-up; failed-publication freshness in the append-only calendar evidence; the
   pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of O1; the readers
   of the calendar outside the plan.
+
+## After the review of d816c215
+
+ChatGPT verified the exact head, its parent and the unchanged base: *"All five previous P1 cases are corrected on their original
+inputs. Your copy of my regression suite matches the original SHA-256 and all 32 cases pass. However, I reproduced five remaining
+P1 issues."* It gave 22 further cases as source (12 failed on that head) and described a fifth issue that needs three
+publications. All five points of the last step were agreed, each with a condition. Its engineering recommendation: *"consolidating
+misplaced(), the nested-entry queue and unboxed() into one bounded traversal that keeps the enclosing identities, report dates,
+contradictions and examination status together. Three of these five findings arise because those paths currently interpret the
+same evidence differently."* That is done here. Still the same versions; no scoring weight, entry level or order of the candidates
+changes.
+
+### The reviewer's second suite
+
+`tests/test_calendar_review_d816c215.py` holds the 22 cases as they were given (they use the fixture of the first suite, which is
+unchanged). On d816c215: 12 failed, 10 passed - the reviewer's baseline, reproduced here, group by group. On this head: **22
+passed**, and the first suite's 32 as before. `tests/test_calendar_request_outcomes.py` imports both, so that they run in the
+blocking job that runs that file; no workflow changes.
+
+### The cases
+
+| Case (ChatGPT's words, shortened; the cut is 10 Nov 10:00 Riyadh, the known report 12 Nov) | d816c215 | This head |
+|---|---|---|
+| **P1-1** `QQA.IS` (12 Nov) and `QQA.IS.US` (24 Dec) are both asked; the next day the Istanbul request's answer holds an entry that names `QQA.IS.US`, 24 Dec. Also Lisbon; both harvest orders | the untranslated code read as the listing's own: its 12th replaced, CLEAR, bought | a code that names another security: the listing keeps the 12th, **BLOCK** |
+| ... London, Toronto | BLOCK | BLOCK |
+| **P1-2** one report in the list's place (24 Dec), and the nearer report under `data` | the search beside it skipped: bought the next day | the whole answer is examined: **BLOCK** |
+| ... an entry whose `data` field is given twice, the report in either one | the marker not opened: CLEAR, bought | opened: **BLOCK** |
+| **P1-3** `{"code": "QQB.US", "report_date": {"code": "QQA.US", "report_date": 12 Nov}}`, QQA having 24 Dec; also in a list | the 12th given to QQB, QQA CLEAR, bought | the inner report keeps its identity: QQA **BLOCK** |
+| ... a date as the 51st value of a boxed report date; five boxes deep | lost at the box's own limits; bought after the next empty answer | read: **BLOCK** |
+| **P1-4** `{"earnings": {"QQA.US": {"report_date": 24 Dec, "next": {"report_date": 12 Nov}}}}`, then an honest empty answer | the inner report lost the code above it: bought | QQA's: **BLOCK** |
+| **P1-5** 8 Nov `QQA.US` has 24 Dec; its row is renamed `QQA` and dated 12 Nov by hand; 9 Nov the page lists `QQB.US` only; 10 Nov `QQA.US`, primary 503, Yahoo 22 Dec | the row purged on the 9th: CLEAR on the 22nd, bought | kept by the record's security: **BLOCK** on the 12th |
+| ... the original spelling kept; `QQA.US` still on the second page | BLOCK | BLOCK |
+
+- **One bounded examination** (`calendar_provider._earnings_read`, `examine`). Every report that the answer holds outside the
+  entries of its earnings list is found by one function, which keeps with each report:
+  - *the identities around it* - the names it gives itself and the keys above it that are a security's code, read together by
+    the identity rule; one that has neither is the heir of the report, or the named object, that it stands inside (P1-4, ruling
+    5), and only then stands for the key it is under;
+  - *the days that are its own* - what its report date holds, opened when that is a marker, a list or an object, **except** a
+    report inside that box, which keeps its own identity and takes its day with it (P1-3, ruling 3); an object in the box that
+    names a security without giving a report date is no value of the date either;
+  - *whether the examination was cut short* - one account for the whole of it (ruling 2): six containers deep from where it
+    starts (the answer, or an entry of the list), 5,000 elements of one list or object, 20,000 containers in all. Where a bound
+    stopped it, the answer is malformed for every code of the request.
+  The list's place and what stands beside it are examined together (P1-2); a field that was given twice is opened like a list.
+  An ordinary entry - nothing in it to open - is read as it stands, so an honest answer is not examined at all.
+- **A requested code is no alias** (`fetch_earnings_report`; P1-1, ruling 4): the untranslated code of a listing is read as the
+  listing's own only when that code is not itself asked in the run.
+- **The record's securities are kept on a changed tab** (`run_calendar_sync.main`; P1-5): the securities that the last run's
+  record names - by a date, or as unread - are kept by any spelling, whether a page lists them today or not.
+
+### What this does not reach
+
+A row that is renamed to a spelling without a venue AND newly dated by hand, of a security that the record does not name (it
+had no date and was not unread) and that no page lists on the next run, is still purged: the run has nothing that tells it from
+a leaked token (`FORECAST`, `402` - the purge's own cases). With its original spelling, or with a date in the record, or while a
+page lists the security, it is kept.
+
+### The model
+
+Two more kinds of answer are drawn - a report date in a box, and an entry that holds its later reports inside itself without a
+name. Three seeded parts of 800 sequences: on d816c215's code **395 faults** (A 391, C 4) in 79 sequences; on this head **none**,
+and none in 9,600 further sequences on other seeds (3,200 of them four days long). Twelve deliberate breaks - each correction
+undone by itself - are each caught by a directed case. The reviewer's 54 cases catch six of them, and all three parts of the
+drawn model one (the heir). The six that the reviewer's suites do not see are held by the cases here: the heir inside a list
+entry, a code key above a named report further down, the record's securities on a changed tab (the three-publication case),
+a bound that says nothing, the security of a named object for what it holds, and a named object inside a report date.
+The reviewed cases of the seven reviews are draws of the model (81 draws; 2 of them fail on d816c215's code).
+
+### Rulings
+
+| Point | Ruling | Here |
+|---|---|---|
+| 1 NA-like text, and the string "null" | Agree; "JSON null remains a missing value" | unchanged |
+| 2 the bounds of the search | Agree "to the numerical limits. Apply them consistently across the entire examination, including nested reports and boxed values" | one account in one examination |
+| 3 a day in a boxed report date is kept | Agree "when the security is established. Apply P1-3" | a report inside the box keeps its own identity |
+| 4 an explicit `.IS.US` / `.LS.US` | Agree "to the outbound request and fallback rules. Correct the inbound alias collision" | a requested code is no alias |
+| 5 a key that is no code | Agree; "preserve any established security context further up the structure" | the codes above, and the heir |
+
+### Checks on this tree
+
+`tests/test_selection_evidence.py` holds 302 cases, unchanged; `tests/test_calendar_request_outcomes.py` 532, the reviewer's 54
+among them. The CI lean list: 12,361 passed, 26 skipped, none failed. The 36 other test files that touch the changed scripts, with
+the request-outcomes file: 1,316 passed, 10 skipped. The repository's workflow audit: errors=0 warnings=0. No existing test
+outside `tests/test_calendar_request_outcomes.py` changed in this step; one test file is new.
+
+### Not covered here (before the O1 freeze)
+
+- As before: the ex-dividend change with its follow-up; failed-publication freshness in the append-only calendar evidence; the
+  pick of the morning and a reading that is no report before its first economic seal; the three prerequisites of O1; the readers
+  of the calendar outside the plan.

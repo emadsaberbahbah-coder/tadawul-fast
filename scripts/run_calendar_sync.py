@@ -492,6 +492,16 @@ from zoneinfo import ZoneInfo
 # is another spelling of a security that is kept (class_key) is read; its
 # date is carried without its time, as every date that only the tab shows.
 # Added: 0 functions. Removed: 0.
+# v1.3.4, after ChatGPT's review of d816c215 (P1-5):
+# (37) THE RECORD'S SECURITIES ARE KEPT ON A CHANGED TAB (P1-5; main). (36)
+# kept the other spellings of the names that the run asks about; a security
+# that is absent from today's pages was not among them. QQA.US had 24 Dec;
+# its row was renamed QQA and dated 12 Nov by hand; the next page did not
+# list it, the row was purged, and a day later it was bought on the
+# fallback's date. The securities that the last run's record names - by a
+# date, or as unread - are kept by any spelling, whether a page lists them
+# today or not.
+# Added: 0 functions. Removed: 0.
 __version__ = "1.3.4"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -1966,9 +1976,14 @@ def _run(argv: Optional[List[str]] = None) -> int:
             # carried without its time.
             had = (last_run.get("harvest") or {}).get("dates") if isinstance(last_run.get("harvest"), dict) else None
             more = [str(x).strip().upper() for x in had if isinstance(x, str)] if isinstance(had, dict) else []
+            # (P1-5 of d816c215: "the prior authenticated record already identifies the security. Include its security keys when
+            # deciding whether purged rows of a changed tab must be reconsidered, even when the security is absent from the
+            # current harvest." The securities that the record names - by a date, or as unread - are kept by any spelling.)
+            unread_ = (last_run.get("harvest") or {}).get("unread") if isinstance(last_run.get("harvest"), dict) else None
+            more += [str(x).strip().upper() for x in unread_ if isinstance(x, str) and x.strip()] if isinstance(unread_, list) else []
             if getattr(parse_prior, "junk_purged", 0) and last_run.get("page_sha256") == _pub.page_sha(prior_values, "calendar_sync"):
                 prior = parse_prior(prior_values, True)
-            elif any(x not in prior and x not in symbols and not _is_ticker_shaped(x) for x in more):
+            elif getattr(parse_prior, "junk_purged", 0) and more:
                 prior = parse_prior(prior_values, list(symbols) + more)
             # That a report was not read is the SECURITY's, and is kept in the run's record whether a row survives or not: a
             # name that left the pages, or came back under the other spelling of its class, is still unread.

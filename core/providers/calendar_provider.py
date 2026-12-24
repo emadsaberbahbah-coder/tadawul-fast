@@ -26,6 +26,21 @@ is that function's first value. fetch_event_context_report(symbols) (+ the
 _sync wrapper) -> (fetch_event_context's own answer, {"earnings": asked}); a
 name the Yahoo fallback gave a date for is "answered" by it. fetch_event_context
 and every other function are v1.4.0.
+After the review of d816c215 (P1-1 to P1-4), still 1.5.0: ONE BOUNDED
+EXAMINATION (_earnings_read's examine) takes the place of the three searches
+that read the same evidence differently - the reviewer's recommendation. It
+finds every report outside the entries of the earnings list and keeps with
+each: the identities around it (the names it gives itself, the codes above
+it, and - for one that has neither - the security of the report or named
+object that it stands inside), the days that are its own (a report inside a
+report date keeps its own identity and takes its day with it), and whether a
+bound cut the examination short - one account for the whole of it: six
+containers deep from the answer or from an entry, 5,000 elements of one list
+or object, 20,000 containers. The list's place and what stands beside it are
+examined together; a field that was given twice is opened. A REQUESTED CODE
+IS NO ALIAS (fetch_earnings_report): the untranslated code of a listing
+(QQA.IS.US for QQA.IS) is not read as the listing's own in its answer when
+the page's own QQA.IS.US is asked in the same run.
 After the review of 013bbe3c (P1-1 to P1-4), still 1.5.0: AN EXACT REQUESTED
 TICKER IS A NAME, AND A PLACEHOLDER IS LITERAL (_earnings_read). A text that
 is the exact ticker of a requested code names that code's security - NA beside
@@ -734,44 +749,89 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             return [value]
         return [x for part in value[1:] for x in within(part)]
 
-    # P1-3 of d8e850a2: "an identifiable report object in the wrong container". A report is an object that gives a report date;
-    # wherever the answer holds one that is no entry of its earnings list - in the list's place, under a key, inside a list
-    # within the list, or as the answer itself - the answer is no report for the request (malformed), and the object is READ
-    # like an entry: its day blocks. One that gives itself no name stands for the key that it is under.
-    # P1-3 of 013bbe3c: "apply the identity rule to the enclosing security key and the readable names together" - the key that an
-    # object stands under is one more name of it when the object gives itself none, or when the key is a security's code (a
-    # requested one, or a whole code of another): {"QQA.US": {"ticker": null, ...}} is QQA's, with a missing value beside it.
-    # P1-2 of 013bbe3c (ruling 2): the search is bounded - by depth, by the elements of one list or object, and by the nodes it
-    # looks at - and a search that could not look at everything says so: the answer was not read whole, and clears nothing.
-    KEY = "\x00key"
-    looked = [0]                                   # the nodes that the search has looked at
+    # ONE BOUNDED EXAMINATION (the reviewer's recommendation on d816c215: "one bounded traversal that keeps the enclosing
+    # identities, report dates, contradictions and examination status together"). Every report that the answer holds outside
+    # the entries of its earnings list - in the list's place, beside the list, in a list within it, inside an entry, inside
+    # a report date - is found by examine(), which keeps with each report the identities around it and the days that are
+    # its own, and says whether a bound cut it short.
+    #   A REPORT is an object that gives a report date (P1-3 of d8e850a2: "an identifiable report object in the wrong
+    #   container" makes the answer malformed, and is read like an entry: its day blocks).
+    #   ITS NAMES are the ones it gives itself (code, symbol, ticker) and the keys above it that are a security's code,
+    #   read together by the identity rule (P1-3 of 013bbe3c). One that has neither is the heir of the report, or of the
+    #   named object, that it stands inside (P1-4 of d816c215: "pass that context through every nested report"); else it
+    #   stands for the key that it is under.
+    #   ITS DAYS are what its report date holds - opened when that is a marker, a list or an object - except what
+    #   belongs to a report INSIDE that box: "a nested object containing its own security and report date must retain
+    #   its identity" (P1-3 of d816c215).
+    #   THE BOUNDS (ruling 2, "apply them consistently across the entire examination, including nested reports and boxed
+    #   values"): six containers deep from where an examination starts - the answer, or an entry of its list - 5,000
+    #   elements of one list or object, and 20,000 containers in all. Where a bound stopped it, the answer was not read
+    #   whole, and clears nothing.
+    KEY, DAYS = "\x00key", "\x00days"
+    NAMES = ("code", "symbol", "ticker")
+    looked = [0]                                   # the containers that the examination has entered
     unsearched = [False]                           # ... and whether a bound stopped it
 
     def is_code(text: Any) -> bool:
         code = text.strip().upper() if isinstance(text, str) else ""
         return bool(code) and (code in asked or len(spelled.get(loose(code), [])) == 1 or shaped(code))
 
-    def misplaced(value: Any, under: Any = None, depth: int = 0, secs: Tuple[str, ...] = ()) -> List[Any]:
-        """The reports that a value holds. under: the key that the value stands under; secs: the keys above it that are a
-        security's code - {"QQA.US": {"reports": [{...}]}} is still QQA's, and a report under two securities' codes names two."""
+    def own_code(value: Dict[str, Any]) -> Optional[str]:
+        """The security that an object names itself by: the first of its names that is a code."""
+        for k in NAMES:
+            for x in within(value.get(k)):
+                if is_code(x):
+                    return x.strip().upper()
+        return None
+
+    def examine(value: Any, under: Any = None, depth: int = 0, keys: Tuple[str, ...] = (), heir: Optional[str] = None,
+                box: Optional[List[Any]] = None) -> List[Any]:
+        """Every report that a value holds, each with its identities (KEY) and its own days (DAYS).
+        under: the key that the value stands under; keys: the keys above it that are a security's code; heir: the security
+        of the report or named object that it stands inside; box: when the value is (part of) a report date, the list that
+        takes the values found in it - the days of the report whose date it is."""
         if not isinstance(value, (tuple, list, dict)):
+            if box is not None:
+                box.append(value)
             return []
         looked[0] += 1
         if depth > 6 or looked[0] > 20000:
             unsearched[0] = True
             return []
-        if isinstance(value, tuple):
-            return [x for part in value[1:] for x in misplaced(part, under, depth + 1, secs)]
-        if isinstance(value, list):
-            unsearched[0] = unsearched[0] or len(value) > 5000
-            return [x for part in value[:5000] for x in misplaced(part, under, depth + 1, secs)]
-        if "report_date" in value:
-            named = any(k in value for k in ("code", "symbol", "ticker"))
-            if secs:
-                return [dict(value, **{KEY: secs[-1]}, **({KEY + "2": secs[0]} if len(secs) > 1 else {}))]
-            return [dict(value, **{KEY: under}) if (isinstance(under, str) and not named) else value]
-        unsearched[0] = unsearched[0] or len(value) > 5000
-        return [x for k, part in list(value.items())[:5000] for x in misplaced(part, k, depth + 1, secs + ((k,) if is_code(k) else ()))]
+        if len(value) > (5001 if isinstance(value, tuple) else 5000):
+            unsearched[0] = True
+        parts = list(value.items())[:5000] if isinstance(value, dict) else [(None, x) for x in (value[1:5001] if isinstance(value, tuple) else value[:5000])]
+        out: List[Any] = []
+        if isinstance(value, dict) and "report_date" in value:
+            report = dict(value)
+            if keys:
+                report[KEY] = keys[-1]
+                if len(keys) > 1:
+                    report[KEY + "2"] = keys[0]
+            elif not any(k in value for k in NAMES):
+                if heir is not None:
+                    report[KEY] = heir
+                elif isinstance(under, str):
+                    report[KEY] = under
+            mine: List[Any] = []                   # the days of this report: what its report date holds, and no other report's
+            report[DAYS] = mine
+            inside = own_code(value) or (keys[-1] if keys else heir)
+            out.append(report)
+            for k, part in parts:
+                if k == "report_date":
+                    out += examine(part, k, depth + 1, keys, inside, mine)
+                elif isinstance(part, (tuple, list, dict)):
+                    out += examine(part, k, depth + 1, keys + ((k,) if is_code(k) else ()), inside)
+            if not mine:
+                mine.append(None)                  # a report date that holds no value of its own
+            return out
+        inside = (own_code(value) if isinstance(value, dict) else None) or heir
+        if box is not None and isinstance(value, dict) and any(k in value for k in NAMES):
+            box.append(None)                       # an object in a report date that names a security is no value of that date:
+            box = None                             # whatever it dates is not the report whose box it stands in
+        for k, part in parts:
+            out += examine(part, under if k is None else k, depth + 1, keys + ((k,) if (k is not None and is_code(k)) else ()), inside, box)
+        return out
     astray = "the answer holds a report that is no entry of its earnings list"
     days: Dict[str, List[str]] = {}                # code -> every upcoming day read for it
     own: Dict[str, str] = {}                       # code -> what is wrong with an entry of its own
@@ -779,22 +839,24 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
     entry = ""                                     # ... because of an entry that cannot be given to one code
     items = payload.get("earnings") if isinstance(payload, dict) else payload
     twice = ""                                     # what is wrong with the answer because a field of it is a marker
+    examined = False                               # whether the whole answer has been examined already
     if isinstance(items, tuple):
         # P1-1 of b3b9da28: the list was given twice, or under "Earnings" - a detected contradiction is no ordinary failure of the
         # request (a date that was known before must not clear on it). Every entry that any of its values holds is still read:
         # a report that is near blocks.
         twice = "the answer gives its earnings list twice or under another name"
         items = [x for part in within(items) for x in (part if isinstance(part, list) else [part] if isinstance(part, dict) else [])]
-    elif isinstance(items, dict) and ("report_date" in items or any(
-            isinstance(v, tuple) or (isinstance(v, str) and v.strip()) for v in (items.get(k) for k in ("code", "symbol", "ticker")))):
-        # ONE report where the list of them should stand. It read "not an earnings list", an ordinary failure, and a date that
-        # was known before cleared on it; under "Earnings", or beside an empty list, the same object blocked. (An object that
-        # names a code and gives no date is no report either: malformed.) An object that names nothing and dates nothing - an
-        # error's words - is no list, as before.
-        twice = astray
-        items = [items]
     elif not isinstance(items, list):
-        found = misplaced(payload)                 # ... under a key, in a list under one, or as the answer itself
+        # NO list where the list should stand - one report in its place, the reports under their codes, a list under a key,
+        # the answer itself a report: the whole answer is examined, the list's place and everything beside it (P1-2 of
+        # d816c215: a single report in the list's place did not excuse the search beside it). An object in the list's place
+        # that names a code and gives no date is no report either: malformed. An object that names nothing and dates nothing
+        # - an error's words - is no list, as before.
+        found = examine(payload) if isinstance(payload, dict) else []
+        examined = True
+        if isinstance(items, dict) and "report_date" not in items and any(
+                isinstance(v, tuple) or (isinstance(v, str) and v.strip()) for v in (items.get(k) for k in NAMES)):
+            found = [dict(items, **{DAYS: [None]})] + found
         if found:
             twice = astray
             items = found
@@ -803,10 +865,10 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         # ("a finite scan may refuse an answer at its limit. Silence cannot clear": an answer without its list that could not
         # be looked through is no ordinary failure either - what was known does not clear on it)
         return {c: (("malformed", too_much, "") if unsearched[0] else ("failed", "not an earnings list", "")) for c in batch}
-    if isinstance(payload, dict) and twice != astray:
+    if isinstance(payload, dict) and not examined:
         # ... and beside a list that IS there: an empty list, or one with a far date, and the near report under another key of
         # the answer. The list does not answer for what the answer holds beside it.
-        beside = misplaced({k: v for k, v in payload.items() if k != "earnings"})
+        beside = examine({k: v for k, v in payload.items() if k != "earnings"})
         if beside:
             twice = twice or astray
             items = list(items) + beside
@@ -822,33 +884,39 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
             elif not isinstance(echo, str) or not echo.strip() or (
                     {x.strip().upper() for x in echo.split(",") if x.strip()} != {c.upper() for c in batch}):
                 whole = whole or "the answer is of another request"
-    def entry_like(it: Any) -> bool:
-        return isinstance(it, dict) and ("report_date" in it or any(k in it for k in ("code", "symbol", "ticker")))
-    if any(not entry_like(it) or any(isinstance(v, (dict, list)) for k, v in it.items() if k != "report_date") for it in items):
-        # an element of the list that is no entry, and holds one (a list in the list, an object around the report) - or an entry
-        # that holds another report inside itself, under a field of its own: each is opened, and what it holds is opened in turn
-        flat: List[Any] = []
-        queue = list(items)
-        while queue:
-            it = queue.pop(0)
-            if entry_like(it):
-                flat.append(it)
-                inner = misplaced({k: v for k, v in it.items() if k not in ("report_date", KEY, KEY + "2") and isinstance(v, (dict, list))})
+    # The entries of the list. An ordinary entry - an object with a name or a report date, and nothing in it to open - is read
+    # as it stands: an honest answer is not examined at all, whatever its length. Anything else is examined from itself: an
+    # entry that holds a list, an object or a marker (a report inside it; a report date in a box; a field given twice), and an
+    # element that is no entry (a list in the list, an object around the report).
+    flat: List[Any] = []
+    for it in items:
+        if isinstance(it, dict) and DAYS in it:
+            flat.append(it)                        # found by the examination above
+            continue
+        entry_like = isinstance(it, dict) and ("report_date" in it or any(k in it for k in NAMES))
+        if entry_like and not any(isinstance(v, (tuple, list, dict)) for v in it.values()):
+            flat.append(it)
+            continue
+        found = examine(it)
+        if entry_like:
+            if "report_date" in it and found:
+                first, found = found[0], found[1:]  # the entry itself, with the days of its own report date
             else:
-                inner = misplaced(it)
-                if not inner:
-                    flat.append(it)
-            if inner:
-                twice = twice or astray
-                queue.extend(inner)
-        items = flat
+                first = it
+            flat.append(first)
+        elif not found:
+            flat.append(it)
+        if found:
+            twice = twice or astray
+            flat.extend(found)
+    items = flat
     if unsearched[0]:
         twice = twice or too_much
     for it in items:
         # every name that an entry gives itself - code, symbol, ticker - must be a text and must be ONE code of this request: an entry
         # that says QQB in one field and QQA in another is the report of neither
         # (P2 of da2b4d5e: a name field that is THERE and holds a null, an empty text or anything that is no text is no name - it is not skipped)
-        given = [it[k] for k in ("code", "symbol", "ticker", KEY, KEY + "2") if k in it] if isinstance(it, dict) else []
+        given = [it[k] for k in NAMES + (KEY, KEY + "2") if k in it] if isinstance(it, dict) else []
         # P1-2 of b3b9da28, refined by P1-2 of d8e850a2: a name that was given twice, or under its field's name in another case
         # ("Ticker"), is no name that can be relied on - and what it holds was said. Every value of it is read with the other
         # names: when all that can be read name ONE requested security, the entry is that security's - malformed, and its day
@@ -929,17 +997,9 @@ def _earnings_read(payload: Any, batch: List[str], today: _dt.date,
         raw_date = it.get("report_date") if "report_date" in it else None
         said = []                                   # every day that the entry's report date says: one - or, of a date that was given twice, each that is a date
         # (a report date that stands in a list or an object is no report date - and a day that can be read in it is kept, as in a
-        # marker: "preserve unambiguously readable adverse dates for blocking")
+        # marker: "preserve unambiguously readable adverse dates for blocking". Its values were taken by the one examination)
         boxed = isinstance(raw_date, (list, dict))
-
-        def unboxed(value: Any, depth: int = 0) -> List[Any]:
-            if isinstance(value, tuple):
-                return [x for part in value[1:] for x in unboxed(part, depth + 1)]
-            if isinstance(value, (list, dict)) and depth < 4:
-                parts = list(value.values()) if isinstance(value, dict) else value
-                return [x for part in parts[:50] for x in unboxed(part, depth + 1)] or [None]
-            return [value]
-        for one in unboxed(raw_date):
+        for one in (it[DAYS] if DAYS in it else [None] if boxed else within(raw_date)):
             t = one.strip() if isinstance(one, str) else ""                 # the whole text is one date, YYYY-MM-DD: "2026-12-24x" is none
             d = _parse_date(t) if (len(t) == 10 and t[4] == "-" == t[7] and all(c in "0123456789" for c in t[:4] + t[5:7] + t[8:])) else None
             said.append(d)
@@ -1267,7 +1327,10 @@ async def fetch_earnings_report(symbols: List[str],
         state = _split_state() if split_on else {}
         if split_on and translated:                      # v1.3.2: named in the WARNING line
             state["translated"] = translated
-        also = {raw: _calendar_code(raw) for raw in alias}   # v1.3.2: an answer may name the untranslated code
+        # (P1-1 of d816c215: ... unless that code is itself asked in this run - QQA.IS.US, which the page wrote, beside the
+        # listing QQA.IS: "an untranslated alias that is itself a distinct requested security cannot establish replacement
+        # authority for another security". In the listing's answer it is a code that names another security.)
+        also = {raw: _calendar_code(raw) for raw in alias if raw not in code_map}   # v1.3.2: an answer may name the untranslated code
         async with _client() as client:
             for batch in _earnings_batches(codes, chunk):    # v1.3.2 (off: the v1.3.1 slices)
                 # v1.5.0 (P1-4, P1-5 of 5b57d31b): each request answers for its own codes alone, and an
