@@ -184,7 +184,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_VERSION = "1.4.2"
+# v1.4.3 (2026-12-26) [OPEN-QUOTA-WAIT]: opening the workbook waits out a
+#   Sheets quota answer. 5 of 27 runs between 18 and 25 Dec ended
+#   archive_init_failed within one second of start, every identity source
+#   UNAVAILABLE: open_by_key is a read request, and the shared per-minute read
+#   quota of the service account is spent by workflows running in the same
+#   minute (Shadow Board met the same HTTP 429 on 24 Dec). The open call now
+#   waits 20, 40 then 65 s on HTTP 429/500/502/503/504 only; any other error
+#   fails at once, as before. TFB_SHEETS_OPEN_RETRY=0 restores 1.4.2 exactly.
+SCRIPT_VERSION = "1.4.3"
 SCRIPT_NAME = "news_archive_collector"
 
 # --- optional gspread (sheet write); script still runs in --dry-run without it
@@ -349,6 +357,43 @@ def _a1_range(c0: int, r0: int, c1: int, r1: int) -> str:
 # -----------------------------------------------------------------------------
 # Minimal retry/backoff (full-jitter), copied small to keep this standalone
 # -----------------------------------------------------------------------------
+_SHEETS_TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+_SHEETS_OPEN_WAITS_S = (20.0, 40.0, 65.0)
+
+
+def _sheets_status(exc: BaseException) -> Optional[int]:
+    """The HTTP status of a gspread APIError, or None (never a workbook value)."""
+    resp = getattr(exc, "response", None)
+    code = getattr(resp, "status_code", None)
+    if code is None:
+        code = getattr(exc, "code", None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _open_retry_enabled() -> bool:
+    return str(os.getenv("TFB_SHEETS_OPEN_RETRY") or "1").strip().lower() not in {"0", "off", "false", "no"}
+
+
+def _open_by_key_waiting(gc: Any, key: str, *, sleep=time.sleep, waits=_SHEETS_OPEN_WAITS_S) -> Any:
+    """1.4.3: gc.open_by_key(key), waiting out a quota or server answer."""
+    if not _open_retry_enabled():
+        return gc.open_by_key(key)
+    for attempt in range(len(waits) + 1):
+        try:
+            return gc.open_by_key(key)
+        except Exception as exc:
+            status = _sheets_status(exc)
+            if status not in _SHEETS_TRANSIENT_STATUS or attempt >= len(waits):
+                raise
+            logger.warning("Sheets open answered HTTP %s - waiting %.0f s, then try %d of %d",
+                           status, waits[attempt], attempt + 2, len(waits) + 1)
+            sleep(waits[attempt])
+    raise RuntimeError("unreachable")  # pragma: no cover
+
+
 class _Backoff:
     def __init__(self, base: float = 0.5, cap: float = 8.0, tries: int = 5):
         self.base, self.cap, self.tries = base, cap, tries
@@ -443,7 +488,7 @@ class NewsArchiveStore:
         try:
             creds = self._load_creds()
             self.gc = gspread.authorize(creds) if creds else gspread.service_account()
-            self.sheet = self.gc.open_by_key(self.spreadsheet_id)
+            self.sheet = _open_by_key_waiting(self.gc, self.spreadsheet_id)
             if self.read_only:
                 return
             created = False
