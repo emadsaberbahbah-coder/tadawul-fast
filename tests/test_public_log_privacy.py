@@ -36,7 +36,7 @@ def _no_private(text: str) -> bool:
 
 # --------------------------------------------------------------------------- news_archive_collector 1.4.1
 def test_news_version():
-    assert news.SCRIPT_VERSION in ("1.4.1", "1.4.2")
+    assert news.SCRIPT_VERSION in ("1.4.1", "1.4.2", "1.4.3")
 
 
 def test_news_http_loggers_stay_quiet_even_under_verbose():

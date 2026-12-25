@@ -13,8 +13,10 @@
 # tests/test_calendar_request_outcomes.py in a step of its own: the provider's real code under a mocked transport, the calendar's run,
 # the plan and the receipt together need the HTTP library and the plan's fixtures, which only that job has both of. No other step changes.
 #
-# VERSION 1.1.233 (2026-12-23) -- THE LEAN JOB HAS TIME TO FINISH
+# VERSION 1.1.234 (2026-12-26) -- OPENING THE WORKBOOK WAITS OUT A QUOTA ANSWER
 #
+# v1.1.234: run tests/test_sheets_open_quota_wait.py (news_archive_collector 1.4.3, run_shadow_board 1.6.1
+#   [OPEN-QUOTA-WAIT]: opening the workbook waits out HTTP 429/5xx) beside the public-log privacy suite.
 # v1.1.233: lean-unit timeout-minutes 20 -> 30. On 23 Dec the same pytest list (12,032 passed, 36 skipped) took 687 s on one runner and
 # 1,128 s to about 1,180 s on others, and the job was cut by its own limit three times that day (once on main, and on both attempts of this
 # change's pull-request run, where every test had passed): the required verdict went red on a clock, not on a test. No test, step or
@@ -2505,6 +2507,7 @@ jobs:
             tests/test_ci_full_history.py \
             tests/test_secret_redaction.py \
             tests/test_public_log_privacy.py \
+            tests/test_sheets_open_quota_wait.py \
             tests/test_public_verdict_privacy.py \
             tests/test_tracker_ledger_mask.py \
             tests/test_task_error_redaction.py \

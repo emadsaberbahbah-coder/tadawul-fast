@@ -198,7 +198,14 @@ from core.analysis import portfolio_actions as pa     # noqa: E402
 # Functions added: 4 (_t10_read_retries, _t10_read_wait_s, top10_rendering,
 #   read_top10_settled). Removed: 0. Rollback: env 0 (or git revert).
 # ---------------------------------------------------------------------------
-SCRIPT_VERSION = "1.6.0"
+# v1.6.1 (2026-12-26) [OPEN-QUOTA-WAIT]: the run of 24 Dec 12:20 UTC died in
+#   _open_sheet on HTTP 429 "Read requests per minute per user" - the shared
+#   quota of the service account, spent by workflows in the same minute. The
+#   open call now waits 20, 40 then 65 s on HTTP 429/500/502/503/504 only; any
+#   other error raises at once. TFB_SHEETS_OPEN_RETRY=0 restores 1.6.0.
+#   Functions added: 3 (_sheets_status, _open_retry_enabled,
+#   _open_by_key_waiting). Removed: 0. No gate, verdict or ranking change.
+SCRIPT_VERSION = "1.6.1"
 # -----------------------------------------------------------------------------
 # v1.3.0 (2026-08-30) - BLOCKED NAMES GET NO COST MODEL (source-level D-1 fix)
 # -----------------------------------------------------------------------------
@@ -811,7 +818,47 @@ def _open_sheet(cli: Optional[str]):
         raise SystemExit("::error::Google credentials missing.")
     creds = Credentials.from_service_account_file(
         path, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-    return gspread.authorize(creds).open_by_key(sid)
+    return _open_by_key_waiting(gspread.authorize(creds), sid)
+
+
+_SHEETS_TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+_SHEETS_OPEN_WAITS_S = (20.0, 40.0, 65.0)
+
+
+def _sheets_status(exc: BaseException) -> Optional[int]:
+    """v1.6.1: the HTTP status of a gspread APIError, or None."""
+    resp = getattr(exc, "response", None)
+    code = getattr(resp, "status_code", None)
+    if code is None:
+        code = getattr(exc, "code", None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _open_retry_enabled() -> bool:
+    return str(os.getenv("TFB_SHEETS_OPEN_RETRY") or "1").strip().lower() not in (
+        "0", "off", "false", "no")
+
+
+def _open_by_key_waiting(gc: Any, sid: str, *, sleep=None, waits=_SHEETS_OPEN_WAITS_S) -> Any:
+    """v1.6.1: gc.open_by_key(sid), waiting out a quota or server answer."""
+    import time
+    sleep = sleep or time.sleep
+    if not _open_retry_enabled():
+        return gc.open_by_key(sid)
+    for attempt in range(len(waits) + 1):
+        try:
+            return gc.open_by_key(sid)
+        except Exception as exc:
+            status = _sheets_status(exc)
+            if status not in _SHEETS_TRANSIENT_STATUS or attempt >= len(waits):
+                raise
+            print(f"[SHADOW-BOARD-OPEN v{SCRIPT_VERSION}] HTTP {status} - waiting "
+                  f"{waits[attempt]:.0f} s, then try {attempt + 2} of {len(waits) + 1}", flush=True)
+            sleep(waits[attempt])
+    raise RuntimeError("unreachable")  # pragma: no cover
 
 
 def _sb_atomic_write() -> bool:
