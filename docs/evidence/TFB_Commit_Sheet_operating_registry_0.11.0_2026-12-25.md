@@ -1,4 +1,10 @@
-# operating registry O1 0.10.0 (draft) - after the reviews of 0.5.0 to 0.9.0
+# operating registry O1 0.11.0 (draft) - after the reviews of 0.5.0 to 0.10.0
+
+**0.11.0 (25 Dec 2026), after the ruling on message 66:**
+- `O2_evidence ... after_the_seal` and `until_the_seal`: a price at or under the sealed stop is kept until its withdrawal is proved; a seal is proved only from a reading that gives the whole body and that seal.
+- `O2_evidence.of_the_paper_ledger`: a source is chosen, and dated, by the first decision that is measured on it.
+- `O5_counterfactuals.when_evidence_stops_answering`: a ledger that was begun is held to its settings, also when the setting names a session that is still to come.
+- `ruled_by_the_reviewer_on_0_10_0`: six rulings.
 
 **0.10.0 (25 Dec 2026), after the ruling on message 64:**
 - `O2_evidence ... until_the_seal`: the calendar is read once more just before the first proof, and a seal that an earlier run left is proved only by a run that stands by the same picks and tickets.
