@@ -1575,10 +1575,10 @@ def test_e11_the_switch(monkeypatch):
 
 def test_e11_versions_workflows_and_pins():
     assert ep.__version__ == "1.16.0" and "1.16.0 (2026-12-23): WHAT WAS NOT READ GIVES NO ACTION" in (ep.__doc__ or "")
-    assert tap.__version__ == "1.20.1" and "1.20.1: [NOT-READ]" in (tap.__doc__ or "")
+    assert tap.__version__ == "1.20.2" and "1.20.1: [NOT-READ]" in (tap.__doc__ or "")
     from scripts import decision_receipt as R
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("exit_plan", "1.16.0", "exit plan")' in pins and '("today_action_plan", "1.20.1", "today action plan")' in pins
+    assert '("exit_plan", "1.16.0", "exit plan")' in pins and '("today_action_plan", "1.20.2", "today action plan")' in pins
     assert R.__version__ in ("1.0.1", "1.0.2", "1.0.3") and '("decision_receipt", "%s", ' % R.__version__ in pins and "v1.0.1 (2026-12-23)" in (R.__doc__ or "")
     word = "${{ vars.TFB_EXIT_EVIDENCE || 'on' }}"
     xp = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))

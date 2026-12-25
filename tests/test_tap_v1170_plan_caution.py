@@ -378,7 +378,7 @@ def test_p12_the_workbook_readers_take_the_cell_whole():
 # ----------------------------------------------------------------------------- P13
 def test_p13_version_header_pins_and_the_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "v1.17.0 (2026-12-12)" in doc and "1.17.0: [PLAN-CAUTION]" in doc
+    assert tap.__version__ in ("1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2") and "v1.17.0 (2026-12-12)" in doc and "1.17.0: [PLAN-CAUTION]" in doc
     assert "v1.16.1 (2026-12-11)" in doc                                                 # the history stays
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
