@@ -126,6 +126,33 @@ def test_f2_a_setting_that_may_not_be_public(name, value, word):
     assert word in said and value not in said
 
 
+PUBLIC = F.public_defaults(ROOT)
+
+
+def test_f2_the_public_defaults_are_the_workflows_own():
+    assert ("TFB_PLAN_FUNDABLE_CCY", "USD,SAR") in PUBLIC and len(PUBLIC) > 200
+    text = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
+    for name in ("TFB_PLAN_MIN_TICKET_SAR", "TFB_PLAN_FEE_MIN_USD", "TFB_PLAN_FEE_PER_SHARE_USD"):
+        said = re.search(r"%s: \$\{\{ vars\.%s \|\| '([^']+)'" % (name, name), text).group(1)
+        assert (name, said) in PUBLIC and not F.not_public(name, said, PUBLIC) and F.not_public(name, said, set())
+
+
+@pytest.mark.parametrize("name,value,odd", [
+    ("TFB_PLAN_FUNDABLE_CCY", "USD", False), ("TFB_PLAN_FUNDABLE_CCY", "USD,SAR", False), ("TFB_PLAN_FUNDABLE_CCY", "SAR, USD", False),       # the codes that are enumerated, in the settings that are for them
+    ("TFB_PLAN_FUNDABLE_CCY", "EUR", True), ("TFB_PLAN_FUNDABLE_CCY", "USD 9", True), ("TFB_PLAN_FUNDABLE_CCY", "", True), ("TFB_PLAN_NOTE", "USD", True),
+    ("TFB_PLAN_MIN_TICKET_SAR", "2001", True), ("TFB_PLAN_FEE_MIN_USD", "2", True), ("TFB_USD_LOT", "3", True),                                # an amount that no workflow says
+    ("TFB_PLAN_TICKET", "999", False), ("TFB_PLAN_TICKET", "1000", True), ("TFB_PLAN_TICKET", "-1000.5", True), ("TFB_PLAN_TICKET", "1e6", True), ("TFB_PLAN_TICKET", "nan", True),
+    ("TFB_PLAN_TICKET", "1,000", True), ("TFB_PLAN_TICKET", "cap 1,000", True), ("TFB_PLAN_NOTE", "5 USD", True), ("TFB_PLAN_NOTE", "$5", True), ("TFB_PLAN_NOTE", "SAR5", True),
+    ("TFB_BQ_LOCATION", "US", False), ("TFB_PLAN_REVOKE_CALLS", "STRONG_SELL,AVOID", False), ("TFB_PLAN_PICKS", "3", False), ("TFB_PLAN_USDA", "x", False), ("TFB_PLAN_NOTE", "TRUSDALE", False), ("TFB_PLAN_NOTE", "XUSD", False),
+    ("TFB_PLAN_FEE_MIN_USD", dict(PUBLIC)["TFB_PLAN_FEE_MIN_USD"], False), ("TFB_REBOUND_TICKET_SAR", dict(PUBLIC)["TFB_REBOUND_TICKET_SAR"], False)])      # an amount that is public already
+def test_f2_a_currency_and_an_amount(name, value, odd):
+    assert F.not_public(name, value, PUBLIC) is odd
+    one = rec("2026-12-28")
+    one["settings"]["daily_plan"][name] = value
+    new, why = F.freeze(copy.deepcopy(REG), [one], ROOT, NOW, PASSED)
+    assert (new is None) is odd and (not odd or any("no place in a public file: %s" % name in x for x in why))
+
+
 def test_f2_a_setting_that_moved_and_a_producer_without_any():
     moved = rec("2026-12-28")
     moved["settings"]["rebound_watch"]["TFB_PLAN_PICKS"] = "4"
