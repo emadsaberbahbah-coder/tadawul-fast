@@ -101,3 +101,19 @@ The reviewer's suite stands byte for byte in `tests/test_paper_review_7293e9cf.p
 | P2 | With the first session of record in January, a rehearsal that was proved in November was in no ledger. | The rehearsals begin with the first proved one, or where their ledger was begun (`first_rehearsal`). `TFB_PAPER_REHEARSAL_FROM` still names another. |
 
 The reviewer's suite stands byte for byte in `tests/test_paper_review_4892dde7.py`: all 12 pass. Own cases L17: thirty chains of eight looks at the proofs and thirty chains of seven looks at the bars, each at random, beside the single cases. Twenty-four deliberate breaks of the new lines are each caught; one condition that no case could tell apart was taken out.
+
+## After the review of 92256f6e (25 December; HOLD: 8 of the reviewer's 12 cases failed)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | A decision without a sealed entry, or with a day missing in the deep history, chose the source of every later one. The deep history ended the next day, so the later result, or the index beside it, was lost. | `choose_sources()`: the decisions are taken in their order, and the first one that is measured on the source that `choose()` takes for it names the source. Measured means the ledger's own calculation of it: the name by itself, its order in a portfolio, or for the index a return. The source of a name that is measured on none is a diagnosis: it is bound to nothing and holds nothing back. The preference between the two tables, and that a bound name never changes its source, stand as they were. |
+| P1-2 | The tie of a source bore the session that the choice began with, not the one of the first figure. An order that did not fill dated the index too. | `measured()` gives the session of the first decision that something was taken of, for a share from its first fill or order without a fill, for the index from its first return. |
+| P1-3 | A first session that was moved past the last finished one ended the look at the class before its settings were compared. | `observe()` leaves early only when nothing of the class was ever written. |
+
+Found on the way, by random ledgers:
+
+- A purchase that cannot be told on one source leaves the worth of its portfolio unknown, and with it the size of every later name, on the other source too. A source is now looked at with the portfolios as they are on it, and two names that hold each other back are looked at together.
+- What is not told today (a stream that is held back or withdrawn) chooses no source.
+- A name that was measured without ten weeks of history was waited for from the next run on, and not from the first. The same evidence, read twice, then said that a source was away.
+
+The reviewer's suite stands byte for byte in `tests/test_paper_review_92256f6e.py`: all 12 pass. Own cases L18: sixty random ledgers of up to four decisions, two tables with gaps and three runs, each held to a witness (the ledger given the rows of one table alone), and sixteen single cases. Outside the repository 7,000 more such ledgers were run without a difference. Seventeen of eighteen deliberate breaks of the new lines are each caught. The eighteenth makes the choice once in place of until it stands; the other starting points then gave the same choice in every case. The repetition stays, because the choice has to be the one that it was made with.

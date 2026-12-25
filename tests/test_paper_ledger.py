@@ -1186,15 +1186,15 @@ def test_l16_nothing_is_executed_or_compared_without_a_bound_source(monkeypatch,
     assert "a return of the index in the ledger has no bound price source" in lacking(L.SPY) and "a purchase of the ledger's portfolios has no bound price source" not in lacking(L.SPY)
     real, t.ledger, loads = L.measured, None, t.loads
     for lost, word in (("KD1.US", "a name of the ledger has no bound price source"), (L.SPY, "a return of the index")):
-        monkeypatch.setattr(L, "measured", lambda rows, lost=lost: real(rows) - {lost})
+        monkeypatch.setattr(L, "measured", lambda rows, lost=lost: {k: v for k, v in real(rows).items() if k != lost})
         rc, said = _on(monkeypatch, capsys, t, 33)
         assert rc == 1 and "the rows of this run would not hold: %s" % word in said and {r["row_kind"] for r in t.ledger} == {"bound"} and t.loads == loads + 1      # what was observed, and no more
 
 
 def test_l16_a_source_is_chosen_for_the_first_decision_that_has_one():
     a, b = [E.isoformat(), DAYS[47].isoformat()], RAW(DAYS[26:60])
-    assert L.source_of({"deep": b}, [], DAYS, a) == ("deep", a[1]) and L.source_of({"deep": b}, [], DAYS, a[:1]) == (None, a[0]) and L.source_of({}, [], DAYS, a) == (None, a[0])
-    assert L.source_of({"deep": b, "research": RAW(DAYS[:30])}, [], DAYS, a) == ("research", a[0])
+    assert L.source_of({"deep": b}, [], DAYS, a) == [(None, a[0]), ("deep", a[1])] and L.source_of({"deep": b}, [], DAYS, a[:1]) == [(None, a[0])] and L.source_of({}, [], DAYS, a) == [(None, d) for d in a]
+    assert L.source_of({"deep": b, "research": RAW(DAYS[:30])}, [], DAYS, a) == [("research", a[0]), ("deep", a[1])]
 
 
 def test_l16_only_what_was_measured_takes_the_ledger_back():
@@ -1375,15 +1375,15 @@ def test_l17_a_window_that_measures_nothing_gives_way_to_the_next(monkeypatch, c
 def test_l17_the_index_is_bound_for_the_first_decision_when_it_can_be(monkeypatch, capsys):
     t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()), (DAYS[27], BUY1(DAYS[27])))
     assert [(body(r)["source"], r["session"]) for r in t.ledger if r["event"] == "source" and r["symbol"] == L.SPY] == [("deep", E.isoformat())]
-    assert L.source_of({"deep": []}, [], DAYS, ["2026-11-05", "2026-11-06"]) == (None, "2026-11-05")
+    assert L.source_of({"deep": []}, [], DAYS, ["2026-11-05", "2026-11-06"]) == [(None, "2026-11-05"), (None, "2026-11-06")]
     full, t.ledger = t.bars, None
     t.bars = [r for r in full if r["symbol"] != L.SPY or r["date"] >= DAYS[6].isoformat()]      # it needs no days for a first stop, as a share does
     assert _on(monkeypatch, capsys, t, 33)[0] == 0
     assert [(body(r)["source"], r["session"]) for r in t.ledger if r["event"] == "source" and r["symbol"] == L.SPY] == [("deep", E.isoformat())]
     spy = {"deep": [r for r in full if r["symbol"] == L.SPY and r["date"] <= E.isoformat()]}
-    assert L.source_of(spy, [], DAYS[:26], [E.isoformat()], True) == L.source_of(spy, [], DAYS, [E.isoformat()], True) == ("deep", E.isoformat())      # on the evening of the session, and where nothing better comes
+    assert L.source_of(spy, [], DAYS[:26], [E.isoformat()]) == L.source_of(spy, [], DAYS, [E.isoformat()]) == [("deep", E.isoformat())]      # on the evening of the session, and where nothing better comes
     two = {"deep": spy["deep"][-2:-1], "research": [dict(r, source="research") for r in full if r["symbol"] == L.SPY and DAYS[26].isoformat() <= r["date"] <= DAYS[27].isoformat()]}
-    assert L.source_of(two, [], DAYS[:28], [E.isoformat(), DAYS[27].isoformat()], True) == ("research", DAYS[27].isoformat())
+    assert L.source_of(two, [], DAYS[:28], [E.isoformat(), DAYS[27].isoformat()])[1] == ("research", DAYS[27].isoformat())
 
 
 TRIAL = lambda day=E: receipt(day, primary=[("KD1.US", "BUY")], cls="rehearsal")  # noqa: E731
@@ -1421,3 +1421,167 @@ def test_l17_the_two_classes_begin_each_by_itself(monkeypatch, capsys):
     for more, since in (({}, L.EARLIEST), ({"TFB_PAPER_REHEARSAL_FROM": E.isoformat()}, E.isoformat()), ({"TFB_PAPER_REHEARSAL_FROM": DAYS[31].isoformat()}, DAYS[30].isoformat())):      # what the store is asked for reaches back to it
         _run(monkeypatch, capsys, t, AT(33), TFB_PAPER_LEDGER_FROM=DAYS[30].isoformat(), **more)
         assert "session >= DATE" in asked[-1] and since in asked[-1], (more, asked[-1])
+
+
+# ---------------------------------------------------------------- L18: after the review of 92256f6e: what is measured chooses, and dates, the source
+def _bars(rnd, sym, wild):
+    """The bars of one name: whole in the deep history, or two tables that begin, end and miss a day where they like."""
+    base = [{"symbol": sym, "date": r[0].isoformat(), "open": r[1], "high": r[2], "low": r[3], "close": r[4], "adj_close": r[4], "volume": 1e6} for r in flat()]
+    if not wild:
+        return [dict(b, source="deep") for b in base]
+    out = []
+    for source in ("deep", "research"):
+        a, b = rnd.choice([0, 0, 0, 5, 20, 24, 26, 27, 30]), rnd.choice([24, 25, 26, 27, 28, 30, 35, 60, 60, 60])
+        gone, broken = {rnd.randrange(0, 50) for _ in range(rnd.choice([0, 0, 0, 1, 2]))}, {rnd.randrange(0, 50) for _ in range(rnd.choice([0, 0, 1]))}
+        out += [dict(x, source=source, **({"adj_close": None} if i in broken else {})) for i, x in enumerate(base) if a <= i <= b and i not in gone]
+    return out
+
+
+SHAPES = {"no name": lambda d: receipt(d), "no entry": lambda d: receipt(d, primary=[("KD1.US", "NO BUY")]), "too large": lambda d: receipt(d, primary=[("KD1.US", "NO BUY")], prices={"KD1.US": 5000}),
+          "passed over": lambda d: receipt(d, primary=[("KD1.US", "NO BUY")], prices={"KD1.US": 100}), "not filled": lambda d: receipt(d, primary=[("KD1.US", "NO BUY")], prices={"KD1.US": 50}),
+          "bought": lambda d: BUY1(d), "two names": lambda d: receipt(d, primary=[("KD1.US", "BUY"), ("KD2.US", "NO BUY")], prices={"KD1.US": 100, "KD2.US": 100})}
+MEASURED = lambda rows, who: [r for r in rows if (L._benchmark(r) if who == L.SPY else r["symbol"] == who and (r["event"] in ("bought", "not_filled") or (r["row_kind"] == "name" and r["event"] != "not_measurable")))]  # noqa: E731
+SOURCES = lambda t: {r["symbol"]: (body(r)["source"], r["session"]) for r in t.ledger or [] if r["event"] == "source"}  # noqa: E731
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_l18_a_name_is_followed_from_the_first_decision_that_is_measured(monkeypatch, capsys, seed):
+    """P1-1 and P1-2, on random ledgers of up to four decisions and three runs. The witness is the ledger itself, given the rows of one table
+    alone: the first decision that it can measure on the table that choose() takes for it names the source of all of them. A tie bears
+    the session of the first decision that was measured, a name without a measurement has none, and the same evidence says nothing new."""
+    rnd = random.Random(seed)
+    ds = sorted(rnd.sample(range(25, 34), rnd.choice([1, 2, 2, 3, 4])))
+    shapes, wild = [rnd.choice(sorted(SHAPES)) for _ in ds], {"KD1.US", "KD2.US", L.SPY} if seed % 3 == 0 else {rnd.choice(["KD1.US", L.SPY])}
+    full, t = [b for s in ("KD1.US", "KD2.US", L.SPY) for b in _bars(rnd, s, s in wild)], Tables([], [], None)
+    for k in sorted(rnd.sample(range(ds[0], 50), rnd.choice([1, 2, 3]))):
+        upto = k - rnd.choice([0, 0, 0, 1, 4])
+        t.sealed, t.bars = [x for d, s in zip(ds, shapes) if d <= k for x in _sealed(DAYS[d], SHAPES[s](DAYS[d]))], [b for b in full if b["date"] <= DAYS[k].isoformat()]
+        t.states = {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:upto + 1]}}
+        before = [dict(r) for r in t.ledger or []]
+        was = {r["symbol"] for r in before if r["event"] == "source"}
+        rc, said = _on(monkeypatch, capsys, t, k)
+        assert rc == 0 and not L.verify([r for r in t.ledger or [] if r["class"] == "of record"]), said
+        have, new, n = SOURCES(t), (t.ledger or [])[len(before):], len(t.ledger or [])
+        for who in {"KD1.US", "KD2.US", L.SPY} - was:
+            assert (who in have) == bool(MEASURED(new, who)) and (who not in have or have[who][1] == min(r["decision_session"] for r in MEASURED(new, who))), (who, have, said)
+        assert _on(monkeypatch, capsys, t, k)[0] == 0 and len(t.ledger or []) == n
+        for who in () if len(wild) > 1 else wild - was:
+            raw: dict = {}
+            for b in t.bars:
+                if b["symbol"] == who:
+                    raw.setdefault(b["source"], []).append(b)
+            want = None
+            for d in (d for d in ds if d <= upto and want is None):
+                on = L.choose(raw, [], DAYS[:d + 1][-22:])
+                if on:
+                    u = Tables(t.sealed, [b for b in t.bars if b["symbol"] != who or b["source"] == on], [dict(r) for r in before] or None)
+                    u.states = t.states
+                    assert _on(monkeypatch, capsys, u, k)[0] == 0
+                    want = on if any(r["decision_session"] == DAYS[d].isoformat() for r in MEASURED((u.ledger or [])[len(before):], who)) else None
+            assert (have.get(who) or (None,))[0] == want, (who, have, want, ds, shapes, said)
+
+
+def test_l18_a_source_is_looked_at_with_the_portfolio_as_it_is_on_it(monkeypatch, capsys):
+    """The purchase of the 5th cannot be told on the deep history (a day of it is missing), so the portfolio's worth is not known and no later
+    name has a size - on that source. On the research tables the purchase is told, and so is what comes after."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()), (DAYS[28], BUY1(DAYS[28])))
+    t.ledger, one = None, [r for r in t.bars if r["symbol"] == "KD1.US"]
+    t.bars = [r for r in t.bars if r["symbol"] != "KD1.US"] + [r for r in one if r["date"] != DAYS[12].isoformat()] + [dict(r, source="research") for r in one if r["date"] >= DAYS[5].isoformat()]
+    assert L.choose({s: [r for r in t.bars if r["symbol"] == "KD1.US" and r["source"] == s] for s in ("deep", "research")}, [], DAYS[:26][-22:]) == "deep"
+    rc, said = _on(monkeypatch, capsys, t, 33)
+    assert rc == 0 and SOURCES(t)["KD1.US"] == ("research", E.isoformat()) and SOURCES(t)[L.SPY][0] == "deep", said
+    assert {r["decision_session"] for r in t.ledger if r["event"] == "bought"} == {E.isoformat()} and any(r["event"] == "after_1" and body(r)["net"] is not None for r in t.ledger if r["decision_session"] == DAYS[28].isoformat())
+
+
+def test_l18_two_names_that_hold_each_other_back_are_looked_at_together(monkeypatch, capsys):
+    """The same with two purchases on one day: with either of them on the deep history the portfolio cannot be told, whichever source the other has."""
+    both = lambda d: receipt(d, primary=[("KD1.US", "BUY"), ("KD2.US", "BUY", {"Rank": 2})])  # noqa: E731
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, both(E)), (DAYS[28], both(DAYS[28])))
+    t.ledger, two = None, [r for r in t.bars if r["symbol"] != L.SPY]
+    t.bars = [r for r in t.bars if r["symbol"] == L.SPY] + [r for r in two if r["date"] != DAYS[12].isoformat()] + [dict(r, source="research") for r in two if r["date"] >= DAYS[5].isoformat()]
+    rc, said = _on(monkeypatch, capsys, t, 33)
+    assert rc == 0 and {k: v[0] for k, v in SOURCES(t).items()} == {"KD1.US": "research", "KD2.US": "research", L.SPY: "deep"}, said
+
+
+@pytest.mark.parametrize("cls,name", [("rehearsal", "TFB_PAPER_REHEARSAL_FROM"), ("of record", "TFB_PAPER_LEDGER_FROM")])
+@pytest.mark.parametrize("moved", ["2026-11-06", "2026-11-18", "2026-11-19", "2027-01-04"])
+def test_l18_a_ledger_that_was_begun_is_held_to_its_beginning(monkeypatch, capsys, cls, name, moved):
+    """P1-3: earlier, on the last session that is over, after it, or next year: the class is stopped, nothing of it is told, and the other one goes on."""
+    r = TRIAL() if cls == "rehearsal" else BUY1()
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, r), **{name: E.isoformat()})
+    n = len(t.ledger)
+    rc, said = _run(monkeypatch, capsys, t, AT(33), TFB_PAPER_LEDGER_WRITE="on", **{name: moved})
+    assert rc == 1 and "%s: stopped: Unbound: the settings are not those that the ledger was begun with" % cls in said and not [r for r in t.ledger[n:] if r["class"] == cls and r["row_kind"] != "bound"], said
+    rc, said = _run(monkeypatch, capsys, t, AT(33), TFB_PAPER_LEDGER_WRITE="on", **{name: E.isoformat()})
+    assert rc == 0 and "Unbound" not in said, said
+
+
+def test_l18_a_beginning_in_the_future_begins_nothing(monkeypatch, capsys):
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, TRIAL()))
+    t.ledger = None
+    rc, said = _run(monkeypatch, capsys, t, AT(33), TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM="2027-01-04", TFB_PAPER_LEDGER_FROM="2027-01-04")
+    assert rc == 0 and not t.ledger, said
+
+
+def test_l18_a_name_without_ten_weeks_of_history_that_was_measured_is_waited_for(monkeypatch, capsys):
+    """The index has three days before the decision and ends on the 19th: a return of it is told, and so it is waited for from this run on, and
+    not from the next. The same evidence told a second time said that a source was away."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    t.ledger, t.bars = None, [r for r in t.bars if r["symbol"] != L.SPY or DAYS[22].isoformat() <= r["date"] <= DAYS[35].isoformat()]
+    rc, said = _on(monkeypatch, capsys, t, 40)
+    n = len(t.ledger)
+    assert rc == 0 and SOURCES(t)[L.SPY] == ("deep", E.isoformat()) and "prices are whole to %s" % DAYS[35] in said, said
+    assert _on(monkeypatch, capsys, t, 40)[0] == 0 and len(t.ledger) == n
+
+
+SEEN = lambda sym, day=E, **kw: receipt(day, prices={sym: 100.0}, **{kw.get("of", "primary"): [(sym, "NO BUY")]})  # noqa: E731
+CUT = lambda t, sym, keep: [r for r in t.bars if r["symbol"] != sym] + [dict(r, source=s) for s, days in keep.items() for r in t.bars if r["symbol"] == sym and dt.date.fromisoformat(r["date"]) in days]  # noqa: E731
+
+
+def test_l18_a_purchase_that_a_portfolio_tells_is_a_measurement(monkeypatch, capsys):
+    """Twenty days are too few for a ticket of its own, and enough for the order that the plan sealed: the portfolio's purchase binds the share on the
+    evening of the day, and so it does when both decisions are read at once."""
+    for runs in ((25, 49), (49,)):
+        t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()), (DAYS[47], SEEN("KD1.US", DAYS[47], of="rebound")))
+        t.ledger, t.bars = None, CUT(t, "KD1.US", {"deep": DAYS[5:40], "research": DAYS[26:]})
+        for k in runs:
+            rc, said = _on(monkeypatch, capsys, t, k)
+            assert rc == 0, said
+        assert SOURCES(t)["KD1.US"] == ("deep", E.isoformat()), (runs, said)
+
+
+def test_l18_what_is_not_told_today_chooses_no_source(monkeypatch, capsys):
+    """The share's decision of the 5th was told without the index, and its bar of the 6th is away since: its row stays as it stands, with a return of the
+    share and none of the index. The deep history has the index up to that day. The first return of it that the ledger takes is the one of the 47th session, on the research tables."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, SEEN("KD1.US")))
+    full, t.ledger = t.bars, None
+    t.bars = [r for r in full if r["symbol"] != L.SPY]
+    assert _on(monkeypatch, capsys, t, 33)[0] == 0 and SOURCES(t) == {"KD1.US": ("deep", E.isoformat())}
+    t.sealed, t.bars = t.sealed + _sealed(DAYS[47], SEEN("KD2.US", DAYS[47])), full
+    t.bars = CUT(t, L.SPY, {"deep": DAYS[:27], "research": DAYS[27:]})
+    t.bars = CUT(t, "KD1.US", {"deep": DAYS[:26] + DAYS[27:]})
+    rc, said = _on(monkeypatch, capsys, t, 49)
+    after = {r["decision_session"]: body(r) for r in t.ledger if r["event"] == "after_1"}
+    assert rc == 0 and SOURCES(t)[L.SPY] == ("research", DAYS[47].isoformat()) and after[DAYS[47].isoformat()]["spy"] is not None and after[E.isoformat()]["spy"] is None, said
+
+
+@pytest.mark.parametrize("later", ["primary", "rebound"])
+def test_l18_a_portfolio_that_is_not_told_today_chooses_by_what_stands_of_it(monkeypatch, capsys, later):
+    """The portfolio of the first list lost a day of the share that it bought. A name of that list still has its size, by the close that stands
+    for the evening before. When the day comes back after its ten sessions the portfolio stays withdrawn: what it would have bought since is in
+    no ledger, so it chooses nothing."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()), (DAYS[26], receipt(DAYS[26], primary=[("KD2.US", "NO BUY")])))
+    assert "KD2.US" not in SOURCES(t)
+    if later == "primary":
+        t.sealed += _sealed(DAYS[34], SEEN("KD2.US", DAYS[34]))
+        t.bars = CUT(t, "KD2.US", {"deep": DAYS[:27], "research": DAYS[5:]})
+    else:
+        full, t.bars = t.bars, CUT(t, "KD1.US", {"deep": DAYS[:24] + DAYS[25:]})
+        assert _on(monkeypatch, capsys, t, 34)[0] == 0
+        t.bars = full
+        t.sealed += _sealed(DAYS[36], receipt(DAYS[36], primary=[("KD2.US", "BUY")])) + _sealed(DAYS[57], SEEN("KD2.US", DAYS[57], of="rebound"))
+        t.bars = CUT(t, "KD2.US", {"deep": DAYS[16:38], "research": DAYS[:34] + DAYS[37:]})
+    if later == "primary":
+        t.bars = CUT(t, "KD1.US", {"deep": DAYS[:24] + DAYS[25:]})
+    rc, said = _on(monkeypatch, capsys, t, 49 if later == "primary" else 58)
+    assert rc == 0 and SOURCES(t).get("KD2.US") == ("research", DAYS[34 if later == "primary" else 57].isoformat()), (SOURCES(t), said)

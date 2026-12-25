@@ -1,7 +1,7 @@
 {
   "registry": "tfb-operating",
   "id": "O1",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "status": "draft",
   "frozen_on": null,
   "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.8.0 takes in the review of the paper ledger of 24 Dec 2026: the market's states and the price sources that the ledger is bound to, what stops it for good and what an amendment has to say, the sealed entry of a name that waits, three risks told apart, and the earnings calendar's run among the producers.",
@@ -179,7 +179,7 @@
         "any_other_or_a_ticket_that_is_not_whole": "technical"
       },
       "empty_cut": "Before the window opens an empty cut is a look and no decision. The verified empty cut that stands when the window opens, or is made after it, is the economic NO BUY of each source it was whole for, whatever is cut later. A day without a cut is technical.",
-      "after_the_seal": "The decision stays as it was sealed. A purchase that the plan itself withdraws before the open (its INVALIDATED, at a later look of the same chain) is an event of its own, appended with a proof that it was read back before the open and tied to the receipt: no purchase is made. One that is read back at or after the open does not count: the order is working and is followed to its end.",
+      "after_the_seal": "The decision stays as it was sealed. A purchase that the plan itself withdraws before the open (its INVALIDATED, at a later look of the same chain) is an event of its own, appended with a proof that it was read back before the open and tied to the receipt: no purchase is made. So is a price at or under the stop of the sealed ticket, with the price, its time and the look that read it: the first such reading is kept with the record of the plan until the withdrawal is proved, whatever the price does afterwards. One that is read back at or after the open does not count: the order is working and is followed to its end.",
       "a_defect_found_later": "A defect of the original evidence makes that observation unverified. It is marked, kept and counted, and never replaced.",
       "funding": "A refusal of funding is written beside the decision. It never turns a valid paper BUY into anything else.",
       "priority": "The plan's rank, smaller first; then the symbol in alphabetical order. Each source has its own portfolio and its own order.",
@@ -187,7 +187,7 @@
       "original": "The rows as they were first cut, with their order, header, quantities, priority and ticket terms. Only the plan's four status columns may change afterwards; any other difference is a technical day. The prices, their times, the events and the cash of the sizing are kept from before any later price.",
       "a_day_for_each_source": "BUY, NO BUY, technical or OFF. The evidence that failed for one source makes no technical day of the other: its decisions stand, are executed on paper and are measured. A technical day of a source is no observation of it.",
       "producers": "The page of each producer is bound to the record of the run that made it: its digest, its time before the page was read, every file it needs and its settings. A run of the exit plan or of the rebound list that leaves the page as it was leaves that record. A run of the earnings calendar gives itself a name, marks it before it asks the provider and leaves a record under it, also when the page reads as before; a mark that no record answers makes the main list's day technical, before any seat is given out.",
-      "until_the_seal": "The calendar is read again when the receipt is built, just before the first economic seal of the main list, and once more just before that seal's first proof. A seal without its proof authorizes nothing: it is proved only by a run that stands by the same picks on the same tickets. A run that asked and published nothing since the cut, an answer that was no report, a nearer report or another dividend keep that list from an economic seal. The cut is not changed, and a decision that is sealed follows the withdrawals."
+      "until_the_seal": "The calendar is read again when the receipt is built, just before the first economic seal of the main list, and once more just before that seal's first proof. A seal without its proof authorizes nothing: it is proved only by a run that stands by the same picks on the same tickets, those that wait among them, and only from a reading that gives the whole body and that very seal. A run that asked and published nothing since the cut, an answer that was no report, a nearer report or another dividend keep that list from an economic seal. The cut is not changed, and a decision that is sealed follows the withdrawals."
     }
   },
   "O2_evidence": {
@@ -205,7 +205,7 @@
       "both": "No new funding that day."
     },
     "of_the_paper_ledger": {
-      "bound_once": ["the settings that the ledger was begun with", "each sealed decision of a finished session with the name of every receipt of it, a technical one too, and each session without one, with its cause, from the first session on: before any price or state is read, and also while an older decision's proof is away (that a session had none is then said when it answers again)", "the one price source of each name, with the first thing that is measured of it, and only one with a usable bar in the days before a decision of it and that session, the first decision that can be measured; the index with its first return that the ledger takes, for the first decision that has one", "the market's state of each session, with the closes, the figures, the digest of the 250 closes, the time of the reading and the rule's version"],
+      "bound_once": ["the settings that the ledger was begun with", "each sealed decision of a finished session with the name of every receipt of it, a technical one too, and each session without one, with its cause, from the first session on: before any price or state is read, and also while an older decision's proof is away (that a session had none is then said when it answers again)", "the one price source of each name, with the first thing that is measured of it, by the first of its decisions that is measured on the source that holds the most of its days: a decision without a sealed entry, or with a day missing, chooses nothing for the later ones; an order that did not fill is a measurement of the share; the index with its first return that the ledger takes. The tie bears the session of the first decision that was measured", "the market's state of each session, with the closes, the figures, the digest of the 250 closes, the time of the reading and the rule's version"],
       "waited_for": "A price, or a state whose inputs are not whole by the exit rule's own test, is waited for: the ledger tells nothing beyond the last session that has both. After ten sessions a name is not waited for any longer, and a state is bound as not read. A new name takes back nothing that was told of others, and one with too few days before its decision holds nothing back.",
       "each_figure_apart": "The return of a name and that of the index are two pieces of evidence: neither stands in for the other, and what was measured is not lost with what was not.",
       "a_name_that_could_not_be_measured": "It says so at once and is bound to no source. When a usable history of it arrives it is told again, as a revision. The ten sessions are for evidence that was there and went.",
@@ -328,7 +328,7 @@
       "a_price_or_an_event": "The measurement that stands is kept. Its stream is marked absent at once, dated by the last session that is over, and withdrawn after ten sessions, for good, whether it comes back then or not; while it is away no figure of today is said of it, and a portfolio that is not told sizes a new name's order only by the close that stands of the session before; without that close the name is not measurable. Prices that reach less far than what stands are missing evidence, and show no restoration. What a telling covers is compared with what stands: one that lacks nothing that was measured is taken, also where it ends at a later gap. When it answers in time and is told again as another one, that is a revision with the first session that changed.",
       "a_decision": "The class of evidence stops at once and is marked absent. A proof of one source that does not answer is missing, not contradicted, whatever the other source's proof does. It goes on when the decision is proven again, as it was, within ten sessions; after them it is withdrawn, for good, before anything that came back is accepted. Each absence and each answer is a row with a number of its own, also when both happen twice in one session.",
       "a_contradiction": "A decision that is another one now - another receipt, one more, another withdrawal, a technical receipt included - or one that turns up for a session held as without one, stops the class for good. It stays stopped when the evidence returns.",
-      "other_settings_or_broken_ties": "Stop the run and write nothing.",
+      "other_settings_or_broken_ties": "Stop the run and write nothing, also when the setting names a first session that is still to come.",
       "never_mixed": "The decisions of record and the rehearsals are two ledgers: what stops one leaves the other. Their receipts are taken apart before any seal is looked at. The rehearsals begin with the first one that was proved, whatever the first session of record is, unless the setting names another first session."
     },
     "an_amendment": {
@@ -570,5 +570,13 @@
     "an earlier authenticated amount of a dividend is kept through intermediate uncertainty; a malformed answer may give an adverse date without an amount",
     "the other dividends that a row names are read whether or not its first day has passed",
     "the rehearsals' ledger begins with the first proved rehearsal, independently of the first session of record"
+  ],
+  "ruled_by_the_reviewer_on_0_10_0": [
+    "the picks that wait count among those that the current receipt has to stand by before an earlier seal is proved",
+    "a price at or under the stop withdraws a purchase by itself; it needs the original ticket and trustworthy evidence of the price",
+    "adverse evidence of a dividend is preserved, but a tab's cell or a partial amount neither establishes a complete amount nor authorizes a purchase",
+    "a single dividend sent without its list is an entry of a malformed answer: its own whole day is known, without an amount",
+    "a source for a name that no source can measure yet is a diagnosis only: it stays unbound and cannot prevent a later decision that can be measured",
+    "a setting that names another first rehearsal than the ledger was begun with stops that class, also when that session is still to come"
   ]
 }
