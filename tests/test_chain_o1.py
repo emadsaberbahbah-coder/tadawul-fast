@@ -25,6 +25,7 @@ from scripts import paper_ledger as L  # noqa: E402
 from scripts import paper_portfolio as P  # noqa: E402
 from scripts import plan_publication as pp  # noqa: E402
 from scripts import run_calendar_sync as sync  # noqa: E402
+from tests import registry_draft  # noqa: E402
 from tests import test_calendar_attempts as A  # noqa: E402
 from tests import test_calendar_request_outcomes as C  # noqa: E402
 from tests import test_daily_plan_v1310_rebound as V31  # noqa: E402
@@ -44,7 +45,6 @@ DAY = dt.date(2026, 11, 10)                                                   # 
 LOOK, SEAL = dt.datetime(2026, 11, 10, 12, 55, tzinfo=UTC), dt.datetime(2026, 11, 10, 13, 0, tzinfo=UTC)
 EXIT = [["EXIT PLAN"], ["Symbol", "Qty"], ["QQH.US", "10"]]
 REB = [["REBOUND WATCH"], ["Funnel | on the list 0"], list(pp.REBOUND_COLUMNS)]
-pytestmark = pytest.mark.skipif(json.loads((ROOT / R.REGISTRY).read_text(encoding="utf-8"))["status"] != "draft", reason="the chain freezes a copy of the draft")
 
 
 def the_day(monkeypatch, tmp_path, by, root=None):
@@ -81,7 +81,7 @@ def the_day(monkeypatch, tmp_path, by, root=None):
 def frozen(tmp_path, receipt):
     """The checkout of the day of record: the registry frozen by its own tool from that receipt, for a first session that is this very day."""
     root = tmp_path / "tree"
-    draft = json.loads((ROOT / R.REGISTRY).read_text(encoding="utf-8"))
+    draft = registry_draft.data()
     for f in {*draft["parents"], R.REGISTRY}:
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / f, root / f)
@@ -491,7 +491,7 @@ def test_c8_two_rehearsals_a_freeze_and_the_days_of_record(monkeypatch, tmp_path
     w = Week(monkeypatch, tmp_path, capsys, seed=seed, second=True)
     for n in SESSIONS[:2]:
         w.day(n)
-    draft = json.loads((ROOT / R.REGISTRY).read_text(encoding="utf-8"))
+    draft = registry_draft.data()
     basis = [F.receipt_of(q) for q in Z.asked(w.store.data, *(on(n) for n in SESSIONS[:2]))]
     assert [why for _r, why in basis] == ["", ""]
     new, why = F.freeze(draft, [r for r, _why in basis], ROOT, dt.datetime(2026, 12, 31, 18, 0, tzinfo=UTC), ("a", "b"))

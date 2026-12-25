@@ -6,6 +6,8 @@ import json
 import random
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,15 +15,15 @@ import pytest
 from scripts import decision_receipt as R
 from scripts import freeze_registry as F
 from scripts import plan_publication as pp
+from tests import registry_draft
 from tests import test_decision_receipt as T
 
 ROOT = Path(__file__).resolve().parents[1]
-DRAFT = (ROOT / R.REGISTRY).read_text(encoding="utf-8")
+DRAFT = registry_draft.text()
 REG = json.loads(DRAFT)
 NOW = dt.datetime(2026, 12, 31, 18, 0, tzinfo=dt.timezone.utc)
 PASSED = ("the arms' rehearsal: run 1", "the reconciliation: receipt r-28")
 EVERY = sorted({*R.FILES, *pp.FILES, *(f for x in pp.PRODUCERS.values() for f in x)})
-pytestmark = pytest.mark.skipif(REG["status"] != "draft", reason="the registry is frozen: its own test holds it")
 
 
 def sha(f, root=ROOT):
@@ -121,13 +123,25 @@ def test_f1_the_text_is_the_drafts_but_for_the_freeze():
         F.text_of(DRAFT, dict(new, scope={}))
 
 
+def checkout(root):
+    """A tree with the files that a freeze reads, and the draft."""
+    for f in {*REG["parents"], *(str(p.relative_to(ROOT)) for p in (ROOT / ".github/workflows").glob("*.yml"))}:
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / f, root / f)
+    (root / R.REGISTRY).parent.mkdir(parents=True, exist_ok=True)
+    (root / R.REGISTRY).write_text(DRAFT, encoding="utf-8")
+    return root
+
+
+@pytest.fixture(scope="module")
+def tree(tmp_path_factory):
+    return checkout(tmp_path_factory.mktemp("tree"))
+
+
 def test_f1_the_receipt_takes_it_from_the_first_session_on(tmp_path):
     """The dress rehearsal: a checkout with the frozen registry. The receipt's own rule makes 4 January a decision of record, the day before a
     rehearsal - and one changed parent makes every day one."""
-    root = tmp_path / "tree"
-    for f in {*REG["parents"], R.REGISTRY}:
-        (root / f).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / f, root / f)
+    root = checkout(tmp_path / "tree")
     (tmp_path / "basis.json").write_text(json.dumps({"receipts": rows_of(*TWO)}))
     argv = ["--basis", str(tmp_path / "basis.json"), "--passed", PASSED[0], "--passed", PASSED[1]]
     assert F.main(argv, root=root, now=NOW) == 0 and R.registry_stamp(root)["status"] == "draft"      # without --write it is only said
@@ -193,7 +207,21 @@ def test_f2_the_public_defaults_are_the_workflows_own():
         assert (name, said) in PUBLIC and not F.not_public(name, said, PUBLIC) and F.not_public(name, said, set())
 
 
+def test_f2_what_the_workflows_give_the_five_producers_may_be_frozen():
+    """The tool was run on 25 December on the receipts of the 23rd and the 24th: it refused TFB_EXIT_MAIL, a switch, for the MAIL in its name, and would have
+    on the 31st. So every setting that a producer has by its workflow is held to the rule here, the action plan's by its own list."""
+    n = 0
+    for p in R.PRODUCERS:
+        text = (ROOT / ".github/workflows" / (p + ".yml")).read_text(encoding="utf-8")
+        given = dict(re.findall(r"^\s+(TFB_[A-Z0-9_]+): [\"']([^\"'\n]*)[\"']\s*(?:#.*)?$", text, re.M), **dict(F._DEFAULT.findall(text)))
+        mine = R.settings(dict(given, RECEIPT_SETTINGS=re.search(r"RECEIPT_SETTINGS: >-\n((?:\s+TFB_[A-Z0-9_ ]+\n)+)", text).group(1))) if p == "today_action_plan" else pp.settings(given)
+        assert len(mine) >= 8 and [k for k, v in mine.items() if F.not_public(k, v, PUBLIC)] == [], p
+        n += len(mine)
+    assert n > 350
+
+
 @pytest.mark.parametrize("name,value,odd", [
+    ("TFB_EXIT_MAIL", "1", False), ("TFB_EXIT_MAIL", "off", False), ("TFB_EXIT_MAIL", "x", True), ("TFB_MAIL_TO", "", True), ("TFB_X_KEY", "10", True),
     ("TFB_PLAN_FUNDABLE_CCY", "USD", False), ("TFB_PLAN_FUNDABLE_CCY", "USD,SAR", False), ("TFB_PLAN_FUNDABLE_CCY", "SAR, USD", False),       # the codes that are enumerated, in the settings that are for them
     ("TFB_PLAN_FUNDABLE_CCY", "EUR", True), ("TFB_PLAN_FUNDABLE_CCY", "USD 9", True), ("TFB_PLAN_FUNDABLE_CCY", "", True), ("TFB_PLAN_NOTE", "USD", True),
     ("TFB_PLAN_MIN_TICKET_SAR", "2001", True), ("TFB_PLAN_FEE_MIN_USD", "2", True), ("TFB_USD_LOT", "3", True),                                # an amount that no workflow says
@@ -285,7 +313,7 @@ def test_f3_what_is_read_of_a_real_receipt():
 
 @pytest.mark.parametrize("step", range(1, 10))
 @pytest.mark.parametrize("how", ["before", "after", "lost"])
-def test_f3_a_body_that_an_interrupted_run_left_is_no_rehearsal(tmp_path, capsys, step, how):
+def test_f3_a_body_that_an_interrupted_run_left_is_no_rehearsal(tree, tmp_path, capsys, step, how):
     """The step of 28 December stops at any write. What it left freezes the registry only where the receipt's own rule finds a decision in it - and
     then with the days that this rule finds. (The query took the last body of the session, whatever became of its run.)"""
     whole, day = rows_of(TWO[0]), "2026-12-28"
@@ -297,7 +325,7 @@ def test_f3_a_body_that_an_interrupted_run_left_is_no_rehearsal(tmp_path, capsys
         assert got["days"] == {x: truth["sources"][x]["day"] for x in R.SOURCES}
     for before, good in (([], truth is not None and all(truth["sources"][x]["day"] in R.WHOLE_DAYS for x in R.SOURCES)), (whole, truth is not None)):      # by itself; after a whole one of the same code
         (tmp_path / "b.json").write_text(json.dumps({"receipts": before + asked(store.data, day)}))
-        rc = F.main(["--basis", str(tmp_path / "b.json"), "--passed", PASSED[0], "--passed", PASSED[1]], root=ROOT, now=NOW)
+        rc = F.main(["--basis", str(tmp_path / "b.json"), "--passed", PASSED[0], "--passed", PASSED[1]], root=tree, now=NOW)
         said = capsys.readouterr().out
         assert (rc == 0) is good, said
         assert truth is not None or "NOT FROZEN: no rehearsal of 2026-12-28 counts" in said
@@ -376,7 +404,7 @@ def test_f3_what_the_receipts_rule_does_not_count_is_no_basis(name, rows, said):
     assert truth is None and got is None and said in why, name
 
 
-def test_f3_a_row_that_is_not_the_querys(tmp_path, capsys):
+def test_f3_a_row_that_is_not_the_querys(tree, tmp_path, capsys):
     """The rows are carried by hand from the query to the file: a letter that is lost on the way freezes nothing. Nor does what was a basis before
     this rule: a receipt without its seals, or what somebody says of one."""
     good = rows_of(TWO[1])[0]
@@ -388,8 +416,8 @@ def test_f3_a_row_that_is_not_the_querys(tmp_path, capsys):
         got, why = F.receipt_of({"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()})
         assert got is None and why, text
     (tmp_path / "b.json").write_text(json.dumps({"receipts": [TWO[0], TWO[1]]}))
-    assert F.main(["--basis", str(tmp_path / "b.json"), "--passed", PASSED[0], "--passed", PASSED[1], "--write"], root=ROOT, now=NOW) == 1
-    assert "NOT FROZEN: a row of the basis is not" in capsys.readouterr().out and (ROOT / R.REGISTRY).read_text(encoding="utf-8") == DRAFT
+    assert F.main(["--basis", str(tmp_path / "b.json"), "--passed", PASSED[0], "--passed", PASSED[1], "--write"], root=tree, now=NOW) == 1
+    assert "NOT FROZEN: a row of the basis is not" in capsys.readouterr().out and (tree / R.REGISTRY).read_text(encoding="utf-8") == DRAFT
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -431,11 +459,34 @@ def test_f3_the_query_only_reads(capsys):
     assert F.main(["--sql", "2026-12-28"]) == 0 and "decision_receipts" in capsys.readouterr().out
 
 
-def test_f3_a_basis_that_cannot_be_read_freezes_nothing(tmp_path, capsys):
+def test_f3_a_basis_that_cannot_be_read_freezes_nothing(tree, tmp_path, capsys):
     for text in ("", "{}", "[]", '{"receipts": [1]}'):
         (tmp_path / "b.json").write_text(text)
-        assert F.main(["--basis", str(tmp_path / "b.json"), "--write"], root=ROOT, now=NOW) in (1, 2), text
-    assert F.main([]) == 2 and (ROOT / R.REGISTRY).read_text(encoding="utf-8") == DRAFT
+        assert F.main(["--basis", str(tmp_path / "b.json"), "--write"], root=tree, now=NOW) in (1, 2), text
+    assert F.main([]) == 2 and (tree / R.REGISTRY).read_text(encoding="utf-8") == DRAFT
+
+
+# ----------------------------------------------------------------------------- F4: the request that freezes the registry
+def test_f4_the_suites_pass_on_a_tree_whose_registry_is_frozen(tmp_path):
+    """The freeze goes through a pull request, and is merged on green like any other. On 25 December the whole line was run on a frozen copy: 486 cases
+    failed, for the registry of the repository is what the suites read when they do not name one (tests/registry_draft.py). Two suites that would
+    fail first, and the registry's own, are run on such a tree here."""
+    root = tmp_path / "frozen"
+    shutil.copytree(ROOT, root, ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules", ".pytest_cache", "venv*", ".venv"))
+    new, why = F.freeze(copy.deepcopy(REG), [rec("2026-12-30")], ROOT, NOW, PASSED)
+    assert why == []
+    (root / R.REGISTRY).write_text(F.text_of(DRAFT, new), encoding="utf-8")
+    ran = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_operating_registry.py", "tests/test_decision_receipt.py", "tests/test_attempt_review_ef43203f.py"],
+                         cwd=root, capture_output=True, text=True, timeout=600)
+    assert ran.returncode == 0 and "passed" in ran.stdout, ran.stdout[-3000:]
+
+
+def test_f4_the_draft_that_the_suites_read(monkeypatch):
+    frozen, _why = F.freeze(copy.deepcopy(REG), [rec("2026-12-30")], ROOT, NOW, PASSED)
+    again = registry_draft.data(frozen)
+    assert {k for k in again if again[k] != REG.get(k)} <= {"version"} and set(again) == set(REG) and frozen["status"] == "frozen" and registry_draft.data(copy.deepcopy(REG)) == REG
+    text = json.dumps(again, ensure_ascii=False, indent=2) + "\n"             # what text() gives then: the freeze's own tool can work on it
+    assert json.loads(F.text_of(text, F.freeze(again, [rec("2026-12-30")], ROOT, NOW, PASSED)[0]))["status"] == "frozen"
 
 
 def test_pins_and_ci():
