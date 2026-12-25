@@ -15,8 +15,8 @@ it cannot be frozen, and then nothing is written:
   the settings   of each producer AS THE LAST RECEIPT RECORDED THEM, not as anybody believes them to be. Every receipt that is handed in has to
                  agree: a setting that moved between two rehearsals is named, and has to be looked at
   the code       the files that the last rehearsal ran with are the files that are frozen: a parent that changed after it was never rehearsed
-  the public     the registry is public. A setting whose name is a secret's, or whose value looks like a security, an address or an account is
-                 not written, and nothing is frozen. A currency is named only in a setting that is for one (_CCY), by a code of CURRENCIES. An
+  the public     the registry is public. A setting whose name is a secret's (and whose value is more than a switch: TFB_EXIT_MAIL is 1 or 0), or
+                 whose value looks like a security, an address or an account is not written, and nothing is frozen. A currency is named only in a setting that is for one (_CCY), by a code of CURRENCIES. An
                  amount of money, or any number of 1,000 and more, is taken only when that very value already stands in a workflow of this
                  public checkout as the setting's default: the freeze publishes no amount that was not public before it
   itself         the result is put before decision_receipt.registry_fault() for the first session: '' or it is not written
@@ -47,6 +47,7 @@ from scripts import plan_publication  # noqa: E402
 __version__ = "1.0.0"
 VERSION = "1.0.0"                                                           # of the registry when it is frozen
 CURRENCIES = ("USD", "SAR")
+SWITCHES = ("on", "off", "true", "false", "1", "0")
 _PRIVATE = re.compile(r"\b[A-Z0-9-]{1,10}\.(?:US|SR)\b|@|\d{7,}|\bU\d{6,}\b")      # a security, an address, an account
 _CODE = re.compile(r"(?<![A-Za-z])(?:%s|EUR|GBP|AED|EGP)(?![A-Za-z])|[$€£]" % "|".join(CURRENCIES))
 _DEFAULT = re.compile(r"^\s*(TFB_[A-Z0-9_]+): \$\{\{ vars\.\1 \|\| '([^'\n]*)' \}\}", re.M)
@@ -59,7 +60,7 @@ def public_defaults(root: Path) -> Set[Tuple[str, str]]:
 
 def not_public(name: str, value: str, public: Set[Tuple[str, str]]) -> bool:
     """PURE: a setting that has no place in a public file (see `the public` above)."""
-    if not name.startswith("TFB_") or plan_publication._SECRET.search(name) or _PRIVATE.search(value):
+    if not name.startswith("TFB_") or _PRIVATE.search(value) or (plan_publication._SECRET.search(name) and value.strip().lower() not in SWITCHES):
         return True
     if name.endswith("_CCY"):
         return any(x.strip() not in CURRENCIES for x in value.split(","))

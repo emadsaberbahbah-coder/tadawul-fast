@@ -33,6 +33,7 @@ Notes
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -130,6 +131,28 @@ def _pf_custody_tier_scope(request, monkeypatch):
     name = getattr(getattr(request, "module", None), "__name__", "")
     if name.rsplit(".", 1)[-1] in _PF_PROTECTIVE_CONTRACT_SUITES:
         monkeypatch.setenv("TFB_PF_CUSTODY_TIER", "off")
+    yield
+
+
+# 2026-12-25 (the freeze of O1): see tests/registry_draft.py. While the registry of the repository is a draft this does nothing.
+@pytest.fixture(scope="session")
+def _registry_of_the_tests(tmp_path_factory):
+    import registry_draft
+    if json.loads(registry_draft.PATH.read_text(encoding="utf-8"))["status"] == "draft":
+        return None
+    root = tmp_path_factory.mktemp("registry_draft")
+    (root / "config").mkdir()
+    (root / "config" / registry_draft.PATH.name).write_text(registry_draft.text(), encoding="utf-8")
+    return root
+
+
+@pytest.fixture(autouse=True)
+def _registry_is_a_draft(_registry_of_the_tests, monkeypatch):
+    """A test that names a registry of its own - another root, another path - reads that one."""
+    if _registry_of_the_tests is not None:
+        from scripts import decision_receipt
+        read, name, home = decision_receipt.registry_stamp, decision_receipt.REGISTRY, decision_receipt.ROOT
+        monkeypatch.setattr(decision_receipt, "registry_stamp", lambda root=home: read(_registry_of_the_tests if root == home and decision_receipt.REGISTRY == name else root))
     yield
 
 
