@@ -249,15 +249,15 @@ def test_s6_main_off_is_one_read_and_armed_waits(monkeypatch):
                                                   sb.ENV_T10_READ_RETRIES: "6"})
     assert rc2 == 0
     assert log2.count(("read", "Top_10_Investments")) == 3
-    assert "[SHADOW-BOARD-READ v1.6.0] retries=2 first=rendering final=ok cands=3" in out2
-    assert "cands=3" in out2.split("[SHADOW-BOARD v1.6.0]", 1)[1]
+    assert "[SHADOW-BOARD-READ v%s] retries=2 first=rendering final=ok cands=3" % sb.SCRIPT_VERSION in out2
+    assert "cands=3" in out2.split("[SHADOW-BOARD v%s]" % sb.SCRIPT_VERSION, 1)[1]
 
 
 # ----------------------------------------------------------------------------- S7
 def test_s7_version_pin_and_workflow():
-    assert sb.SCRIPT_VERSION == "1.6.0"
+    assert sb.SCRIPT_VERSION == "1.6.1"      # 1.6.1: the workbook is opened by the client that waits out the quota
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_shadow_board", "1.6.0", "shadow board"),' in vd
+    assert '("run_shadow_board", "1.6.1", "shadow board"),' in vd
     wf = (_REPO / ".github" / "workflows" / "shadow_board.yml").read_text(encoding="utf-8")
     assert 'TFB_SHADOW_T10_READ_RETRIES: "6"' in wf
     src = (_REPO / "scripts" / "run_shadow_board.py").read_text(encoding="utf-8")

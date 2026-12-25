@@ -184,7 +184,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_VERSION = "1.4.2"
+# v1.4.3 (2026-12-25): the workbook is opened by the client that waits out the Sheets quota (scripts/sheets_backoff.py, as 28 page jobs do).
+# Run 51654974948 (24 Dec 19:42 UTC) met HTTP 429 at the OPEN, which nothing tried again: "archive_init_failed", and a slot of news that
+# nobody can collect afterwards. A write is sent again on a true HTTP 429 alone (strict_writes): Google refuses it before carrying it out.
+# What that client has waited out is not tried five times more by _Backoff. TFB_SHEETS_BACKOFF=off is 1.4.2.
+SCRIPT_VERSION = "1.4.3"
 SCRIPT_NAME = "news_archive_collector"
 
 # --- optional gspread (sheet write); script still runs in --dry-run without it
@@ -352,6 +356,7 @@ def _a1_range(c0: int, r0: int, c1: int, r1: int) -> str:
 class _Backoff:
     def __init__(self, base: float = 0.5, cap: float = 8.0, tries: int = 5):
         self.base, self.cap, self.tries = base, cap, tries
+        self.waited_out = lambda e: False                                    # 1.4.3: has the client waited for this answer already?
 
     def run(self, fn):
         import random
@@ -362,7 +367,7 @@ class _Backoff:
                 return fn()
             except Exception as e:  # pragma: no cover - network/sheets timing
                 last = e
-                if i == self.tries - 1:
+                if i == self.tries - 1 or self.waited_out(e):
                     break
                 time.sleep(min(self.cap, self.base * (2 ** i)) * (0.5 + random.random() / 2.0))
         if last:
@@ -436,13 +441,28 @@ class NewsArchiveStore:
             return None
         return None
 
+    def _waiting_client(self) -> Dict[str, Any]:
+        """1.4.3: the keyword of gspread's opener that gives the client which waits out the quota; {} with it switched off or absent."""
+        try:
+            from scripts import sheets_backoff as sb  # noqa: PLC0415
+            from scripts.sheets_quota import is_quota, is_server_transient  # noqa: PLC0415
+            if not sb.backoff_on():
+                return {}
+            client = sb.quota_http_client(strict_writes=True)
+        except Exception as e:  # noqa: BLE001 - the plain client, exactly as in 1.4.2
+            logger.warning("the client that waits out the Sheets quota is not available (%s)", type(e).__name__)
+            return {}
+        self.backoff.waited_out = lambda e: is_quota(e) or (sb.read_retry_on() and (sb.is_conflict(e) or is_server_transient(e)))
+        return {"http_client": client}
+
     def _init_sheet(self) -> None:
         if not GSPREAD_AVAILABLE or gspread is None:
             self.init_error_code = "archive_client_unavailable"
             return
         try:
             creds = self._load_creds()
-            self.gc = gspread.authorize(creds) if creds else gspread.service_account()
+            kw = self._waiting_client()
+            self.gc = gspread.authorize(creds, **kw) if creds else gspread.service_account(**kw)
             self.sheet = self.gc.open_by_key(self.spreadsheet_id)
             if self.read_only:
                 return
