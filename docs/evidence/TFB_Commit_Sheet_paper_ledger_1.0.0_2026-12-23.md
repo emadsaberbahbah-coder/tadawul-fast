@@ -90,3 +90,14 @@ The reviewer's suite stands byte for byte in `tests/test_paper_review_1724b16a.p
 | P1-4 | A portfolio that had been withdrawn went on to size the orders of new names. | A portfolio that is not told today gives a size only by the close that stands of the session before (`equity_before`); without it the name is not measurable. |
 
 The reviewer's suite stands byte for byte in `tests/test_paper_review_7293e9cf.py`: all 22 pass. Own cases L16. Twenty-seven deliberate breaks of the new lines are each caught; two rules that no case could tell apart were taken out.
+
+## After the review of 4892dde7 (25 December; HOLD: 8 of the reviewer's 12 cases failed)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | A proof was away, there, and away again on one evening. The second absence had the first one's name, was not written, and the proof was accepted after its ten sessions. | Each absence and each answer has its number in its name (`_again`). A look that finds what the last one found writes nothing. |
+| P1-2 | The index was bound by a calculation whose streams were held back, so no figure of it was in the ledger; and it was looked for around the first decision alone. | The binding is made from what the ledger takes (`measured(told)`). `source_of()` goes through the decisions in their order for the index as for a share, and leaves a decision whose source cannot measure it. |
+| P1-3 | The bar of the 6th came back and that of the 10th was still away: the new telling reached further, and was refused as evidence that was lost. | `_lost()` compares what the two tellings cover: a portfolio covers every session before the one that it cannot tell. |
+| P2 | With the first session of record in January, a rehearsal that was proved in November was in no ledger. | The rehearsals begin with the first proved one, or where their ledger was begun (`first_rehearsal`). `TFB_PAPER_REHEARSAL_FROM` still names another. |
+
+The reviewer's suite stands byte for byte in `tests/test_paper_review_4892dde7.py`: all 12 pass. Own cases L17: thirty chains of eight looks at the proofs and thirty chains of seven looks at the bars, each at random, beside the single cases. Twenty-four deliberate breaks of the new lines are each caught; one condition that no case could tell apart was taken out.
