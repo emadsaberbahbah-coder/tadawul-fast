@@ -7,6 +7,7 @@ a field that is renamed, a word that a reader does not know, a class that two of
 import copy
 import datetime as dt
 import json
+import random
 import shutil
 from pathlib import Path
 
@@ -19,9 +20,12 @@ from scripts import freeze_registry as F  # noqa: E402
 from scripts import paper_ledger as L  # noqa: E402
 from scripts import paper_portfolio as P  # noqa: E402
 from scripts import plan_publication as pp  # noqa: E402
+from tests import test_calendar_attempts as A  # noqa: E402
 from tests import test_dividend_evidence as D  # noqa: E402
+from tests import test_paper_ledger as W  # noqa: E402
 from tests import test_paper_portfolio as Q  # noqa: E402
 from tests import test_selection_evidence as S  # noqa: E402
+from tests.test_calendar_attempts import bench  # noqa: E402,F401 - the workbook of a day whose calendar ran and whose plan was cut
 from tests.test_calendar_request_outcomes import _calendar_day, _env  # noqa: E402,F401 - the environment and the clock of those tests
 from tests.test_daily_plan import Sheet  # noqa: E402
 
@@ -126,3 +130,87 @@ def test_c3_a_day_without_an_answer_is_a_technical_day_everywhere(monkeypatch, t
     got, _b = the_day(monkeypatch, tmp_path, {"QQB.US": 503}, frozen(tmp_path, first))
     assert got["class"] == "of record" and got["sources"]["primary"]["day"] == "technical" and "dividend request" in json.dumps(got["faults"])
     assert [n for n in L.names_of(got) if n["source"] == "primary"] == []      # no name of a technical day is followed
+
+
+# ---------------------------------------------------------------- the store between the receipt and the ledger
+def followed(monkeypatch, capsys, store, evening, ledger=None, prices=None):
+    """The ledger's own run on the rows that the receipt's own step stored: (the exit code, what it said, its rows). QQA and QQB trade at 50."""
+    bars = [{"source": "deep", "symbol": s, "date": d.isoformat(), "open": p, "high": p + 0.5, "low": p - 0.5, "close": p, "adj_close": p, "volume": 1e6}
+            for s in ("QQA.US", "QQB.US", L.SPY) for d in Q.DAYS if d <= evening for p in [(prices or {}).get((s, d), 50.0)]]
+    t = W.Tables([{"row_json": json.dumps(r, default=lambda d: int(d.timestamp() * 1e6))} for r in S.stored(store)], bars, ledger)
+    rc, said = W._run(monkeypatch, capsys, t, dt.datetime.combine(evening, dt.time(23, 50), tzinfo=UTC), TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM=DAY.isoformat(), TFB_PAPER_LEDGER_FROM="2027-01-04")
+    return rc, said, t.ledger or []
+
+
+@pytest.mark.parametrize("name", ["bought", "a stop that was crossed and came back", "a seal that nobody proved", "no receipt at all"])
+def test_c4_what_the_receipt_stores_is_what_the_ledger_follows(bench, monkeypatch, tmp_path, capsys, name):
+    """The plan's looks, the receipt's step with its store, the ledger's run on those very rows, two evenings after each other."""
+    store = S.T.Store()
+    if name == "a seal that nobody proved":
+        real = S.T.Store.add
+
+        def add(self, r, job):
+            if r["row_kind"] == "proof":
+                raise RuntimeError("503")
+            return real(self, r, job)
+        with monkeypatch.context() as m:
+            m.setattr(S.T.Store, "add", add)
+            assert S.run(bench, now=S.utc("11:00"), monkeypatch=monkeypatch) == 0
+            S.receipt_step(bench, store, S.utc("11:05"), tmp_path)
+    elif name != "no receipt at all":
+        assert A.sealed(bench, monkeypatch, tmp_path, store)[0] == "BUY"
+    if name.startswith("a stop"):
+        for at, price in (("12:00", "40"), ("12:20", "50")):
+            A.prices(bench, price, "%s:%02d" % (at[:2], max(0, int(at[3:]) - 5)) if at[3:] != "00" else "11:55")
+            assert S.run(bench, now=S.utc(at), monkeypatch=monkeypatch) == 0
+        assert S.receipt_step(bench, store, S.utc("12:30"), tmp_path) == 0
+    rc, said, rows = followed(monkeypatch, capsys, store, DAY)
+    assert rc == 0, said
+    events = {(r["row_kind"], r["event"]) for r in rows if r["symbol"] == "QQA.US" and r["source"] == "primary" and r["way"] in ("primary", "one convention")}
+    tie = [r["event"] for r in rows if r["row_kind"] == "bound" and r["session"] == DAY.isoformat() and r["event"] in ("decision", "missing", "conflict")]
+    if name in ("a seal that nobody proved", "no receipt at all"):
+        assert events == set() and tie == ["missing"], said
+    else:
+        assert tie == ["decision"] and ("name", "filled") in events and (("portfolio", "bought") in events) is (name == "bought"), (events, said)
+        body = json.loads(next(r["body"] for r in rows if r["row_kind"] == "name" and r["event"] == "filled" and r["symbol"] == "QQA.US"))
+        assert body["class"] == "rehearsal" and bool(body["withdrawn"]) is (name != "bought") and body["ticket"]["stop"] == 46.0
+    later = Q.DAYS[Q.DAYS.index(DAY) + 6]
+    rc, said, again = followed(monkeypatch, capsys, store, later, rows)
+    assert rc == 0 and again[:len(rows)] == rows and not L.verify([r for r in again if r["class"] == "rehearsal"]), said
+    n = len(again)
+    rc, said, third = followed(monkeypatch, capsys, store, later, again)
+    assert rc == 0 and len(third) == n
+    assert {r["event"] for r in third if r["row_kind"] == "name" and r["symbol"] == "QQA.US"} >= ({"filled", "after_1", "after_5"} if events else set())
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_c5_on_any_day_the_ledger_buys_what_stands_and_nothing_else(bench, monkeypatch, tmp_path, capsys, seed):
+    """Days at random: a store that fails before or after any write, looks with the price under or over the stop, a calendar run in between. The ledger's
+    paper portfolio holds the purchase when, and only when, the store holds it as one of record that nothing withdrew; a day whose decision nobody
+    proved is bound as one without a decision, and stays so."""
+    rnd, store, minute, real = random.Random(seed), S.T.Store(), 11 * 60, S.T.Store.add
+    clock = lambda m: "%02d:%02d" % (m // 60, m % 60)  # noqa: E731
+    for n in range(rnd.choice([1, 2, 3, 5])):
+        A.prices(bench, rnd.choice(["50", "50", "49", "40"]), clock(minute - 5))
+        assert S.run(bench, now=S.utc(clock(minute)), monkeypatch=monkeypatch) == 0
+        if rnd.random() < 0.3:
+            A.step(monkeypatch, tmp_path, clock(minute + 1), 20 + n, dates=rnd.choice([None, "2026-11-12"]))
+        fails, after = rnd.choice([None, None, "body", "seal", "proof", "withdrawal", "withdrawal_proof"]), rnd.random() < 0.5
+
+        def add(self, r, job):
+            if r["row_kind"] == fails and not after:
+                raise RuntimeError("503")
+            done = real(self, r, job)
+            if r["row_kind"] == fails:
+                raise RuntimeError("no answer")
+            return done
+        with monkeypatch.context() as m:
+            m.setattr(S.T.Store, "add", add)
+            S.receipt_step(bench, store, S.utc(clock(minute + 3)), tmp_path)
+        minute += 18
+    said_by_the_store = R.decision_of(S.stored(store), DAY.isoformat(), True) if S.stored(store) else None
+    rc, said, rows = followed(monkeypatch, capsys, store, Q.DAYS[Q.DAYS.index(DAY) + 1])
+    bought = [r for r in rows if r["row_kind"] == "portfolio" and r["event"] == "bought" and r["way"] == "primary" and r["source"] == "primary"]
+    assert rc == 0 and [r["event"] for r in rows if r["row_kind"] == "bound" and r["session"] == DAY.isoformat() and r["event"] in ("decision", "missing", "conflict")] == [
+        "decision" if said_by_the_store else "missing"], said
+    assert bool(bought) is A.standing(store) and not L.verify([r for r in rows if r["class"] == "rehearsal"]), (seed, said)
