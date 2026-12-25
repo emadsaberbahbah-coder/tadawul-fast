@@ -12,6 +12,7 @@
 """
 import datetime as dt
 import json
+import random
 from decimal import Decimal
 from pathlib import Path
 
@@ -1250,3 +1251,173 @@ def test_l16_a_name_is_sized_by_the_close_that_stands_while_its_portfolio_is_awa
     t.bars = whole
     assert _on(monkeypatch, capsys, t, 37)[0] == 0 and "answers" in _events(t, "evidence")
     assert [r["revision"] for r in t.ledger if r["symbol"] == "KD2.US" and r["decision_session"] == DAYS[36].isoformat() and r["event"] == "filled"] == [1] and L.verify(t.ledger) == []
+
+# ---------------------------------------------------------------- L17: after the review of 4892dde7: one run after the other
+@pytest.mark.parametrize("seed", range(30))
+def test_l17_a_proof_that_goes_and_comes_is_written_each_time(monkeypatch, capsys, seed):
+    """Eight looks at random, on the same evening or later ones, with the proof there or away: each change is a row, a look that finds what the
+    last one found adds nothing, and what has been away for more than ten sessions never comes back, whatever was written in between."""
+    rnd = random.Random(seed)
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    whole, k, away, dead, want = t.sealed, 33, None, False, []
+    for _look in range(8):
+        k = min(k + rnd.choice([0, 0, 0, 1, 4, 9]), 60)
+        there = rnd.random() < 0.5
+        t.sealed = whole if there else []
+        late = away is not None and k - away + 1 > L.WAIT
+        if not dead and late:
+            want, dead = [*want, "withdrawn"], True
+        elif not dead and there and away is not None:
+            want, away = [*want, "answers"], None
+        elif not dead and not there and away is None:
+            want, away = [*want, "absent"], k
+        for again in (False, True):
+            n = len(t.ledger)
+            rc, said = _on(monkeypatch, capsys, t, k)
+            assert rc == int(dead or not there) and _events(t, "bound") == want, (seed, want, said)
+            assert not again or len(t.ledger) == n, (seed, "a look that found nothing new wrote a row")
+        assert len({r["id"] for r in t.ledger}) == len(t.ledger) and L.verify([r for r in t.ledger if r["class"] == "of record"]) == []
+
+
+def test_l17_each_absence_has_its_number(monkeypatch, capsys):
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    whole = t.sealed
+    for there in (0, 1, 0, 1, 0):
+        t.sealed = whole if there else []
+        _on(monkeypatch, capsys, t, 33)
+    said = [(r["event"], body(r)["n"], r["session"]) for r in t.ledger if r["event"] in ("absent", "answers")]
+    assert said == [("absent", 0, DAYS[33].isoformat()), ("answers", 0, DAYS[33].isoformat()), ("absent", 1, DAYS[33].isoformat()), ("answers", 1, DAYS[33].isoformat()), ("absent", 2, DAYS[33].isoformat())]
+    assert len({r["ref"] for r in t.ledger if r["event"] in ("absent", "answers")}) == 5
+
+
+STREAM = ("portfolio", "of record", "primary", "primary")
+
+
+def _stands(ledger, key=None):
+    """{(stream, row, figure)} of everything that stands measured in the ledger: the last revision of each stream."""
+    last, out = {}, set()
+    for r in ledger:
+        if r["row_kind"] not in ("bound", "evidence"):
+            last.setdefault(L.stream_of(r), {}).setdefault(int(r["revision"]), []).append(r)
+    for k, by in last.items():
+        for r in by[max(by)] if key in (None, k) else ():
+            if r["row_kind"] != "revision" and "all" not in L._lacks(r):
+                out |= {(k, r["ref"], f) for f in ("net", "spy") if body(r).get(f) is not None} | ({(k, r["ref"], "")} if not {"net", "spy"} & set(body(r)) else set())
+    return out
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_l17_bars_that_go_and_come_take_nothing_away_and_add_what_they_can(monkeypatch, capsys, seed):
+    """Six runs of one evening, each with other bars missing: what was measured stands, a run that reaches further is taken, one that reaches less
+    far is held, and once every bar is there the ledger says what one that never missed any says."""
+    rnd = random.Random(seed)
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    full, clean, t.ledger = t.bars, _stands(t.ledger), None
+    best, had = 0, set()
+    for turn in range(7):
+        gone = {} if turn == 6 else {s: set(rnd.sample(range(25, 33), rnd.choice([0, 1, 1, 2, 3]))) for s in ("KD1.US", L.SPY)}
+        t.bars = [r for r in full if DAYS.index(dt.date.fromisoformat(r["date"])) not in gone.get(r["symbol"], ())]
+        rc, said = _on(monkeypatch, capsys, t, 33)
+        assert rc == 0, (seed, said)
+        reach = min(gone.get("KD1.US") or {99})
+        now = _stands(t.ledger)
+        assert had <= now, (seed, turn, "something that was measured is gone")
+        away = L._marks(t.ledger).get(STREAM, {}).get("event") == "absent"
+        assert away is (reach < best), (seed, turn, reach, best)
+        best, had = max(best, reach), now
+        closes = sorted(r["session"] for r in t.ledger if L.stream_of(r) == STREAM and r["event"] == "close" and int(r["revision"]) == max(int(x["revision"]) for x in t.ledger if x["row_kind"] == "portfolio" and L.stream_of(x) == STREAM))
+        assert closes[-1:] == ([DAYS[min(best - 1, 33)].isoformat()] if best > 25 else []), (seed, turn)
+    assert _stands(t.ledger) == clean and not [k for k, m in L._marks(t.ledger).items() if m["event"] == "absent"]
+
+
+@pytest.mark.parametrize("was,now,lost", [
+    ([("close", 5), ("unresolved", 6)], [("close", 5), ("close", 6), ("close", 9), ("unresolved", 10)], False), ([("close", 5), ("close", 6)], [("close", 5), ("unresolved", 6)], True),
+    ([("close", 5), ("stopped", 6), ("unresolved", 6)], [("close", 5), ("unresolved", 6)], True), ([("close", 5), ("stopped", 6), ("unresolved", 6)], [("close", 5), ("stopped", 6), ("unresolved", 6)], False),
+    ([("close", 5), ("stopped", 6), ("close", 6)], [("close", 5), ("close", 6), ("sold", 7), ("close", 7)], False), ([("unresolved", 5)], [("unresolved", 4)], False), ([("close", 4), ("unresolved", 5)], [("unresolved", 4)], True)])
+def test_l17_what_a_portfolio_covers_ends_where_it_cannot_be_told(was, now, lost):
+    """The seventh: a figure that changed with whole evidence is another telling, no loss."""
+    mk = lambda e, d: {"row_kind": "portfolio", "event": e, "session": "2026-11-%02d" % d, "ref": "%s-%d" % (e, d), "body": "{}"}  # noqa: E731
+    assert L._lost([mk(*x) for x in was], [mk(*x) for x in now]) is lost
+
+
+def test_l17_a_stream_that_is_held_back_binds_nothing(monkeypatch, capsys):
+    """The share lost a bar and the index came for the first time: the share's streams are held, so no return of the index is in the ledger, and
+    neither is its source. The next run may take the index from the other table."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    full, t.ledger = t.bars, None
+    bound = lambda: {r["symbol"]: body(r)["source"] for r in t.ledger if r["event"] == "source"}  # noqa: E731
+    t.bars = [r for r in full if r["symbol"] != L.SPY]
+    assert _on(monkeypatch, capsys, t, 33)[0] == 0 and bound() == {"KD1.US": "deep"}
+    t.bars = [r for r in full if (r["symbol"], r["date"]) != ("KD1.US", DAYS[24].isoformat())]
+    assert _on(monkeypatch, capsys, t, 33)[0] == 0 and bound() == {"KD1.US": "deep"} and not any(L._benchmark(r) for r in t.ledger)
+    t.bars = [dict(r, source="research") if r["symbol"] == L.SPY else r for r in full]
+    assert _on(monkeypatch, capsys, t, 33)[0] == 0 and bound() == {"KD1.US": "deep", L.SPY: "research"} and any(L._benchmark(r) for r in t.ledger)
+
+
+@pytest.mark.parametrize("who", [L.SPY, "KD1.US"])
+@pytest.mark.parametrize("first", ["nothing", "a few days before", "all but the session itself", "a few days and the session", "every day around it and not the session"])
+def test_l17_a_window_that_measures_nothing_gives_way_to_the_next(monkeypatch, capsys, who, first):
+    """Two decisions of one name. The deep history holds too little around the first one and ends there, the research tables hold the days
+    of the second: the name, and the index, are followed from the second on, and what cannot be told of the first says so."""
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, receipt(E, primary=[("KD1.US", "NO BUY")], prices={"KD1.US": 100.0})))      # passed over: the portfolio waits for no price of it
+    at, t.ledger = DAYS.index(E), None
+    keep = {"nothing": range(0), "a few days before": range(at - 5, at), "a few days and the session": range(at - 5, at + 1), "every day around it and not the session": [*range(at), at + 1], "all but the session itself": range(at) if who == L.SPY else range(at - 5, at)}[first]
+    old = [r for r in t.bars if r["symbol"] == who and DAYS.index(dt.date.fromisoformat(r["date"])) in keep]
+    t.bars = [r for r in t.bars if r["symbol"] != who] + old + [dict(r, source="research") for r in t.bars if r["symbol"] == who and r["date"] > E.isoformat()]
+    t.sealed += _sealed(DAYS[47], BUY1(DAYS[47]))
+    assert _on(monkeypatch, capsys, t, 49)[0] == 0
+    after = {r["decision_session"]: body(r) for r in t.ledger if r["event"] == "after_1"}
+    assert after[DAYS[47].isoformat()]["net"] is not None and after[DAYS[47].isoformat()]["spy"] is not None
+    assert [(body(r)["source"], r["session"]) for r in t.ledger if r["event"] == "source" and r["symbol"] == who] == [("research", DAYS[47].isoformat())]
+    assert (after.get(E.isoformat()) or {}).get("spy") is None and (who == L.SPY or E.isoformat() not in after)
+
+
+def test_l17_the_index_is_bound_for_the_first_decision_when_it_can_be(monkeypatch, capsys):
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()), (DAYS[27], BUY1(DAYS[27])))
+    assert [(body(r)["source"], r["session"]) for r in t.ledger if r["event"] == "source" and r["symbol"] == L.SPY] == [("deep", E.isoformat())]
+    assert L.source_of({"deep": []}, [], DAYS, ["2026-11-05", "2026-11-06"]) == (None, "2026-11-05")
+    full, t.ledger = t.bars, None
+    t.bars = [r for r in full if r["symbol"] != L.SPY or r["date"] >= DAYS[6].isoformat()]      # it needs no days for a first stop, as a share does
+    assert _on(monkeypatch, capsys, t, 33)[0] == 0
+    assert [(body(r)["source"], r["session"]) for r in t.ledger if r["event"] == "source" and r["symbol"] == L.SPY] == [("deep", E.isoformat())]
+    spy = {"deep": [r for r in full if r["symbol"] == L.SPY and r["date"] <= E.isoformat()]}
+    assert L.source_of(spy, [], DAYS[:26], [E.isoformat()], True) == L.source_of(spy, [], DAYS, [E.isoformat()], True) == ("deep", E.isoformat())      # on the evening of the session, and where nothing better comes
+    two = {"deep": spy["deep"][-2:-1], "research": [dict(r, source="research") for r in full if r["symbol"] == L.SPY and DAYS[26].isoformat() <= r["date"] <= DAYS[27].isoformat()]}
+    assert L.source_of(two, [], DAYS[:28], [E.isoformat(), DAYS[27].isoformat()], True) == ("research", DAYS[27].isoformat())
+
+
+TRIAL = lambda day=E: receipt(day, primary=[("KD1.US", "BUY")], cls="rehearsal")  # noqa: E731
+
+
+def test_l17_the_rehearsals_begin_with_the_first_one_that_was_proved(monkeypatch, capsys):
+    """P2 of 4892dde7: whatever the first session of record is. What has begun keeps its beginning, also when an older proof is read later."""
+    first = lambda t: [body(r)["first"] for r in t.ledger or [] if r["event"] == "settings" and r["class"] == "rehearsal"]  # noqa: E731
+    on = dict(TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_LEDGER_FROM="2027-01-04")
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    t.ledger, two = None, DAYS[26]
+    t.sealed = _sealed(two, TRIAL(two)) + _sealed(E, TRIAL(), proofs=False) + _sealed(DAYS[33], TRIAL(DAYS[33]))
+    assert _run(monkeypatch, capsys, t, dt.datetime.combine(DAYS[25], dt.time(23, 50), tzinfo=dt.timezone.utc), **on)[0] == 0 and not t.ledger      # of sessions that are over alone
+    rc, said = _run(monkeypatch, capsys, t, AT(32), **on)
+    assert rc == 0 and first(t) == [two.isoformat()] and {r["class"] for r in t.ledger} == {"rehearsal"} and any(r["event"] == "after_1" for r in t.ledger), said
+    t.sealed = _sealed(two, TRIAL(two)) + _sealed(E, TRIAL()) + _sealed(DAYS[33], TRIAL(DAYS[33]))
+    rc, said = _run(monkeypatch, capsys, t, AT(33), **on)
+    assert rc == 0 and first(t) == [two.isoformat()] and {r["session"] for r in t.ledger if r["event"] == "decision"} == {two.isoformat(), DAYS[33].isoformat()}, said
+    rc, said = _run(monkeypatch, capsys, t, AT(33), **on, TFB_PAPER_REHEARSAL_FROM=E.isoformat())      # another beginning is another ledger: it is not taken over
+    assert rc == 1 and "rehearsal: stopped: Unbound: the settings are not those" in said
+    rc, said = _run(monkeypatch, capsys, t, AT(33), **on, TFB_PAPER_REHEARSAL_FROM=two.isoformat())
+    assert rc == 0, said
+    t.sealed = []                                                            # and a ledger that was begun does not begin anew because its proofs do not answer
+    rc, said = _run(monkeypatch, capsys, t, AT(33), **on)
+    assert rc == 1 and _events(t, "bound", "rehearsal") == ["absent"] and first(t) == [two.isoformat()]
+
+
+def test_l17_the_two_classes_begin_each_by_itself(monkeypatch, capsys):
+    t, _n, _s = _ledger(monkeypatch, capsys, (E, BUY1()))
+    t.ledger, t.sealed = None, _sealed(E, TRIAL()) + _sealed(DAYS[30], BUY1(DAYS[30]))
+    rc, said = _run(monkeypatch, capsys, t, AT(33), TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_LEDGER_FROM=DAYS[30].isoformat())
+    assert rc == 0 and {r["class"]: body(r)["first"] for r in t.ledger if r["event"] == "settings"} == {"rehearsal": E.isoformat(), "of record": DAYS[30].isoformat()}, said
+    asked, real = [], Tables.query
+    monkeypatch.setattr(Tables, "query", lambda self, sql: (asked.append(sql) if dr.TABLE in sql else None, real(self, sql))[1])
+    for more, since in (({}, L.EARLIEST), ({"TFB_PAPER_REHEARSAL_FROM": E.isoformat()}, E.isoformat()), ({"TFB_PAPER_REHEARSAL_FROM": DAYS[31].isoformat()}, DAYS[30].isoformat())):      # what the store is asked for reaches back to it
+        _run(monkeypatch, capsys, t, AT(33), TFB_PAPER_LEDGER_FROM=DAYS[30].isoformat(), **more)
+        assert "session >= DATE" in asked[-1] and since in asked[-1], (more, asked[-1])

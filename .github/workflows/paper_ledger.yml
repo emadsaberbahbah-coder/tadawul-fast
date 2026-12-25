@@ -73,7 +73,7 @@ jobs:
           TFB_BQ_LOCATION: "US"
           TFB_PAPER_START_SAR: ${{ vars.TFB_PAPER_START_SAR || '80000' }}
           TFB_PAPER_LEDGER_FROM: ${{ vars.TFB_PAPER_LEDGER_FROM || '2027-01-04' }}
-          TFB_PAPER_REHEARSAL_FROM: ${{ vars.TFB_PAPER_REHEARSAL_FROM || '' }}   # the rehearsals are a ledger of their own: blank = where the decisions of record begin
+          TFB_PAPER_REHEARSAL_FROM: ${{ vars.TFB_PAPER_REHEARSAL_FROM || '' }}   # the rehearsals are a ledger of their own: blank = it begins with the first one that was proved
           TFB_PAPER_LEDGER_WRITE: ${{ vars.TFB_PAPER_LEDGER_WRITE || 'off' }}
         run: |
           set +e

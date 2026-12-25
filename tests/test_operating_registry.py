@@ -145,7 +145,7 @@ def test_o1_what_the_reviewer_ruled_on_0_7_0():
     from scripts import paper_ledger as pl
     from scripts import paper_portfolio as pf
     from scripts import plan_publication as pp
-    assert REG["version"] == "0.9.0" and len(REG["ruled_by_the_reviewer_on_0_7_0"]) == 5 and len(REG["ruled_by_the_reviewer_on_0_8_0"]) == 6
+    assert REG["version"] == "0.10.0" and len(REG["ruled_by_the_reviewer_on_0_9_0"]) == 6 and len(REG["ruled_by_the_reviewer_on_0_7_0"]) == 5 and len(REG["ruled_by_the_reviewer_on_0_8_0"]) == 6
     O5, ledger = REG["O5_counterfactuals"], REG["O2_evidence"]["of_the_paper_ledger"]
     assert len(ledger["bound_once"]) == 4 and "ten sessions" in ledger["waited_for"] and pl.WAIT == 10 and pl.ENDED == ("contradicted", "withdrawn")
     assert set(O5["when_evidence_stops_answering"]) == {"a_price_or_an_event", "a_decision", "a_contradiction", "other_settings_or_broken_ties", "never_mixed"}
@@ -156,6 +156,9 @@ def test_o1_what_the_reviewer_ruled_on_0_7_0():
     assert set(risks) == {"planned_stop_risk", "shock_state_floor", "gap_exposure", "in_a_report"} and "15 %" in risks["shock_state_floor"] and ep.knobs()["state_floor_pct"] == 15.0
     assert "not the most that can be lost" in risks["shock_state_floor"] and pf.GAPS_PCT == (5, 10, 20)
     assert {f for x in pp.PRODUCERS.values() for f in x} <= set(REG["parents"]) and "calendar_sync" in REG["settings_note"]
+    before = O5["when_evidence_stops_answering"]
+    assert "a number of its own" in before["a_decision"] and "the first one that was proved" in before["never_mixed"] and "ends at a later gap" in before["a_price_or_an_event"]
+    assert "same picks on the same tickets" in json.dumps(REG, ensure_ascii=False)
     text = (ROOT / "scripts" / "paper_ledger.py").read_text(encoding="utf-8")
     assert "only a registered amendment goes on from there" in text
 
