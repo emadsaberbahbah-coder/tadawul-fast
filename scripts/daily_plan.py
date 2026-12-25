@@ -5144,6 +5144,8 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
     root, env = Path(__file__).resolve().parents[1], dict(os.environ)
     look = dict(who, tables=tables, used_at=plan_publication.stamp(used_at or at), names=evidence_of([text(d["Symbol"]) for d in today_rows], sources, cal), board=dict(board_now, whole=bool(
         board_now["whole"] and state["verified"] and state["finished"] and state["today"])))
+    look["crossed"] = [text(d["Symbol"]).upper() for d in today_rows if stop_crossed(d, (sources.get(text(d["Symbol"]).upper()) or {}).get("price"),
+                       (sources.get(text(d["Symbol"]).upper()) or {}).get("quote_at"), used_at or at, knobs()["quote_max_h"])]      # 1.40.1: also of a pick that has another reason already
     try:
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:

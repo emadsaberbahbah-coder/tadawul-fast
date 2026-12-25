@@ -663,7 +663,7 @@ def test_a6_a_pick_that_was_turned_away_for_another_reason_crosses_its_stop(benc
     assert (not standing(store)) is gone, name
     if gone:
         said = json.loads(next(r["body"] for r in store.data if r["row_kind"] == "withdrawal"))["evidence"]
-        assert said["crossed_its_stop"] == [{"price": 40.0, "quote_at": "2026-11-10T11:55:00Z", "used_at": said["crossed_its_stop"][0]["used_at"], "stop": "46.0"}] and float(S.ledger(bench, DAY6)[0]["Stop"]) == 46.0 and "earnings" in said["transitions"][-1]["why"]
+        assert said["crossed_its_stop"][:1] == [{"at": said["crossed_its_stop"][0]["used_at"], "price": 40.0, "quote_at": "2026-11-10T11:55:00Z", "used_at": said["crossed_its_stop"][0]["used_at"], "stop": "46.0"}] and float(S.ledger(bench, DAY6)[0]["Stop"]) == 46.0 and "earnings" in said["transitions"][-1]["why"]
 
 
 def test_a6_the_words_of_a_status_withdraw_nothing(bench, monkeypatch, tmp_path):
@@ -679,7 +679,7 @@ def test_a6_the_words_of_a_status_withdraw_nothing(bench, monkeypatch, tmp_path)
     assert then["sources"]["primary"]["withdraws_on"] == "a stop" and R.withdrawn_since(doc, then, "primary", S.utc("12:05")) == ["QQA.US"]
     pub = then["evidence"]["publication"]
     for price, quote, want in ((40.0, "2026-11-10T11:55:00Z", ["QQA.US"]), (50.0, "2026-11-10T11:55:00Z", []), (40.0, None, []), (40.0, "2026-11-10T12:00:01Z", []), (40.0, "2026-11-05T11:55:00Z", [])):
-        for x in (pub["transitions"][-1], pub["status"]["names"]["QQA.US"]):
+        for x in (pub["transitions"][-1], pub["status"]["names"]["QQA.US"], *pub["crossings"]):
             x.update(price=price, quote_at=quote)
         assert " is at or below the stop " in pub["transitions"][-1]["why"] and R.withdrawn_since(doc, then, "primary", S.utc("12:05")) == want, (price, quote)
 
@@ -739,6 +739,203 @@ def test_a6_no_order_of_events_gives_a_purchase_that_nobody_stands_by(bench, mon
     if crossed:
         assert not standing(store), seed
     assert len({r["receipt_id"] for r in store.seals() if r["kind"] == "rehearsal-primary"}) <= 1
+
+# ----------------------------------------------------------------------------- A7: the review of ef43203f: what is proved is what was read, and a crossing is kept
+def proofs(store, kind="rehearsal-primary"):
+    return [r for r in store.data if r["row_kind"] == "proof" and r["kind"] == kind]
+
+
+@pytest.mark.parametrize("which", ["primary", "rebound_list"])
+@pytest.mark.parametrize("change,proved", [({}, True), ({"Status": "WAIT"}, False), ({"Qty": 19}, False), ({"Stop": 45.0}, False), ({"Status Reason": "inside the zone"}, True)])
+def test_a7_a_seal_that_lands_late_is_held_to_the_run_that_would_prove_it(monkeypatch, which, change, proved):
+    """The first run's seal is written while the second one works: its name is taken, and the second run reads a seal that is not its own. A run
+    that stands by the same picks proves it, later too; the other list goes its own way."""
+    T, day, key = S.T, "2027-01-04", "rehearsal-" + which
+    two = [T.row(), T.row("QQB.US", Rank=901, labels="SECOND SOURCE - the rebound list of 2027-01-03, place 1")]
+    store = T.Store(cut=(4 if which == "primary" else 5, "after"))
+    with pytest.raises(ConnectionError):
+        R.record(store, T.receipt(T.run(two)), "1")
+    store.cut, late = None, store.data.pop()
+    assert (late["kind"], late["row_kind"]) == (key, "seal")
+    real, came = store.add, []
+
+    def add(row, job):
+        if row["row_kind"] == "seal" and row["kind"] == key and not came:
+            store.data.append(late)
+            came.append(1)
+        return real(row, job)
+    monkeypatch.setattr(store, "add", add)
+    now = [dict(r, **change) if (r["Symbol"] == "QQA.US") == (which == "primary") else r for r in two]
+    R.record(store, T.receipt(T.run(now)), "2", lambda: [])
+    assert came and bool(proofs(store, key)) is proved and len(proofs(store, "rehearsal-" + ("rebound_list" if which == "primary" else "primary"))) == 1
+    R.record(store, T.receipt(T.run(two)), "3", lambda: [])                   # one that stands by the first run's picks
+    end = R.decision_of(store.data, day, True)
+    assert end["sources"][which] == json.loads(R.canonical(T.receipt(T.run(two))))["sources"][which] and len(store.seals()) == 2
+
+
+@pytest.mark.parametrize("still", [True, False])
+@pytest.mark.parametrize("gone", ["seal", "body", "body, torn"])
+def test_a7_a_proof_names_the_reading_that_held_what_it_proves(monkeypatch, still, gone):
+    """The last reading comes back without a row, or with a body that is not whole: nothing is proved on it, and the next run's reading proves the
+    same seal."""
+    store, hidden, sealed_ = S.T.Store(), [], []
+    rows, add = store.rows, store.add
+    monkeypatch.setattr(store, "add", lambda r, job: (add(r, job), sealed_.append(r["kind"]) if r["row_kind"] == "seal" else None)[0])
+
+    def read(day):
+        got, now, job = rows(day)
+        if len(sealed_) == 2 and len(hidden) < (2 if still else 1):           # the reading after the seals, and the one after the calendar
+            hidden.append(job)
+            if still and len(hidden) == 1:
+                return got, now, job
+            got = [dict(r, body=r["body"][:-1]) if r["row_kind"] == "body" and gone == "body, torn" else r for r in got if r["row_kind"] != gone]
+        return got, now, job
+    monkeypatch.setattr(store, "rows", read)
+    with pytest.raises(RuntimeError, match="was not read back|does not hold"):
+        R.record(store, S.T.receipt(), "1", (lambda: []) if still else None)
+    assert not [r for r in store.data if r["row_kind"] == "proof"]
+    assert R.record(store, S.T.receipt(), "2", (lambda: []) if still else None) == "sealed"
+    assert not {json.loads(r["body"])["job"] for r in store.data if r["row_kind"] == "proof"} & set(hidden[-1:])
+
+
+def turned_away(bench, monkeypatch, tmp_path):
+    """A purchase of record that a near report has turned away since, beside a dividend tab that is damaged: only its stop withdraws it."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    assert standing(store) and step(monkeypatch, tmp_path, "11:30", 2, dates="2026-11-12") == 0
+    bench.tabs["Dividend_Events"] = Sheet([["Symbol", "Amount"]])
+    return store
+
+
+def prices(bench, price, at, torn=False):
+    page = [[c.replace("2026-11-10 11:55:00", "2026-11-10 %s:00" % at) for c in r] for r in falls(bench, price).values]
+    bench.tabs["Global_Markets"] = Sheet(page + ([[""] * 3 + ["9"] * 5] if torn else []))
+
+
+@pytest.mark.parametrize("name,looks,gone", [
+    ("a crossing that no receipt saw", [("40", 0, 0), ("50", 0, 1)], True), ("and the look after it on damaged prices", [("40", 0, 0), ("50", 1, 1)], True), ("a crossing on damaged prices alone", [("40", 1, 0), ("50", 0, 1)], False),
+    ("the first on damaged prices, the second on whole ones", [("40", 1, 0), ("40", 0, 0), ("50", 0, 1)], True), ("none", [("50", 0, 0), ("49", 0, 1)], False), ("three looks ago", [("40", 0, 0), ("50", 0, 0), ("50", 0, 0), ("50", 0, 1)], True), ("twice", [("40", 0, 0), ("40", 0, 0), ("50", 0, 1)], True)])
+def test_a7_a_crossing_is_kept_until_the_withdrawal_is_proved(bench, monkeypatch, tmp_path, name, looks, gone):
+    """P1-3 of ef43203f: "Preserve the first qualifying crossing ... A subsequent price recovery must not erase it"."""
+    store, minute = turned_away(bench, monkeypatch, tmp_path), 12 * 60
+    clock = lambda m: "%02d:%02d" % (m // 60, m % 60)  # noqa: E731
+    for price, torn, receipt in [("50", 0, 1), *looks]:
+        prices(bench, price, clock(minute - 5), torn)
+        assert S.run(bench, now=S.utc(clock(minute)), monkeypatch=monkeypatch) == 0
+        if receipt:
+            S.receipt_step(bench, store, S.utc(clock(minute + 5)), tmp_path)
+        minute += 20
+    assert (not standing(store)) is gone, name
+    kept = S.record(bench).get("crossings") or []
+    first = next(((n, p) for n, (p, torn, _r) in enumerate(looks) if p == "40" and not torn), None)
+    assert [(c["symbol"], c["price"], c["at"][11:16]) for c in kept] == ([("QQA.US", 40.0, clock(12 * 60 + 20 * (first[0] + 1)))] if first else [])      # the first one on whole prices, once
+    if gone:
+        said = json.loads(next(r["body"] for r in store.data if r["row_kind"] == "withdrawal"))["evidence"]["crossed_its_stop"]
+        assert said[0]["price"] == 40.0 and said[0]["stop"] == "46.0" and said[0]["at"] == kept[0]["at"] and said[0]["quote_at"] < said[0]["used_at"]
+
+
+def test_a7_what_else_a_later_look_says_keeps_no_crossing_back(monkeypatch):
+    """A pick beside it without a verdict, a call without a time or of a later one, a look of hours ago: each keeps the list from authorizing, and none
+    from withdrawing what has crossed its stop."""
+    T, two = S.T, [S.T.row(), S.T.row("QQB.US", Rank=2)]
+    first = T.receipt(T.run(two))
+    assert first["sources"]["primary"]["bought"] == 2
+    gone = [dict(two[0], Status="INVALIDATED"), two[1]]
+    late = lambda rows=gone, **kw: T.receipt(T.run(rows, pub=T.later(rows, was=two, **kw)))  # noqa: E731
+    assert R.withdrawn_since(first, late(), "primary", T.OPENS) == ["QQA.US"]
+    check = late([gone[0], dict(two[1], Status="CHECK")])
+    assert check["sources"]["primary"]["withdraws_on"] == "a stop" and "a pick has no verdict (CHECK)" in check["sources"]["primary"]["faults"] and R.withdrawn_since(first, check, "primary", T.OPENS) == ["QQA.US"]
+    for change, want in ((dict(price=45.0), ["QQA.US"]), (dict(price=50.0), []), (dict(price=45.0, quote_at=None), [])):
+        pub = T.pp.read(T.later([gone[0], dict(two[1], Status="CHECK")], was=two))
+        pub["transitions"][-2].update(change)
+        pub["status"]["names"]["QQA.US"].update(price=50.0)
+        assert pub["transitions"][-2]["symbol"] == "QQA.US"
+        then = T.receipt(T.run([gone[0], dict(two[1], Status="CHECK")], pub=T.pp.cells(pub)))
+        assert R.withdrawn_since(first, then, "primary", T.OPENS) == want, change
+    pub = T.pp.read(T.later(gone, was=two))
+    pub["transitions"][-1].update(price=50.0)
+    pub["status"]["names"]["QQA.US"].update(price=50.0)
+    kept = {"row": 1, "symbol": "QQB.US", "at": pub["status"]["at"], "used_at": pub["status"].get("used_at") or pub["status"]["at"], "price": 45.0, "quote_at": "2027-01-04T12:45:00Z"}
+    for c, want in ((kept, []), (dict(kept, row=0), []), (dict(kept, symbol="QQA.US"), []), (dict(kept, row=0, symbol="QQA.US"), ["QQA.US"])):      # a crossing is of its own row and name
+        then = T.receipt(T.run(gone, pub=T.pp.cells(dict(pub, crossings=[c]))))
+        then["sources"]["primary"]["withdraws_on"] = "a stop"
+        assert R.withdrawn_since(first, then, "primary", T.OPENS) == want, c
+    monkeypatch.setitem(R.PAGE_MAX_H, "Daily_Plan", 0.1)
+    old = late()
+    assert old["sources"]["primary"]["day"] == "technical" and any("last looked at more than" in f for f in old["sources"]["primary"]["faults"]) and R.withdrawn_since(first, old, "primary", T.OPENS) == ["QQA.US"]
+
+
+def test_a7_a_withdrawal_that_was_written_is_proved_by_any_later_run():
+    """And by nobody else's word: a row of another receipt, of a name that was not to be bought, or one that does not say what it was written with."""
+    T, day = S.T, "2027-01-04"
+    store = T.Store()
+    R.record(store, T.receipt(), "1")
+    n = len(store.data)
+    real = store.add
+    store.add = lambda r, job: (_ for _ in ()).throw(RuntimeError("503")) if r["row_kind"] == "withdrawal_proof" else real(r, job)
+    with pytest.raises(RuntimeError):
+        R.record(store, T.gone(), "2")
+    store.add = real
+    assert [r["row_kind"] for r in store.data[n:]] == ["withdrawal"] and not R.withdrawals_of(store.data, day, True)
+    row = store.data[-1]
+    said = json.loads(row["body"])
+    for bad in (dict(row, body=row["body"] + " "), dict(row, receipt_id="another"), *(dict(row, body=b, sha256=R.digest(b)) for b in (R.canonical(dict(said, symbol="QQP.US")), R.canonical(dict(said, receipt_id="another")), R.canonical(dict(said, source="rebound_list")))),
+                dict(row, written_at=row["written_at"] - dt.timedelta(days=1))):
+        store.data[-1] = bad
+        assert R.unproved(store.data, day, "rehearsal-primary", R.sealed(store.data, day)["rehearsal-primary"], set()) == []
+    store.data[-1] = row
+    assert R.record(store, T.receipt(), "3") == "already sealed: 1 purchase(s) withdrawn since"      # a run that reads the pick as it was sealed
+    assert list(R.withdrawals_of(store.data, day, True)) == [KEY] and R.record(store, T.gone(), "4") == "already sealed: nothing written"
+
+
+def test_a7_a_withdrawal_is_proved_by_a_reading_that_held_it_whole(monkeypatch):
+    T, day, store = S.T, "2027-01-04", S.T.Store()
+    R.record(store, T.receipt(), "1")
+    rows, torn = store.rows, []
+
+    def read(what):
+        got, now, job = rows(what)
+        if any(r["row_kind"] == "withdrawal" for r in got) and not torn:
+            torn.append(job)
+            got = [dict(r, body=r["body"][:-1]) if r["row_kind"] == "withdrawal" else r for r in got]
+        return got, now, job
+    monkeypatch.setattr(store, "rows", read)
+    with pytest.raises(RuntimeError, match="a withdrawal was not read back"):
+        R.record(store, T.gone(), "2")
+    assert "withdrawal_proof" not in store.kinds() and "1 purchase(s)" in R.record(store, T.gone(), "3")
+    said = [json.loads(r["body"])["job"] for r in store.data if r["row_kind"] == "withdrawal_proof"]
+    assert list(R.withdrawals_of(store.data, day, True)) == [KEY] and len(said) == 1 and said[0] not in torn
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_a7_no_order_of_looks_and_receipts_loses_a_crossing(bench, monkeypatch, tmp_path, seed):
+    """Six looks at random after the report has turned the pick away - the price under or over its stop, prices that are damaged, receipts that are
+    skipped or that fail at any write: at the end the purchase is withdrawn when, and only when, one look on whole prices showed it under its stop."""
+    rnd, store, minute, crossed = random.Random(seed), turned_away(bench, monkeypatch, tmp_path), 12 * 60, False
+    clock = lambda m: "%02d:%02d" % (m // 60, m % 60)  # noqa: E731
+    real = S.T.Store.add
+    for _look in range(6):
+        price, torn = rnd.choice(["50", "50", "50", "40"]), rnd.random() < 0.3
+        prices(bench, price, clock(minute - 5), torn)
+        assert S.run(bench, now=S.utc(clock(minute)), monkeypatch=monkeypatch) == 0
+        crossed = crossed or (price == "40" and not torn)
+        fails = rnd.choice(["skipped", None, "withdrawal", "withdrawal_proof"])
+        after = rnd.random() < 0.5
+
+        def add(self, r, job):
+            if r["row_kind"] == fails and not after:
+                raise RuntimeError("503")
+            done = real(self, r, job)
+            if r["row_kind"] == fails:
+                raise RuntimeError("no answer")
+            return done
+        if fails != "skipped":
+            with monkeypatch.context() as m:
+                m.setattr(S.T.Store, "add", add)
+                S.receipt_step(bench, store, S.utc(clock(minute + 3)), tmp_path)
+        assert standing(store) or crossed, (seed, "withdrawn on nothing")
+        minute += 18
+    assert S.receipt_step(bench, store, S.utc(clock(minute)), tmp_path) == 0
+    assert standing(store) is not crossed, seed
 
 
 def test_pins_and_ci():

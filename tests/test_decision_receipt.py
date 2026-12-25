@@ -277,6 +277,9 @@ def test_d3_each_fault_of_the_day_makes_both_sources_technical(name):
         assert {k: v["day"] for k, v in got["sources"].items()} == {"primary": "technical", "rebound_list": "NO BUY"}
         return
     assert all(s["day"] == "technical" and s["faults"] for s in got["sources"].values()) and got["readiness"]["evidence"]["word"] == "BLOCK"
+    if name == "old status":                                                  # a look of hours ago authorizes nothing, and shows all the same that a stop was crossed (P1-3 of ef43203f)
+        assert all(v["withdraws_on"] == "a stop" for v in got["sources"].values())
+        return
     assert all(x["original"] is None and x["recommended"] is None for v in got["sources"].values() for x in v["decisions"])
 
 

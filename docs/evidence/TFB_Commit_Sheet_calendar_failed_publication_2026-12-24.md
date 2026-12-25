@@ -29,6 +29,9 @@ P1-1, an interrupted seal that was proved after adverse evidence: points 4 and 5
 ## After the review of eaf15b1a (HOLD: 8 of the reviewer's 19 cases failed)
 P1-1, a calendar run that began between the seal and its proof: point 4. P1-2, an older seal that was proved for a pick that waits or was withdrawn: point 5. P1-3, a crossed stop behind an earlier reason: point 6; a pick that a report had turned away first and whose price crosses its stop at a later look is withdrawn too. P1-4, a tab's row under another spelling of the pick: the lookup is by security (`plan_publication.security_key`), as in the cut.
 
+## After the review of ef43203f (HOLD: 12 of the reviewer's 17 cases failed)
+P1-1, a seal that landed while a second run was at work and was taken for that run's own: every economic seal is held to the run that would prove it, immediately before the proof. P1-2, a proof that named a reading which had not held the seal or its body: what is proved is what the last reading holds, whole. P1-3, a crossing between two looks that no receipt saw, or whose withdrawal was cut off: the plan's record keeps the first look on whole prices that shows a pick at or under its stop (`crossings`), and a withdrawal that was written is proved by any later run, whatever the price does since. P1-4, a call without a time, or of a later one, that kept the ticket out of the receipt and with it the crossing: a withdrawal on a stop needs the plan's record, whole and in order, of the very cut, and a price, its time and the tables of its own look. A pick beside it without a verdict, damaged prices at another look and a last look of hours ago keep it back no longer either; each still keeps the list from authorizing anything.
+
 ## What leaves no mark
 A dry run; a run with `TFB_PLAN_PUBLICATION` off; a run that stops before it asks (a decision page that is not whole). Those know nothing new, and the last whole page stands for its 36 hours.
 
@@ -37,7 +40,7 @@ A run that fails after it asked makes the next day's main list technical unless 
 The first run after the merge gives the mark and the record their names. Until it has published, the main list's day is technical.
 
 ## Tests
-`tests/test_calendar_attempts.py`: 151 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 24 days at random (price, calendar run, store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py` and `_eaf15b1a.py`: the reviewer's 10, 24 and 19, byte for byte. 74 deliberate faults, all caught. In `tests/test_decision_receipt.py` five expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
+`tests/test_calendar_attempts.py`: 207 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py` and `_ef43203f.py`: the reviewer's 10, 24, 19 and 17, byte for byte. 100 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
 
 ## Rollback
 Revert the commit. The tab may stay; nothing else reads it.

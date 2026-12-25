@@ -12,7 +12,11 @@ what it read ("calendar_now"); a decision that is sealed already follows the pla
 seal without its proof has authorized nothing: it is proved by a run whose own receipt speaks for that list and stands by the same picks with
 the same tickets (as_before). And what allowed a purchase is not asked of what withdraws it (faults(stops=True), withdrawn_since): a price
 that has crossed its stop needs the plan's record and whole price tables - and the price, its time and the stop say that it has, not the
-words of the status (crossings, daily_plan.stop_crossed). (P1-1 to P1-3 of ChatGPT's reviews of b30e26fd and of eaf15b1a.)
+words of the status (crossings, daily_plan.stop_crossed), nor what else a later look says: a call's time, a pick beside it without a verdict,
+the prices of another look. The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
+and a withdrawal that was written is proved by any later run (unproved). (P1-1 to P1-3 of ChatGPT's reviews of b30e26fd and of eaf15b1a.) What
+is proved is what the last reading holds, seal and whole body, and what this run stands by - also a seal that landed while it was at work
+(P1-1 and P1-2 of its review of ef43203f).
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
 v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement before the freeze). A receipt is of record only for a
 session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
@@ -125,7 +129,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -355,8 +359,8 @@ def cut_faults(record: Dict[str, Any], reg: Dict[str, Any], now: _dt.datetime, s
     render = _riyadh(made.get("render"), made.get("render_at"))
     changed = {m.get("at") for m in record.get("transitions") or []}          # what the plan says of a row now was given by the last look, or by one that changed it
     damaged = [plan_publication.tables_fault(made.get("tables")), *(x.get("tables_fault", "not said") for n, x in enumerate(looks) if x.get("made") or x.get("at") in changed or n == len(looks) - 1)]
-    if stops:                                                                 # neither the calendar nor the dividend tab says anything of a price under its stop
-        damaged = ["" if set(str(w).rsplit(": ", 1)[-1].split(", ")) <= {"Calendar_Events", "Dividend_Events"} else w for w in damaged]
+    if stops:                                                                 # each price that has crossed its stop is held to the tables of its own look (crossings)
+        damaged = []
     out += [w for w in damaged[:1] if w] or ["a look that the day's status rests on: %s" % w for w in damaged if w][:1]
     if at is not None and (render is None or render > at or render.astimezone(RIYADH).date() != at.astimezone(RIYADH).date()):
         out.append("the main page's render has no time of that day before the cut")
@@ -389,8 +393,10 @@ def faults(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, reg:
     """What keeps the evidence of each source from being whole: {"primary": [...], "rebound_list": [...]}; a source that is switched off
     is not in it. A fault of the plan's record or of the cut is a fault of both. stops (1.0.5; P1-2 of ChatGPT's review of b30e26fd: "Separate
     the evidence required to authorize a purchase from the evidence required to withdraw an existing purchase"): only what a purchase
-    that is sealed already can be withdrawn on when its price has crossed its stop - not what allowed it (the calendar, the dividends, the
-    decision of the session before)."""
+    that is sealed already can be withdrawn on when its price has crossed its stop: the plan's record, whole and in its order, of the very cut. Not
+    what allowed it (the calendar, the dividends, the decision of the session before), and not what else the later looks say - the time of
+    a call, a pick beside it without a verdict, the prices of another look, how long ago the last one was (P1-3 of its review of eaf15b1a and
+    what follows from it). The price itself, its time and the tables of its own look are held by crossings()."""
     both: List[str] = []
     if not run:
         return {s: ["the action plan left no run"] for s in SOURCES}
@@ -451,7 +457,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
             t = _when_iso(at_)
             if t is None or t > now or t >= opens:
                 both.append("the time of the %s is missing or in the future" % what)
-            elif what == "status" and now - t > _dt.timedelta(hours=PAGE_MAX_H["Daily_Plan"]):
+            elif what == "status" and not stops and now - t > _dt.timedelta(hours=PAGE_MAX_H["Daily_Plan"]):
                 both.append("the plan was last looked at more than %g hours ago" % PAGE_MAX_H["Daily_Plan"])
         later = cut_faults(record, reg or {}, now, stops)                    # of this cut; a source that has decided on an earlier one is not touched
         whole = plan_publication.source_faults(record)
@@ -471,14 +477,14 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
             own[source] += [again[source]] if again.get(source) else []
         if own["primary"] and list_.get("read") and list_.get("page_sha256") and "rebound_list" in own:
             own["rebound_list"].append("it was bought from with the seats that the primary list left, and that list's evidence was not whole")
-        for source in own:
+        for source in own if not stops else ():
             own[source] += last.get(source, [])
         if "primary" in own:                                                 # 1.0.5: after the seats - what the rebound list was left, it was left at the cut
             own["primary"] += since_faults(since, plan_publication.by_name(grid, day.isoformat()), reg or {})
         done = settled(record, day, reg, klass, proved)
         own = {s: [] if s in done else [*later, *v] for s, v in own.items()}
         moved: Dict[int, List[str]] = {}
-        for m in record.get("transitions") or []:
+        for m in (record.get("transitions") or []) if not stops else ():
             wrong = transition_fault(m)
             if wrong:
                 moved.setdefault(m.get("row"), []).append(wrong)
@@ -500,7 +506,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
                     say("a diagnostic row carries a status, or does not say why its list's day is technical")
             elif plan_publication.is_technical(first["Labels"]) != bool(again.get(source)):
                 say("a row says that its list's day is technical and the cut's evidence does not, or the other way round")
-            elif pick:
+            elif pick and not stops:
                 status = r["Status"].upper()
                 if status not in STATUS:
                     say("a pick has no verdict (%s)" % (status if status == "CHECK" else "its status is not known"))
@@ -1196,17 +1202,23 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
     if now >= opens:
         return "too late: the seal was not read back before the open and does not count"
     seals = {k: seal_of(rows, k) for k in want + left}
-    if any((s["receipt_id"], s["sha256"]) not in _bodies(rows, day) for s in seals.values()):
-        raise RuntimeError("a seal names a body that is not there or not whole")
     if still is not None and ns + "primary" in seals:
         if still():                                                           # a run of the calendar that began after the seal was written is an outstanding attempt all the same
             del seals[ns + "primary"]
             _out("the main list's seal is not proved: the earnings calendar has changed since; the next run of the step reads it anew")
-        rows, now, _job = store.rows(day)                                     # the seal is read back after that look, and before the open
+        rows, now, _job = store.rows(day)                                     # the proof is of a reading after that look, before the open
         if now >= opens:
             return "too late: the seal was not read back before the open and does not count"
-        if not seals:
-            return "not proved: the seal does not count; %s" % withdraw(store, receipt, rows, now, run_id)
+    # what is proved is what THE LAST reading holds, seal and whole body, for its job is the one that the proof names (P1-2 of ChatGPT's review of ef43203f)
+    if any(s is None or seal_of(rows, k) is None or (seal_of(rows, k)["receipt_id"], seal_of(rows, k)["sha256"]) != (s["receipt_id"], s["sha256"]) or (s["receipt_id"], s["sha256"]) not in _bodies(rows, day) for k, s in seals.items()):
+        raise RuntimeError("the last reading does not hold a seal, or not its whole body: it proves nothing")
+    # and each of them is one that this run stands by: a seal whose job was slow may be another run's (P1-1 of the same review: its name was taken, and _put() took it for this run's own)
+    other = [k for k in seals if k != ns + "technical" and not as_before(rows, day, k, receipt)]
+    if other:
+        seals = {k: s for k, s in seals.items() if k not in other}
+        _out("a seal that another run wrote is not proved: it names other picks or tickets than this receipt (%s)" % ", ".join(k[len(ns):] for k in other))
+    if not seals:
+        return "not proved: the seal does not count; %s" % withdraw(store, receipt, rows, now, run_id)
     for k, s in seals.items():
         _put(store, dict(row, kind=k, receipt_id=s["receipt_id"], sha256=s["sha256"], row_kind="proof", written_at=_stamp(now),
                          body=canonical({"read_at": _stamp(now), "job": _job})), base % "proof" + "_%s_%s" % (k, digest(_stamp(now) + (run_id or ""))[:12]))
@@ -1263,13 +1275,17 @@ def withdrawn_since(decided: Dict[str, Any], later: Dict[str, Any], source: str,
 
 def crossings(record: Dict[str, Any], ticket: Dict[str, Any], last: Dict[str, Any]) -> List[Dict[str, Any]]:
     """1.0.5 PURE: the prices on the plan's record that are at or below the stop of `ticket` (daily_plan.stop_crossed) - the one that the row's
-    last change was made on, and the one of the record's last look: a pick that a near report had already turned away keeps that word when its
-    price crosses the stop an hour later. What the change says as its reason is for a reader (P1-3 of ChatGPT's review of eaf15b1a)."""
+    last change was made on, the one that the record keeps of a later look ("crossings"), and the one of the last look: a pick that a near
+    report had already turned away keeps that word when its price crosses the stop an hour later, and the price may come back before the
+    next receipt. What the change says as its reason is for a reader (P1-3 of ChatGPT's review of eaf15b1a)."""
     from scripts import daily_plan as dp  # noqa: PLC0415 - one rule
     status, limit = record.get("status") or {}, (((record.get("cut") or {}).get("sizing")) or {}).get("quote_max_h")
     now = (status.get("names") or {}).get(str(ticket.get("Symbol") or "").upper()) or {}
-    said = [{k: x.get(k) for k in ("price", "quote_at", "used_at")} for x in (dict(last, used_at=last.get("used_at") or last.get("at")), dict(now, used_at=status.get("used_at") or status.get("at")))]
-    return [dict(x, stop=ticket.get("Stop")) for n, x in enumerate(said) if x not in said[:n] and dp.stop_crossed(ticket, x["price"], _when_iso(x["quote_at"]), _when_iso(x["used_at"]), limit)]
+    kept = [c for c in record.get("crossings") or [] if c.get("row") == last.get("row") and c.get("symbol") == last.get("symbol")]
+    whole = {(x.get("at"), x.get("used_at") or x.get("at")) for x in record.get("looks") or [] if not plan_publication.price_tables_fault(x.get("tables_fault", "not said"))}
+    said = [dict({k: x.get(k) for k in ("at", "price", "quote_at")}, used_at=x.get("used_at") or x.get("at")) for x in (last, *kept, dict(now, at=status.get("at"), used_at=status.get("used_at")))]
+    return [dict(x, stop=ticket.get("Stop")) for n, x in enumerate(said) if x not in said[:n] and (x["at"], x["used_at"]) in whole
+            and dp.stop_crossed(ticket, x["price"], _when_iso(x["quote_at"]), _when_iso(x["used_at"]), limit)]
 
 
 def withdrawal_evidence(later: Dict[str, Any], sym: str, source: str = "primary") -> Dict[str, Any]:
@@ -1282,16 +1298,40 @@ def withdrawal_evidence(later: Dict[str, Any], sym: str, source: str = "primary"
             "crossed_its_stop": crossings(pub, ticket, moves[-1]) if ticket and moves else []}
 
 
+def unproved(rows: Sequence[Dict[str, Any]], day: str, kind: str, decided: Optional[Dict[str, Any]], done: Collection[Tuple[str, str]]) -> List[Dict[str, Any]]:
+    """1.0.5 PURE: the withdrawals of `kind` that stand in the store without a proof, one for a purchase of the sealed decision (`decided`) that is not
+    in `done`: written after the seal, whole, of that very receipt."""
+    out, source = {}, kind[len(REHEARSAL):] if kind.startswith(REHEARSAL) else kind
+    seal = seal_of(rows, kind) if decided is not None else None
+    bought = {x["symbol"] for x in decided["sources"][source]["decisions"] if x["decision"] == "BUY"} if decided is not None else set()
+    for r in rows if seal is not None else ():
+        if (r["row_kind"], r["session"], r["kind"], r["receipt_id"]) == ("withdrawal", day, kind, seal["receipt_id"]) and r["written_at"] >= seal["written_at"] and digest(r.get("body") or "") == r["sha256"]:
+            said = json.loads(r["body"])
+            if said.get("receipt_id") == seal["receipt_id"] and said.get("source") == source and said.get("symbol") in bought and (source, said["symbol"]) not in done:
+                out.setdefault(said["symbol"], r)
+    return list(out.values())
+
+
 def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], now: _dt.datetime, run_id: str) -> str:
     """The purchases of each source's sealed decision that the plan withdrew since: one row each, read back, and a proof with the time of
-    that reading. Only a run whose own evidence is what a withdrawal needs can say so (withdrawn_since). A withdrawal whose proof is missing is
-    completed."""
+    that reading. Only a run whose own evidence is what a withdrawal needs can say so (withdrawn_since). One that such a run wrote and did not
+    prove is completed by any later run (unproved), whatever the plan's last look reads: the price may have come back since."""
     day, ns = receipt["session"], "" if receipt.get("class") == "of record" else REHEARSAL
     _start, opens = window_of(day)
     name = "tfb_receipt_%%s_%s_%%s" % day.replace("-", "")
-    done, n, have = withdrawals_of(rows, day, bool(ns)), 0, sealed(rows, day)
+    done, n, have = set(withdrawals_of(rows, day, bool(ns))), 0, sealed(rows, day)
+    before = len(done)
     for source in SOURCES:
         kind = ns + source
+        if unproved(rows, day, kind, have.get(kind), done):
+            rows, now, job = store.rows(day)
+            if now >= opens:
+                return "too late: a withdrawal was not read back before the open and does not count"
+            for r in unproved(rows, day, kind, have[kind], done):
+                _put(store, {"session": day, "kind": kind, "run_id": run_id or None, "script_version": __version__, "receipt_id": r["receipt_id"], "sha256": r["sha256"], "row_kind": "withdrawal_proof",
+                             "written_at": _stamp(now), "body": canonical({"read_at": _stamp(now), "job": job})}, name % ("withdrawal_proof", kind + "_" + digest(_stamp(now) + r["sha256"] + (run_id or ""))[:16]))
+                done.add((source, json.loads(r["body"])["symbol"]))
+                n += 1
         for sym in withdrawn_since(have[kind], receipt, source, now) if kind in have else []:
             if (source, sym) in done:
                 continue
@@ -1303,14 +1343,15 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
             rows, now, job = store.rows(day)
             if now >= opens:
                 return "too late: a withdrawal was not read back before the open and does not count"
-            if not any(r["row_kind"] == "withdrawal" and r["sha256"] == sha for r in rows):
+            if not any(r["row_kind"] == "withdrawal" and r["kind"] == kind and r["sha256"] == sha == digest(r.get("body") or "") for r in rows):
                 raise RuntimeError("a withdrawal was not read back")
             _put(store, dict(row, sha256=sha, row_kind="withdrawal_proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": job})),
                  name % ("withdrawal_proof", kind + "_" + digest(_stamp(now) + sha + (run_id or ""))[:16]))
+            done.add((source, sym))
             n += 1
     if n:
         rows, now, _job = store.rows(day)
-        if len(withdrawals_of(rows, day, bool(ns))) != len(done) + n:
+        if set(withdrawals_of(rows, day, bool(ns))) != done or len(done) != before + n:
             raise RuntimeError("a withdrawal's proof was not read back")
     return "%d purchase(s) withdrawn since" % n if n else NOTHING
 
