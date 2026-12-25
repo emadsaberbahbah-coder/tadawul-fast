@@ -10,6 +10,7 @@ From the freeze on one digest or one setting that differs makes a day a rehearsa
 |---|---|
 | the draft | no open question, every parent in the checkout, every file of a decision named, a first session that is open and ahead, not after `freeze_by` |
 | the prerequisites | one line of evidence for each that the registry names |
+| the rehearsals | each one counts by the receipt's own rule (`decision_receipt.decision_of`): a whole body, sealed, and the seal read back before the open. The last one decided every list that is on |
 | the settings | as the last receipt recorded them, for all five producers; a setting that moved between two rehearsals is named |
 | the code | the last rehearsal ran the very files that are frozen |
 | the public | no setting whose name is a secret's or whose value looks like a security, an address or an account. A currency is named by an enumerated code (USD, SAR), and only in a setting that is for currencies. An amount of money, or any number of 1,000 and more, is taken only when that very value already stands in a workflow of this public checkout as the setting's default (the reviewer's ruling of 24 December) |
@@ -17,13 +18,23 @@ From the freeze on one digest or one setting that differs makes a day a rehearsa
 
 The text of the draft is kept: the change that is reviewed shows the freeze and nothing else.
 
+## A body is no rehearsal
+On 25 December the reviewer was testing "whether the freeze tool can distinguish a proved rehearsal from a receipt body left by an interrupted run". It could not. The query took the last body of each session, whatever had become of the run that wrote it, and the tool took any JSON that looked like a receipt. Now:
+1. The query gives every seal and proof of the session, and of each body that a seal names: its digest, taken anew in the store, what it says it is, the day of each list, the code and the settings. The bodies themselves stay in the store.
+2. `receipt_of()` puts these rows before `decision_receipt.decision_of()`, the one rule that the ledger and the plan use too. A body without a seal, a seal without a proof, a proof that was read after the open, a torn body or two seals on two receipts are no basis, and the session is named.
+3. Each list may have its decision from a run of its own. Their code and their settings have to be the same.
+4. The last rehearsal has to have decided: a list whose day was technical on it freezes nothing. An earlier one may have been a technical day; its settings are compared like the others.
+5. Each row comes with its digest. A letter that is lost between the query and the file is refused, and so is anything that is not a row of the query.
+
+The query was run read-only on the store on 25 December: the technical day of the 23rd and the whole one of the 24th come out as such. On rows made from the 24th - a body alone, seals without proofs, a torn body, a second body without a seal - it gives what the tests' copy of it gives.
+
 ## How it is used on 31 December
-1. `python scripts/freeze_registry.py --sql 2026-12-24 2026-12-28` prints the read-only query; its rows are the basis.
+1. `python scripts/freeze_registry.py --sql 2026-12-24 2026-12-28` prints the read-only query; its rows, as they come, are the basis (`{"receipts": [{"basis": ..., "sha256": ...}, ...]}`).
 2. `python scripts/freeze_registry.py --basis basis.json --passed "..." --passed "..."` says what would be frozen, or why not.
 3. With `--write`: the pull request. After it is merged no parent may change; the registry's test holds every pull request to that.
 
 The settings of 23 and 24 December were compared in the store: the exit plan's 42 and the action plan's own are the same on both days. The plan's and the rebound list's are on one receipt so far; the calendar's come with its first run on the merged code (27 December). The settings on the receipts of 23 and 24 December that name a currency or an amount are seven, and every one of them passes the rule.
 
 ## Tests
-`tests/test_freeze_registry.py`: 62 cases with a dress rehearsal on a copy of the tree - 4 January is a decision of record, the day before a rehearsal, one changed parent makes every day one. 33 deliberate faults, all caught.
+`tests/test_freeze_registry.py`: 151 cases, 40 of them days at random whose basis has to say what the receipt's rule says (6,000 more outside the repository without a difference), with a dress rehearsal on a copy of the tree - 4 January is a decision of record, the day before a rehearsal, one changed parent makes every day one. 51 deliberate faults, all caught.
 `tests/test_chain_o1.py`: one day through every link by its own code - the calendar's requests, its run and record, the plan's cut and looks, the day's receipt, the freeze, a decision of record, the paper portfolio and the ledger. Then the store between the receipt and the ledger: the rows that the receipt's own step stored are the ones that the ledger's own run reads - a purchase, a stop that was crossed and came back, a seal that nobody proved, no receipt at all - and twenty-four days at random (a store that fails before or after any write, the price under or over the stop, a calendar run in between). The paper portfolio holds the purchase when, and only when, the store holds it as one of record that nothing withdrew. Outside the repository 2,000 more such days were run without a difference. And the first day of record as a whole: the registry frozen from the rehearsal, the receipt of record stored, the ledger's own run on that evening and on two later ones, and its stop when the first session is moved.

@@ -22,6 +22,7 @@ from scripts import paper_portfolio as P  # noqa: E402
 from scripts import plan_publication as pp  # noqa: E402
 from tests import test_calendar_attempts as A  # noqa: E402
 from tests import test_dividend_evidence as D  # noqa: E402
+from tests import test_freeze_registry as Z  # noqa: E402
 from tests import test_paper_ledger as W  # noqa: E402
 from tests import test_paper_portfolio as Q  # noqa: E402
 from tests import test_selection_evidence as S  # noqa: E402
@@ -76,7 +77,11 @@ def frozen(tmp_path, receipt):
     for f in {*draft["parents"], R.REGISTRY}:
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / f, root / f)
-    new, why = F.freeze(draft, [F.basis_of(receipt, "r-1", "ab" * 32)], root, dt.datetime(2026, 12, 31, 18, 0, tzinfo=UTC), ("a", "b"))
+    store = S.T.Store(SEAL)
+    assert R.record(store, receipt, "1") == "sealed"
+    said, why = F.receipt_of(Z.asked(S.stored(store), DAY.isoformat())[0])    # what the store holds of the rehearsal, by the freeze's own query
+    assert why == ""
+    new, why = F.freeze(draft, [said], root, dt.datetime(2026, 12, 31, 18, 0, tzinfo=UTC), ("a", "b"))
     assert why == []
     new["starts"] = dict(new["starts"], first_session=DAY.isoformat())
     (root / R.REGISTRY).write_text(json.dumps(new), encoding="utf-8")
