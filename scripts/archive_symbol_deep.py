@@ -11,7 +11,8 @@ these bars: its fill, its stop, its sale and its return up to 365 sessions later
 No set of this job promises those names. The daily plan may take any of the
 first five names of the rebound list and this job took arm E's first three: on
 the 19 lists from 30 November to 24 December, 14 of the 31 names that stood at
-the fourth or the fifth place have no bars today. A purchase without them cannot be told, and with it neither the
+the fourth or the fifth place have no bars today. Of the main list 4 names have
+none, on 4 of the 6 sessions from 17 to 24 December. A purchase without them cannot be told, and with it neither the
 worth of that paper portfolio nor the size of its later purchases.
 WHAT: with the table decision_receipts present the set query adds a 'decided'
 reason: every name of both lists of a sealed receipt of the last DECIDED_DAYS
