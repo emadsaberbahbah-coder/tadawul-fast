@@ -12,7 +12,9 @@ it cannot be frozen, and then nothing is written:
                  agree: a setting that moved between two rehearsals is named, and has to be looked at
   the code       the files that the last rehearsal ran with are the files that are frozen: a parent that changed after it was never rehearsed
   the public     the registry is public. A setting whose name is a secret's, or whose value looks like a security, an address or an account is
-                 not written, and nothing is frozen
+                 not written, and nothing is frozen. A currency is named only in a setting that is for one (_CCY), by a code of CURRENCIES. An
+                 amount of money, or any number of 1,000 and more, is taken only when that very value already stands in a workflow of this
+                 public checkout as the setting's default: the freeze publishes no amount that was not public before it
   itself         the result is put before decision_receipt.registry_fault() for the first session: '' or it is not written
 INPUT: --basis, a JSON file {"receipts": [{"session", "receipt_id", "sha256", "commit", "files": {path: sha256}, "settings": {producer: {name:
 value}}}, ...]}, the oldest first. basis_sql() is the read-only query that gives it from tfb_archive.decision_receipts; basis_of() makes
@@ -29,7 +31,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -40,7 +42,29 @@ from scripts import plan_publication  # noqa: E402
 
 __version__ = "1.0.0"
 VERSION = "1.0.0"                                                           # of the registry when it is frozen
+CURRENCIES = ("USD", "SAR")
 _PRIVATE = re.compile(r"\b[A-Z0-9-]{1,10}\.(?:US|SR)\b|@|\d{7,}|\bU\d{6,}\b")      # a security, an address, an account
+_CODE = re.compile(r"(?<![A-Za-z])(?:%s|EUR|GBP|AED|EGP)(?![A-Za-z])|[$€£]" % "|".join(CURRENCIES))
+_DEFAULT = re.compile(r"^\s*(TFB_[A-Z0-9_]+): \$\{\{ vars\.\1 \|\| '([^'\n]*)' \}\}", re.M)
+
+
+def public_defaults(root: Path) -> Set[Tuple[str, str]]:
+    """Every (name, value) that a workflow of the checkout gives a setting when its Variable is not set. It is public already."""
+    return {pair for f in sorted((root / ".github" / "workflows").glob("*.yml")) for pair in _DEFAULT.findall(f.read_text(encoding="utf-8"))}
+
+
+def not_public(name: str, value: str, public: Set[Tuple[str, str]]) -> bool:
+    """PURE: a setting that has no place in a public file (see `the public` above)."""
+    if not name.startswith("TFB_") or plan_publication._SECRET.search(name) or _PRIVATE.search(value):
+        return True
+    if name.endswith("_CCY"):
+        return any(x.strip() not in CURRENCIES for x in value.split(","))
+    try:
+        large = not abs(float(value)) < 1000                                  # a number that is none is large too
+    except ValueError:
+        large = False
+    money = _CODE.search(value) or re.search(r"\d,\d{3}\b", value) or any(x in CURRENCIES for x in name.split("_"))
+    return bool(large or money) and (name, value) not in public
 
 
 def basis_of(body: Dict[str, Any], receipt_id: str = "", sha256: str = "") -> Dict[str, Any]:
@@ -81,7 +105,7 @@ def of_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("session", "receipt_id", "sha256", "commit")} | {"files": files, "settings": {p: (row.get("settings") or {}).get(p) or {} for p in R.PRODUCERS}}
 
 
-def settings_fault(receipts: Sequence[Dict[str, Any]]) -> List[str]:
+def settings_fault(receipts: Sequence[Dict[str, Any]], public: Set[Tuple[str, str]] = frozenset()) -> List[str]:
     """What keeps the settings of the last receipt from being the ones to freeze: a producer without any, a name or a value that has no place in a
     public file, a setting that another of the receipts has otherwise. Names only: a value is never said here."""
     out, last = [], (receipts[-1].get("settings") or {})
@@ -90,7 +114,7 @@ def settings_fault(receipts: Sequence[Dict[str, Any]]) -> List[str]:
         if not mine or not all(isinstance(k, str) and isinstance(v, str) for k, v in mine.items()):
             out.append("the last receipt does not hold the settings of %s" % p)
             continue
-        odd = sorted(k for k, v in mine.items() if not k.startswith("TFB_") or plan_publication._SECRET.search(k) or _PRIVATE.search(v))
+        odd = sorted(k for k, v in mine.items() if not_public(k, v, public))
         if odd:
             out.append("%s has setting(s) that have no place in a public file: %s" % (p, ", ".join(odd)))
         for r in receipts[:-1]:
@@ -136,7 +160,7 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     other = sorted(f for f in every if ran.get(f) != parents.get(f))
     if other:
         out.append("the rehearsal of %s did not run the code that would be frozen: %s" % (receipts[-1]["session"], ", ".join(other)))
-    out += settings_fault(receipts)
+    out += settings_fault(receipts, public_defaults(root))
     if out:
         return None, out
     new = copy.deepcopy(reg)
