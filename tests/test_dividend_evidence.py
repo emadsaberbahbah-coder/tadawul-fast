@@ -146,8 +146,9 @@ def test_d1_the_order_of_two_spellings_decides_nothing(monkeypatch):
 
 
 # ----------------------------------------------------------------------------- D2: the calendar's run and its record
-def ran(monkeypatch, tmp_path, by, prior=(), lane="on", main=("QQA.US", "QQB.US"), kept=None, tab_fault=None, calendar=None):
-    """One run of the sync on the provider's real code: (exit code, the calendar's page, the dividend tab, the proof's dividends, the book)."""
+def ran(monkeypatch, tmp_path, by, prior=(), lane="on", main=("QQA.US", "QQB.US"), kept=None, tab_fault=None, calendar=None, whole=None):
+    """One run of the sync on the provider's real code: (exit code, the calendar's page, the dividend tab, the proof's dividends, the book). whole: the
+    dividend tab with its header, where that is not the one of the run."""
     monkeypatch.setenv(pp.PROOF, str(tmp_path / "proof.json"))
     (tmp_path / "proof.json").unlink(missing_ok=True)
     monkeypatch.setenv("TFB_CAL_DIVIDENDS", lane)
@@ -156,7 +157,7 @@ def ran(monkeypatch, tmp_path, by, prior=(), lane="on", main=("QQA.US", "QQB.US"
 
     def made(self, *a, **kw):
         init(self, *a, **kw)
-        self.tabs["Dividend_Events"] = self.Tab([list(sync.DIV_HEADERS), *[list(r) for r in prior]], tab_fault)
+        self.tabs["Dividend_Events"] = self.Tab([list(r) for r in whole] if whole is not None else [list(sync.DIV_HEADERS), *[list(r) for r in prior]], tab_fault)
         self.tabs["Dividend_Events"].col_count = 10
         books.append(self)
     with monkeypatch.context() as m:
@@ -824,6 +825,152 @@ def test_d8_one_outcome_a_security(a, b, want):
 
 
 # ----------------------------------------------------------------------------- D5: end to end
+# ----------------------------------------------------------------------------- D9: what the plan sees, the next run keeps or refuses
+SEES = lambda page, tab, sym: {("day", x[0].isoformat()) for x in dp.dividend_rows(tab).get(pp.security_key(sym), []) if x[0] is not None and x[0] >= DAY} | {  # noqa: E731
+    ("days", int(v["exdiv_days"])) for s, v in dp.read_calendar(page, tab, DAY).items() if pp.security_key(s) == pp.security_key(sym) and v["exdiv_days"] is not None and v["exdiv_days"] >= 0}
+
+
+def edited(monkeypatch, tmp_path, first, then, edit, lane="on", main=("QQA.US", "QQB.US"), record=None):
+    """Two runs with a person's hand on both pages in between: (exit code, what the plan saw of each name before the second one, its record, its page, its
+    tab, how often it wrote)."""
+    with monkeypatch.context() as m:
+        code, page, tab, said, *_r = ran(m, tmp_path, first, lane=lane)
+    assert code == 0
+    if record is not None:
+        said = dict(said, known=record)
+    saved, was = C.ran(page, main=("QQA.US", "QQB.US"), dividends=copy.deepcopy(said)), said
+    page, tab = [list(r) for r in page], [list(r) for r in tab]
+    edit(page, tab)
+    saw, real_run = {s: SEES(page, tab, s) for s in ("QQA.US", "QQB.US")}, C.synced
+    with monkeypatch.context() as m:
+        m.setattr(C, "synced", lambda *a, **kw: real_run(*a, run_of=saved, **kw))
+        code, page, tab, said, book_, _a, writes = ran(m, tmp_path, then, calendar=page, whole=tab, lane=lane, main=main)
+    if code == 0 and record is None:                                           # and no dividend that the record of the first run knew is gone
+        assert all({x[0] for x in v} <= {x[0] for x in said["known"].get(s, [])} for s, v in was["known"].items()), (was["known"], said["known"])
+    return code, saw, said, page, tab, writes + book_.tabs["Dividend_Events"].writes
+
+
+def kept_of(said, sym):
+    days = [dt.date.fromisoformat(x[0]) for s, v in said["known"].items() if pp.security_key(s) == pp.security_key(sym) for x in v]
+    return {("day", d.isoformat()) for d in days} | {("days", (d - run).days) for d in days for run in (DAY, DAY - dt.timedelta(days=1), DAY - dt.timedelta(days=2))}   # by the cut, the run before it and the one before that
+
+
+FAR = {"QQB.US": [paying("2026-12-20", 0.3)]}
+SPECIAL = lambda: ["QQB.US", "2026-11-12", 3, *drow("QQB.US", "2026-11-12")[3:]]  # noqa: E731 - as a run of the 9th would have written it
+EDITS = {"a line above the header": lambda page, tab: (tab.append(SPECIAL()), tab.insert(0, ["changed by hand"])),
+         "seven lines above it": lambda page, tab: (tab.append(SPECIAL()), tab.__setitem__(slice(0, 0), [[""]] * 7)),
+         "a column before it": lambda page, tab: (tab.append(SPECIAL()), [r.insert(0, "x") for r in tab]),
+         "another order of its columns": lambda page, tab: (tab.append(SPECIAL()), [r.__setitem__(slice(0, 3), [r[2], r[0], r[1]]) for r in tab]),
+         "another name of its day": lambda page, tab: (tab.append(SPECIAL()), tab[0].__setitem__(1, "Ex-Div")),
+         "another name of its day, below a line": lambda page, tab: (tab.append(SPECIAL()), tab[0].__setitem__(1, "Ex-Div"), tab.insert(0, ["changed by hand"])),
+         "a second row of the name on the page": lambda page, tab: (page.append([*page[2][:3], "2026-11-12", 3, *page[2][5:]]), tab.pop()),
+         "a near day on the page, and a row lost": lambda page, tab: (page[2].__setitem__(3, "2026-11-12"), tab.pop()),
+         "the same in the way of a person": lambda page, tab: (page[2].__setitem__(3, "11/12/2026"), tab.pop())}
+REFUSED = {"a count alone on the page": lambda page, tab: page[1].__setitem__(4, 2), "another count beside an erased day": lambda page, tab: (page[2].__setitem__(3, ""), page[2].__setitem__(4, 2)),
+           "a count alone on the tab": lambda page, tab: (tab[1].__setitem__(1, "soon"), tab[1].__setitem__(2, 2)), "another amount beside a day that is none": lambda page, tab: (tab[1].__setitem__(1, "soon"), tab[1].__setitem__(3, 8.13)),
+           "another name of its day, and another count": lambda page, tab: (tab[0].__setitem__(1, "Ex-Div"), tab[1].__setitem__(2, 2)),
+           "no column of its day": lambda page, tab: (tab.append(SPECIAL()), tab[0].__setitem__(1, "When"), tab[2].__setitem__(2, 2))}
+
+
+@pytest.mark.parametrize("name", sorted(EDITS))
+def test_d9_a_dividend_that_the_plan_sees_is_kept(monkeypatch, tmp_path, name):
+    """The plan finds the table in the first eight rows, by the names of three columns, and holds the purchase back by what stands there. The next run looked
+    at the first row alone, and at the page's day only where today's answer had none: the day was gone, and the name was bought."""
+    code, saw, said, page, tab, _w = edited(monkeypatch, tmp_path, FAR, FAR, EDITS[name])
+    assert code == 0 and saw["QQB.US"] & {("days", 2), ("days", 3)} and saw["QQB.US"] <= kept_of(said, "QQB.US") and {r[0]: r[3] for r in page[1:]}["QQB.US"] == "2026-11-12"
+    assert said["known"]["QQB.US"] == [["2026-11-12", None, ""], ["2026-12-20", 0.3, "USD"]] and tab[0] == list(sync.DIV_HEADERS)
+
+
+@pytest.mark.parametrize("name", sorted(REFUSED))
+def test_d9_a_count_that_no_day_answers_stops_the_run(monkeypatch, tmp_path, capsys, name):
+    code, saw, said, _p, _t, writes = edited(monkeypatch, tmp_path, FAR, FAR, REFUSED[name])
+    assert code == 2 and writes == 0 and said is None, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("edit", [lambda page, tab: page[2].__setitem__(3, ""), lambda page, tab: page[0].__setitem__(3, "Ex-Div"), lambda page, tab: tab[1].__setitem__(1, ""), lambda page, tab: tab[0].__setitem__(1, "When"),
+                                  lambda page, tab: (tab[1].__setitem__(1, ""), tab[1].__setitem__(2, "")), lambda page, tab: (page[2].__setitem__(3, ""), page[2].__setitem__(4, ""))])
+def test_d9_what_the_record_answers_is_put_back(monkeypatch, tmp_path, edit):
+    code, _saw, said, page, tab, _w = edited(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 8.13)]}, {"QQB.US": 503}, edit)
+    assert code == 0 and said["known"] == {"QQB.US": [["2026-11-12", 8.13, "USD"]]} and page[2][3] == "2026-11-12" and tab[1][1:5] == ["2026-11-12", 3, 8.13, "USD"]
+
+
+def test_d9_a_tab_that_the_plan_cannot_read_is_read_for_what_is_adverse(monkeypatch, tmp_path):
+    edit = lambda page, tab: (tab.append(SPECIAL()), tab.__setitem__(0, [c.lower() for c in tab[0]]), tab.insert(0, ["changed by hand"]))  # noqa: E731
+    code, saw, said, _p, _t, _w = edited(monkeypatch, tmp_path, FAR, FAR, edit)
+    assert code == 0 and ("day", "2026-11-12") not in saw["QQB.US"] and said["known"]["QQB.US"][0] == ["2026-11-12", None, ""]
+
+
+@pytest.mark.parametrize("count,then,record,code", [
+    (4, FAR, {"QQB.US": [["2026-11-12", 8.13, "USD"]]}, 0),                    # of the last run, on the 8th
+    (3, FAR, {"QQB.US": [["2026-11-12", 8.13, "USD"]]}, 0),                    # of this one
+    (5, FAR, {"QQB.US": [["2026-11-12", 8.13, "USD"]]}, 2),                    # of neither
+    (0, FAR, {"QQB.US": [["2026-11-08", 8.13, "USD"]]}, 0),                    # the last run's own, and its day has passed
+    (0, FAR, {}, 2),
+    (3, {"QQB.US": [paying("2026-11-12", 8.13)]}, {}, 0),                      # today's answer names the day that the count is of
+    (3, {"QQB.US": 503}, {}, 2)])
+def test_d9_a_count_is_of_the_run_that_wrote_it_or_of_today(monkeypatch, tmp_path, count, then, record, code):
+    """The page's row has a count and no date. It is known only by a day that the last record or today's answer names."""
+    def edit(page, tab):
+        page[2][3:5] = ["", count]
+        tab.pop()
+    got, _s, said, _p, _t, writes = edited(monkeypatch, tmp_path, FAR, then, edit, record=record)
+    assert got == code and (code == 0 or (writes == 0 and said is None))
+
+
+def random_edit(rnd, page, tab):
+    """What a hand can do to the two pages: rows and columns moved, headers renamed, days and counts changed, erased or written another way."""
+    day = lambda: rnd.choice(["2026-11-%02d" % rnd.randint(8, 25), "11/%d/2026" % rnd.randint(8, 25), "2026-11-%02d 00:00:00" % rnd.randint(8, 25), "soon", ""])  # noqa: E731
+    for _n in range(rnd.randint(1, 4)):
+        what = rnd.randrange(9)
+        grid = rnd.choice([page, tab])
+        h = next((i for i, r in enumerate(grid) if "Symbol" in r), 0)
+        if what == 0 and tab is grid:
+            one = drow(rnd.choice(["QQB.US", "QQB", "QQA.US"]), day(), rnd.choice([8.13, "", 0.3]))
+            tab.append([*one[:2], rnd.choice([one[2], 0, 1, 2, 3]), *one[3:]])
+        elif what == 1:
+            grid.insert(0, rnd.choice([[""], ["a note"], ["Symbol", "of what"]]))
+        elif what == 2:
+            [r.insert(0, "") for r in grid]
+        elif what == 3 and len(grid) > h + 1:
+            row, col = rnd.choice(grid[h + 1:]), next((i for i, c in enumerate(grid[h]) if "Ex-Div Date" in str(c)), None)
+            if col is not None and col < len(row):
+                row[col] = day()
+        elif what == 4 and len(grid) > h + 1 and "Days To ExDiv" in grid[h]:
+            row, col = rnd.choice(grid[h + 1:]), grid[h].index("Days To ExDiv")
+            row.extend([""] * (col + 1 - len(row)))
+            row[col] = rnd.choice(["", 0, 1, 2, 3, 40, "x"])
+        elif what == 5:
+            col = next((i for i, c in enumerate(grid[h]) if "Ex-Div" in str(c)), None)
+            if col is not None:
+                grid[h][col] = rnd.choice(["Ex-Div", "When", "Next Ex-Div Date", "Ex-Div Date"])
+        elif what == 6 and tab is grid and len(tab) > h + 1:
+            tab.pop()
+        elif what == 7 and len(grid) > h + 1:
+            a, b = rnd.sample(range(len(grid[h])), 2)
+            for r in grid[h:]:
+                r.extend([""] * (len(grid[h]) - len(r)))
+                r[a], r[b] = r[b], r[a]
+        elif what == 8 and len(grid) > h + 1:
+            i = grid[h].index("Symbol") if "Symbol" in grid[h] else 0
+            row = rnd.choice(grid[h + 1:])
+            row[i:i + 1] = [rnd.choice(["QQB", "QQB.US", "QQA.US"])]
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_d9_whatever_a_hand_does_the_plan_loses_no_dividend(monkeypatch, tmp_path, seed):
+    """The witness is the plan's own readers: every day, and every count of days, that they give for a name before the run stands in the record that the run
+    leaves - or the run refuses, and has written nothing."""
+    rnd = random.Random(seed)
+    first = {s: rnd.choice([[], [paying("2026-11-12", 8.13)], [paying("2026-12-20", 0.3)], [paying("2026-11-13", 0.05), paying("2026-11-20", 0.3)]]) for s in ("QQA.US", "QQB.US")}
+    then = {s: rnd.choice([[], v, 503, [paying("2026-12-28", 0.3)]]) for s, v in first.items()}
+    code, saw, said, _p, _t, writes = edited(monkeypatch, tmp_path, first, then, lambda page, tab: random_edit(rnd, page, tab), main=rnd.choice([("QQA.US", "QQB.US"), ("QQB.US",), ("QQA.US",)]))
+    if code:
+        assert code == 2 and writes == 0 and said is None
+    else:
+        for s, mine in saw.items():
+            assert mine <= kept_of(said, s), (s, mine, said, seed)
+
+
 def test_d5_from_the_request_to_the_receipt(monkeypatch, tmp_path):
     """QQB's dividend of 16 % goes ex tomorrow. Its request answered: it waits by the rule and the day decides. Its request failed: nothing is
     bought, and the day is technical - before 1.40.0 it was a clean BUY at the full price."""

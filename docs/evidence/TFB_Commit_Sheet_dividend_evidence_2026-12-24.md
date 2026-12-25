@@ -46,6 +46,15 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 2. **One request a security (P1-2).** The dividend requests go by the naming rule too: the venue first, the class spelling of the endpoint after it. QQA.IS is asked in Istanbul and QQA.IS.US as a US class share; QQA.L and QQA.LSE, QQA.KL and QQA.KLSE are one request each.
 3. **One outcome a security (P1-3).** `dividend_answer()` reads answered, unread, never and known by the security. Two outcomes of one, or two sets of dividends, say nothing: the name waits and the day is technical.
 
+## After the review that began on 4872a6e5 (cut off; it named one fault of this change: "a dividend the plan sees but the next sync drops")
+The reviewer's cases for it are not known. The cause was looked for by holding the calendar's run to the plan's own readers: whatever `read_calendar()` and `dividend_rows()` give for a name before a run has to stand in the record that the run leaves, or the run stops and has written nothing.
+1. **The dividend tab is read where the plan reads it.** The plan finds the header in the first eight rows by the names of three columns. The run looked at the first row alone: with one line above the header it read nothing, and a special dividend that held a purchase back was published away. Where the ex-date's column has another name, the plan judges by the count of days; the run then takes the one column that looks like it, and its date has to answer that count.
+2. **A day on the calendar's own page is known.** The plan holds a purchase back by "Next Ex-Div Date" too. A near day there was lost when today's answer named a later one and the tab had no row of it. It is kept until it has passed, as a day without an amount.
+3. **A count of days needs a day.** Where a row of either page has a count and no date, the count stands if a dividend of the last record or of today's answer is that many days from this run or from the last one. If none is, nobody knows which day it was: the run stops (exit 2), both tabs stay as they are, and the message names the row.
+4. **A row whose date is gone is restored only by a record that holds that very dividend** - its count and its amount - and no longer by any dividend of the same name.
+
+Without a hand on the pages none of this stops a run: 600 pairs of runs, none refused. With one, 6,000 random edits (lines, columns, headers, days, counts, spellings, names off the page) lost no dividend; about one in ten was refused.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -54,7 +63,7 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 258 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py` and `_d5b16476.py`: the reviewer's 23, 19, 17 and 16, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31 and 23 of the four corrections.
+`tests/test_dividend_evidence.py`: 367 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py` and `_d5b16476.py`: the reviewer's 23, 19, 17 and 16, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23 and 15 of the five corrections.
 
 ## Rollback
 Revert the commit: the five scripts and the new module go together.

@@ -621,9 +621,16 @@ from zoneinfo import ZoneInfo
 # an answer of 0.05 Canadian dollars or without an amount, then 0.05 dollars
 # was 0.05; the other dividends of a row are read also after the row's own day
 # has passed.
+# After its review of 4872a6e5 was cut off (25 Dec; it named "a dividend the
+# plan sees but the next sync drops"): this run now looks at the two pages
+# where the plan looks. The dividend tab's header is found in the first eight
+# rows (_div_table; it was the first row alone), a day on the calendar's own
+# page stands beside a later one of today's answer (page_exdivs), and a count
+# of days without a date that answers it stops the run (counted).
 # Without the record of the cut the lane is 1.3.0's, request for request.
-# Added: 7 (dividend_record, known_dividends, prior_div_rows, dividend_read,
-# dividend_publish, also_ahead, also_said). Removed: 0.
+# Added: 10 (dividend_record, known_dividends, prior_div_rows, dividend_read,
+# dividend_publish, also_ahead, also_said, _div_table, page_exdivs, counted).
+# Removed: 0.
 __version__ = "1.3.6"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
@@ -1138,7 +1145,7 @@ def dividend_record(symbols: List[str], known: Dict[str, List[Dict[str, Any]]], 
 
 
 def known_dividends(symbols: List[str], paid: Dict[str, Dict[str, Any]], others: Dict[str, List[str]], kept: Dict[str, Any],
-                    tab: Dict[str, List[Dict[str, Any]]], last: Any, said: Optional[Dict[str, Dict[str, str]]] = None) -> Dict[str, List[Dict[str, Any]]]:
+                    tab: Dict[str, List[Dict[str, Any]]], last: Any, said: Optional[Dict[str, Dict[str, str]]] = None, page: Optional[Dict[str, List[str]]] = None) -> Dict[str, List[Dict[str, Any]]]:
     """v1.3.6: {SYMBOL: every dividend ahead that anything names for it, the
     earliest first} - one entry a day, with the date, the amount and the
     currency bound together. After ChatGPT's review of 10c21c5a (P1-2: "Keep
@@ -1151,7 +1158,10 @@ def known_dividends(symbols: List[str], paid: Dict[str, Dict[str, Any]], others:
     dividend tab's own row (tab), when no record holds it, as a day without an
     amount: a cell that no record knows is the word of nobody, it holds a
     purchase back when it is near and tells no size; the day that only the fallback names
-    (others) or that the calendar's row kept, without an amount.
+    (others) or that the calendar's row kept, without an amount. So is a day
+    that stood on the calendar's own page (page: page_exdivs()): the plan
+    holds a purchase back by it, and today's answer of a later one left it
+    out.
     An answer of today that no longer names a dividend that was known does not
     take it away: it stands until its day has passed. Nor does a day on which
     no page named the security: what the last record or the tab holds of it
@@ -1210,8 +1220,10 @@ def known_dividends(symbols: List[str], paid: Dict[str, Dict[str, Any]], others:
     for key in tab:
         left.setdefault(key, key)
     bare: Dict[str, List[Any]] = {}                              # by security too: Yahoo is asked about each spelling apart
-    for s, more in [*(others or {}).items(), *((s, [d]) for s, d in kept.items())]:
+    for s, more in [*(others or {}).items(), *((s, [d]) for s, d in kept.items()), *(page or {}).items()]:
         bare.setdefault(class_key(s), []).extend(more or [])
+    for s in page or {}:                                         # a name that no page lists today keeps the day that its row had
+        left.setdefault(class_key(s), str(s).strip().upper())
     for s in [*names, *(sym for key, sym in left.items() if key not in asked)]:
         days: Dict[str, Dict[str, Any]] = {}
         by, over = hold.get(class_key(s)) or {}, least.get(class_key(s)) or {}
@@ -2149,6 +2161,84 @@ def parse_prior_div(values: List[List[Any]], guard: bool = True) -> Dict[str, Di
     return out
 
 
+def _div_table(values: Any) -> Tuple[int, Dict[str, int]]:
+    """(the header row of the dividend tab, {a header of DIV_HEADERS: its
+    column}) - THE PLAN'S OWN SELECTION (daily_plan.table_index with the three
+    headers that its readers ask for): the first of the top eight rows that
+    carries them, each column by its exact name, the first of a name that
+    stands twice. The calendar's tab has been read so since the review of
+    ac0eff29 (_prior_table); this one took the first row alone: a line above
+    the header, and the plan went on blocking on a special dividend that the
+    next run did not see and published away. Where the ex-date's own name is
+    not on that row, the one other column that says "ex-div" and no "days" is
+    read, for what is adverse. Only where the plan finds no table - it then
+    reads nothing of the tab - are the names taken in any case, in the first
+    of those rows that has a symbol and an ex-date. (-1, {}): none. PURE."""
+    rows = list(values or [])
+    try:
+        h, col = _plan().table_index(rows, ("Symbol", "Days To ExDiv", "Amount"))
+    except Exception:  # noqa: BLE001 - a tab that the plan's reader cannot take is read as before
+        h, col = None, {}
+    if h is not None:
+        at = {name: col[name] for name in DIV_HEADERS if name in col}
+        if "Ex-Div Date" not in at:
+            low = [" ".join(str(c or "").split()).lower() for c in rows[h]]
+            alike = [j for j, c in enumerate(low) if ("ex-div" in c or "ex div" in c or "exdiv" in c) and "days" not in c]
+            if len(alike) == 1:
+                at["Ex-Div Date"] = alike[0]
+        return h, at
+    for i, row in enumerate(rows[:8]):
+        low = [str(c or "").strip().lower() for c in row]
+        if "symbol" in low and "ex-div date" in low:
+            return i, {name: low.index(name.lower()) for name in DIV_HEADERS if name.lower() in low}
+    return -1, {}
+
+
+def page_exdivs(values: Any) -> Tuple[Dict[str, List[str]], List[Tuple[int, str, float]]]:
+    """({symbol: every day ahead that the rows of the calendar's own page have for
+    its next ex-dividend}, [(the row as the sheet counts, its symbol, its
+    count of days) of each row whose count stands without a date that the
+    plan reads]) - the page's table and columns as the plan finds them
+    (read_calendar: a date, or else the count, holds a purchase back). PURE
+    but for the run's day."""
+    rows, days, alone = list(values or []), {}, []
+    h, cs, _ce, cx, *_rest = _prior_table(rows)
+    if h < 0 or cs < 0:
+        return days, alone
+    plan = _plan()
+    head = [str(c or "").strip() for c in rows[h]]
+    cn = head.index("Days To ExDiv") if "Days To ExDiv" in head else -1
+    for i, row in enumerate(rows[h + 1:], h + 2):
+        sym = str(row[cs] if cs < len(row) else "").strip().upper()
+        if not sym or sym == "SYMBOL":
+            continue
+        cell = row[cx] if 0 <= cx < len(row) else ""
+        if plan.parse_date(cell) is not None:
+            day = _sheet_day(cell)
+            if day is not None and day not in days.setdefault(sym, []):
+                days[sym].append(day)
+            continue
+        n = plan.num(row[cn]) if 0 <= cn < len(row) else None
+        if n is not None and n >= 0:
+            alone.append((i, sym, n))
+    return days, alone
+
+
+def counted(n: Any, days: Any, *runs: Optional[_dt.date]) -> bool:
+    """Is a count of days that stands without its date the one of a day that is
+    known (days), by one of the runs - this one, or the last one, which wrote
+    it? "An unproven count needs an independently established matching day"
+    (P1-1 of ChatGPT's review of eb40a90f, of the reports; an ex-dividend
+    day is held to the same). PURE."""
+    for day in days or ():
+        try:
+            if any(run is not None and (_dt.date.fromisoformat(str(day)) - run).days == n for run in runs):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, str]]:
     """v1.3.6: (every row of the prior dividend tab whose ex-date is ahead, by
     security - whatever spelling the row has; {the security: the cell} of each
@@ -2159,30 +2249,43 @@ def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, An
     names (also_ahead) and what was said of a day whose amount is not known
     (also_said: "said") stand beside it - whether or not the row's own day is
     still ahead (P1-1 of 577ef970: the first of two dividends had passed, and
-    the second went with it)."""
+    the second went with it). The table is where the plan finds it
+    (_div_table). prior_div_rows.odd: [(the security, the cell, the row's count
+    of days, its amount, its currency, None)] of each such row - the plan judges
+    by the count, and a record that knows another dividend of the security
+    does not hold this one - and of each row whose date stands under another
+    name than the plan's: that one with its own day, which has to answer the
+    count that the plan goes by."""
     out: Dict[str, List[Dict[str, Any]]] = {}
     odd: Dict[str, str] = {}
-    head = [str(c or "").strip().lower() for c in values[0]] if values else []
-    if "symbol" not in head or "ex-div date" not in head:
+    prior_div_rows.odd = []
+    h, at = _div_table(values)
+    if h < 0 or "Symbol" not in at:
         return out, odd
-    i_s, i_d = head.index("symbol"), head.index("ex-div date")
-    for n, row in enumerate(values[1:], 2):
+    i_s, i_d = at["Symbol"], at.get("Ex-Div Date", -1)
+    unnamed = "Ex-Div Date" not in [str(c or "").strip() for c in values[h]]      # the plan reads no date of this tab then: it judges by the counts alone
+    get = lambda row, name: row[at[name]] if name in at and at[name] < len(row) else ""  # noqa: E731
+    for n, row in enumerate(values[h + 1:], h + 2):
         sym = str(row[i_s] if i_s < len(row) else "").strip().upper()
         if not sym or sym == "SYMBOL":
             continue
-        words = str(row[head.index("source")]) if "source" in head and len(row) > head.index("source") else ""
+        words = str(get(row, "Source") or "")
         read = lambda pattern: [{"ex_date": ex, "amount": _to_num(amount), "currency": money or None}  # noqa: E731
                                 for hit in [pattern.search(words)] if hit for ex, amount, money in _DIV_ONE.findall(hit.group(1)) if _future_date(ex)]
         beside = [*read(_DIV_ALSO), *(dict(d, said=True) for d in read(_DIV_SAID))]
-        cell = str(row[i_d] if i_d < len(row) else "").strip()
+        cell = str(get(row, "Ex-Div Date") or "").strip()
         day = _sheet_day(cell)
         if day is None:
-            if any(str(c or "").strip() for c in row[i_s + 1:]) and _plan().parse_date(cell) is None:
-                odd[class_key(sym)] = chr(ord("A") + i_d) + str(n)
+            if any(str(c or "").strip() for j, c in enumerate(row) if j != i_s) and _plan().parse_date(cell) is None:
+                odd[class_key(sym)] = (chr(ord("A") + i_d) if i_d >= 0 else "row ") + str(n)
+                prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], _plan().num(get(row, "Days To ExDiv")), _to_num(get(row, "Amount")), str(get(row, "Currency") or "").strip().upper(), None))
         else:
-            fixed = list(row)
-            fixed[i_d] = day
-            one = parse_prior_div([list(values[0]), fixed], guard=False).get(sym)
+            count = _plan().num(get(row, "Days To ExDiv")) if unnamed else None
+            if count is not None and count >= 0:
+                odd[class_key(sym)] = chr(ord("A") + i_d) + str(n)
+                prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], count, None, "", day))
+            fixed = [day if name == "Ex-Div Date" else get(row, name) for name in DIV_HEADERS]
+            one = parse_prior_div([list(DIV_HEADERS), fixed], guard=False).get(sym)
             beside = ([one] if one else []) + beside
         if beside:
             out.setdefault(class_key(sym), []).extend(beside)
@@ -2685,15 +2788,27 @@ def _run(argv: Optional[List[str]] = None) -> int:
             _out("ERROR: the record of the calendar's last run does not say whole which dividends it knew: nothing is published and both tabs are preserved")
             return 2
         known: Dict[str, List[Dict[str, Any]]] = {}
+        held_div: Dict[str, Dict[str, set]] = {}                 # {security: {a day of the last run's record: every (amount, currency) that it has of it}}
+        for word in ("known", "held", "least"):
+            for s, days in ((last_div or {}).get(word) or {}).items():
+                for d in days if isinstance(days, (list, tuple)) else ():
+                    if isinstance(d, (list, tuple)) and len(d) == 3:
+                        held_div.setdefault(class_key(s), {}).setdefault(str(d[0]), set()).add((_to_num(d[1]), str(d[2] or "").upper()))
+        made_at = _pub.when_utc(last_run.get("at")) if state == "whole" else None
+        runs = (_run_day(), made_at.astimezone(_RIYADH).date() if made_at is not None else None)      # a count is of the run that wrote it, or of today
+        page_days, page_alone = page_exdivs(prior_values)
 
         def know(tab_rows: Dict[str, List[Dict[str, Any]]], odd: Dict[str, str]) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-            was = {class_key(s) for s in ((last_div or {}).get("known") or {})}
-            lost_ = sorted(at for key, at in odd.items() if key not in was)
+            # a row without a date is the last run's own only when its record holds a dividend that answers all that the row still says: its count, its amount
+            # (a row whose date only this run can read: its count is of that date)
+            there = lambda key, n, amount, money, own: counted(n, [own], *runs) if own else any((n is None or n < 0 or counted(n, [day], *runs)) and (amount is None or any(a is not None and abs(a - amount) <= 1e-6 and (not money or c == money) for a, c in of))  # noqa: E731
+                                                      for day, of in (held_div.get(key) or {}).items())
+            lost_ = sorted({cell for key, cell, *says in (prior_div_rows.odd if odd else ()) if not there(key, *says)})
             if lost_:
-                _out(f"ERROR: {len(lost_)} cell(s) of {_dividends_sheet()} hold an ex-date that is no date ({', '.join(lost_[:5])}{', ...' if len(lost_) > 5 else ''}) and "
+                _out(f"ERROR: {len(lost_)} cell(s) of {_dividends_sheet()} hold an ex-date that is no date ({', '.join(lost_[:5])}{', ...' if len(lost_) > 5 else ''}), or that does not answer the count of days beside it, and "
                      "the last run's record does not hold what stood there")
                 return None
-            known.update(known_dividends(harvested, paid, others, {s: (c or {}).get("next_ex_div_date") for s, c in ctx.items()}, tab_rows, last_div, div_said))
+            known.update(known_dividends(harvested, paid, others, {s: (c or {}).get("next_ex_div_date") for s, c in ctx.items()}, tab_rows, last_div, div_said, page_days))
             return known
         if _dividends_enabled():
             code, lane = dividend_read(book, harvested, know)
@@ -2702,6 +2817,15 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 return code
         if lane is None:
             know({}, {})
+        days_of: Dict[str, set] = {key: set(days) for key, days in held_div.items()}
+        for s, all_ in known.items():
+            days_of.setdefault(class_key(s), set()).update(str(d["ex_date"]) for d in all_)
+        lone = [f"row {i}: {s}" for i, s, n in page_alone if not counted(n, days_of.get(class_key(s)), *runs)]
+        if lone:
+            _out(f"ERROR: {len(lone)} row(s) of {tab} count the days to an ex-dividend date and give no date that answers the count ({', '.join(lone[:5])}{', ...' if len(lone) > 5 else ''}): "
+                 "the plan holds a purchase back by such a count, and this run cannot say which day it stands for. Nothing is published and both tabs are preserved; "
+                 "restore the header 'Next Ex-Div Date' and the dates under it, or clear those counts")
+            return 2
         dividends = dividend_record(harvested, known, div_said, lane is not None)
         if dividends["dividends"] is None:
             _out(f"ERROR: the run's record cannot hold the dividends that are known of {len(known)} name(s) (more than {_DIV_RECORD_MAX} characters): nothing is "
