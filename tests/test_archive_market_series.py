@@ -44,6 +44,12 @@ M14 (v1.1.1) the minimum is window-aware: --days 30 (20-22 trading days)
     with no hourly call on a full daily answer) while one bar still fails
     and keeps its rows; the 10 / 11 boundary holds at both decision points,
     and months with long closures (12 and 13 sessions, a Sun-Thu week) load
+M15 (v1.6.2) a bar gets the date of its own day: bars stamped at midnight in
+    New York (futures, the dollar index) keep their trade date in summer and
+    in winter whatever today's offset is, daily and hourly; bars stamped at an
+    opening hour keep the dates they had; without a readable zone name the
+    dates are those of 1.6.1, and the log and the last line name a series
+    whose bars fall on six weekdays
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ import io
 import json
 import urllib.error
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
@@ -236,7 +243,7 @@ def test_m1_series_integrity():
     funds = {s[1]: (s[3], s[7]) for s in ms.SERIES if s[5] == "Asset class ETF (USD)"}
     assert funds == {"GLD": ("Commodities", "Precious metals"), "IEF": ("US", "Treasury bonds"),
                      "SPSK": ("World", "Sukuk"), "VNQ": ("US", "Real Estate")}, funds
-    assert local["^STOXX"] == "EUR" and ms.__version__ in ("1.6.0", "1.6.1")   # 1.6.1 [LIVE-CLOCK]: no series changed
+    assert local["^STOXX"] == "EUR" and ms.__version__ in ("1.6.0", "1.6.1", "1.6.2")   # 1.6.1, 1.6.2: no series changed
     # v1.4.0: the volatility curve, index futures, and rates / dollar / credit / breadth, each in its own kind
     vol = {s[1] for s in ms.SERIES if s[5] == "Volatility index"}
     assert vol == {"^VIX", "^VIX9D", "^VIX3M", "^VIX6M", "^VVIX", "^SKEW", "^MOVE"}, vol
@@ -675,3 +682,125 @@ def test_m14_boundary_and_closure_months(monkeypatch, capsys):
                  lambda sym, a, b, now_ts: _bars(*(sun_thu if sym == "^TASI.SR" else closed)))
     assert rc == 0 and len(s.uploads[8]) == 12 and len(s.uploads[13]) == 13
     assert "2/2 series" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- M15
+NY = ZoneInfo("America/New_York")
+
+
+def _trade_days(first="2024-01-02", last="2026-12-24"):
+    """Every weekday of three years: summer and winter hours, six clock changes."""
+    d, out = dt.date.fromisoformat(first), []
+    while d.isoformat() <= last:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
+def _stamped(days, hour, minute=0, zone=NY):
+    return [int(dt.datetime(*map(int, d.split("-")), hour, minute, tzinfo=zone).timestamp()) for d in days]
+
+
+def _zoned(ts, gmtoffset, zone="America/New_York", **kw):
+    payload = _chart(ts, [5.0 + i for i in range(len(ts))], gmtoffset=gmtoffset, **kw)
+    if zone is not None:
+        payload["chart"]["result"][0]["meta"]["exchangeTimezoneName"] = zone
+    return payload
+
+
+@pytest.mark.parametrize("today", [-18000, -14400])          # the offset of a winter run, of a summer run
+def test_m15_a_midnight_bar_keeps_its_own_day(today):
+    days = _trade_days()
+    ts = _stamped(days, 0)                                    # a future's daily bar: midnight in New York
+    bars = ms.parse_chart(_zoned(ts, today))
+    assert [b["date"] for b in bars] == days
+    assert [b["close"] for b in bars] == [5.0 + i for i in range(len(days))]
+    assert ms.week_note(bars) == ""
+
+
+def test_m15_what_the_offset_of_today_did():
+    """1.6.1 read in winter: every summer bar one day early - Sundays in, Fridays out. The note names it."""
+    days = _trade_days()
+    bars = ms.parse_chart(_zoned(_stamped(days, 0), -18000, zone=None))
+    got = {b["date"]: b["close"] for b in bars}
+    summer = [d for d in days if dt.datetime(*map(int, d.split("-")), 12, tzinfo=NY).utcoffset() == dt.timedelta(hours=-4)]
+    early = [(dt.date.fromisoformat(d) - dt.timedelta(days=1)).isoformat() for d in summer]
+    assert len(summer) > 480 and all(d in got for d in early)
+    assert sum(dt.date.fromisoformat(d).weekday() == 6 for d in got) > 90
+    assert ms.week_note(bars) == "Mon Tue Wed Thu Fri Sun"
+
+
+@pytest.mark.parametrize("hour,minute,zone,offsets", [
+    (9, 30, "America/New_York", (-18000, -14400)), (8, 20, "America/Chicago", (-21600, -18000)),
+    (9, 0, "Europe/Berlin", (3600, 7200)), (8, 0, "Europe/London", (0, 3600)),
+    (9, 0, "Asia/Tokyo", (32400,)), (10, 0, "Asia/Riyadh", (10800,)), (9, 15, "Asia/Kolkata", (19800,))])
+def test_m15_a_bar_of_an_opening_hour_keeps_its_date(hour, minute, zone, offsets):
+    """Funds, indices and shares: the dates of 1.6.1 were right, and they do not change."""
+    days = _trade_days()
+    ts = _stamped(days, hour, minute, ZoneInfo(zone))
+    for off in offsets:
+        before = [dt.datetime.fromtimestamp(t + off, tz=dt.timezone.utc).strftime("%Y-%m-%d") for t in ts]
+        assert [b["date"] for b in ms.parse_chart(_zoned(ts, off, zone=zone))] == before == days
+
+
+@pytest.mark.parametrize("zone", [None, "", "  ", "Nowhere/City", "../../etc/passwd", 5, ["America/New_York"], "\x00"])
+def test_m15_without_a_readable_zone_the_offset_counts(zone):
+    ts = _stamped(["2026-07-15", "2026-12-15"], 0)
+    payload = _zoned(ts, -18000, zone=None)
+    payload["chart"]["result"][0]["meta"]["exchangeTimezoneName"] = zone
+    assert [b["date"] for b in ms.parse_chart(payload)] == ["2026-07-14", "2026-12-15"]
+    payload["chart"]["result"][0]["meta"]["gmtoffset"] = "x"            # no offset either: UTC
+    assert [b["date"] for b in ms.parse_chart(payload)] == ["2026-07-15", "2026-12-15"]
+
+
+def test_m15_hourly_bars_by_the_day_they_fall_in():
+    at = ["2026-07-15 04:30", "2026-07-15 20:30", "2026-12-15 05:30", "2026-12-15 21:30"]
+    payload = _hourly([(t, 10.0 + i, 11.0 + i, 9.0 + i, 10.0 + i, 5) for i, t in enumerate(at)], gmtoffset=-18000)
+    payload["chart"]["result"][0]["meta"]["exchangeTimezoneName"] = "America/New_York"
+    bars = ms.parse_hourly(payload)
+    assert [(b["date"], b["open"], b["close"], b["volume"]) for b in bars] == [
+        ("2026-07-15", 10.0, 11.0, 10), ("2026-12-15", 12.0, 13.0, 10)]
+
+
+def test_m15_the_week_note():
+    five = _days(200)
+    assert ms.week_note(five) == ""
+    assert ms.week_note(five + _bars("2026-10-31", "2026-11-01")) == ""            # two special sessions in 202
+    assert ms.week_note(_days(60) + _bars("2026-10-31", "2026-11-07")) == ""       # and two in 62
+    assert ms.week_note(_days(60) + _bars("2026-10-31", "2026-11-07", "2026-11-14")) == "Mon Tue Wed Thu Fri Sat"
+    sun_thu = [b for b in _bars(*[(dt.date(2026, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(280)])
+               if dt.date.fromisoformat(b["date"]).weekday() in (6, 0, 1, 2, 3)]
+    assert ms.week_note(sun_thu) == ""
+    assert ms.week_note(sun_thu + [b for b in _bars("2026-11-06", "2026-11-13")]) == ""
+    assert ms.week_note(_bars(*[(dt.date(2026, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(70)])) \
+        == "Mon Tue Wed Thu Fri Sat Sun"
+
+
+def test_m15_the_run_names_the_series_and_loads_it(monkeypatch, capsys):
+    beside = [b for b in ms.parse_chart(_zoned(_stamped(_trade_days("2026-04-01", "2026-12-24"), 0), -18000, zone=None))]
+    tries = {}
+
+    def fetch(symbol, p1, p2, now_ts):
+        tries[symbol] = tries.get(symbol, 0) + 1
+        return beside if symbol in ("BZ=F", "GC=F") else _days(40)
+
+    s = FakeBQ(table=_live_table())
+    first = {"left": 1}
+    load = ms.load_series
+
+    def once(*a, **k):                                        # the first load of BZ=F fails: the series is read twice
+        if a[4] == 60 and first["left"]:
+            first["left"] = 0
+            raise RuntimeError("load 60: HTTP 503")
+        return load(*a, **k)
+
+    monkeypatch.setattr(ms, "load_series", once)
+    rc, _ = _run(monkeypatch, ["--write", "--symbols", "^GSPC,BZ=F,GC=F"], s, fetch)
+    out = capsys.readouterr()
+    assert rc == 0 and sorted(s.uploads) == [1, 60, 62] and tries["BZ=F"] == 2
+    assert out.out.rstrip().endswith("DATES TO CHECK (bars on more than five weekdays): BZ=F, GC=F")
+    assert out.err.count("WARNING: bars on Mon Tue Wed Thu Fri Sun, dates to check") == 2
+    rc, _ = _run(monkeypatch, ["--write", "--symbols", "^GSPC"], FakeBQ(table=_live_table()), fetch)
+    out = capsys.readouterr()
+    assert rc == 0 and "DATES TO CHECK" not in out.out and "WARNING" not in out.err

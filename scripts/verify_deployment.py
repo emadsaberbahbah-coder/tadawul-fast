@@ -480,7 +480,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-22 (manifest pin only): 1.3.0 -> 1.4.0 (the VIX curve, VVIX, SKEW, MOVE, index futures, Treasury
     # yields, the dollar, credit and breadth funds, for the market driver views).
     # 2026-12-08 (pin only): 1.5.0 -> 1.6.0 (EWM, the Malaysia fund)
-    ("archive_market_series", "1.6.1", "bigquery market series"),   # 2026-12-15: 1.6.1 live clock
+    # 2026-12-25 (pin only): 1.6.1 -> 1.6.2 (a bar gets the date of its own day: summer bars of the futures and the
+    # dollar index stood one day early since the clock change of 1 Nov)
+    ("archive_market_series", "1.6.2", "bigquery market series"),   # 2026-12-15: 1.6.1 live clock
     # 2026-11-22 (new script, pinned on arrival): the nightly options reading (Cboe's delayed chains) and FINRA's
     # daily short volume for the names TFB holds, rates and the largest US names; research table only.
     # 2026-11-22: 1.0.0 -> 1.0.1 (the browser request Cboe's pages make; a failed run counts its misses by reason).
