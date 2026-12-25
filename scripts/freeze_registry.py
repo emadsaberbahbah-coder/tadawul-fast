@@ -10,7 +10,8 @@ it cannot be frozen, and then nothing is written:
   the draft      its status, no open question, no parent that is still missing, a first session that is open and ahead, before freeze_by
   the rehearsals each receipt that is handed in is one that COUNTS: its body whole, sealed, and the seal read back before the open, by the
                  receipt's own rule (decision_receipt.decision_of). A body that an interrupted run left behind is no rehearsal, whatever it
-                 holds. The last one decided every list that is on; an earlier one may have been a technical day
+                 holds. One of those that ran the code and the settings that are frozen decided every list that is on; another one, also the
+                 last, may have been a technical day. None that counts is left out: the store is asked for the ones that were not handed in
   the settings   of each producer AS THE LAST RECEIPT RECORDED THEM, not as anybody believes them to be. Every receipt that is handed in has to
                  agree: a setting that moved between two rehearsals is named, and has to be looked at
   the code       the files that the last rehearsal ran with are the files that are frozen: a parent that changed after it was never rehearsed
@@ -21,7 +22,7 @@ it cannot be frozen, and then nothing is written:
   itself         the result is put before decision_receipt.registry_fault() for the first session: '' or it is not written
 INPUT: --basis, a JSON file {"receipts": [{"basis", "sha256"}, ...]}, the oldest first: the rows of basis_sql(), the read-only query (--sql) on
 tfb_archive.decision_receipts, as they came. A row is one session: what the store holds of its seals and proofs, and of each sealed body what a
-freeze needs - the bodies themselves are some 50 KB each. The digest beside it says that nothing was lost on the way here. Nothing else is taken.
+freeze needs - the bodies themselves are some 50 KB each - and which later sessions have a proof and were not asked for. The digest beside it says that nothing was lost on the way here. Nothing else is taken.
 It sets no Variable, dispatches nothing, places no order. ROLLBACK: git revert of the registry (it is a draft again: rehearsals).
 """
 from __future__ import annotations
@@ -79,7 +80,9 @@ _SETTINGS = (("daily_plan", "evidence.publication.cut.settings"), ("exit_plan", 
 def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
     """The read-only query that --basis takes: one row a session, {"basis": a JSON text, "sha256": its digest}. The text holds every seal and proof of
     the session as it stands in the store, and of each body that a seal names its own digest, taken anew, who it says it is, which day each
-    list had, and the code and the settings it was made with (receipt_of() reads it)."""
+    list had, and the code and the settings it was made with (receipt_of() reads it). left_out: the sessions after the first of these that have a
+    proof of a rehearsal and are not among them."""
+    first = min(_dt.date.fromisoformat(s) for s in sessions).isoformat()
     days = ", ".join("DATE '%s'" % _dt.date.fromisoformat(s).isoformat() for s in sessions)
     picked = ", ".join("j.%s AS %s" % (way, name) for name, way in _PARTS)
     given = ", ".join("j.%s AS %s" % (way, name) for name, way in _SETTINGS)
@@ -93,9 +96,11 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
             "FROM r JOIN n USING (session, receipt_id, sha256) WHERE r.row_kind = 'body'), "
             "b AS (SELECT session, ARRAY_AGG(STRUCT(kind, receipt_id, sha256, written_at, text_sha256, STRUCT(j.session AS session, j.class AS class, j.kind AS kind, j.built_at AS built_at, "
             "STRUCT(%s) AS days) AS said, j.code.commit AS commit, %s, STRUCT(%s) AS settings) ORDER BY written_at, receipt_id) AS bodies FROM p GROUP BY session), "
-            "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, m.marks AS marks, b.bodies AS bodies)) AS basis "
-            "FROM UNNEST([%s]) AS day LEFT JOIN m ON m.session = day LEFT JOIN b ON b.session = day) "
-            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, picked, given, days))
+            "o AS (SELECT ARRAY_AGG(DISTINCT CAST(session AS STRING)) AS left_out FROM `%s.%s.decision_receipts` WHERE row_kind = 'proof' AND STARTS_WITH(kind, '%s') "
+            "AND session > DATE '%s' AND session NOT IN (%s)), "
+            "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, m.marks AS marks, b.bodies AS bodies, o.left_out AS left_out)) AS basis "
+            "FROM UNNEST([%s]) AS day CROSS JOIN o LEFT JOIN m ON m.session = day LEFT JOIN b ON b.session = day) "
+            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, picked, given, project, dataset, R.REHEARSAL, first, days, days))
 
 
 def made_with(b: Dict[str, Any]) -> Dict[str, Any]:
@@ -117,7 +122,7 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
         if hashlib.sha256(text.encode("utf-8")).hexdigest() != row["sha256"]:
             return None, "a row of the basis is not the one that the query gave: its digest differs"
         said = json.loads(text)
-        day, short, rows, made = str(said["session"]), {}, [], {}
+        day, short, rows, made, left_out = str(said["session"]), {}, [], {}, sorted(str(x) for x in said["left_out"] or [])
         if R.session_open(_dt.date.fromisoformat(day)) is None:
             return None, "%s is no session of the calendar" % day
         for b in said.get("bodies") or []:
@@ -143,7 +148,7 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     first, days = made[of[0]], {x: got["sources"][x]["day"] for x in R.SOURCES}
     if any(made_with(made[x]) != made_with(first) for x in of):
         return None, "the lists of %s were decided by receipts with other code or other settings" % day
-    return dict(made_with(first), session=day, receipt_id=first["receipt_id"], sha256=first["sha256"], days=days), ""
+    return dict(made_with(first), session=day, receipt_id=first["receipt_id"], sha256=first["sha256"], days=days, left_out=left_out), ""
 
 
 def settings_fault(receipts: Sequence[Dict[str, Any]], public: Set[Tuple[str, str]] = frozenset()) -> List[str]:
@@ -197,11 +202,16 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     if not receipts or any(not r.get("receipt_id") or not re.fullmatch(r"[0-9a-f]{64}", str(r.get("sha256") or "")) for r in receipts) or \
             [r["session"] for r in receipts] != sorted({str(r.get("session")) for r in receipts}):
         return None, out + ["no receipt was given, or one without its id, its digest or its place in the order of the days"]
-    days = receipts[-1].get("days") or {}
-    held = sorted(x for x in R.SOURCES if days.get(x) not in (*R.WHOLE_DAYS, "OFF"))
-    if held or not any(days.get(x) in R.WHOLE_DAYS for x in R.SOURCES):
-        out.append("the last rehearsal, of %s, decided nothing for: %s" % (receipts[-1]["session"], ", ".join(held) or "every list is off"))
+    left_out = sorted({x for r in receipts for x in r.get("left_out") or []} - {r["session"] for r in receipts})
+    if left_out:
+        out.append("the store holds rehearsals that count and were not handed in: %s" % ", ".join(left_out))
     ran = receipts[-1].get("files") or {}
+    # a rehearsal of what is frozen has to have decided: the same code, the same settings, every list that is on. The last one may have been a
+    # technical day - its settings and its code are the ones that are frozen all the same
+    day_of = lambda r, x: (r.get("days") or {}).get(x)  # noqa: E731
+    same = [r for r in receipts if r.get("settings") == receipts[-1].get("settings") and all((r.get("files") or {}).get(f) == ran.get(f) for f in every)]
+    if not any(all(day_of(r, x) in (*R.WHOLE_DAYS, "OFF") for x in R.SOURCES) and any(day_of(r, x) in R.WHOLE_DAYS for x in R.SOURCES) for r in same):
+        out.append("no rehearsal of this code with these settings decided every list that is on (%s)" % "; ".join("%s: %s" % (r["session"], ", ".join("%s %s" % (x, day_of(r, x) or "no day") for x in R.SOURCES)) for r in same))
     other = sorted(f for f in every if ran.get(f) != parents.get(f))
     if other:
         out.append("the rehearsal of %s did not run the code that would be frozen: %s" % (receipts[-1]["session"], ", ".join(other)))
@@ -211,7 +221,7 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     new = copy.deepcopy(reg)
     new.update(status="frozen", version=VERSION, frozen_on=now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), parents=parents,
                settings={p: dict(sorted(receipts[-1]["settings"][p].items())) for p in R.PRODUCERS},
-               frozen_from={"receipts": [{k: r[k] for k in ("session", "receipt_id", "sha256", "days")} for r in receipts], "commit": receipts[-1].get("commit"),
+               frozen_from={"receipts": [{k: r.get(k) for k in ("session", "receipt_id", "sha256", "days")} for r in receipts], "commit": receipts[-1].get("commit"),
                             "prerequisites": dict(zip(asked, [str(x).strip() for x in passed])), "by": "scripts/freeze_registry.py %s" % __version__})
     stamp = {"read": True, "status": new["status"], "first_session": starts["first_session"], "parents": new["parents"], "settings": new["settings"]}
     wrong = R.registry_fault(stamp, root, first)
