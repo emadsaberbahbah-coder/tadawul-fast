@@ -223,6 +223,15 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.40.3 (2026-12-25): A BLANK FORECAST IS NOT UNDER THE CAP [CAP-BLANK] (the owner's request of 25 Dec to look for faults that hide in good runs).
+The rule of 15 November - no new money for a name whose 12-month forecast is at the cap (TFB_PLAN_ROI_CAP, 34 %) - reads the main page's
+"Engine ROI % (12M)". The pages leave that cell empty when the stored return and the row's own price and forecast price disagree
+(core/sheet_presentation: sheet_tuple_conflict), which is so on one to eight of the qualified names on most days. An empty cell passed the
+rule. From 16 November to 25 December two names stood on the list at 40 % and 41 % that way, on three days; neither was picked (another rule held
+them). Now an empty cell is worked out from the source page's own row, Forecast Price 12M over Current Price, for this rule alone:
+cap_forecast(). A name with no forecast price either stays as it was: not at the cap, and labelled. The table, the ranks, the evidence rule,
+the honest forecast and the second list (its cap is off) are unchanged. Rollback: git revert.
+
 1.40.2 (2026-12-24): A SESSION WITHOUT A ROW BREAKS THE CONFIRMATION [CONFIRM-SESSIONS] (ChatGPT's P2-1 of a66133c9: "Preserve empty sessions
 explicitly throughout the confirmation window"). confirm_read() counted the last sessions that the ledger holds; a session on which no plan
 was cut, or whose cut left no row, was passed over. It now walks the market's own calendar. TFB_PLAN_CONFIRM is observe: a label and the
@@ -1030,7 +1039,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.40.2"
+__version__ = "1.40.3"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -2064,9 +2073,24 @@ def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str
                         "target": num(cell(r, col.get("Target Price"))),
                         "fp1m": num(cell(r, col.get("Forecast Price 1M"))),             # 1.12.0 [HONEST]
                         "fp3m": num(cell(r, col.get("Forecast Price 3M"))),
+                        "fp12m": num(cell(r, col.get("Forecast Price 12M"))),           # 1.40.3 [CAP-BLANK]
                         "quote_at": parse_utc(cell(r, col.get("Last Updated (UTC)")))}   # 1.5.0: the row's sync time
+            out[sym]["page_roi12"] = page_roi12(out[sym]["fp12m"], out[sym]["price"])      # 1.40.3: of the page's price, whatever live price comes after
             out[sym]["row_at"] = out[sym]["quote_at"]                 # 1.36.1: of the call and the high, whatever live price comes after
     return out
+
+
+def page_roi12(forecast: Any, price: Any) -> Optional[float]:
+    """1.40.3 [CAP-BLANK] PURE: the 12-month forecast of a source row in percent, from its own forecast price and price; None without both."""
+    fp, px = num(forecast), num(price)
+    return round((fp / px - 1.0) * 100.0, 4) if fp and px and fp > 0 and px > 0 else None
+
+
+def cap_forecast(q: Dict[str, Any], src: Dict[str, Any]) -> Tuple[Optional[float], bool]:
+    """1.40.3 [CAP-BLANK] PURE: (the 12-month forecast that the cap rule reads, worked out here?). The main page's figure where it has one;
+    where its cell is empty, the source row's own: the pages empty the cell when the two disagree, and an empty cell is not a low forecast."""
+    roi = q.get("roi12")
+    return (roi, False) if roi is not None else (src.get("page_roi12"), src.get("page_roi12") is not None)
 
 
 def evidence_rule(symbol: str, src: Dict[str, Any], risk_max: float, upside_min: float) -> Tuple[str, str]:
@@ -3221,10 +3245,11 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                         st["risk_max"], alt))
             if k["ev_mode"] == "on" and c["ev"] != "PASS" and not reason:
                 reason = "evidence rule not met"
-        cap_mode, roi12 = k.get("roi_cap", "off"), q.get("roi12")
+        cap_mode, (roi12, worked) = k.get("roi_cap", "off"), cap_forecast(q, src)     # 1.40.3 [CAP-BLANK]
         if cap_mode != "off" and roi12 is not None and roi12 >= k.get("roi_cap_pct", 34):
             words = "12-month forecast %s%% is at the cap (%s%%+): no new money" % (fmt(roi12, 1),
                                                                                  fmt(k.get("roi_cap_pct", 34), 0))
+            words += " (from the source page's forecast price: the main page gives no figure)" if worked else ""
             if cap_mode == "on" and not reason:
                 reason = words
             elif cap_mode == "observe":
@@ -4564,6 +4589,7 @@ def read_source_page(book, tab: str, headers: Optional[Dict[str, List[Any]]] = N
     names = [n for n in ("Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price",
                          "Last Updated (UTC)",       # 1.5.0: the row's sync time feeds the quote-age check
                          "Forecast Price 1M", "Forecast Price 3M",       # 1.12.0 [HONEST]: the page's promise
+                         "Forecast Price 12M",       # 1.40.3 [CAP-BLANK]
                          "Name", "Industry",         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
                          "Recommendation", "52W High")                   # 1.36.1 [REVOKE-COLUMNS]
              if n in col]

@@ -940,6 +940,34 @@ def test_c3_observe_labels_and_off_changes_nothing():
     assert [p["qty"] for p in off["picks"]] == [p["qty"] for p in seen["picks"]]
 
 
+def test_c5_a_blank_cell_is_read_from_the_source_row_and_a_name_without_a_forecast_is_not_at_the_cap():
+    """1.40.3 [CAP-BLANK]: the pages empty the 12-month return where it and the row's own forecast price disagree; the empty cell passed the rule."""
+    head = ["Symbol", "Name", "Currency", "Sector", "Current Price", "Forecast Price 12M", "Other"]
+    rows = [["BLANKHI.US", "", "USD", "S1", "10", "14.05", "x"], ["BLANKEDGE.US", "", "USD", "S2", "10", "13.4", "x"],
+            ["BLANKLOW.US", "", "USD", "S3", "10", "13.39", "x"], ["NOFORECAST.US", "", "USD", "S4", "10", "", "x"],
+            ["SAID.US", "", "USD", "S5", "10", "20", "x"], ["ZERO.US", "", "USD", "S6", "10", "0", "x"]]
+    src = dp.read_sources([dp.read_source_page(Book({"Global_Markets": Sheet([head] + rows)}), "Global_Markets")])   # through the live reader
+    assert {s: v["page_roi12"] for s, v in src.items()} == {"BLANKHI.US": 40.5, "BLANKEDGE.US": 34.0, "BLANKLOW.US": 33.9,
+                                                            "NOFORECAST.US": None, "SAID.US": 100.0, "ZERO.US": None}
+    q = [dict(_cand(r[0], i + 1, 75.0, r[3]), roi12=12.0 if r[0] == "SAID.US" else None) for i, r in enumerate(rows)]
+    run = lambda mode, picks=6: dp.decide([dict(c) for c in q], dict(src), {}, {"held": {}, "recent": {}, "mv_sar": 0.0}, 100000.0, 5,
+                                          K(picks=picks, roi_cap=mode))
+    on = run("on")
+    assert [p["symbol"] for p in on["picks"]] == ["BLANKLOW.US", "NOFORECAST.US", "SAID.US", "ZERO.US"]      # the main page's own figure goes first
+    waits = {c["symbol"]: c["waiting"] for c in on["pipeline"]}
+    said = " (from the source page's forecast price: the main page gives no figure)"
+    assert waits == {"BLANKHI.US": "12-month forecast 40.5% is at the cap (34%+): no new money" + said,
+                     "BLANKEDGE.US": "12-month forecast 34.0% is at the cap (34%+): no new money" + said}
+    seen, off = run("observe"), run("off")
+    assert [p["symbol"] for p in seen["picks"]] == [p["symbol"] for p in off["picks"]] == [r[0] for r in rows]
+    assert "[observe] " + waits["BLANKHI.US"] in seen["picks"][0]["labels"]
+    assert not any("cap" in x for p in off["picks"] for x in p["labels"])
+    assert all(p["roi12"] is None for p in on["picks"] if p["symbol"] != "SAID.US")                         # the page's cell stays empty
+    assert dp.cap_forecast({"roi12": 0.0}, {"page_roi12": 50.0}) == (0.0, False) and dp.cap_forecast({}, {}) == (None, False)
+    for fp, px in (("", "10"), ("14", ""), ("14", "0"), ("-1", "10"), ("x", "10"), (None, None)):
+        assert dp.page_roi12(fp, px) is None, (fp, px)
+
+
 def test_c4_another_gate_keeps_its_own_reason_and_the_line_is_a_knob():
     q, src, lots_ = _caps()
     held = dict(lots_, held={"CAP.US": dt.date(2026, 11, 2)})
