@@ -67,7 +67,7 @@ def asked(rows, *days):
         for k in way:
             x = x.get(k) if isinstance(x, dict) else None
         return x
-    out = []
+    out, left_out = [], sorted({x["session"] for x in rows if x["row_kind"] == "proof" and x["kind"].startswith(R.REHEARSAL) and x["session"] > min(days) and x["session"] not in days})
     for day in days:
         mine = [x for x in rows if x["session"] == day and x["row_kind"] in ("body", "seal", "proof")]
         marks = [dict({k: x[k] for k in ("row_kind", "kind", "receipt_id", "sha256")}, written_at=micros(x["written_at"]), body=x.get("body") if x["row_kind"] == "proof" else None) for x in mine if x["row_kind"] != "body"]
@@ -82,7 +82,7 @@ def asked(rows, *days):
             bodies.append(dict({k: x[k] for k in ("kind", "receipt_id", "sha256")}, written_at=micros(x["written_at"]), text_sha256=hashlib.sha256(x["body"].encode()).hexdigest(),
                                said=dict({k: at(j, k) for k in ("session", "class", "kind", "built_at")}, days={p: at(j, "sources", p, "day") for p in R.SOURCES}), commit=at(j, "code", "commit"),
                                **{name: at(j, *way.split(".")) for name, way in F._PARTS}, settings={name: at(j, *way.split(".")) for name, way in F._SETTINGS}))
-        text = json.dumps({"session": day, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None}, separators=(",", ":"))
+        text = json.dumps({"session": day, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None, "left_out": left_out or None}, separators=(",", ":"))
         out.append({"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()})
     return out
 
@@ -228,11 +228,38 @@ def test_f2_receipts_that_are_no_evidence(receipts):
 
 @pytest.mark.parametrize("days,held", [({"primary": "technical", "rebound_list": "NO BUY"}, "primary"), ({"primary": "BUY", "rebound_list": "technical"}, "rebound_list"), ({"primary": "technical", "rebound_list": "technical"}, "primary, rebound_list"),
                                        ({"primary": "OFF", "rebound_list": "OFF"}, "every list is off"), ({}, "primary, rebound_list"), ({"primary": "BUY", "rebound_list": "OFF"}, ""), ({"primary": "NO BUY", "rebound_list": "BUY"}, "")])
-def test_f2_the_last_rehearsal_decided_every_list(days, held):
-    """A technical day shows neither that the code can decide nor that its evidence was there. Before the last one it is a rehearsal like the others."""
-    new, why = F.freeze(copy.deepcopy(REG), [TWO[0], rec("2026-12-28", days=days)], ROOT, NOW, PASSED)
-    assert (new is None) is bool(held) and (not held or any(x.endswith("decided nothing for: " + held) for x in why))
-    assert F.freeze(copy.deepcopy(REG), [rec("2026-12-24", days=days), TWO[1]], ROOT, NOW, PASSED)[1] == []
+def test_f2_a_rehearsal_of_what_is_frozen_decided_every_list(days, held):
+    """A technical day shows neither that the code can decide nor that its evidence was there. One of the rehearsals of this very code and these
+    settings has to have decided; the last one may be a technical day beside it."""
+    said = "no rehearsal of this code with these settings decided every list that is on"
+    new, why = F.freeze(copy.deepcopy(REG), [rec("2026-12-28", days=days)], ROOT, NOW, PASSED)
+    assert (new is None) is bool(held) and (not held or any(x.startswith(said) for x in why)), why
+    for two in ([rec("2026-12-24", days=days), TWO[1]], [TWO[0], rec("2026-12-28", days=days)]):
+        assert F.freeze(copy.deepcopy(REG), two, ROOT, NOW, PASSED)[1] == []
+    before = rec("2026-12-24", files=dict(TWO[0]["files"], **{"scripts/daily_plan.py": "0" * 64}))      # the whole one ran other code, or with other settings
+    earlier = rec("2026-12-24")
+    earlier["settings"]["calendar_sync"] = {}
+    for one in (before, earlier):
+        assert (said in " | ".join(F.freeze(copy.deepcopy(REG), [one, rec("2026-12-28", days=days)], ROOT, NOW, PASSED)[1])) is bool(held)
+
+
+def test_f2_a_rehearsal_that_counts_is_not_left_out():
+    """The 29th ran with another setting, and only the 24th and the 28th were asked for: the registry would hold what the system no longer runs with."""
+    late = rec("2026-12-29")
+    late["settings"]["exit_plan"]["TFB_PLAN_PICKS"] = "4"
+    store = [r for one in (*TWO, late) for r in store_of(body_of(one)).data]
+    two = [F.receipt_of(q)[0] for q in asked(store, "2026-12-24", "2026-12-28")]
+    assert [r["left_out"] for r in two] == [["2026-12-29"]] * 2 and "were not handed in: 2026-12-29" in refused(receipts=two)
+    three = [F.receipt_of(q)[0] for q in asked(store, "2026-12-24", "2026-12-28", "2026-12-29")]
+    assert [r["left_out"] for r in three] == [[]] * 3 and "exit_plan ran with other settings on 2026-12-24: TFB_PLAN_PICKS" in refused(receipts=three)
+    gap = [F.receipt_of(q)[0] for q in asked(store, "2026-12-24", "2026-12-29")]
+    assert "were not handed in: 2026-12-28" in refused(receipts=gap)
+    broken = [r for one in TWO for r in store_of(body_of(one)).data] + store_of(body_of(late), cut=(7, "before")).data      # nobody read its seals back: it does not count, and holds nothing up
+    assert F.freeze(copy.deepcopy(REG), [F.receipt_of(q)[0] for q in asked(broken, "2026-12-24", "2026-12-28")], ROOT, NOW, PASSED)[1] == []
+    each = [F.receipt_of(asked(broken, day)[0])[0] for day in ("2026-12-24", "2026-12-28")]      # asked for one by one, each says that the other is missing: they are both here
+    assert each[0]["left_out"] == ["2026-12-28"] and F.freeze(copy.deepcopy(REG), each, ROOT, NOW, PASSED)[1] == []
+    before = [r for one in (rec("2026-12-23"), *TWO) for r in store_of(body_of(one)).data]      # one before the first that is asked for is another matter
+    assert F.receipt_of(asked(before, "2026-12-24", "2026-12-28")[1])[0]["left_out"] == []
 
 
 def test_f2_what_the_receipt_would_not_take_is_not_written(monkeypatch):
@@ -268,12 +295,12 @@ def test_f3_a_body_that_an_interrupted_run_left_is_no_rehearsal(tmp_path, capsys
     assert (got is None) is (truth is None) and bool(why) is (truth is None)
     if truth is not None:
         assert got["days"] == {x: truth["sources"][x]["day"] for x in R.SOURCES}
-    (tmp_path / "b.json").write_text(json.dumps({"receipts": whole + asked(store.data, day)}))
-    rc = F.main(["--basis", str(tmp_path / "b.json"), "--passed", PASSED[0], "--passed", PASSED[1]], root=ROOT, now=NOW)
-    good = truth is not None and all(truth["sources"][x]["day"] in R.WHOLE_DAYS for x in R.SOURCES)
-    assert (rc == 0) is good, capsys.readouterr().out
-    if any(r["row_kind"] == "body" for r in store.data) and truth is None:
-        assert "NOT FROZEN: no rehearsal of 2026-12-28 counts" in capsys.readouterr().out
+    for before, good in (([], truth is not None and all(truth["sources"][x]["day"] in R.WHOLE_DAYS for x in R.SOURCES)), (whole, truth is not None)):      # by itself; after a whole one of the same code
+        (tmp_path / "b.json").write_text(json.dumps({"receipts": before + asked(store.data, day)}))
+        rc = F.main(["--basis", str(tmp_path / "b.json"), "--passed", PASSED[0], "--passed", PASSED[1]], root=ROOT, now=NOW)
+        said = capsys.readouterr().out
+        assert (rc == 0) is good, said
+        assert truth is not None or "NOT FROZEN: no rehearsal of 2026-12-28 counts" in said
     store_of(body_of(TWO[1]), at="12:30", store=store_uncut(store), run_id="2")      # the next run of the step completes it
     assert F.receipt_of(asked(store.data, day)[0])[0]["days"] == TWO[1]["days"]
 
@@ -312,7 +339,7 @@ def test_f3_a_technical_day_and_a_day_of_record():
     day = "2026-12-28"
     out = {x: {"day": "technical", "bought": 0, "decisions": [], "faults": ["x"]} for x in R.SOURCES}
     got, why = F.receipt_of(asked(store_of(body_of(TWO[1], kind="technical", sources=out)).data, day)[0])
-    assert why == "" and got["days"] == {"primary": "technical", "rebound_list": "technical"} and got["settings"] == TWO[1]["settings"] and "decided nothing for: primary, rebound_list" in refused(receipts=[got])
+    assert why == "" and got["days"] == {"primary": "technical", "rebound_list": "technical"} and got["settings"] == TWO[1]["settings"] and "decided every list that is on (2026-12-28: primary technical, rebound_list technical)" in refused(receipts=[got])
     store, other = store_of(body_of(TWO[1]), cut=(7, "before")), rec(day)     # beside a run whose seals nobody read back: not that run's settings
     other["settings"]["exit_plan"]["TFB_PLAN_PICKS"] = "4"
     store_of(body_of(other, kind="technical", sources=out), at="12:20", store=store_uncut(store), run_id="2")
@@ -397,7 +424,7 @@ def test_f3_whatever_the_store_holds_the_basis_says_what_the_receipts_rule_says(
 
 def test_f3_the_query_only_reads(capsys):
     sql = F.basis_sql("p", "d", ["2026-12-24", "2026-12-28"])
-    assert sql.startswith("WITH r AS (SELECT") and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP)\b", sql) and sql.count("DATE '2026-12-28'") == 2
+    assert sql.startswith("WITH r AS (SELECT") and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP)\b", sql) and sql.count("DATE '2026-12-28'") == 3 and "session > DATE '2026-12-24' AND session NOT IN" in sql
     assert all("j.%s AS %s" % (way, name) in sql for name, way in (*F._PARTS, *F._SETTINGS)) and all("j.sources.%s.day" % x in sql for x in R.SOURCES)
     with pytest.raises(ValueError):
         F.basis_sql("p", "d", ["2026-12-24') OR ('1'='1"])
