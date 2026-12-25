@@ -1,4 +1,11 @@
-# operating registry O1 0.9.0 (draft) - after the reviews of 0.5.0 to 0.8.0
+# operating registry O1 0.10.0 (draft) - after the reviews of 0.5.0 to 0.9.0
+
+**0.10.0 (25 Dec 2026), after the ruling on message 64:**
+- `O2_evidence ... until_the_seal`: the calendar is read once more just before the first proof, and a seal that an earlier run left is proved only by a run that stands by the same picks and tickets.
+- `O5_counterfactuals.when_evidence_stops_answering`: each absence and answer has a number of its own; coverage is compared with what stands; the rehearsals begin with the first proved one.
+- `O2_evidence.of_the_paper_ledger`: a name, and the index, is bound for the first decision that can be measured, with what the ledger takes.
+- `parents`: the rule that says which names are one security (`core/symbols/security.py`, `core/symbols/normalize.py`).
+- `ruled_by_the_reviewer_on_0_9_0`: six rulings.
 
 **0.9.0 (24 Dec 2026), after the ruling on message 60:**
 - `O2_evidence ... receipt.producers` and `until_the_seal`: the calendar's run has a name of its own and a record for every run, an unchanged page included; the calendar is read again up to the first economic seal.
