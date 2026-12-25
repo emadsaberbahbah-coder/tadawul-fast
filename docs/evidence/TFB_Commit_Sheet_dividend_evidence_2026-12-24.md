@@ -41,6 +41,11 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 3. **One word for a security (P1-3).** `core/symbols/security.py` holds the rule by which the calendar's run asks its provider, without any package; the provider, the run, the plan and the record read it from there. QQA and QQA.US are one, QQA-B.US and QQA.B are one, QQAB.US is another. A record that says two things of one security says nothing, and the name waits.
 4. **Whose an entry is and whether it holds are two questions (P1-4).** A whole ex-date beside the provider's error is known, without an amount. An entry of another security gives no day.
 
+## After the review of d5b16476 (HOLD: 9 of the reviewer's 16 cases failed)
+1. **A lower bound is no amount (P1-1).** Three things are kept apart by security, day and currency until the day has passed: what whole answers gave as the amount of the day (`held`), what is paid on it at least (`least`: a part of a declaration that does not add up, a cell of the tab that says more than the record), and whether the amount is open - the last whole answer named the day without one. The amount is known where it is not open, of one currency, and nothing says that it is more. A cell of the tab, also in the first run without a record, tells the day and never what is paid. A person can so hold a purchase back and never allow one.
+2. **One request a security (P1-2).** The dividend requests go by the naming rule too: the venue first, the class spelling of the endpoint after it. QQA.IS is asked in Istanbul and QQA.IS.US as a US class share; QQA.L and QQA.LSE, QQA.KL and QQA.KLSE are one request each.
+3. **One outcome a security (P1-3).** `dividend_answer()` reads answered, unread, never and known by the security. Two outcomes of one, or two sets of dividends, say nothing: the name waits and the day is technical.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -49,7 +54,7 @@ The calendar's run asks the provider for each name's next declared dividend. A t
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 223 cases from the provider's real code to the receipt, 40 of them chains of ten runs at random. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py` and `_577ef970.py`: the reviewer's 23, 19 and 17, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38...). Deliberate faults, all caught: 34 of the first version, 41, 26 and 31 of the three corrections.
+`tests/test_dividend_evidence.py`: 258 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py` and `_d5b16476.py`: the reviewer's 23, 19, 17 and 16, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31 and 23 of the four corrections.
 
 ## Rollback
 Revert the commit: the five scripts and the new module go together.

@@ -9,7 +9,7 @@ holds what the cut says to it a second time, from the record that the cut kept (
 "failed: timeout", and the receipt sealed the day). A name that a dividend turned away is held to it like one that was cleared ("decided";
 P1-3 of its review of 5bdf9f08). The dividend tab's currency is a column of the cut. security_key() is the calendar's own word for a
 security, whichever way a page or a tab spells it (P1-3 of its review of 577ef970: a dividend under QQA was none of QQA.US), and a record
-that says two things of one security says nothing.
+that says two things of one security says nothing - two outcomes of its request under two spellings too (P1-3 of d5b16476).
 v1.1.0 (2026-12-23) - WHY: ChatGPT's ruling on the outside review of the selection criteria (23 Dec 2026, P1-3 and P1-2). The cut reads
 a third table that no record held - the Forecast_Record, which holds a name back and orders the candidates under TFB_PLAN_HONEST=enforce and
 feeds the profit test. With the tab absent, one column of it gone or a blank row before its bands the rule dropped out, another name won
@@ -740,9 +740,10 @@ def dividend_answer(producer: Any, symbol: Any) -> Tuple[str, List[List[Any]]]:
     said, sym = _dividends_said(producer), str(symbol or "").strip().upper()
     if said is None:
         return "not said: the record of the calendar's run does not hold its dividend requests whole", []
-    known = said["known"].get(sym) or []
     own = security_key(sym)
-    if any(x != known for other, x in said["known"].items() if other != sym and security_key(other) == own):      # the run holds one security's dividends once, whatever its pages call it
+    names = [n for n in dict.fromkeys([*said["answered"], *said["unread"], *said["never"], *said["known"]]) if security_key(n) == own]      # one request, whatever its pages call it
+    known = said["known"].get(sym if sym in names else names[0] if names else sym) or []
+    if any((said["known"].get(n) or []) != known for n in names):
         return "not said: the record holds other dividends of the same security under another spelling", []
     try:
         days = [_dt.date.fromisoformat(x[0]).isoformat() for x in known]
@@ -751,8 +752,8 @@ def dividend_answer(producer: Any, symbol: Any) -> Tuple[str, List[List[Any]]]:
         whole = False
     if not whole:
         return "not said: the dividends that the record holds for it are not whole", []
-    words = (["answered"] if sym in said["answered"] else []) + [str(said[x][sym] or "failed") for x in ("unread", "never") if sym in said[x]]
-    if len(words) > 1:
+    words = (["answered"] if any(n in said["answered"] for n in names) else []) + [w for x in ("unread", "never") for w in dict.fromkeys(str(said[x][n] or "failed") for n in names if n in said[x])]
+    if len(words) > 1:                                                        # P1-3 of d5b16476: "Contradictory outcomes for one security must make its evidence unusable" - also under two spellings
         return "not said: the record says two things of its request", []
     return (words[0] if words else "not asked"), [list(x) for x in known]
 

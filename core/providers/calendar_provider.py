@@ -33,7 +33,10 @@ AFTER ITS REVIEW OF 577ef970: whose an entry is and whether it can be relied
 on are two questions. A whole day beside an error of the provider is known,
 without an amount; an entry of another security gives no day. The rule that
 says which spellings are one security stands in core/symbols/security.py, for
-the plan and the receipt too, under its old names here.
+the plan and the receipt too, under its old names here. AFTER ITS REVIEW OF
+d5b16476: the dividend requests go by it too - the venue first, the class
+spelling of the endpoint after it. QQA.IS and QQA.IS.US were one request, for
+the US class share, and the listing's dividend was nobody's.
 Added: 7 (_div_requests, _div_read, _div_foreign, _div_error, _div_details_of,
 _div_detail_on, fetch_next_exdiv_report). Removed: 0.
 
@@ -1756,9 +1759,10 @@ def _div_requests(symbols: List[str], class_as_dash: bool = False) -> Tuple[Dict
         if not sym:
             continue
         for code in _split_symbols([sym])[0]:
-            head, dot, venue = code.rpartition(".")
-            if class_as_dash and dot and venue == "US":
-                code = head.replace(".", "-") + ".US"
+            if class_as_dash:                                                # P1-2 of d5b16476: the venue first, by the one rule - QQA.IS is a listing in Istanbul, QQA.IS.US a US class share
+                code = request_code(sym) or code
+                head, dot, venue = code.rpartition(".")
+                code = head.replace(".", "-") + ".US" if dot and venue == "US" else code
             if sym not in shares.setdefault(code, []):
                 shares[code].append(sym)
     return shares, ksa
