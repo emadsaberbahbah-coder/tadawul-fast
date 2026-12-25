@@ -345,7 +345,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-11 (pin only): 1.4.4 -> 1.5.0 (a scheduled slot with nothing to release ends green; the log names what failed).
     # 2026-12-12: 1.5.0 -> 1.5.1 (a read that gets no answer is tried twice more, after 30 s and 60 s).
     ("release_decision_feed", "1.6.0", "gated audited decision-feed release (P0-1)"),
-    ("intraday_quote_refresh", "1.0.5", "witnessed partial quote refresh"),
+    # 2026-12-25 (pin only): 1.0.5 -> 1.0.6 (a run whose quotes were all too old to use warns; nothing else changes).
+    ("intraday_quote_refresh", "1.0.6", "witnessed partial quote refresh"),
     ("run_shadow_board", "1.6.0", "shadow board"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): NEW scripts/await_cockpit_receipts.py
     # 1.0.0 - release_after_sync.yml's read-only wait + one release dispatch
@@ -485,7 +486,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # daily short volume for the names TFB holds, rates and the largest US names; research table only.
     # 2026-11-22: 1.0.0 -> 1.0.1 (the browser request Cboe's pages make; a failed run counts its misses by reason).
     # 2026-11-23: 1.0.1 -> 1.0.2 (three readers, and a name refused with 429 waits 5 / 10 / 20 s and tries again).
-    ("archive_options_reading", "1.0.2", "bigquery options reading"),
+    # 2026-12-25: 1.0.2 -> 1.0.3 (the newest day's chains, not the most common day's; an old day alone is a failure).
+    ("archive_options_reading", "1.0.3", "bigquery options reading"),
     # 2026-12-15 (new script, pinned on arrival): the sealed snapshot of the January test - one capture of the
     # inputs of a paper experiment (config/january_test_protocol_v1.json), appended to three research tables;
     # it reads no live decision and changes none.

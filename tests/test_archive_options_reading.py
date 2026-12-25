@@ -1,4 +1,4 @@
-"""Tests for scripts/archive_options_reading.py (v1.0.2): the options reading of US stocks and ETFs.
+"""Tests for scripts/archive_options_reading.py (v1.0.3): the options reading of US stocks and ETFs.
 
 The fixture holds two real Cboe delayed-quote answers read on 22 Nov 2026 (prices of Friday 20 Nov), cut to a
 few expiries: TSN (a liquid chain) and SUPN (a thin chain whose own root carries the adjusted 26.87-type strikes
@@ -231,7 +231,7 @@ def test_o9_misses_are_counted_by_reason_never_named():
     browser headers Cboe's own pages send."""
     import io
     import urllib.error
-    assert op.__version__ == "1.0.2"
+    assert op.__version__ == "1.0.3"
     e403 = urllib.error.HTTPError("u", 403, "Forbidden", {}, io.BytesIO(b""))
     e500 = urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b""))
     assert [op.miss_reason(e) for e in (e403, e500, ValueError("bad json"), OSError("reset"))] == [
@@ -267,3 +267,59 @@ def test_o10_rate_limit_waits_and_retries():
         raise urllib.error.HTTPError("u", 429, "Too Many Requests", {}, io.BytesIO(b""))
     assert op.read_chain("TSN", always, waits.append, misses) is None
     assert waits == [5.0, 10.0, 20.0] and misses == ["http 429"] and op.WORKERS == 3
+
+
+# --------------------------------------------------------------------------- O10 (1.0.3: the newest day)
+def _days_factory(days):
+    """Cboe's answers with the day of each ticker's last trade; FINRA's file of whatever day is asked."""
+    def get(url):
+        if "finra" in url:
+            d = url[-12:-4]
+            return ("Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n%s|AAA|1200|0|3000|Q\n" % d).encode()
+        sym = url.rsplit("/", 1)[1][:-5]
+        doc = json.loads(json.dumps(FIX["TSN"]).replace('"TSN', '"' + sym))
+        old = str(op.trade_day(doc["data"], doc.get("timestamp")))
+        return json.dumps(doc).replace(old, days[sym]).encode()
+    return get
+
+
+def _run(monkeypatch, capsys, days, now, mode="--write"):
+    for k, v in (("TFB_BQ_OPTIONS", "on"), ("TFB_BQ_PROJECT", "p"), ("TFB_BQ_DATASET", "d"), ("GITHUB_RUN_ID", "7")):
+        monkeypatch.setenv(k, v)
+    sess = _Session()
+    rc = op.main([mode, "--symbols", ",".join(days)], session=sess, now=now, get=_days_factory(days), sleep=lambda s: None)
+    rows = [json.loads(l) for l in sess.puts[0].decode().splitlines()] if sess.puts else None
+    return rc, capsys.readouterr().out, rows, sess
+
+
+def test_o10_answers_that_stand_still_never_outvote_the_real_day(monkeypatch, capsys):
+    """25 December: 476 answers of 20 November and 373 of later days. The run wrote the old day over itself again."""
+    now = dt.datetime(2026, 11, 28, 3, 20, tzinfo=dt.timezone.utc)
+    days = {"AAA": "2026-11-27", "BBB": "2026-11-20", "CCC": "2026-11-20", "DDD": "2026-11-20", "EEE": "2026-11-25"}
+    rc, out, rows, sess = _run(monkeypatch, capsys, days, now)
+    assert rc == 0 and [(r["symbol"], r["snapshot_date"], r["short_date"]) for r in rows] == [("AAA.US", "2026-11-27", "2026-11-27")]
+    load = [j for u, j in sess.posts if "uploadType=resumable" in u][0]["configuration"]["load"]
+    assert load["destinationTable"]["tableId"] == "options_daily$20261127"
+    assert "1 rows for 2026-11-27; 4 left out (another day)" in out
+    assert "WARN most chains are of another day - chains by day: 2026-11-20=3, 2026-11-25=1, 2026-11-27=1" in out
+    assert not any(s in out for s in ("AAA", "BBB", "EEE"))
+    # most chains are of the newest day: the days are told, without a warning; one day alone needs no word
+    rc, out, rows, _ = _run(monkeypatch, capsys, dict(days, BBB="2026-11-27", CCC="2026-11-27"), now)
+    assert rc == 0 and len(rows) == 3 and "chains by day: 2026-11-27=3" in out and "WARN" not in out
+    rc, out, rows, _ = _run(monkeypatch, capsys, {"AAA": "2026-11-27", "BBB": "2026-11-27"}, now)
+    assert rc == 0 and len(rows) == 2 and "by day" not in out
+    # a day after the run's own is no trading day of any answer
+    rc, out, rows, _ = _run(monkeypatch, capsys, {"AAA": "2026-11-27", "BBB": "2026-11-30", "CCC": "2026-11-27"}, now)
+    assert rc == 0 and {r["snapshot_date"] for r in rows} == {"2026-11-27"} and len(rows) == 2
+
+
+def test_o10_an_old_day_alone_is_a_failure(monkeypatch, capsys):
+    now = dt.datetime(2026, 12, 25, 3, 20, tzinfo=dt.timezone.utc)
+    still = {"AAA": "2026-11-20", "BBB": "2026-11-20", "CCC": "2026-11-23"}
+    for mode in ("--write", "--dry-run"):
+        rc, out, rows, sess = _run(monkeypatch, capsys, still, now, mode)
+        assert rc == 1 and rows is None and not sess.puts and "FAILED: no chain of the last 7 days, nothing written" in out
+    rc, _out, rows, _ = _run(monkeypatch, capsys, {"AAA": "2026-12-18", "BBB": "2026-12-18"}, now)      # seven days: a reading
+    assert rc == 0 and len(rows) == 2
+    rc, _out, rows, _ = _run(monkeypatch, capsys, {"AAA": "2026-12-17", "BBB": "2026-12-17"}, now)      # eight: none
+    assert rc == 1 and rows is None
