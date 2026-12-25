@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import functools
 import json
 import math
 import os
@@ -306,15 +307,88 @@ def closes_of(written: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
     return {s: by[max(by)] for s, by in told.items()}
 
 
+def _until(market: pf.Market, through: _dt.date) -> Tuple[pf.Market, pf.Market]:
+    """(the market up to `through`, the same without a bar on a verified day without trading, which is no price of a name)."""
+    market = market._replace(sessions=[d for d in market.sessions if d <= through])
+    return market, market._replace(names={k: pf.clean(v, market.sessions)[0] for k, v in market.names.items()})
+
+
+def _trade(receipts: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], str]:
+    """(the orders of a class's own portfolios, the class). When there is a decision of record, only those trade; else the rehearsals do."""
+    record = [r for r in receipts if r.get("class") == "of record"]
+    return [o for r in (record or receipts) for o in pf.orders_of(r, r.get("withdrawn"), not record)], "of record" if record else "rehearsal"
+
+
+ROUNDS = 10                                                                  # of choose_sources(): a purchase whose source changed moves the equity that sizes later names
+
+
+def choose_sources(receipts: Sequence[Dict[str, Any]], windows: Dict[str, List[Tuple[Optional[str], str]]], name_of: Callable[[str, str], Optional[pf.Name]], market: pf.Market, capital: float,
+                   through: _dt.date, untold: Optional[Dict[str, Dict[str, float]]] = None, held: Collection[Tuple[str, ...]] = ()) -> Tuple[Dict[str, Tuple[Optional[str], str]], set]:
+    """({name: (its source, the session it is chosen for)} of the names that are bound to none yet, those that are measured on it): in the order of its decisions, the source of the first
+    one that is MEASURED on it, by the very calculation that the ledger makes of it (outcomes(), or its order in a portfolio; for the index, a
+    return of it beside a name of that decision). Whether there are bars around a decision does not say that anything can be measured of it: one
+    without a sealed entry, or with a day missing in the history, chose the source of every later one, and those were lost (P1-1 of ChatGPT's
+    review of 92256f6e: "Consider decisions in order and apply the actual measurement requirements before allowing an unbound source to
+    govern later decisions"). Where nothing is measured the first source that has a bar around any of them, for what the ledger says of the
+    name; it is bound to none. windows: source_of() for each name, its decisions in order. market: with the names that are bound;
+    name_of(name, source). untold: as compute() takes it. held: the streams that the ledger does not tell today: what is not accepted of a
+    decision chooses nothing.
+    A name's own purchase, and those of the others, move the equity that sizes later names, and one that cannot be told leaves it unknown: a source
+    is looked at with the portfolios as they are on it, and the choice is made again until it stands. Where a name is still measured on
+    none it is made from every name on the one source, and on the other, too: the one that measures the most names is taken."""
+    first = {s: next((w for w in ws if w[0]), ws[0]) for s, ws in windows.items()}
+    over = [r for r in receipts if r["session"] <= through.isoformat()]      # a decision whose session has not come this far is measured by nothing yet
+    trade = _trade(over)[0]
+    shut = {(k[1], k[2], *k[4:]) for k in held if k[0] == "name"}
+    asked = {s: [(source, day, [n for r in over if r["session"] == day for n in names_of(r) if s in (n["symbol"], SPY) and (n["class"], n["source"], day, n["symbol"]) not in shut])
+                 for source, day in ws if source] for s, ws in windows.items()}
+    bought = {o["symbol"] for o in trade}
+    made = functools.lru_cache(maxsize=None)(name_of)
+    last = {r["session"]: max((d.isoformat() for d in market.sessions if d.isoformat() < r["session"]), default="") for r in over}
+
+    def look(chosen: Dict[str, Tuple[Optional[str], str]]) -> Dict[str, Tuple[Optional[str], str]]:
+        on = dict(market.names, **{s: n for s, (source, _day) in chosen.items() if source for n in [made(s, source)] if n})
+
+        @functools.lru_cache(maxsize=None)
+        def world(s: str, source: str) -> Tuple[pf.Market, pf.Market]:
+            return _until(market._replace(names={**{k: v for k, v in on.items() if k != s}, **{s: n for n in [made(s, source)] if n}}), through)
+
+        @functools.lru_cache(maxsize=None)
+        def book(of: str, s: str, source: str) -> Dict[str, Any]:
+            return pf.run(of, trade, world(s, source)[0] if s else _until(market._replace(names=on), through)[0], capital, through, WAYS["primary"])
+
+        def measures(s: str, source: str, day: str, ns: Sequence[Dict[str, Any]]) -> bool:
+            by = (s, source) if s in bought else ("", "")                      # what no portfolio buys moves none of them
+            if any(r["symbol"] == s and r["decision_session"] == day and r["event"] in ("bought", "not_filled") for of in pf.SOURCES if of not in (untold or {}) and s in bought for r in book(of, *by)["rows"]):
+                return True
+            for n in ns:
+                worth = equity_before(book(n["source"], *by), day, capital, (untold or {}).get(n["source"]), last[day])
+                if any(body.get("spy") is not None if s == SPY else event != "not_measurable" for event, _session, body in outcomes(n, world(s, source)[1], worth, through, pf.RULES)):
+                    return True
+            return False
+        return {s: (source, day) for s in windows for source, day in [next(((source, day) for source, day, ns in asked[s] if measures(s, source, day, ns)), (None, ""))] if source}
+
+    best: Optional[Dict[str, Tuple[Optional[str], str]]] = None
+    for start in (first, *({s: (source, w[1]) for s, w in first.items()} for source in xr.SOURCES)):
+        got, chosen = {}, dict(start)
+        for _round in range(ROUNDS):
+            got = look(chosen)
+            if dict(first, **got) == chosen:
+                break
+            chosen = dict(first, **got)
+        if best is None or len(got) > len(best):
+            best = got
+        if len(best) == len(windows):
+            break
+    return dict(first, **(best or {})), set(best or {})
+
+
 def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date, untold: Optional[Dict[str, Dict[str, float]]] = None) -> Dict[str, Any]:
     """{"rows": what can be told by `through`, "books": {(source, way): the portfolio}, "class"}. When there is a decision of record, only
     those trade; else the rehearsals do. untold: {source: the closes that stand} of each source whose own portfolio is not told today
     (equity_before)."""
-    market = market._replace(sessions=[d for d in market.sessions if d <= through])
-    plain = market._replace(names={k: pf.clean(v, market.sessions)[0] for k, v in market.names.items()})      # a bar on a verified day without trading is no price of a name
-    record = [r for r in receipts if r.get("class") == "of record"]
-    trial, said = not record, "of record" if record else "rehearsal"
-    trade = [o for r in (record or receipts) for o in pf.orders_of(r, r.get("withdrawn"), trial)]
+    market, plain = _until(market, through)
+    trade, said = _trade(receipts)
     rows, books = [], {}
 
     def row(kind: str, decided: str, session: str, source: str, way: str, symbol: Optional[str], event: str, cls: str, body: Dict[str, Any]) -> None:
@@ -843,22 +917,11 @@ def one_source(raw: Dict[str, List[Dict[str, Any]]], halts: Sequence[_dt.date], 
     return pf.Name(xr.rows_of(raw[best]), {d: v for d, v in volume.items() if v is not None}, _dead(raw, halts), events)
 
 
-def source_of(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], days: Sequence[_dt.date], decided: Sequence[str], benchmark: bool = False) -> Tuple[Optional[str], str]:
-    """(the source a name that is bound to none yet is followed on, the session it is chosen for): choose() on the days before its first decision,
-    and that session; where the source of those days cannot measure anything of that decision, on the days before its next one. So a name
-    that first stood on a page before any history of it was stored is followed from the first decision that can be measured, and the
-    index as well (P1-2 of 4892dde7). It takes the bar of the session: beside it a name needs the days of a first stop before it, the index
-    (`benchmark`) the bar of the next session, when that is over. None can: the first decision that any source has a bar for."""
-    first: Optional[Tuple[str, str]] = None
-    for day in decided:
-        got = choose(raw, halts, [d for d in days if d.isoformat() <= day][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):])
-        if got:
-            first = first or (got, day)
-            whole = {r[0].isoformat() for r in xr.rows_of(raw[got]) if None not in r}
-            then = next((d.isoformat() for d in days if d.isoformat() > day), day)
-            if day in whole and (then in whole if benchmark else sum(1 for d in whole if d < day) > xr.LOOKBACK):
-                return got, day
-    return first or (None, decided[0])
+def source_of(raw: Dict[str, List[Dict[str, Any]]], halts: Collection[_dt.date], days: Sequence[_dt.date], decided: Sequence[str]) -> List[Tuple[Optional[str], str]]:
+    """[(the source that choose() takes for a decision, its session)] of a name that is bound to none yet, for each of its decisions in their order:
+    on the days before the decision, and that session. None: no source has a usable bar of those. Which of them the name is followed on
+    is choose_sources()'s to say."""
+    return [(choose(raw, halts, [d for d in days if d.isoformat() <= day][-(max(xr.LOOKBACK, pf.LIQUIDITY_DAYS) + 2):]), day) for day in decided]
 
 
 def bind_sources(written: Sequence[Dict[str, Any]], chosen: Dict[str, Optional[str]], begins: Dict[str, str], cls: str) -> List[Dict[str, Any]]:
@@ -873,12 +936,20 @@ def bind_sources(written: Sequence[Dict[str, Any]], chosen: Dict[str, Optional[s
     return out
 
 
-def measured(rows: Sequence[Dict[str, Any]]) -> set:
-    """The names that something was measured of in this telling: their source is bound with it. One that could not be measured is bound to
-    none (ruling Q3 on message 60): it is told again, as a revision, when a usable history of it arrives - from whichever source. A
-    place that a portfolio reserved or refused is no measurement: the order's own fill, or that it had none, is."""
-    return {r["symbol"] for r in rows if r.get("symbol") and "all" not in _lacks(r) and (r["row_kind"] == "name" or r["event"] in ("bought", "not_filled"))} | (
-        {SPY} if any(_benchmark(r) for r in rows) else set())
+def measured(rows: Sequence[Dict[str, Any]]) -> Dict[str, str]:
+    """{name: the session of the first decision that something was measured of it for} in this telling: its source is bound with it, and is dated by
+    it (P1-2 of ChatGPT's review of 92256f6e: "Derive the binding's decision session from the first accepted measurement of that source"
+    - a source was bound to the 5th for a figure of the 9th). One that could not be measured is bound to none (ruling Q3 on message 60):
+    it is told again, as a revision, when a usable history of it arrives - from whichever source. A place that a portfolio reserved or
+    refused is no measurement: the order's own fill, or that it had none, is. The index is measured by a return of it alone."""
+    out: Dict[str, str] = {}
+    for r in rows:
+        day = str(r["decision_session"])
+        if r.get("symbol") and "all" not in _lacks(r) and (r["row_kind"] == "name" or r["event"] in ("bought", "not_filled")):
+            out[r["symbol"]] = min(out.get(r["symbol"], "9999"), day)
+        if _benchmark(r):
+            out[SPY] = min(out.get(SPY, "9999"), day)
+    return out
 
 
 def _benchmark(r: Dict[str, Any]) -> bool:
@@ -1031,7 +1102,7 @@ def observe(cls: str, first: str, settings: Dict[str, Any], written: Sequence[Di
     begins with its first receipt."""
     receipts, conflicts = receipts_of(by_day, cls)
     every, conflicts = [r for r in receipts if r["session"] <= last_day], [d for d in conflicts if d <= last_day]
-    if first > last_day or not (asked or written or every or conflicts):
+    if (first > last_day and not written) or not (asked or written or every or conflicts):      # a ledger that was begun is held to its settings, wherever the beginning was moved to (P1-3 of 92256f6e)
         return {"every": [], "conflicts": [], "missing": [], "stop": None, "rows": []}
     missing = dr.missing_sessions([r["session"] for r in every] + conflicts, _dt.date.fromisoformat(first), _dt.date.fromisoformat(last_day))
     conflict = {d: "conflict" for d in conflicts}
@@ -1060,7 +1131,6 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     import archive_market_series as ams  # noqa: PLC0415
     import archive_symbol_deep as asd  # noqa: PLC0415
     import paper_recommendations as pr  # noqa: PLC0415
-    through = _dt.date.fromisoformat(last_day)
     receipts, conflicts, missing = seen["every"], seen["conflicts"], seen["missing"]
     if not receipts:
         _out("%s: no decision of a finished session since %s; %d session(s) without one" % (cls, first, len(missing)))
@@ -1079,39 +1149,52 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
         decided.setdefault(n["symbol"], []).append(n["session"])
     halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
     was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
-    chosen = {s: source_of(raw.get(s) or {}, halts[s], days, sorted(set(decided[s])), s == SPY) for s in names if s not in was}      # once chosen, a name stays on its source
-    source, begins = dict(was, **{s: v[0] for s, v in chosen.items()}), {s: v[1] for s, v in chosen.items()}
-    market = pf.Market(days, {s: n for s in names for n in [one_source(raw.get(s) or {}, halts[s], events.get(s), bound=source[s])] if n}, {},
-                       dict(reg["rule"]["settings"], state_from=_dt.date.min))
-    # waited for: what the ledger was measured on, and a new name that can be measured once its last prices are in. One with too few days before
-    # its decision cannot, whatever comes, and holds nothing back
-    ready = {s for s, n in market.names.items() if s in was or sum(1 for r in n.rows if r[0].isoformat() < begins[s] and r[3] is not None) > xr.LOOKBACK}
+    name_of = lambda s, of: one_source(raw.get(s) or {}, halts[s], events.get(s), bound=of) if of else None  # noqa: E731
+    bound = pf.Market(days, {s: n for s, of in was.items() if s in halts for n in [name_of(s, of)] if n}, {}, dict(reg["rule"]["settings"], state_from=_dt.date.min))
+    windows = {s: source_of(raw.get(s) or {}, halts[s], days, sorted(set(decided[s]))) for s in names if s not in was}      # once bound, a name stays on its source
+    begin, read, read_at = _dt.date.fromisoformat(receipts[0]["session"]), read_states(), now.astimezone(UTC).isoformat()
+    states_to = lambda day: state_rows(written, read, [*[d for d in days if d < begin][-1:], *(d for d in days if d >= begin)], day, cls, read_at)  # noqa: E731
     told_to = max((str(r["session"]) for r in written if r["row_kind"] in ("portfolio", "name")), default="")
-    through = settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), through, set(was), _dt.date.fromisoformat(told_to) if told_to else None)
-    begin = _dt.date.fromisoformat(receipts[0]["session"])
-    states, stated, state_ties, other = state_rows(written, read_states(), [*[d for d in days if d < begin][-1:], *(d for d in days if d >= begin)], through, cls, now.astimezone(UTC).isoformat())
-    _out("%s: prices are whole to %s, the market's states to %s; the last finished session is %s" % (cls, through, min(stated, through), last_day))
+    own = lambda keys: {k[2] for k in keys if k[0] == "portfolio" and k[3] == "primary"}  # noqa: E731
+    stands, every = closes_of(written), receipts
+    untold: set = set()
+    aside: set = set()
+    while True:
+        closes = {s: stands.get(s) or {} for s in untold}
+        # the names that are bound to none are looked at with every price and state that there is, before anything is waited for
+        states, stated, _state_ties, _other = states_to(last := _dt.date.fromisoformat(last_day))
+        chosen, seen_on = choose_sources(every, windows, name_of, bound._replace(states=states), capital, min(stated, last), closes, aside)
+        source, begins = dict(was, **{s: v[0] for s, v in chosen.items()}), {s: v[1] for s, v in chosen.items()}
+        market = bound._replace(names={s: n for s in names for n in [name_of(s, source[s])] if n})
+        # waited for: what the ledger was measured on, or is with this run, and a new name that can be measured once its last prices are in. One with
+        # too few days before its decision cannot, whatever comes, and holds nothing back
+        ready = {s for s, n in market.names.items() if s in was or s in seen_on or sum(1 for r in n.rows if r[0].isoformat() < begins[s] and r[3] is not None) > xr.LOOKBACK}
+        whole = settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), last, set(was), _dt.date.fromisoformat(told_to) if told_to else None)
+        states, stated, state_ties, other = states_to(whole)
+        market, through = market._replace(states=states), min(stated, whole)
+        receipts = [r for r in every if r["session"] <= through.isoformat()]
+        held: List[Tuple[Any, str]] = []
+        got = compute(receipts, market, capital, through, closes)
+        told = to_append(written, got["rows"], through.isoformat(), held, shut_streams(written, last_day, through.isoformat()))
+        # what is not told of a decision chose no source: the names are looked at again without it
+        more = {k for k, _why in held if k[0] == "name"} - aside if windows else set()
+        # P1-4 of 7293e9cf: a source's own portfolio that is not told today gives no name its size: the names are then looked at again, on the closes
+        # that stand of it
+        if more:
+            untold, aside = set(), aside | more
+        elif own(k for k, _why in held) <= untold:
+            break
+        else:
+            untold |= own(k for k, _why in held)
+    _out("%s: prices are whole to %s, the market's states to %s; the last finished session is %s" % (cls, whole, through, last_day))
     if other:
         _out("%s: %d bound state(s) of the market read otherwise today: each stays as it was bound" % (cls, other))
-    market, through = market._replace(states=states), min(stated, through)
-    receipts = [r for r in receipts if r["session"] <= through.isoformat()]
     if not receipts:
         _out("%s: no decision's session has its prices yet" % cls)
-    # P1-4 of 7293e9cf: a source's own portfolio that is not told today gives no name its size: the names are then looked at again, on the closes
-    # that stand of it
-    shut, stands = shut_streams(written, last_day, through.isoformat()), closes_of(written)
-    own = lambda keys: {k[2] for k in keys if k[0] == "portfolio" and k[3] == "primary"}  # noqa: E731
-    untold: set = set()
-    while True:
-        held: List[Tuple[Any, str]] = []
-        got = compute(receipts, market, capital, through, {s: stands.get(s) or {} for s in untold})
-        told = to_append(written, got["rows"], through.isoformat(), held, shut)
-        if own(k for k, _why in held) <= untold:
-            break
-        untold |= own(k for k, _why in held)
     # a name, and the index, is bound to its source with the first thing that is measured of it, and not before: until then the source may still be filled in (P1-6 of 81057265).
     # Measured is what the ledger takes (`told`): a stream that is held back today binds nothing (P1-2 of 4892dde7: the index stayed on a source of which no figure was ever written)
-    ties = bind_sources(written, {s: v for s, v in source.items() if s in measured(told)}, begins, cls) + state_ties
+    began = measured(told)
+    ties = bind_sources(written, {s: v for s, v in source.items() if s in began}, began, cls) + state_ties
     marks = evidence_rows(written, held, last_day, through.isoformat())
     for line in summary(got, receipts, conflicts, missing, held) if receipts else ():      # no figure before the ties were held
         _out(line)
