@@ -27,6 +27,7 @@ from scripts import plan_publication as pp  # noqa: E402
 from scripts import run_calendar_sync as sync  # noqa: E402
 from tests import test_calendar_attempts as A  # noqa: E402
 from tests import test_calendar_request_outcomes as C  # noqa: E402
+from tests import test_daily_plan_v1310_rebound as V31  # noqa: E402
 from tests import test_dividend_evidence as D  # noqa: E402
 from tests import test_freeze_registry as Z  # noqa: E402
 from tests import test_paper_ledger as W  # noqa: E402
@@ -35,6 +36,7 @@ from tests import test_selection_evidence as S  # noqa: E402
 from tests.test_calendar_attempts import bench  # noqa: E402,F401 - the workbook of a day whose calendar ran and whose plan was cut
 from tests.test_calendar_request_outcomes import _calendar_day, _env  # noqa: E402,F401 - the environment and the clock of those tests
 from tests.test_daily_plan import Sheet  # noqa: E402
+from tests.test_daily_plan_v1270_state import FALLING  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 UTC = dt.timezone.utc
@@ -268,12 +270,18 @@ def on(n):
 class Week:
     """The system on one workbook and one store, day after day, by its own code and at its own hours: the calendar's run at 12:16 UTC, on weekends too;
     the cut at 07:00; three looks before the open, each with the receipt's step after it, and one step after the open; the ledger's run in the
-    evening. rnd: what goes wrong (None: nothing does). `told` is the witness: what the provider has said to a run that read its answer."""
+    evening. rnd: what goes wrong (None: nothing does). second: the rebound list is on, in a falling market, and the two lists share two seats.
+    `told` is the witness: what the provider has said to a run that read its answer."""
 
-    def __init__(self, monkeypatch, tmp_path, capsys, rnd=None, seed=0):
+    def __init__(self, monkeypatch, tmp_path, capsys, rnd=None, seed=0, second=False):
         self.mp, self.path, self.capsys, self.wrong, self.rnd = monkeypatch, tmp_path, capsys, rnd is not None, rnd or random.Random(seed)
         self.reports, self.pays, self.told = {"QQA.US": "2026-12-24", "QQB.US": "2026-12-28"}, {}, {"reports": {}, "pays": {}}
         S.one_seat(monkeypatch)
+        self.second, self.seats, self.script = second, 2 if second else 1, {}      # script: {(day, minute): (prices, the write that fails, after it)}
+        if second:
+            V31.on(monkeypatch)
+            monkeypatch.setenv("TFB_PLAN_PICKS", "2")
+            monkeypatch.setenv("TFB_PLAN_STATE", "enforce")
         monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
         monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
         self.b = S.tabs(qual=S.both(80, 60), cal=[list(sync.HEADERS)], run_of=False, My_Portfolio=Sheet([["Symbol"], ["QQH.US"]]))
@@ -325,9 +333,14 @@ class Week:
         self.told["pays"] = dict(self.told["pays"], **{s_: v for s_, v in pays.items() if not (how == "dividends fail" and s_ == "QQB.US")})
         self.last = how
 
+    def plan(self, n, minute):
+        assert dp.run_once(False, book=self.b, now=S.utc("%02d:%02d" % divmod(minute, 60), n), regime=FALLING if self.second else None)[0] == 0
+
     def quotes(self, n, hhmm, prices):
         cell = lambda name, c, sym: prices.get(sym, c) if name == "Current Price" else c.replace("2026-11-10 06:30:00", "%s %s:00" % (on(n), hhmm))  # noqa: E731
-        self.b.tabs["Global_Markets"] = Sheet([S.HEAD] + [[cell(name, c, r[0]) for name, c in zip(S.HEAD, r)] for r in S.SOURCES[1:]])
+        more = [{"Symbol": s_, "Current Price": prices.get(s_, p), "Currency": "USD", "Sector": sector, "Name": s_[:4], "Target Price": target, "Forecast Price 1M": p, "Last Updated (UTC)": "%s %s:00" % (on(n), hhmm),
+                 "Risk Score": "50", "52W High": high} for s_, sector, p, target, high in (("FALA.US", "Technology", "30", "45", "50"), ("FALC.US", "Health Care", "40", "60", "60"))] if self.second else []
+        self.b.tabs["Global_Markets"] = Sheet([S.HEAD] + [[cell(name, c, r[0]) for name, c in zip(S.HEAD, r)] for r in S.SOURCES[1:]] + [[m.get(name, "") for name in S.HEAD] for m in more])
 
     def receipt(self, n, minute, fails=None, after=False):
         when, real = S.utc("%02d:%02d" % divmod(minute, 60), n), S.T.Store.add
@@ -358,18 +371,24 @@ class Week:
         self.b.tabs["Top_10_Investments"] = Sheet(S.board(line=S.OK_LINE.replace("2026-11-10", day), qual=S.both(*rnd.choice([(80, 60), (68, 80), (77, 80), (60, 68), (80, 80), (50, 50)]))))
         self.b.tabs["Forecast_Record"] = Sheet(S.page(S.view(through=on(n - 1)), stamp=day + " 03:10"))
         self.quotes(n, "06:30", {})
-        assert S.run(self.b, now=S.utc("07:00", n), monkeypatch=self.mp) == 0
-        cut, first, crossed, must = S.record(self.b)["cut"], None, set(), set()      # first: the provider's words when the decision was first proved
+        if self.second:
+            page = V31.page(cut=day, rows=[V31.prow(1, "FALA.US", "Technology", 30, 50, 45, "HOLD", "2026-12-20"), V31.prow(2, "FALC.US", "Health Care", 40, 60, 60, "HOLD", "2027-01-15")])
+            self.b.tabs["Rebound_Watch"] = Sheet(page)
+            self.b.tabs[pp.producer_tab("rebound_watch")] = Sheet(pp.producer_record("rebound_watch", {"TFB_REBOUND_A": "1"}, ROOT, S.utc("04:20", n), page))
+        self.plan(n, 7 * 60)
+        cut, first, crossed, must = S.record(self.b)["cut"], {}, {}, set()    # first: the provider's words when the decision of each list was first proved
         for minute in (11 * 60, 12 * 60 + 30, 13 * 60 + 30):
-            prices = {s_: rnd.choice(["50", "50", "50", "49", "40"]) for s_ in ("QQA.US", "QQB.US")} if self.wrong else {}
+            prices = {s_: rnd.choice(p) for s_, p in (("QQA.US", ("50", "50", "50", "49", "40")), ("QQB.US", ("50", "50", "50", "49", "40")), ("FALA.US", ("30", "30", "30", "24")), ("FALC.US", ("40", "40", "40", "32")))} if self.wrong else {}
+            prices, fails, after = self.script.get((n, minute), (prices, rnd.choice([None, None, None, None, "body", "seal", "proof", "withdrawal", "withdrawal_proof"]) if self.wrong else None, rnd.random() < 0.5))
             self.quotes(n, "%02d:%02d" % divmod(minute - 5, 60), prices)
-            assert S.run(self.b, now=S.utc("%02d:%02d" % divmod(minute, 60), n), monkeypatch=self.mp) == 0
-            fails = rnd.choice([None, None, None, None, "body", "seal", "proof", "withdrawal", "withdrawal_proof"]) if self.wrong else None
-            crossed |= {s_ for s_, p in prices.items() if p == "40"} if first is not None else set()
-            self.receipt(n, minute + 4, fails, rnd.random() < 0.5)
-            if first is None and any(r["row_kind"] == "proof" and r["kind"].endswith("primary") and r["session"] == day for r in self.store.data):
-                first = copy.deepcopy(self.told)
-            must |= crossed if fails is None else set()                       # a step that went well after the price had crossed the stop of what was decided
+            self.plan(n, minute)
+            for source in first:
+                crossed.setdefault(source, set()).update(s_ for s_, p in prices.items() if (s_[:2], p) in (("QQ", "40"), ("FA", "24"), ("FA", "32")))
+            self.receipt(n, minute + 4, fails, after)
+            for source in R.SOURCES:
+                if source not in first and any(r["row_kind"] == "proof" and r["kind"].endswith(source) and r["session"] == day for r in self.store.data):
+                    first[source] = copy.deepcopy(self.told)
+            must |= {(source, s_) for source in crossed for s_ in crossed[source]} if fails is None else set()      # a step that went well after the price had crossed the stop of what was decided
             if minute == 11 * 60:
                 sound = sound and fails is None
                 for s_ in ("QQA.US", "QQB.US") if self.wrong else ():         # a company says another day
@@ -385,63 +404,80 @@ class Week:
         assert R.decision_of(rows, day, klass != "rehearsal") is None, "a decision of the other class"
         for part in (got or {}).get("parts", {}).values():                     # read off the store: the body, a seal of it and a proof of the seal
             assert {r["row_kind"] for r in rows if r["receipt_id"] == part["receipt_id"]} >= {"body", "seal", "proof"}, "a decision that nobody read back"
-        self.days.append({"n": n, "sound": sound, "told": [told] + ([first] if first else []), "must": must, "cut": cut, "class": klass, "main": got["sources"]["primary"] if got else {"day": None, "decisions": []},
-                          "gone": {s_ for src, s_ in R.withdrawals_of(rows, day, klass == "rehearsal") if src == "primary"}})
+        self.days.append({"n": n, "sound": sound, "told": [told] + ([first["primary"]] if "primary" in first else []), "must": must, "cut": cut, "class": klass,
+                          "lists": got["sources"] if got else {source: {"day": None, "decisions": []} for source in R.SOURCES}, "gone": set(R.withdrawals_of(rows, day, klass == "rehearsal"))})
         self.ledger = self.evening(n, self.ledger)
 
     def evening(self, n, ledger):
         bars = [{"source": "deep", "symbol": s_, "date": d.isoformat(), "open": 50.0, "high": 50.5, "low": 49.5, "close": 50.0, "adj_close": 50.0, "volume": 1e6}
-                for s_ in ("QQA.US", "QQB.US", L.SPY) for d in Q.DAYS if d.isoformat() <= on(n)]
+                for s_ in ("QQA.US", "QQB.US", "FALA.US", "FALC.US", L.SPY) for d in Q.DAYS if d.isoformat() <= on(n)]
         t = W.Tables([{"row_json": json.dumps(r, default=lambda d: int(d.timestamp() * 1e6))} for r in self.store.data], bars, copy.deepcopy(ledger))
         rc, said = W._run(self.mp, self.capsys, t, S.utc("23:50", n), TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM=on(0), TFB_PAPER_LEDGER_FROM=self.first)
         assert rc == 0, said
         return t.ledger or []
 
     def judged(self):
-        """What has to be true of any week. The witnesses are the provider's words, the store and the plan's own record - not the page."""
-        before, days = {}, self.days
-        bought = lambda x: {d["symbol"] for d in x["main"]["decisions"] if d["decision"] == "BUY"} if x["main"]["day"] in R.WHOLE_DAYS else set()  # noqa: E731
+        """What has to be true of any week. The witnesses are the provider's words, the prices, the store and the plan's own record - not the page."""
+        before, days, away = {}, self.days, lambda text, day: (dt.date.fromisoformat(text) - day).days
+        bought = lambda x, source: {d["symbol"] for d in x["lists"][source]["decisions"] if d["decision"] == "BUY"} if x["lists"][source]["day"] in R.WHOLE_DAYS else set()  # noqa: E731
         for x in days:
-            day = dt.date.fromisoformat(on(x["n"]))
-            assert not x["sound"] or x["main"]["day"] in R.WHOLE_DAYS, (day, "nothing went wrong, and the day decided nothing", x["main"].get("faults"))      # whatever went wrong on the days before
-            for s_, told in ((s_, told) for s_ in bought(x) for told in x["told"]):      # by what was known at the cut, and when the decision was first proved
-                report, ahead = told["reports"].get(s_), [((dt.date.fromisoformat(p["date"]) - day).days, p["value"]) for p in told["pays"].get(s_, [])]
-                assert not report or not 0 <= (dt.date.fromisoformat(report) - day).days <= 7, (day, s_, "bought before its report of", report)
+            day, main = dt.date.fromisoformat(on(x["n"])), x["lists"]["primary"]
+            for source in R.SOURCES:                                          # whatever went wrong on the days before
+                assert not x["sound"] or x["lists"][source]["day"] in (*R.WHOLE_DAYS, *(("OFF",) if source != "primary" and not self.second else ())), (day, source, "nothing went wrong, and it decided nothing", x["lists"][source].get("faults"))
+                for s_ in bought(x, source):
+                    assert (source, s_) not in x["must"] or (source, s_) in x["gone"] or any(away(p["date"], day) == 0 for told in x["told"] for p in told["pays"].get(s_, [])), (day, s_, "its price crossed the stop, and it stands")
+            assert sum(len(bought(x, source)) for source in R.SOURCES) <= self.seats, (day, "more purchases than seats")
+            for s_, told in ((s_, told) for s_ in bought(x, "primary") for told in x["told"]):      # by what was known at the cut, and when the decision was first proved
+                report, ahead = told["reports"].get(s_), [(away(p["date"], day), p["value"]) for p in told["pays"].get(s_, [])]
+                assert not report or not 0 <= away(report, day) <= 7, (day, s_, "bought before its report of", report)
                 assert not any(1 <= days_ <= 3 and value > 5 for days_, value in ahead), (day, s_, "bought before a dividend of 16 %", ahead)      # on the session itself the entry is less the dividend (daily_plan.exdiv_shift)
-                assert s_ not in x["must"] or s_ in x["gone"] or any(days_ == 0 for days_, _v in ahead), (day, s_, "its price crossed the stop, and it stands")
             kept = set((x["cut"]["evidence"]["retention"] or {}).get("names") or {})
             assert kept <= before.get(x["class"], set()), (day, "a place was kept without a proved right", kept)
-            before = {x["class"]: {d["symbol"] for d in x["main"]["decisions"] if d["decision"] in pp.RETAINED} - x["gone"] if x["main"]["day"] in R.WHOLE_DAYS else set()}
+            before = {x["class"]: {d["symbol"] for d in main["decisions"] if d["decision"] in pp.RETAINED and ("primary", d["symbol"]) not in x["gone"]} if main["day"] in R.WHOLE_DAYS else set()}
         key = lambda rows: sorted(json.dumps([str(r[k]) for k in ("class", "row_kind", "event", "session", "decision_session", "symbol", "source", "way", "body")]) for r in rows if r["row_kind"] in ("name", "portfolio"))  # noqa: E731
         assert key(self.ledger) == key(self.evening(days[-1]["n"], None)), "evening by evening is not what one run at the end says"
         for c in ("rehearsal", "of record"):
             mine = [r for r in self.ledger if r["class"] == c]
             assert not mine or not L.verify(mine)
-            ours = [r for r in mine if r["source"] == "primary" and r["way"] in ("primary", "one convention")]
-            had = {(str(r["decision_session"]), r["symbol"]) for r in ours if r["row_kind"] == "portfolio" and r["event"] == "bought"}
-            assert had <= {(on(x["n"]), s_) for x in days if x["class"] == c for s_ in bought(x) - x["gone"]}, "the portfolio holds what no decision bears out"
-            told = {(str(r["decision_session"]), r["symbol"]) for r in ours if r["row_kind"] == "name" and r["event"] in ("filled", "not_filled", "not_measurable")}
-            assert {(on(x["n"]), s_) for x in days if x["class"] == c for s_ in bought(x)} <= told, "a decision that the ledger does not follow"
-        return [x["main"]["day"] for x in days]
+            for source in R.SOURCES:
+                ours = [r for r in mine if r["source"] == source and r["way"] in ("primary", "one convention")]
+                had = {(str(r["decision_session"]), r["symbol"]) for r in ours if r["row_kind"] == "portfolio" and r["event"] == "bought"}
+                assert had <= {(on(x["n"]), s_) for x in days if x["class"] == c for s_ in bought(x, source) if (source, s_) not in x["gone"]}, "the portfolio holds what no decision bears out"
+                told = {(str(r["decision_session"]), r["symbol"]) for r in ours if r["row_kind"] == "name" and r["event"] in ("filled", "not_filled", "not_measurable")}
+                assert {(on(x["n"]), s_) for x in days if x["class"] == c for s_ in bought(x, source)} <= told, "a decision that the ledger does not follow"
+        return {source: [x["lists"][source]["day"] for x in days] for source in R.SOURCES}
 
 
+@pytest.mark.parametrize("second", [False, True])
 @pytest.mark.parametrize("seed", range(3))
-def test_c7_a_week_on_which_nothing_goes_wrong_decides_every_day(monkeypatch, tmp_path, capsys, seed):
-    w = Week(monkeypatch, tmp_path, capsys, seed=seed)
+def test_c7_a_week_on_which_nothing_goes_wrong_decides_every_day(monkeypatch, tmp_path, capsys, seed, second):
+    w = Week(monkeypatch, tmp_path, capsys, seed=seed, second=second)
     for n in SESSIONS:
         w.day(n)
-    assert all(x["sound"] for x in w.days) and "BUY" in w.judged()
+    says = w.judged()
+    assert all(x["sound"] for x in w.days) and "BUY" in says["primary"] and ("BUY" in says["rebound_list"]) is second
 
 
-WEEKS = (*range(8), 106, 123, 139, 164, 197, 293, 581)                        # the last seven: weeks on which a protection that is taken out is missed
+def test_c7_the_last_word_of_a_day_reaches_the_next_one(monkeypatch, tmp_path, capsys):
+    """The last step before the open withdraws the purchase and gets no answer to its proof: the workbook does not hear of it. The step after the open says
+    it, or the next day's cut takes the purchase for one that stands, its receipt does not, and a day on which nothing went wrong decides nothing."""
+    w = Week(monkeypatch, tmp_path, capsys, seed=2)
+    w.script = {(n, 13 * 60 + 30): ({"QQA.US": "40", "QQB.US": "40"}, "withdrawal_proof", True) for n in SESSIONS}
+    for n in SESSIONS:
+        w.day(n)
+    says = w.judged()["primary"]
+    assert any(x["gone"] for x in w.days[:-1]) and all(d in R.WHOLE_DAYS for d in says)
 
 
-@pytest.mark.parametrize("seed", WEEKS)
-def test_c7_whatever_goes_wrong_in_a_week(monkeypatch, tmp_path, capsys, seed):
+WEEKS = [(n, False) for n in (*range(8), 178, 330)] + [(n, True) for n in (*range(8), 209, 243)]      # the last two of each: weeks on which the last look at the calendar, or its mark and record, are missed when they are taken out
+
+
+@pytest.mark.parametrize("seed,second", WEEKS)
+def test_c7_whatever_goes_wrong_in_a_week(monkeypatch, tmp_path, capsys, seed, second):
     """Reports and dividends that move, calendar runs that are refused, half answered or never recorded, prices that cross a stop and come back, a store
     that fails before or after any write. No purchase before a report or a dividend that a run has read, no place kept without a proved right, a
     portfolio of what stands and nothing else - and the first day on which nothing goes wrong decides, whatever the days before it were."""
-    w = Week(monkeypatch, tmp_path, capsys, random.Random(seed))
+    w = Week(monkeypatch, tmp_path, capsys, random.Random(seed), second=second)
     for n in SESSIONS:
         w.day(n)
     w.judged()
@@ -450,9 +486,9 @@ def test_c7_whatever_goes_wrong_in_a_week(monkeypatch, tmp_path, capsys, seed):
 @pytest.mark.parametrize("wrong", [False, True])
 @pytest.mark.parametrize("seed", range(3))
 def test_c8_two_rehearsals_a_freeze_and_the_days_of_record(monkeypatch, tmp_path, capsys, seed, wrong):
-    """The road to the first session: two days of rehearsal on one store, the registry frozen by its tool from what the store proves of them, and the
+    """The road to the first session, with both lists: two days of rehearsal on one store, the registry frozen by its tool from what the store proves of them, and the
     days after it by the same code, now of record. The first of them inherits nothing from the rehearsals."""
-    w = Week(monkeypatch, tmp_path, capsys, seed=seed)
+    w = Week(monkeypatch, tmp_path, capsys, seed=seed, second=True)
     for n in SESSIONS[:2]:
         w.day(n)
     draft = json.loads((ROOT / R.REGISTRY).read_text(encoding="utf-8"))
@@ -467,4 +503,4 @@ def test_c8_two_rehearsals_a_freeze_and_the_days_of_record(monkeypatch, tmp_path
     for n in SESSIONS[2:]:
         w.day(n)
     says = w.judged()
-    assert w.days[2]["cut"]["evidence"]["retention"]["names"] == {} and (wrong or all(d in R.WHOLE_DAYS for d in says))
+    assert w.days[2]["cut"]["evidence"]["retention"]["names"] == {} and (wrong or all(d in R.WHOLE_DAYS for days in says.values() for d in days))
