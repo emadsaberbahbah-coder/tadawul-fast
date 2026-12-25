@@ -214,3 +214,32 @@ def test_c5_on_any_day_the_ledger_buys_what_stands_and_nothing_else(bench, monke
     assert rc == 0 and [r["event"] for r in rows if r["row_kind"] == "bound" and r["session"] == DAY.isoformat() and r["event"] in ("decision", "missing", "conflict")] == [
         "decision" if said_by_the_store else "missing"], said
     assert bool(bought) is A.standing(store) and not L.verify([r for r in rows if r["class"] == "rehearsal"]), (seed, said)
+
+
+def test_c6_the_first_day_of_record_from_the_freeze_to_the_ledger(monkeypatch, tmp_path, capsys):
+    """What 4 January is: the registry is frozen from the rehearsal, the day's receipt is one of record and is stored, and on that evening the ledger's
+    own run follows it as one of record. The rehearsal of another day beside it is another ledger, and buys nothing in this one."""
+    by = {"QQA.US": [D.paying("2026-11-10", 0.8)], "QQB.US": [D.paying("2026-11-11", 8.0)]}
+    first, _b = the_day(monkeypatch, tmp_path, by)
+    again, _b = the_day(monkeypatch, tmp_path, by, frozen(tmp_path, first))
+    store = S.T.Store(SEAL)
+    assert again["class"] == "of record" and R.record(store, again, "1") == "sealed" and R.decision_of(S.stored(store), DAY.isoformat()) is not None
+    assert R.decision_of(S.stored(store), DAY.isoformat(), True) is None      # and no rehearsal
+    bars = lambda evening: [{"source": "deep", "symbol": s, "date": d.isoformat(), "open": 49.0, "high": 49.5, "low": 48.5, "close": 49.0, "adj_close": 49.0, "volume": 1e6}  # noqa: E731
+                            for s in ("QQA.US", "QQB.US", L.SPY) for d in Q.DAYS if d <= evening]
+    ledger, on = None, dict(TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_LEDGER_FROM=DAY.isoformat())
+    for n in (0, 1, 6):
+        evening = Q.DAYS[Q.DAYS.index(DAY) + n]
+        t = W.Tables([{"row_json": json.dumps(r, default=lambda d: int(d.timestamp() * 1e6))} for r in S.stored(store)], bars(evening), ledger)
+        rc, said = W._run(monkeypatch, capsys, t, dt.datetime.combine(evening, dt.time(23, 50), tzinfo=UTC), **on)
+        assert rc == 0 and "rehearsal: no decision of a finished session" in said, said
+        ledger = t.ledger
+        assert {r["class"] for r in ledger} == {"of record"} and not L.verify(ledger)
+        mine = [r for r in ledger if r["symbol"] == "QQA.US" and r["row_kind"] == "portfolio" and r["way"] == "primary" and r["event"] == "bought"]
+        assert len(mine) == 1 and mine[0]["decision_session"] == DAY.isoformat() and json.loads(mine[0]["body"])["price"] == 49.0
+        assert not any(r["symbol"] == "QQB.US" and r["row_kind"] == "portfolio" for r in ledger)      # it waited: followed as a name, never bought
+        assert [r["event"] for r in ledger if r["row_kind"] == "bound" and r["event"] in ("decision", "missing")].count("decision") == 1
+    assert {r["event"] for r in ledger if r["row_kind"] == "name" and r["symbol"] == "QQA.US"} >= {"filled", "after_1", "after_5"}
+    moved = W.Tables([{"row_json": json.dumps(r, default=lambda d: int(d.timestamp() * 1e6))} for r in S.stored(store)], bars(evening), ledger)      # and what was begun is held to its beginning
+    rc, said = W._run(monkeypatch, capsys, moved, dt.datetime.combine(evening, dt.time(23, 50), tzinfo=UTC), **dict(on, TFB_PAPER_LEDGER_FROM="2027-01-04"))
+    assert rc == 1 and "of record: stopped: Unbound: the settings are not those that the ledger was begun with" in said, said
