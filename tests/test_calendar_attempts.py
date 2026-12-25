@@ -579,15 +579,15 @@ def other(n, **kw):
 
 
 @pytest.mark.parametrize("name,then,now,proved", [
-    ("the same", PICKS, PICKS, True), ("a name of the pipeline waits for something else", PICKS, other(2, **{"Waiting For": "the sector limit"}), True), ("a word of its status", PICKS, other(0, **{"Status Reason": "inside the zone"}), True),
+    ("the same", PICKS, PICKS, True), ("another cut, whose name of the pipeline waits for something else", PICKS, other(2, **{"Waiting For": "the sector limit"}), False), ("a word of its status", PICKS, other(0, **{"Status Reason": "inside the zone"}), True),
     ("one of two waits", PICKS, other(1, Status="WAIT"), False), ("one of two is withdrawn", PICKS, other(1, Status="INVALIDATED"), False), ("one of two was bought", PICKS, other(1, Status="EXECUTED"), False),
     ("the one that waited is open", other(1, Status="WAIT"), PICKS, False), ("the one that waited is withdrawn", other(1, Status="WAIT"), other(1, Status="INVALIDATED"), False), ("it waits still", other(1, Status="WAIT"), other(1, Status="WAIT"), True),
     ("nothing was to be bought, and now it is", [dict(r, Status="INVALIDATED") if r["Kind"] == "PICK" else r for r in PICKS], PICKS, False), ("other shares", PICKS, other(0, Qty=19), False), ("another stop", PICKS, other(0, Stop=45.0), False)])
 def test_a6_a_seal_without_a_proof_needs_a_run_that_stands_by_its_picks(name, then, now, proved):
     """"The current receipt must authorize the same purchases and tickets." """
     T, day = S.T, "2027-01-04"
-    of = lambda rows: T.receipt(T.run(rows))  # noqa: E731
-    first, second = of(then), of(now)
+    whole = {R.canonical([{k: v for k, v in r.items() if k not in pp.MUTABLE} for r in rows]) for rows in (then, now)}
+    first, second = T.receipt(T.run(then)), T.gone(now, was=then) if len(whole) == 1 else T.receipt(T.run(now))      # the plan's next look at the same cut, or a day that was cut in another way
     assert first["sources"]["primary"]["day"] in R.WHOLE_DAYS and second["sources"]["primary"]["day"] in R.WHOLE_DAYS, second["sources"]["primary"]["faults"]
     store = T.Store(cut=(7, "before"))
     with pytest.raises(ConnectionError):
@@ -595,7 +595,8 @@ def test_a6_a_seal_without_a_proof_needs_a_run_that_stands_by_its_picks(name, th
     store.cut = None
     word = R.record(store, second, "2")
     assert ("rehearsal-primary" in R.sealed(store.data, day)) is proved, word
-    assert R.decision_of(store.data, day, True)["sources"]["primary"]["day"] == (first["sources"]["primary"]["day"] if proved else "technical")
+    said = R.decision_of(store.data, day, True)                               # another cut proves nothing of the first one, of neither list
+    assert (said is None) is (len(whole) == 2) and (said is None or said["sources"]["primary"]["day"] == (first["sources"]["primary"]["day"] if proved else "technical"))
     assert "primary" in R.proved_of(store.data, day, True)["sources"] or not proved
     R.record(store, first, "3")                                               # a run that stands by them again
     end = R.decision_of(store.data, day, True)["sources"]["primary"]
@@ -766,8 +767,11 @@ def test_a7_a_seal_that_lands_late_is_held_to_the_run_that_would_prove_it(monkey
         return real(row, job)
     monkeypatch.setattr(store, "add", add)
     now = [dict(r, **change) if (r["Symbol"] == "QQA.US") == (which == "primary") else r for r in two]
-    R.record(store, T.receipt(T.run(now)), "2", lambda: [])
-    assert came and bool(proofs(store, key)) is proved and len(proofs(store, "rehearsal-" + ("rebound_list" if which == "primary" else "primary"))) == 1
+    same = "Qty" not in change and "Stop" not in change                       # the plan's next look at the same cut, or a day that was cut in another way
+    R.record(store, T.gone(now, was=two) if change and same else T.receipt(T.run(now)), "2", lambda: [])
+    beside = "rehearsal-" + ("rebound_list" if which == "primary" else "primary")
+    left = R.seal_of(store.data, beside)["run_id"] == "1" and not same        # the other list's seal is of the first run too, and of another cut
+    assert came and bool(proofs(store, key)) is proved and len(proofs(store, beside)) == (0 if left else 1)
     R.record(store, T.receipt(T.run(two)), "3", lambda: [])                   # one that stands by the first run's picks
     end = R.decision_of(store.data, day, True)
     assert end["sources"][which] == json.loads(R.canonical(T.receipt(T.run(two))))["sources"][which] and len(store.seals()) == 2
@@ -936,6 +940,108 @@ def test_a7_no_order_of_looks_and_receipts_loses_a_crossing(bench, monkeypatch, 
         minute += 18
     assert S.receipt_step(bench, store, S.utc(clock(minute)), tmp_path) == 0
     assert standing(store) is not crossed, seed
+
+
+# ----------------------------------------------------------------------------- A8: a pending seal is proved from the history that it was written on
+def tab(b):
+    return pp.read(b.tabs[pp.TAB].values)
+
+
+def leaves(x, at=()):
+    """Every end of a record, by its way in."""
+    if isinstance(x, (dict, list)) and x:
+        for k, v in x.items() if isinstance(x, dict) else enumerate(x):
+            yield from leaves(v, (*at, k))
+    else:
+        yield at
+
+
+def with_(x, at, value):
+    x = copy.deepcopy(x)
+    part = x
+    for k in at[:-1]:
+        part = part[k]
+    part[at[-1]] = value
+    return x
+
+
+def looks_of_a_day(b, monkeypatch, rnd, times=5, start=11 * 60):
+    """The plan's record after each of a day's looks, the prices at random."""
+    out = []
+    for n in range(times):
+        at = "%02d:%02d" % divmod(start + 18 * n, 60)
+        prices(b, rnd.choice(["50", "50", "55", "40"]), "%02d:%02d" % divmod(start + 18 * n - 5, 60), rnd.random() < 0.2)
+        assert S.run(b, now=S.utc(at), monkeypatch=monkeypatch) == 0
+        out.append(tab(b))
+    return out
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a8_a_day_goes_on_and_never_back(bench, monkeypatch, seed):
+    day = looks_of_a_day(bench, monkeypatch, random.Random(seed))
+    assert [[R.goes_on(a, b) for b in day] for a in day] == [[n <= m for m in range(len(day))] for n in range(len(day))]
+    for a in day:
+        assert not R.goes_on(a, None) and not R.goes_on(None, a) and not R.goes_on(dict(a, broken="x"), dict(a, broken="x")) and not R.goes_on(a, dict(day[-1], broken="x"))
+        assert not R.goes_on(dict(a, broken="x"), day[-1]) and (a is day[-1] or not R.goes_on(a, dict(day[-1], cut=dict(a["cut"], at="x"), earlier=[{"cut": a["cut"]}])))      # nor was a cut with names ever cut again
+        assert not R.goes_on(dict(a, plan_date="2026-11-09"), day[-1]) and not R.goes_on(dict(a, format="0"), day[-1])
+
+
+@pytest.mark.parametrize("seed", [7, 13])
+def test_a8_no_letter_of_what_was_written_down_may_differ(bench, monkeypatch, seed):
+    """Every end of the older record's looks, changes, crossings and cut, one after the other, another in the later record."""
+    day = looks_of_a_day(bench, monkeypatch, random.Random(seed), 4)
+    old, new = day[2], day[3]
+    if seed == 7:
+        assert old.get("crossings") and len(old["transitions"]) > 1, "this day has them all"
+    for part in ("looks", "transitions", "crossings", "cut"):
+        for at in leaves(old.get(part) or [], (part,)):
+            if at != (part,):
+                assert not R.goes_on(old, with_(new, at, "another")), at
+    for at in leaves(old):                                                    # and without a look more it is the same record, whole
+        assert not R.goes_on(old, with_(old, at, "another")), at
+    for part in ("looks", "transitions", "crossings"):
+        for n in range(len(old.get(part) or [])):
+            assert not R.goes_on(old, dict(new, **{part: [x for m, x in enumerate(new[part]) if m != n]})), (part, n)
+
+
+@pytest.mark.parametrize("second,held", [("empty again", True), ("a pick", True), ("a failed look", True), ("a pick, and the first cut is not kept", False), ("empty again, and the first cut is another", False)])
+def test_a8_an_empty_cut_is_known_among_those_that_were_cut_again(monkeypatch, second, held):
+    """The list had nothing to buy, and the plan was cut again at the next look: the older record goes on where the newer one keeps that cut."""
+    from tests import test_plan_publication as P  # noqa: PLC0415 - its own bench
+    b = P.tabs(qual=[])
+    P.run(b, P.NOW + dt.timedelta(hours=4), monkeypatch=monkeypatch)
+    old = P.record(b)
+    b.tabs["Top_10_Investments"] = Sheet(P.board(line=P.FAILED, qual=[]) if "failed" in second else P.board(qual=P.QUAL if "a pick" in second else []))
+    P.again(b, 4.2, monkeypatch)
+    new = P.record(b)
+    assert old["cut"]["state"] == "empty" and new["cut"]["state"] == ("cut" if "a pick" in second else "empty")
+    if "not kept" in second:
+        new = dict(new, earlier=[])
+    if "another" in second:
+        new = with_(new, ("earlier", 0, "cut", "at"), "2026-11-10T00:00:00Z")
+    assert R.goes_on(old, new) is held and not R.goes_on(new, old)
+    if second in ("a pick", "empty again"):                                   # what the day kept of it stays, look after look
+        P.again(b, 4.4, monkeypatch)
+        assert R.goes_on(old, P.record(b)) and R.goes_on(new, P.record(b)) and not R.goes_on(new, dict(P.record(b), earlier=[]))
+
+
+@pytest.mark.parametrize("name,proved", [("the next look", True), ("the tab was put back to the look before", False), ("the same look once more", True)])
+def test_a8_the_same_tickets_of_another_history_prove_no_seal(bench, monkeypatch, tmp_path, name, proved):
+    """The step stops between the seal and its proof. The plan's tab is then restored as it stood one look before, and looked at again: the pick, its
+    ticket and its status are the same, and the look on which the seal was written is on no record any more."""
+    assert S.run(bench, now=S.utc("11:00"), monkeypatch=monkeypatch) == 0
+    before = {t: copy.deepcopy(bench.tabs[t].values) for t in bench.tabs}
+    assert S.run(bench, now=S.utc("11:20"), monkeypatch=monkeypatch) == 0
+    store, real = S.T.Store(), S.T.Store.add
+    with monkeypatch.context() as m:
+        m.setattr(S.T.Store, "add", lambda self, r, job: (_ for _ in ()).throw(RuntimeError("503")) if r["row_kind"] == "proof" else real(self, r, job))
+        assert S.receipt_step(bench, store, S.utc("11:25"), tmp_path) == 1
+    if "put back" in name:
+        for t, values in before.items():
+            bench.tabs[t].values = values
+    word = sealed(bench, monkeypatch, tmp_path, store, None if "the same" in name else "11:40", "11:45")[0]
+    assert standing(store) is proved and word == ("BUY" if proved else None), word
+    assert len([r for r in store.seals() if r["kind"] == "rehearsal-primary"]) == 1
 
 
 def test_pins_and_ci():

@@ -703,7 +703,7 @@ def test_d5_a_write_cut_short_anywhere_leaves_one_decision_after_the_next_run(st
     one has not, and is not proved by a run that no longer stands by the purchase (P1-2 of ChatGPT's review of eaf15b1a: it was, until
     1.0.5's last correction). A run that stands by it again proves it: one decision, and never the later one beside it."""
     s = Store(cut=(step, how))
-    first, late = receipt(), receipt(run([row(status="INVALIDATED")]))
+    first, late = receipt(), gone()
     try:
         R.record(s, first, "1")
     except (ConnectionError, RuntimeError):

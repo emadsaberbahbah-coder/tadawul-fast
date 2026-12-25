@@ -16,7 +16,8 @@ words of the status (crossings, daily_plan.stop_crossed), nor what else a later 
 the prices of another look. The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
 and a withdrawal that was written is proved by any later run (unproved). (P1-1 to P1-3 of ChatGPT's reviews of b30e26fd and of eaf15b1a.) What
 is proved is what the last reading holds, seal and whole body, and what this run stands by - also a seal that landed while it was at work
-(P1-1 and P1-2 of its review of ef43203f).
+(P1-1 and P1-2 of its review of ef43203f). And a run stands by a seal only from the same record of the plan's day, or from one that goes on from it
+in every letter (goes_on): the same tickets on a tab that was put back to an earlier look, or of a day cut in another way, prove nothing.
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
 v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement before the freeze). A receipt is of record only for a
 session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
@@ -1020,17 +1021,36 @@ def speaks_for(doc: Dict[str, Any], kind: str) -> bool:
     return doc.get("kind") == "technical" if what == "technical" else ((doc.get("sources") or {}).get(what) or {}).get("day") in WHOLE_DAYS
 
 
+def goes_on(old: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]]) -> bool:
+    """1.0.5 PURE: is `new` the record of the plan's day that `old` is, or what later looks of the same day made of it? Nothing that a look has written
+    down is ever taken back or written another way (plan_publication.follow), so the looks, the changes of a status, the prices that crossed a
+    stop and the empty cuts of the old record are the first ones of the new, in every letter, and the cut is the same one - or the old one was
+    empty, and the new record keeps it among those that were cut again. Without a look more it is the same record or another history."""
+    a, b = old or {}, new or {}
+    if not a.get("cut") or a.get("broken") or b.get("broken") or a.get("format") != b.get("format") or a.get("plan_date") != b.get("plan_date"):
+        return False
+    if len(b.get("looks") or []) <= len(a.get("looks") or []):
+        return canonical(a) == canonical(b)
+    if any(canonical((b.get(k) or [])[: len(a.get(k) or [])]) != canonical(a.get(k) or []) for k in ("looks", "transitions", "crossings", "earlier")):
+        return False
+    kept = [e.get("cut") for e in b.get("earlier") or []] if a["cut"].get("state") == "empty" else []
+    return any(canonical(a["cut"]) == canonical(c) for c in (b.get("cut"), *kept))
+
+
 def as_before(rows: Sequence[Dict[str, Any]], day: str, kind: str, receipt: Dict[str, Any]) -> bool:
     """1.0.5 PURE: does `receipt` stand by the picks of the body that the seal of `kind` names - the same rows and names, each to be bought or
-    waiting as it was, on the same tickets? "The current receipt must authorize the same purchases and tickets" (ChatGPT's ruling on its review
-    of eaf15b1a). A waiting pick counts with them: it keeps its place in the next cut (plan_publication.RETAINED)."""
+    waiting as it was, on the same tickets, by the same record of the plan's day or one that goes on from it (goes_on)? "The current receipt must
+    authorize the same purchases and tickets" (ChatGPT's ruling on its review of eaf15b1a). A waiting pick counts with them: it keeps its place
+    in the next cut (plan_publication.RETAINED). The same tickets of another cut, or of a record that has lost a look, are not that seal's: what
+    is proved is its whole body, with the evidence in it."""
     s = seal_of(rows, kind)
     found = _bodies(rows, day).get((s["receipt_id"], s["sha256"])) if s is not None else None
     source = kind[len(REHEARSAL):] if kind.startswith(REHEARSAL) else kind
     if found is None or source not in SOURCES:
         return found is not None
     picks = lambda doc: canonical([[x.get("row"), x.get("symbol"), x.get("decision"), x.get("original")] for x in doc["sources"][source].get("decisions") or [] if x.get("decision") in plan_publication.RETAINED])  # noqa: E731
-    return picks(found[0]) == picks(receipt)
+    published = lambda doc: (doc.get("evidence") or {}).get("publication")  # noqa: E731
+    return picks(found[0]) == picks(receipt) and goes_on(published(found[0]), published(receipt))
 
 
 def receipt_id(day: str, sha: str) -> str:
