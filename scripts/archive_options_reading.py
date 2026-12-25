@@ -2,7 +2,7 @@
 # scripts/archive_options_reading.py
 """
 ================================================================================
-TFB Options Reading - v1.0.2 (23 Nov 2026) - what the options market says about a stock
+TFB Options Reading - v1.0.3 (25 Dec 2026) - what the options market says about a stock
 ================================================================================
 WHY (owner, 22 Nov 2026 19:53 Riyadh): "I need to add how future options and
 other options affect the current price and recommendations, as well we can
@@ -30,6 +30,17 @@ v1.0.2 (23 Nov 2026): with the browser headers the run read 424 of 935
 chains; 490 of the misses were Cboe's rate limit (http 429). Three readers
 instead of six, and a name refused with 429 waits 5, 10 then 20 seconds and
 tries again (four tries in all) before it counts as missed.
+
+v1.0.3 (25 Dec 2026) [NEWEST-DAY]: a run kept the day that MOST chains are of.
+Since 24 Nov more than half of Cboe's answers stand still at 20 November, so
+every night that old day was written over itself again and the chains of the
+real day were thrown away: on 25 December 476 rows of 20 November were loaded
+and 373 chains "left out (another day)", and the run ended well. After a month
+the table held that one day. The day of a run is now the NEWEST trading day that
+any chain is of (never one after the run's own date), an answer of an older day
+is left out and never written, and the line of the run says how many chains are
+of which day, with a WARN when the newest day is not the day of most of them.
+When no chain is of the last MAX_AGE_DAYS (7) days the run fails, writes nothing.
 
 WHAT: once a day after the US close, for the US stocks TFB follows (the
 largest by market value, every name the engine rates INVESTABLE or a buy, and
@@ -93,9 +104,9 @@ import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 TABLE = "options_daily"
 CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/{sym}.json"
@@ -531,17 +542,31 @@ def load_day(session: Any, project: str, dataset: str, location: str, day: str, 
 
 
 # --------------------------------------------------------------------- the run
-def build_rows(names: Sequence[Tuple[str, bool]], chains: Dict[str, Optional[Dict[str, Any]]],
-               finra_day: Optional[_dt.date], finra: Dict[str, Tuple[float, float]],
-               captured_at: str, run_id: str) -> Tuple[Optional[str], List[Dict[str, Any]], int]:
-    """(the trading day, the rows of that day, rows left out for belonging to another day)."""
+MAX_AGE_DAYS = 7      # 1.0.3: the newest trading day may be this old (a long weekend is four days)
+
+
+def chain_days(chains: Dict[str, Optional[Dict[str, Any]]]) -> Dict[str, int]:
+    """1.0.3: how many chains are of which trading day."""
     days: Dict[str, int] = {}
     for f in chains.values():
         if f:
             days[f["snapshot_date"]] = days.get(f["snapshot_date"], 0) + 1
-    if not days:
+    return days
+
+
+def newest_day(days: Dict[str, int], today: str) -> Optional[str]:
+    """1.0.3: the newest trading day that a chain is of, not after `today` (YYYY-MM-DD); None without one."""
+    return max((d for d in days if d <= today), default=None)
+
+
+def build_rows(names: Sequence[Tuple[str, bool]], chains: Dict[str, Optional[Dict[str, Any]]],
+               finra_day: Optional[_dt.date], finra: Dict[str, Tuple[float, float]],
+               captured_at: str, run_id: str) -> Tuple[Optional[str], List[Dict[str, Any]], int]:
+    """(the trading day, the rows of that day, rows left out for belonging to another day). 1.0.3: the newest day that a
+    chain is of, not after the day of the run - an answer that stands still at an old day is no reading of today."""
+    day = newest_day(chain_days(chains), captured_at[:10])
+    if day is None:
         return None, [], 0
-    day = max(days, key=lambda d: (days[d], d))
     rows, other = [], 0
     for sym, is_etf in names:
         f = chains.get(sym)
@@ -584,7 +609,8 @@ def run(session: Any, *, project: str, dataset: str, location: str, names: Seque
             except Exception:  # noqa: BLE001
                 chains[futs[fut]] = None
     got = sum(1 for v in chains.values() if v)
-    day_guess = max((v["snapshot_date"] for v in chains.values() if v), default=None)
+    days = chain_days(chains)
+    day_guess = newest_day(days, now.astimezone(_dt.timezone.utc).date().isoformat())
     finra_day, finra = read_finra(_dt.date.fromisoformat(day_guess) if day_guess else now.date(), get)
     captured_at = now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     day, rows, other = build_rows(names, chains, finra_day, finra, captured_at, run_id)
@@ -592,11 +618,18 @@ def run(session: Any, *, project: str, dataset: str, location: str, names: Seque
     summary = (f"{got}/{len(names)} chains read; {len(rows)} rows for {day or '-'}"
                + (f"; {other} left out (another day)" if other else "")
                + f"; FINRA short volume for {with_short} ({finra_day or 'no file found'})")
+    if len(days) > 1:   # 1.0.3: an answer that stands still is seen
+        top = sorted(days.items(), key=lambda x: (-x[1], x[0]))[:4]
+        summary += ("; " + ("WARN most chains are of another day - " if top[0][0] != day else "") + "chains by day: "
+                    + ", ".join(f"{d}={n}" for d, n in top) + (f" and {len(days) - 4} more day(s)" if len(days) > 4 else ""))
     if misses:
         counts: Dict[str, int] = {}
         for m in misses:
             counts[m] = counts.get(m, 0) + 1
         summary += "; misses: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+    if day and (now.astimezone(_dt.timezone.utc).date() - _dt.date.fromisoformat(day)).days > MAX_AGE_DAYS:
+        print(f"[options_reading v{__version__}] FAILED: no chain of the last {MAX_AGE_DAYS} days, nothing written; {summary}")
+        return 1
     if got < len(names) / 2 or not rows:
         print(f"[options_reading v{__version__}] FAILED: {summary}")
         return 1

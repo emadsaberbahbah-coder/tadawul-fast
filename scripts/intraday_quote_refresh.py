@@ -2,9 +2,24 @@
 # scripts/intraday_quote_refresh.py
 """
 ================================================================================
-Intraday Quote Refresh — v1.0.5 (2026-11-15)
+Intraday Quote Refresh — v1.0.6 (2026-12-25)
 ================================================================================
 NEW script. Closes the largest recoverable loss in the system.
+
+v1.0.6 (2026-12-25) — A RUN THAT REFRESHED NOTHING SAYS SO
+    Evidence: every run read from 27 Oct to 24 Dec got its quotes back and
+    could use none of them (24 Dec: returned=11 usable=0; 23 Dec:
+    returned=397 usable=0), wrote no cell, logged INFO / OK and ended green.
+    The provider's US quotes run about 17 minutes behind, against the
+    in-session limit of 15. So for two months the job looked as if it kept
+    the pages fresh and never did. Now, when quotes came back and not one
+    was usable on any page:
+      * the run prints NO USABLE QUOTE with the counts, and in GitHub
+        Actions the same line as a warning on the run;
+      * the Run Log row reads WARN / NO_USABLE_QUOTE instead of INFO / OK
+        (beside a failed batch it keeps FETCH_PARTIAL, as a WARN);
+      * the exit code stays 0: nothing is broken, nothing was refreshed.
+    The limit, the freshness rule and the write rules are unchanged.
 
 v1.0.5 (2026-11-15) — BATCHES, ONLY THE SYMBOLS A PAGE HOLDS, HOLDINGS FIRST
     Evidence: every run since 8 Nov failed (run 43724490164, 15 Nov:
@@ -130,7 +145,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-SCRIPT_VERSION = "1.0.5"
+SCRIPT_VERSION = "1.0.6"
 # v1.0.3: share supplier quote-time parsing with acquisition validity so an
 # EODHD integer epoch serialized as a string retains its actual quote receipt.
 
@@ -854,6 +869,7 @@ def main() -> int:
     fetched_pages = 0
     partial = False                  # 1.0.5: a batch failed or was skipped, and the run still read quotes
     asked_pages = 0                  # 1.0.5: pages with a decision symbol to ask for
+    returned = usable = 0            # 1.0.6: over all pages
     for page in tgt_pages:
         try:
             ws = sh.worksheet(page)
@@ -881,6 +897,8 @@ def main() -> int:
             partial = True
             continue
         fetched_pages += 1
+        returned += info["returned"]
+        usable += info["usable"]
         if failure:
             fetch_failures.append(page + " " + failure)
         elif info["failed"] or info["skipped"]:
@@ -925,12 +943,20 @@ def main() -> int:
     elif all_failed:
         print("[IQR v%s] FETCH FAILED on every target page (%s) - no quote was read; a 401 means the"
               " backend token (BACKEND_TOKEN) is missing or wrong" % (SCRIPT_VERSION, "; ".join(fetch_failures)))
+    unusable = bool(returned) and not usable and not all_failed                 # 1.0.6
+    if unusable:
+        said = ("NO USABLE QUOTE: %d quote(s) came back and none is fresh enough to write - no page was refreshed"
+                % returned)
+        print("[IQR v%s] %s" % (SCRIPT_VERSION, said))
+        if _env("GITHUB_ACTIONS").lower() == "true":
+            print("::warning title=Intraday quote refresh::" + said)
     if args.apply:
         try:
             sh.worksheet(RUN_LOG_TAB).append_row(
-                [_now_utc(), "ERROR" if all_failed else "INFO", "intraday_quote_refresh", ",".join(tgt_pages),
+                [_now_utc(), "ERROR" if all_failed else "WARN" if unusable else "INFO", "intraday_quote_refresh",
+                 ",".join(tgt_pages),
                  "FETCH_FAILED" if all_failed else "PARTIAL" if write_failed else
-                 "FETCH_PARTIAL" if (partial or fetch_failures) else "OK",
+                 "FETCH_PARTIAL" if (partial or fetch_failures) else "NO_USABLE_QUOTE" if unusable else "OK",
                  "[IQR v%s] symbols=%d cells=%d"
                  % (SCRIPT_VERSION, len(symbols), total_written),
                  "", "", "", json.dumps({"version": SCRIPT_VERSION})],

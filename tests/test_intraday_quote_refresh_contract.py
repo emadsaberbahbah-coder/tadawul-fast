@@ -561,7 +561,6 @@ def test_v105_a_page_is_asked_only_for_its_own_symbols_in_batches_holdings_first
     assert "[FETCH] Global_Markets   wanted=3 batches=2 failed=0 skipped=0 returned=3 usable=3" in out
     assert "[AGE] Market_Leaders   other n=3" in out and "decision_symbols=7" in out
     assert book.pages["_Run_Log"].appends[-1][4] == "OK"
-    assert iqr.SCRIPT_VERSION == "1.0.5"
 
 
 def test_v105_one_failed_batch_does_not_lose_the_others(monkeypatch, capsys):
@@ -710,3 +709,58 @@ def test_v105_knobs_are_clamped_and_the_workflow_maps_them(monkeypatch):
     assert env["TFB_IQR_SYMBOL_PAGES"] == "My_Portfolio,Top_10_Investments,Shadow_Board"
     minutes = int(next(job for job in w["jobs"].values() if "steps" in job)["timeout-minutes"])
     assert int(env["TFB_IQR_BUDGET_SEC"]) + int(env["TFB_IQR_TIMEOUT_SEC"]) < minutes * 60        # the budget fits the job limit
+
+
+# ------------------------------------------------------------ v1.0.6 -------
+def _late(monkeypatch, late, minutes=17):
+    """The backend of _wire, with the quotes of `late` symbols `minutes` old, the provider's own delay."""
+    answer = urllib.request.urlopen
+    def get(req, **kwargs):
+        syms = urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)["symbols"][0].split(",")
+        answer(req, **kwargs)                                                    # counted, and refused where asked
+        return Response({"row_objects": [source(s, acquisition_quote_asof=(NOW - timedelta(minutes=minutes)).isoformat())
+                                         if s in late else source(s) for s in syms]})
+    monkeypatch.setattr(urllib.request, "urlopen", get)
+
+
+def test_v106_a_run_whose_quotes_are_all_too_old_says_so_and_stays_green(monkeypatch, capsys):
+    every = ("H1.SR", "A1.SR", "A2.SR", "A3.SR", "A4.SR", "A5.SR")
+    for actions in ("true", ""):
+        monkeypatch.setenv("GITHUB_ACTIONS", actions)
+        for mode in ("--apply", "--scan"):
+            book = Wide()
+            _wire(monkeypatch, book, mode=mode)
+            _late(monkeypatch, every)
+            assert iqr.main() == 0
+            out = capsys.readouterr().out
+            said = "NO USABLE QUOTE: 6 quote(s) came back and none is fresh enough to write - no page was refreshed"
+            assert out.count("[IQR v1.0.6] " + said) == 1
+            assert out.count("::warning title=Intraday quote refresh::" + said) == (1 if actions else 0)
+            assert not _written(book, "Market_Leaders") and not _written(book, "Global_Markets")
+            log = book.pages["_Run_Log"].appends
+            assert ([(r[1], r[4]) for r in log] == [("WARN", "NO_USABLE_QUOTE")]) if mode == "--apply" else not log
+    assert iqr.SCRIPT_VERSION == "1.0.6"
+
+
+def test_v106_one_usable_quote_is_a_refresh_and_a_failed_fetch_keeps_its_own_words(monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("TFB_IQR_BATCH", "1")
+    old = ("H1.SR", "A1.SR", "A2.SR", "A3.SR", "A4.SR")
+    for fresh, page in (("A5.SR", "Global_Markets"), ("A2.SR", "Market_Leaders")):       # the last page and the first one
+        book = Wide()
+        _wire(monkeypatch, book)
+        _late(monkeypatch, [x for x in old + ("A5.SR",) if x != fresh])
+        assert iqr.main() == 0 and _written(book, page) == [fresh]
+        out, log = capsys.readouterr().out, book.pages["_Run_Log"].appends[-1]
+        assert "NO USABLE QUOTE" not in out and "::warning" not in out and (log[1], log[4]) == ("INFO", "OK")
+    book = Wide()
+    _wire(monkeypatch, book, fail=("A1.SR",))
+    _late(monkeypatch, old + ("A5.SR",))                                         # one batch failed, the rest is too old
+    assert iqr.main() == 0
+    out, log = capsys.readouterr().out, book.pages["_Run_Log"].appends[-1]
+    assert "NO USABLE QUOTE: 5 quote(s)" in out and (log[1], log[4]) == ("WARN", "FETCH_PARTIAL")
+    book = Wide()
+    _wire(monkeypatch, book, fail=old + ("A5.SR",))
+    assert iqr.main() == 3
+    out, log = capsys.readouterr().out, book.pages["_Run_Log"].appends[-1]
+    assert "NO USABLE QUOTE" not in out and (log[1], log[4]) == ("ERROR", "FETCH_FAILED")
