@@ -2,8 +2,24 @@
 # scripts/archive_market_series.py
 """
 ================================================================================
-TFB Market Series - v1.6.2 (program register C8, Phase 2b: global markets page)
+TFB Market Series - v1.7.0 (program register C8, Phase 2b: global markets page)
 ================================================================================
+v1.7.0 (26 Dec 2026) [FACTORS]: thirteen series, collected only. Commodities:
+63 SI=F (silver), 64 HG=F (copper), 65 NG=F (natural gas), 66 ZW=F (wheat),
+67 ZC=F (corn), 68 ZS=F (soybeans), all front-month futures in the provider's
+own unit, and 69 DBC (a fund of the broad commodity market). Rates: 121 SHY
+(1 to 3-year Treasuries) and 122 TIP (inflation-protected Treasuries); beside
+IEF they show the short end and what the market pays for inflation. Two new
+kinds: "Theme ETF (USD)" with 130 SMH (semiconductors) and 131 AIQ (AI and
+technology), and "Crypto (USD)" with 140 BTC-USD and 141 ETH-USD, whose days
+are UTC days, seven a week (the note on weekdays leaves that kind out).
+WHY (owner, 25 Dec 2026 23:12 and 23:18 Riyadh, in Arabic: bond yields,
+interest rates, energy, AI companies, gold and metals, commodities, futures,
+options, unemployment, inflation, growth, elections and crypto must be taken
+into account, and what is missing added). The seven futures and the nine funds
+or coins were read in the project's own pages of 25 Dec. The 2-year yield
+itself is not added: no symbol for it could be checked from the build session.
+Nothing reads the new series yet: no view, page, decision, gate or count.
 v1.6.2 (25 Dec 2026) [OWN-DAY]: a bar gets the date of its own day. Every bar
 of an answer was dated with the venue's UTC offset of TODAY (meta.gmtoffset).
 The bars of the futures and of the dollar index are stamped at midnight in New
@@ -135,7 +151,7 @@ BigQuery; no decision, gate or count depends on this table.
 SERIES kinds: "Index" (local currency, price index), "Market ETF (USD)",
 "US sector ETF (USD)" and "World sector ETF (USD)" (one currency for a fair
 comparison; dividend-adjusted closes, so total return - SAR is pegged to the
-dollar), "Commodity (USD)" (front-month futures: Brent, WTI, gold),
+dollar), "Commodity (USD)" (front-month futures, and one broad fund),
 "Volatility index" (^VIX, v1.2.0) and "Asset class ETF (USD)" (one fund per
 asset class - gold, Treasuries, sukuk, US REITs - v1.3.0).
 series_id values are permanent: a retired series keeps its id, a new one
@@ -173,7 +189,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-__version__ = "1.6.2"
+__version__ = "1.7.0"
 
 TABLE = "market_series_daily"
 DEFAULT_DAYS = 1100
@@ -192,7 +208,8 @@ BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
 
 KINDS = ("Index", "Market ETF (USD)", "US sector ETF (USD)", "World sector ETF (USD)",
          "Commodity (USD)", "Volatility index", "Asset class ETF (USD)", "Index future (USD)",
-         "Rates, dollar and credit (USD)")
+         "Rates, dollar and credit (USD)", "Theme ETF (USD)", "Crypto (USD)")
+EVERY_DAY_KINDS = ("Crypto (USD)",)      # 1.7.0: a day is a UTC day and the week has seven
 REGIONS = ("US", "Europe", "China", "Japan", "Gulf", "World", "Commodities", "Asia-Pacific")
 
 # (series_id, yahoo symbol, display name, region, country, kind, currency, sector)
@@ -255,6 +272,14 @@ SERIES: Tuple[Tuple[int, str, str, str, str, str, str, str], ...] = (
     (60, "BZ=F", "Brent crude (front month)", "Commodities", "", "Commodity (USD)", "USD", "Energy"),
     (61, "CL=F", "WTI crude (front month)", "Commodities", "", "Commodity (USD)", "USD", "Energy"),
     (62, "GC=F", "Gold (front month)", "Commodities", "", "Commodity (USD)", "USD", "Precious metals"),
+    # v1.7.0: metals, gas and grains in the provider's unit (the grains in US cents a bushel), and one broad fund
+    (63, "SI=F", "Silver (front month)", "Commodities", "", "Commodity (USD)", "USD", "Precious metals"),
+    (64, "HG=F", "Copper (front month)", "Commodities", "", "Commodity (USD)", "USD", "Industrial metals"),
+    (65, "NG=F", "Natural gas (front month)", "Commodities", "", "Commodity (USD)", "USD", "Energy"),
+    (66, "ZW=F", "Wheat (front month)", "Commodities", "", "Commodity (USD)", "USD", "Agriculture"),
+    (67, "ZC=F", "Corn (front month)", "Commodities", "", "Commodity (USD)", "USD", "Agriculture"),
+    (68, "ZS=F", "Soybeans (front month)", "Commodities", "", "Commodity (USD)", "USD", "Agriculture"),
+    (69, "DBC", "Broad commodity fund (DBC)", "Commodities", "", "Commodity (USD)", "USD", "Broad commodities"),
     (70, "IXN", "World Technology (IXN)", "World", "World", "World sector ETF (USD)", "USD", "Technology"),
     (71, "IXG", "World Financials (IXG)", "World", "World", "World sector ETF (USD)", "USD", "Financials"),
     (72, "IXC", "World Energy (IXC)", "World", "World", "World sector ETF (USD)", "USD", "Energy"),
@@ -293,6 +318,14 @@ SERIES: Tuple[Tuple[int, str, str, str, str, str, str, str], ...] = (
      "Breadth"),
     (119, "IWM", "Russell 2000 ETF (IWM)", "US", "United States", "Rates, dollar and credit (USD)", "USD", "Breadth"),
     (120, "QQQ", "Nasdaq 100 ETF (QQQ)", "US", "United States", "Rates, dollar and credit (USD)", "USD", "Breadth"),
+    # v1.7.0: the short end of the curve and inflation-protected Treasuries; two themes; two coins
+    (121, "SHY", "US Treasury 1-3y ETF (SHY)", "US", "United States", "Rates, dollar and credit (USD)", "USD", "Rates"),
+    (122, "TIP", "US inflation-protected Treasury ETF (TIP)", "US", "United States", "Rates, dollar and credit (USD)", "USD",
+     "Inflation"),
+    (130, "SMH", "Semiconductor ETF (SMH)", "US", "United States", "Theme ETF (USD)", "USD", "Semiconductors"),
+    (131, "AIQ", "AI and technology ETF (AIQ)", "World", "World", "Theme ETF (USD)", "USD", "Artificial intelligence"),
+    (140, "BTC-USD", "Bitcoin (USD)", "World", "World", "Crypto (USD)", "USD", ""),
+    (141, "ETH-USD", "Ethereum (USD)", "World", "World", "Crypto (USD)", "USD", ""),
 )
 
 SCHEMA: List[Dict[str, str]] = [
@@ -726,7 +759,7 @@ def _one(session: Any, rec: Dict[str, Any], *, project: str, dataset: str, locat
     rows = build_rows(rec, bars, captured_at, run_id)
     span = f"{rows[0]['date']}..{rows[-1]['date']}" + (" (rebuilt from hourly bars)"
                                                          if rows[-1]["source"] == "yahoo_chart_v8_1h" else "")
-    week = week_note(bars)
+    week = "" if rec["kind"] in EVERY_DAY_KINDS else week_note(bars)
     if week:
         if rec["symbol"] not in odd:             # a series read twice is named once
             odd.append(rec["symbol"])

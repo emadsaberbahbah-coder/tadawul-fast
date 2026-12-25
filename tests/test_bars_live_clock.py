@@ -145,9 +145,9 @@ def test_l7_market_series_run_reads_on_its_own_clock(capsys):
 
 
 def test_l8_versions_and_pins():
-    assert ms.__version__ == "1.6.2" and sd.__version__ == "1.5.3"
+    assert ms.__version__ == "1.7.0" and sd.__version__ == "1.5.3"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("archive_market_series", "1.6.2"' in pins
+    assert '("archive_market_series", "1.7.0"' in pins
     assert '("archive_symbol_deep", "1.5.3"' in pins
 
 

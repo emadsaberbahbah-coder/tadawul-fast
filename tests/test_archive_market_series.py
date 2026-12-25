@@ -50,6 +50,8 @@ M15 (v1.6.2) a bar gets the date of its own day: bars stamped at midnight in
     opening hour keep the dates they had; without a readable zone name the
     dates are those of 1.6.1, and the log and the last line name a series
     whose bars fall on six weekdays
+M16 (v1.7.0) a coin's day is a UTC day, seven a week: the day still open is
+    left out and the note on weekdays does not name it
 """
 from __future__ import annotations
 
@@ -82,13 +84,15 @@ PINNED_IDS = {
     30: "GLD", 31: "IEF", 32: "SPSK", 33: "VNQ", 34: "INDA", 35: "EWY", 36: "EWT", 37: "EWM",
     40: "XLK", 41: "XLF", 42: "XLE", 43: "XLV", 44: "XLI", 45: "XLY", 46: "XLP", 47: "XLU",
     48: "XLB", 49: "XLRE", 50: "XLC",
-    60: "BZ=F", 61: "CL=F", 62: "GC=F",
+    60: "BZ=F", 61: "CL=F", 62: "GC=F", 63: "SI=F", 64: "HG=F", 65: "NG=F", 66: "ZW=F", 67: "ZC=F", 68: "ZS=F",
+    69: "DBC",
     70: "IXN", 71: "IXG", 72: "IXC", 73: "IXJ", 74: "EXI", 75: "RXI", 76: "KXI", 77: "JXI",
     78: "MXI", 79: "REET", 80: "IXP",
     90: "^VIX9D", 91: "^VIX3M", 92: "^VIX6M", 93: "^VVIX", 94: "^SKEW", 95: "^MOVE",
     100: "ES=F", 101: "NQ=F", 102: "YM=F", 103: "RTY=F",
     110: "^IRX", 111: "^FVX", 112: "^TNX", 113: "^TYX", 114: "DX-Y.NYB", 115: "HYG", 116: "LQD", 117: "TLT",
     118: "RSP", 119: "IWM", 120: "QQQ",
+    121: "SHY", 122: "TIP", 130: "SMH", 131: "AIQ", 140: "BTC-USD", 141: "ETH-USD",
 }
 
 
@@ -214,7 +218,7 @@ def _run(monkeypatch, argv, session, fetch, capsys=None):
 # --------------------------------------------------------------------------- M1
 def test_m1_series_integrity():
     ids = [s[0] for s in ms.SERIES]
-    assert len(ids) == len(set(ids)) == 82                           # v1.6.0: + EWM
+    assert len(ids) == len(set(ids)) == 95                           # v1.6.0: + EWM; v1.7.0: + 13 factors
     assert {s[0]: s[1] for s in ms.SERIES} == PINNED_IDS
     assert all(1 <= i <= ms.MAX_SERIES_ID for i in ids)
     syms = [s[1] for s in ms.SERIES]
@@ -243,14 +247,22 @@ def test_m1_series_integrity():
     funds = {s[1]: (s[3], s[7]) for s in ms.SERIES if s[5] == "Asset class ETF (USD)"}
     assert funds == {"GLD": ("Commodities", "Precious metals"), "IEF": ("US", "Treasury bonds"),
                      "SPSK": ("World", "Sukuk"), "VNQ": ("US", "Real Estate")}, funds
-    assert local["^STOXX"] == "EUR" and ms.__version__ in ("1.6.0", "1.6.1", "1.6.2")   # 1.6.1, 1.6.2: no series changed
+    assert local["^STOXX"] == "EUR" and ms.__version__ == "1.7.0"
     # v1.4.0: the volatility curve, index futures, and rates / dollar / credit / breadth, each in its own kind
     vol = {s[1] for s in ms.SERIES if s[5] == "Volatility index"}
     assert vol == {"^VIX", "^VIX9D", "^VIX3M", "^VIX6M", "^VVIX", "^SKEW", "^MOVE"}, vol
     assert {s[1] for s in ms.SERIES if s[5] == "Index future (USD)"} == {"ES=F", "NQ=F", "YM=F", "RTY=F"}
     rdc = {s[1]: s[7] for s in ms.SERIES if s[5] == "Rates, dollar and credit (USD)"}
     assert rdc["^TNX"] == "Rates" and rdc["DX-Y.NYB"] == "Dollar" and rdc["HYG"] == "Credit" and rdc["RSP"] == "Breadth"
-    assert all(s[3] == "US" for s in ms.SERIES if s[0] >= 90)
+    assert all(s[3] == "US" for s in ms.SERIES if 90 <= s[0] < 130)
+    # v1.7.0: the factors the owner named on 25 Dec 2026 that no series held, each in the kind that says what it is
+    raw = {s[1]: s[7] for s in ms.SERIES if s[5] == "Commodity (USD)"}
+    assert raw == {"BZ=F": "Energy", "CL=F": "Energy", "GC=F": "Precious metals", "SI=F": "Precious metals",
+                   "HG=F": "Industrial metals", "NG=F": "Energy", "ZW=F": "Agriculture", "ZC=F": "Agriculture",
+                   "ZS=F": "Agriculture", "DBC": "Broad commodities"}, raw
+    assert (rdc["SHY"], rdc["TIP"]) == ("Rates", "Inflation")
+    assert {s[1] for s in ms.SERIES if s[5] == "Theme ETF (USD)"} == {"SMH", "AIQ"}
+    assert {s[1] for s in ms.SERIES if s[5] == "Crypto (USD)"} == {"BTC-USD", "ETH-USD"} and ms.EVERY_DAY_KINDS == ("Crypto (USD)",)
     assert [r["symbol"] for r in ms.series_records("KSA, ^GSPC")] == ["KSA", "^GSPC"]
     with pytest.raises(ValueError):
         ms.series_records("NOPE")
@@ -804,3 +816,19 @@ def test_m15_the_run_names_the_series_and_loads_it(monkeypatch, capsys):
     rc, _ = _run(monkeypatch, ["--write", "--symbols", "^GSPC"], FakeBQ(table=_live_table()), fetch)
     out = capsys.readouterr()
     assert rc == 0 and "DATES TO CHECK" not in out.out and "WARNING" not in out.err
+
+
+# --------------------------------------------------------------------------- M16
+def test_m16_a_coin_trades_seven_days_and_is_not_called_odd(monkeypatch, capsys):
+    """v1.7.0: a coin's day is a UTC day, the week has seven, and the day still open is left out like any session."""
+    days = [(dt.date(2026, 6, 1) + dt.timedelta(days=i)).isoformat() for i in range(120)]
+    ts = [_ts(d, 0, 0) for d in days]
+    period = {"start": ts[-1], "end": ts[-1] + 86340}
+    bars = ms.parse_chart(_zoned(ts, 0, zone="UTC", period=period), ts[-1] + 79200)      # 22:00 UTC of the last day
+    assert [b["date"] for b in bars] == days[:-1] and len(ms.week_note(bars).split()) == 7
+    s = FakeBQ(table=_live_table())
+    rc, _ = _run(monkeypatch, ["--write", "--symbols", "BTC-USD,ETH-USD,SI=F"], s, lambda sym, a, b, now_ts: list(bars))
+    out = capsys.readouterr()
+    assert rc == 0 and sorted(s.uploads) == [63, 140, 141] and len(s.uploads[140]) == 119
+    assert out.out.rstrip().endswith("DATES TO CHECK (bars on more than five weekdays): SI=F")   # a future with such days is odd
+    assert s.uploads[140][0]["kind"] == "Crypto (USD)" and s.uploads[140][0]["sector"] is None
