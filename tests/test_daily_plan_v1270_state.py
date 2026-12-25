@@ -230,7 +230,7 @@ def test_s7_read_carries_the_state_and_read_states_reads_once(monkeypatch):
             "%5EVIX": [(d, 15.0, 15.0, 15.0, 15.0, 1.0) for d in days]}
     seen = []
 
-    def fake(ysym, opener, now_ts, timeout=20.0):
+    def fake(ysym, opener, now_ts, timeout=20.0, **kw):
         seen.append(ysym)
         return list(bars.get(ysym, []))
 
@@ -297,13 +297,15 @@ def test_s9_read_states_refuses_a_stale_history(monkeypatch):
     days = [dt.date(2026, 8, 1) + dt.timedelta(days=i) for i in range(80)]
     bars = {"SPY": [(d, 100.0, 100.0, 100.0, 100.0, 1.0) for d in days],
             "%5EVIX": [(d, 15.0, 15.0, 15.0, 15.0, 1.0) for d in days]}
-    monkeypatch.setattr(mr, "_bars", lambda ysym, opener, now_ts, timeout=20.0: list(bars.get(ysym, [])))
+    monkeypatch.setattr(mr, "_bars", lambda ysym, opener, now_ts, timeout=20.0, **kw: list(bars.get(ysym, [])))
     last = days[-1]                                                      # 19 Oct 2026
 
     def at(n):
         return dt.datetime.combine(last + dt.timedelta(days=n), dt.time(12, 0), tzinfo=mr.UTC)
 
-    assert mr.read_states(at(5))["ok"] and mr.read(at(5))["ok"]          # five days: a long weekend still reads
+    assert mr.read_states(at(5))["ok"]                                   # five days: a long weekend still reads
+    # 1.1.3: the state of the cut is the newest session's or none - Tuesday's cut reads Monday, Wednesday's no longer does
+    assert mr.read(at(1))["ok"] and mr.read(at(2)) == {"ok": False, "why": "the S&P 500 fund has no close for the session of 2026-10-20; the last one read is 2026-10-19"}
     stale = {"ok": False, "why": "the last S&P 500 fund session read is 2026-10-19"}
     assert mr.read_states(at(6)) == stale and mr.read(at(6)) == stale    # the reader of the exits refuses as read() does
     assert mr.read_states(at(30), max_age_days=40)["ok"]
@@ -339,7 +341,7 @@ def test_s8_knobs_workflow_and_pins(monkeypatch):
     assert env["TFB_PLAN_KEEP_SIZE"] == "${{ vars.TFB_PLAN_KEEP_SIZE || 'on' }}"
     assert env["TFB_PLAN_CONFIRM"].startswith("${{ vars.TFB_PLAN_CONFIRM || 'observe' }}")
     assert env["TFB_PLAN_LOSS_LIMIT"].startswith("${{ vars.TFB_PLAN_LOSS_LIMIT || 'observe' }}")
-    assert dp.__version__ in ("1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0", "1.38.0", "1.39.0", "1.40.0") and mr.__version__ in ("1.1.1", "1.1.2")   # 1.28.0 [STOP-MATCH]
+    assert dp.__version__ in ("1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0", "1.38.0", "1.39.0", "1.40.0") and mr.__version__ in ("1.1.1", "1.1.2", "1.1.3")   # 1.28.0 [STOP-MATCH]
     src = open(ROOT / "scripts" / "daily_plan.py", encoding="utf-8").read()
     assert "1.27.0 (2026-12-06): THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE" in src
     pins = open(ROOT / "scripts" / "verify_deployment.py", encoding="utf-8").read()

@@ -806,7 +806,7 @@ def test_j2_a_state_dated_today_does_not_stand_on_inputs_that_are_not_whole(monk
     from scripts import market_regime as mr
     read = mr.read_states(D24, serve(**torn))
     assert read["ok"] and max(read["by_day"]) == D(2026, 12, 23) and (D(2026, 12, 22) in read["fund_days"]) is (name != "SPY")
-    assert (D(2026, 12, 23) in read["vix_days"]) is (name != "VIX") and mr.__version__ == "1.1.2"
+    assert (D(2026, 12, 23) in read["vix_days"]) is (name != "VIX") and mr.__version__ == "1.1.3"
 
 
 # ---------------------------------------------------------------- J3
