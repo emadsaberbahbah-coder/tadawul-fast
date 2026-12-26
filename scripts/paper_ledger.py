@@ -1278,8 +1278,11 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
 
     own = lambda keys: {k[2] for k in keys if k[0] == "portfolio" and k[3] == "primary"}  # noqa: E731
     stands, every, last_of = closes_of(written), receipts, _dt.date.fromisoformat(last_day)
-    untold: set = set()
-    aside: set = set()
+    # what was withdrawn for good by the last finished session chooses no source, from the first choice on (P1-1 of ChatGPT's review of 2d8dfb61: found out
+    # after the first choice, it was no help to a run that the limit stopped in that choice)
+    aside: set = set(shut_streams(written, last_day, last_day))
+    already = own(aside)
+    untold: set = set(already)
     memo: Dict[Any, Any] = {}
     while True:
         closes = {s: stands.get(s) or {} for s in untold}
@@ -1299,6 +1302,11 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
                 if before is not None and reach > before:                 # the evenings before it are settled, and what they measured is bound from then on: that says how far this run can go
                     kept, on_it = choose_sources(every, windows, name_of, bound._replace(states=states), capital, before, closes, aside, memo)
                     found = {s: n for s in on_it for n in [name_of(s, kept[s][0])] if n}
+                    for s, (of, day_) in kept.items():                    # and a name that nothing measured is waited for on the table of its first decision, as below (`ready`), when no later decision can move it (P1-2 of 2d8dfb61)
+                        if of and s != SPY and s not in on_it and not any(before.isoformat() < d <= stated.isoformat() for _of, d in windows[s]):
+                            n = name_of(s, of)
+                            if n and sum(1 for r in n.rows if r[0].isoformat() < day_ and r[3] is not None) > xr.LOOKBACK:
+                                found[s] = n
                     reach = min(reach, settled(bound._replace(names=dict(bound.names, **found)), last_of, set(was), reached,
                                                {s: _dt.date.fromisoformat(kept[s][1]) for s in found}))
                 if not stop.evening or reach.isoformat() >= stop.evening:
@@ -1326,7 +1334,7 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
         # P1-4 of 7293e9cf: a source's own portfolio that is not told today gives no name its size: the names are then looked at again, on the closes
         # that stand of it
         if more:
-            untold, aside = set(), aside | more
+            untold, aside = set(already), aside | more
         elif own(k for k, _why in held) <= untold:
             break
         else:

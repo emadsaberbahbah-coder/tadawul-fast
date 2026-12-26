@@ -2291,3 +2291,48 @@ def test_l26_a_run_is_red_only_for_an_evening_that_the_unlimited_one_tells(monke
         rc, said, t = _told(monkeypatch, capsys, plans, bars, runs, limit, read)
         assert (rc == 1) is (END(free) >= DAYS[evening].isoformat()), (seed, runs, said)
         assert "not settled" in said if rc else (END(t), SOURCES(t), _standing(t)) == (END(free), SOURCES(free), _standing(free)), (seed, runs)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_l26_nor_for_a_name_that_nothing_measures_or_a_portfolio_that_was_withdrawn(monkeypatch, capsys, seed):
+    """P1-1 and P1-2 of the review of 2d8dfb61, in worlds at random: two names of one or two tables with holes at their decisions, so that now and then nothing
+    measures them; and a ledger that had run before, once with a price taken away from it, so that a portfolio is withdrawn or answers."""
+    rnd = random.Random(2660 + seed)
+    n, evening = rnd.choice([2, 2, 3]), rnd.randrange(40, 56)
+    last, limit, stop = min(58, evening + rnd.randrange(1, 4)), 2 ** n - 1, rnd.choice([*range(evening - 6, evening + 3)])
+    names_ = ["KD%d.US" % i for i in range(1, n + 1)]
+    plans, bars = {evening: PASSED(evening, *names_)}, []
+
+    def tables(days, two):
+        out = {}
+        for of in ("deep", "research"):
+            if of == "deep" or rnd.random() < two:
+                gone = {d + k for d in days if rnd.random() < 0.45 for k in range(rnd.randrange(1, 4))} | set(range(rnd.randrange(1, 16)) if rnd.random() < 0.3 else ())
+                out[of] = GONE(*sorted(gone), *range(rnd.choice([stop, stop, 60, evening - 2]), 60))
+        return out
+    for s, first in (("KDO.US", 25), ("KDX.US", rnd.randrange(26, 34))):
+        days = [d for d in sorted({first, *rnd.sample(range(first + 1, last), rnd.choice([0, 1, 1, 2]))}) if d not in range(34, 34 + n) and d not in plans]
+        plans.update({d: rnd.choice([PASSED, BOUGHT])(d, s) for d in days})
+        bars += _cut(s, **tables(days, 0.7))
+    bars += _cut(L.SPY, deep={}) if rnd.random() < 0.6 else _cut(L.SPY, **tables([25], 0.5))
+    for i, s in enumerate(names_, 34):
+        plans[i] = BOUGHT(i, s)
+        bars += _cut(s, deep={i: NO_OPEN, i + 1: None}, research={i: NO_OPEN})
+    early, who, day = rnd.randrange(27, 33), rnd.choice(["KDO.US", "KDX.US"]), DAYS[rnd.randrange(20, 30)].isoformat()
+    steps = [(early, None), (early + 1, (who, day)), (last, None)] if rnd.random() < 0.6 else [(last, None)]
+
+    def run(cap):
+        monkeypatch.setattr(L, "COMBINATIONS", cap)
+        t = Tables([], [], None)
+        t.states = None
+        for k, away in steps:
+            t.sealed = [r for d, x in plans.items() if d <= k for r in _sealed(DAYS[d], x)]
+            t.bars = [b for b in bars if b["date"] <= DAYS[k].isoformat() and (b["symbol"], b["date"]) != away]
+            rc, said = _on(monkeypatch, capsys, t, k)
+            assert rc == 0 or k == last, said
+        return rc, said, t
+    free_rc, _said, free = run(10 ** 6)
+    assert free_rc == 0
+    rc, said, t = run(limit)
+    assert (rc == 1) is (END(free) >= DAYS[evening].isoformat()), (seed, said)
+    assert "not settled" in said if rc else (END(t), SOURCES(t), _standing(t)) == (END(free), SOURCES(free), _standing(free)), seed
