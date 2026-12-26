@@ -1087,7 +1087,7 @@ def test_r9_a_whole_rehearsal_leaves_one_pass_bound_to_its_run_and_to_both_recor
     assert (row["weekly_run"], row["weekly_sha256"], row["v6_run"], row["v6_sha256"]) == (weekly["run"], weekly["payload_sha256"], own["run"], own["payload_sha256"])
     assert (row["repository"], row["run_id"], row["run_attempt"], row["code_commit"]) == tuple(RUN.values()) and row["formation"] == "2026-12-24"
     assert (weekly["run_id"], weekly["code_commit"]) == (own["run_id"], own["code_commit"]) == (row["run_id"], row["code_commit"])
-    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.1.1"
+    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.1.2"
     # the clock was read anew: neither the passes' moment nor the second after it
     assert pr._ts(row["made_at"]) == CHRISTMAS + dt.timedelta(seconds=40) and [pr._ts(r["made_at"]) for r in (weekly, own)] == [CHRISTMAS, CHRISTMAS + dt.timedelta(seconds=1)]
     # its own load job and read-back, in the rehearsal's commit rows, under its own id
@@ -1352,3 +1352,105 @@ def test_r9_the_step_says_so_and_ends_red_without_a_pass(lake, capsys, monkeypat
     said = capsys.readouterr().out
     assert "stopped: Stop: the rehearsal does not know its own repository, run, attempt and commit: no pass is recorded" in said and "PASSED" not in said
     assert len(lake.weeks(x.PASSES)) == 1
+
+
+# R10: and that its pass held, in another (selection_arms 1.1.2; ChatGPT's review of ebb87771, P1-2)
+def test_r10_a_rehearsal_that_passed_ends_with_the_words_of_its_passs_commit(lake, capsys):
+    _both_readings(lake)
+    x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41, 43))
+    row, = lake.weeks(x.COMPLETIONS)
+    passed, = lake.weeks(x.PASSES)
+    commit, = (r for r in lake.weeks(x.REHEARSAL[1]) if r["run"] == passed["run"])
+    assert (row["pass_run"], row["pass_sha256"], row["pass_job_id"]) == (passed["run"], passed["payload_sha256"], commit["job_id"])
+    assert (pr._ts(row["pass_ended_at"]), pr._ts(row["pass_read_at"])) == (pr._ts(commit["ended_at"]), pr._ts(commit["made_at"]))
+    assert pr._ts(row["made_at"]) == CHRISTMAS + dt.timedelta(seconds=43) and row["formation"] == passed["formation"] == "2026-12-24"
+    assert (row["run_id"], row["code_commit"], row["script_version"]) == (RUN["GITHUB_RUN_ID"], RUN["GITHUB_SHA"], x.__version__) and row["run"] != passed["run"]
+    assert row["payload_sha256"] == hashlib.sha256(x.completion_text(row).encode()).hexdigest()
+    assert "REHEARSAL PASSED" in capsys.readouterr().out and list(lake.tables)[-1] == x.COMPLETIONS and not {*x.TABLES, *x.SOURCES[1]} & set(lake.tables)
+    lake.now = CHRISTMAS + hours(1)                                            # another rehearsal of the week completes its own pass
+    x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41, 43, at=lake.now))
+    assert [r["pass_run"] for r in lake.weeks(x.COMPLETIONS)] == [r["run"] for r in lake.weeks(x.PASSES)] and len(lake.weeks(x.COMPLETIONS)) == 2
+
+
+@pytest.mark.parametrize("field", ["job_id", "ended_at", "made_at", "payload_sha256"])
+def test_r10_a_pass_that_its_own_rehearsal_rejects_is_not_completed(lake, capsys, monkeypatch, field):
+    """The pass and its commit are stored, and the last check of them stops the rehearsal: that is what the two tables could not tell."""
+    _both_readings(lake)
+    io = shelf(True)
+    append = io.append
+
+    def write(table, row):
+        if table == io.commits and len(lake.weeks(table)) == 2:
+            row = dict(row, **{field: {"job_id": "another", "payload_sha256": "e" * 64}.get(field) or pr._iso(pr._ts(row[field]) - dt.timedelta(seconds=1))})
+        return append(table, row)
+    monkeypatch.setattr(io, "append", write)
+    with pytest.raises(x.Stop, match="does not say what its load's answer said"):
+        x.rehearse(io, REG, PROTO, _clock(0, 40, 41, 43))
+    assert len(lake.weeks(x.PASSES)) == 1 and len(lake.weeks(x.REHEARSAL[1])) == 3 and x.COMPLETIONS not in lake.tables and "PASSED" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("late", ["load ended", "no end"])
+def test_r10_a_pass_whose_load_is_not_proved_in_time_is_not_completed(lake, capsys, monkeypatch, late):
+    _both_readings(lake)
+    load = lake.load
+
+    def slow(_s, _p, _d, _l, table, *a, receipt=None, **k):
+        n = load(_s, _p, _d, _l, table, *a, receipt=receipt, **k)
+        if table == x.PASSES:
+            receipt.update(ended_at=pr._iso(MONDAY_OPEN) if late == "load ended" else None)
+        return n
+    monkeypatch.setattr(asd, "load", slow)
+    with pytest.raises(x.Stop):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41, 43))
+    assert x.COMPLETIONS not in lake.tables and "PASSED" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fault", ["not loaded", "gone", "twice", "another's too", "pass_job_id", "pass_ended_at", "pass_read_at", "pass_sha256", "payload_sha256", "made_at", "script_version", "run_id"])
+def test_r10_a_completion_that_is_not_read_back_whole_leaves_the_rehearsal_red(lake, capsys, monkeypatch, fault):
+    _both_readings(lake)
+    io = shelf(True)
+    read, append = io.rows, io.append
+
+    def rows(table, f):
+        out = read(table, f)
+        if table != x.COMPLETIONS or fault == "not loaded":
+            return out
+        if fault in ("gone", "twice", "another's too"):
+            return [] if fault == "gone" else [*out, dict(out[0], **({"run": "sa-other"} if "another" in fault else {}))]
+        return [dict(out[0], **{fault: pr._iso(pr._ts(out[0][fault]) - dt.timedelta(seconds=1)) if fault.endswith("_at") else "e" * 64})]
+
+    def write(table, row):
+        if table == x.COMPLETIONS and fault == "not loaded":
+            raise x.Stop("the week's row was not loaded")
+        return append(table, row)
+    monkeypatch.setattr(io, "rows", rows)
+    monkeypatch.setattr(io, "append", write)
+    with pytest.raises(x.Stop, match="was not loaded" if fault == "not loaded" else "the rehearsal's completion was not read back whole"):
+        x.rehearse(io, REG, PROTO, _clock(0, 40, 41, 43))
+    assert "PASSED" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["the clock", "the load", "no end"])
+def test_r10_a_completion_is_no_later_than_the_entry_open(lake, capsys, monkeypatch, how):
+    _both_readings(lake)
+    lake.now = MONDAY_OPEN - dt.timedelta(seconds=60)
+    load = lake.load
+
+    def slow(_s, _p, _d, _l, table, *a, receipt=None, **k):
+        n = load(_s, _p, _d, _l, table, *a, receipt=receipt, **k)
+        if table == x.COMPLETIONS and how != "the clock":
+            receipt.update(ended_at=pr._iso(MONDAY_OPEN) if how == "the load" else None)
+        return n
+    monkeypatch.setattr(asd, "load", slow)
+    with pytest.raises(x.Stop, match="the entry has opened: the rehearsal's completion" if how == "the clock" else "does not say that the rehearsal's completion was there"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 20, 30, 60 if how == "the clock" else 59, at=lake.now))
+    assert "PASSED" not in capsys.readouterr().out and len(lake.weeks(x.COMPLETIONS)) == (how != "the clock")
+
+
+def test_r10_the_text_of_a_completion_is_all_that_it_binds():
+    row = {"formation": "2026-12-24", "run_id": "1", "code_commit": "c", "pass_run": "a", "pass_sha256": "b", "pass_job_id": "j", "pass_ended_at": "2026-12-27T14:00:00.000000Z", "pass_read_at": "2026-12-27T14:00:01.000000Z"}
+    base = x.completion_text(row)
+    assert json.loads(base) == row and x.completion_text(dict(row, made_at="t", run="r", script_version="9")) == base
+    assert x.completion_text(dict(row, pass_ended_at="2026-12-27T14:00:00+00:00", formation="2026-12-24T00:00:00")) == base      # however the store writes a time
+    for k in row:
+        assert x.completion_text(dict(row, **{k: "2026-12-27T14:00:09.000000Z" if k.endswith("_at") else "2026-12-31" if k == "formation" else "z"})) != base
