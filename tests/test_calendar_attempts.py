@@ -2213,7 +2213,7 @@ def test_a15_a_reading_after_a_withdrawal_may_show_another_one_that_is_due(monke
     late, s.hides = _all_gone(monkeypatch, s, pair), True
     n = len(s.data)
     word = R.record(s, late, "2")
-    assert word == "already sealed: 1 purchase(s) withdrawn since; 1 purchase(s) withdrawn since" and set(_taken(s)) == {(MAIN, "QQA.US"), (LIST2, "QQB.US")}
+    assert word == "already sealed: 2 purchase(s) withdrawn since" and set(_taken(s)) == {(MAIN, "QQA.US"), (LIST2, "QQB.US")}
     assert s.kinds()[n:] == ["withdrawal", "withdrawal_proof"] * 2
 
 
@@ -2249,3 +2249,72 @@ def test_a15_a_stop_of_the_withdrawal_work_during_a_grant_is_not_answered_as_a_p
     with pytest.raises(RuntimeError, match="^every job of this name has failed$"):
         R.record(s, late, "2")
     assert s.tried.count("withdrawal") == R.SEAL_TRIES and "seal" not in s.tried and _taken(s) == []
+
+
+@pytest.mark.parametrize("fails", [None, "withdrawal_proof", "open"])
+@pytest.mark.parametrize("first", [MAIN, LIST2])
+def test_a15_a_proof_that_shows_while_a_withdrawal_is_written_brings_its_own_purchase(monkeypatch, first, fails):
+    """One list is proved, and the proof of the other ends while the first one's withdrawal is written: the reading after that row shows it. The first one's proof then goes in,
+    or cannot be written, or takes the last minute; the other one's purchase is taken back all the same while the window is open."""
+    other = LIST2 if first == MAIN else MAIN
+
+    class Late(Stuck):
+        hides = False
+
+        def add(self, r, job_id):
+            if fails == "open" and r["row_kind"] == "withdrawal_proof" and r["kind"].endswith(first):
+                self.now = R.window_of(DAY_)[1]
+            return super().add(r, job_id)
+
+        def rows(self, day):
+            got = super().rows(day)
+            hide = self.hides and "withdrawal" not in self.kinds()
+            return [r for r in got[0] if not (hide and r["row_kind"] == "proof" and r["kind"].endswith(other))], got[1], got[2]
+    s = Late()
+    pair, opened, _gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    late, s.hides = _all_gone(monkeypatch, s, pair), True
+    if fails == "withdrawal_proof":
+        s.dead = (fails, first)
+        with pytest.raises(RuntimeError, match="^every job of this name has failed$"):
+            R.record(s, late, "2")
+        assert _taken(s) == [(other, {MAIN: "QQA.US", LIST2: "QQB.US"}[other])]
+        return
+    R.record(s, late, "2")
+    assert set(source for source, _sym in _taken(s)) == ({first, other} if fails is None else {first})      # that proof is of a reading before the open; nothing is begun after it
+
+
+@pytest.mark.parametrize("closes", [True, False])
+def test_a15_the_last_check_begins_nothing_at_the_open(monkeypatch, closes):
+    """The other list's proof shows first in the reading that checks what was written. At the open its purchase is not begun; a moment earlier it is taken back too."""
+    class Late(Stuck):
+        hides = False
+
+        def rows(self, day):
+            if self.hides and "withdrawal_proof" in self.kinds() and closes:
+                self.now = R.window_of(DAY_)[1]
+            got = super().rows(day)
+            hide = self.hides and "withdrawal_proof" not in self.kinds()
+            return [r for r in got[0] if not (hide and r["row_kind"] == "proof" and r["kind"].endswith(MAIN))], got[1], got[2]
+    s = Late()
+    pair, opened, _gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    late, s.hides = _all_gone(monkeypatch, s, pair), True
+    R.record(s, late, "2")
+    assert _taken(s) == ([(LIST2, "QQB.US")] if closes else [(MAIN, "QQA.US"), (LIST2, "QQB.US")]) and s.kinds().count("withdrawal") == (1 if closes else 2)
+
+
+def test_a15_the_stop_of_a_grant_has_the_later_failure_behind_it(monkeypatch):
+    class Lands(Stuck):
+        def add(self, r, job_id):
+            if self.pending and job_id == FIRST + "_1":
+                self.land()
+            return super().add(r, job_id)
+    s = Lands(hold=1)
+    _p, opened, gone = _both(monkeypatch, s)
+    with pytest.raises(ConnectionError):
+        R.record(s, opened, "1")
+    s.stuck = ("withdrawal", MAIN)
+    with pytest.raises(R.Pending, match="written by another job") as said_:
+        R.record(s, gone(0), "2")
+    assert isinstance(said_.value.__cause__, ConnectionError)

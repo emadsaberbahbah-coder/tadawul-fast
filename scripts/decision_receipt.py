@@ -25,7 +25,7 @@ The first economic proof of a session and class has ONE job name, which BigQuery
 the other list was proved took the decision over when it ended, by its earlier reading. While a job of that name runs, or its end is not known,
 no list is proved; a list that comes when the other one is proved is held to it, as before (P1-1 of ChatGPT's review of ad15fd36).
 What the plan has withdrawn is written before anything more is granted, at every reading of the store, each purchase by itself (record,
-withdraw; its reviews of 365e9dfd and bdfc33ba).
+withdraw; its reviews of 365e9dfd, bdfc33ba and da09f1f8).
 A write that grants and does not end takes no withdrawal with it: the store is read again, and before the open the purchases that the plan has
 withdrawn of what is proved by then are written; the run then stops as it did (record; the P1 of its review of 8cec5573).
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
@@ -1280,10 +1280,15 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
     except RuntimeError as stop:
         if any(stop is x for x in own) or not (isinstance(stop, Pending) or stop.args[:1] == (EXHAUSTED,)):
             raise
-        n = len(told)
-        look()
+        n, behind = len(told), None
+        try:
+            look()
+        except Exception as later:  # noqa: BLE001 - the stop of the grant is the one that is raised, this one behind it
+            behind = later
         for what in told[n:]:
             _out("%s, while a write of this run did not end" % what)
+        if behind is not None:
+            raise stop from behind
         raise
 
 
@@ -1492,21 +1497,43 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
     prove is completed by any later run (unproved), whatever the plan's last look reads: the price may have come back since.
     EACH IS TRIED ONCE, AND NONE HOLDS ANOTHER BACK (P1-2 of ChatGPT's review of 365e9dfd: "A pending or exhausted job for one must leave
     the other eligible for processing while the store remains readable and the window remains open"): after one that could not be written the
-    store is read again, and the next one goes on from there; the first failure is raised at the end."""
+    store is read again, and the next one goes on from there; the first failure is raised at the end. WHAT IS DUE IS ASKED OF EVERY READING anew
+    (due()): a proof that ended meanwhile brings a purchase that the first reading did not show."""
     day, ns = receipt["session"], "" if receipt.get("class") == "of record" else REHEARSAL
     _start, opens = window_of(day)
     name = "tfb_receipt_%%s_%s_%%s" % day.replace("-", "")
-    done, n, have = set(withdrawals_of(rows, day, bool(ns))), 0, sealed(rows, day)
+    done, n = set(withdrawals_of(rows, day, bool(ns))), 0
     late = "too late: a withdrawal was not read back before the open and does not count"
-    todo: List[Tuple[str, str, Optional[Dict[str, Any]]]] = []                # (source, the purchase, its row where an earlier run left it without a proof)
-    for source in SOURCES:
-        mine = {json.loads(r["body"])["symbol"]: r for r in unproved(rows, day, ns + source, have.get(ns + source), done)}
-        todo += [(source, sym, r) for sym, r in mine.items()]
-        todo += [(source, sym, None) for sym in (withdrawn_since(have[ns + source], receipt, source, now) if ns + source in have else []) if sym not in mine and (source, sym) not in done]
-    failed, closed = None, False                                              # the first failure; whether a reading was of the open
-    for source, sym, old in todo:
-        kind = ns + source
+    tried: set = set()
+
+    def due() -> Optional[Tuple[str, str, Optional[Dict[str, Any]]]]:
+        """The next one that the last reading shows and that was not tried: (source, the purchase, its row where an earlier run left it without a proof)."""
+        have = sealed(rows, day)
+        for source in SOURCES:
+            decided = have.get(ns + source)
+            mine = {json.loads(r["body"])["symbol"]: r for r in unproved(rows, day, ns + source, decided, done)}
+            since = withdrawn_since(decided, receipt, source, now) if decided is not None else []
+            for sym in (*mine, *since):
+                if (source, sym) not in done and (source, sym) not in tried:
+                    return source, sym, mine.get(sym)
+        return None
+    failed, closed, fresh = None, False, True                                 # the first failure; whether a reading was of the open; whether nothing was proved since the last one
+    while True:
+        one = due()
+        if one is None and fresh:
+            break
         try:
+            if one is None:                                                   # what was written is there; and this reading may show another proof, and with it another purchase
+                rows, now, _job = store.rows(day)
+                fresh = True
+                if not done <= set(withdrawals_of(rows, day, bool(ns))):
+                    raise RuntimeError("a withdrawal's proof was not read back")
+                if now >= opens:
+                    break
+                continue
+            source, sym, old = one
+            tried.add((source, sym))
+            kind = ns + source
             if old is not None:
                 row, sha = {"session": day, "kind": kind, "run_id": run_id or None, "script_version": __version__, "receipt_id": old["receipt_id"]}, old["sha256"]
             else:
@@ -1524,33 +1551,27 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
             _put(store, dict(row, sha256=sha, row_kind="withdrawal_proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": job})),
                  name % ("withdrawal_proof", kind + "_" + digest(_stamp(now) + sha + (run_id or ""))[:16]))
             done.add((source, sym))
-            n += 1
+            n, fresh = n + 1, False
         except Exception as exc:  # noqa: BLE001 - it is raised below, after the others have had their turn
+            if one is None:                                                   # the check of what was written: the first failure is the one that is raised, this one behind it
+                if failed is not None:
+                    raise failed from exc
+                raise
             failed = failed or exc
-            if (source, sym) != todo[-1][:2]:
-                try:
-                    rows, now, _job = store.rows(day)
-                except Exception:  # noqa: BLE001 - the store does not answer: nothing more is written, and the first failure says why
-                    raise failed from None
-                if now >= opens:
-                    raise failed
-    if closed:
-        if failed is not None:
-            raise failed
-        return late
-    if n:
-        try:
-            rows, now, _job = store.rows(day)
-            if not done <= set(withdrawals_of(rows, day, bool(ns))):
-                raise RuntimeError("a withdrawal's proof was not read back")
-        except Exception as exc:
-            if failed is not None:                                            # the first failure is the one that is raised, this one behind it
-                raise failed from exc
-            raise
+            if due() is None:                                                 # the last reading shows no other one
+                continue
+            try:
+                rows, now, _job = store.rows(day)
+            except Exception:  # noqa: BLE001 - the store does not answer: nothing more is written, and the first failure says why
+                raise failed from None
+            if now >= opens:
+                raise failed
     if failed is not None:
         if n:
             _out("%d purchase(s) withdrawn since; another one could not be written" % n)
         raise failed
+    if closed:
+        return late
     return "%d purchase(s) withdrawn since" % n if n else NOTHING
 
 
