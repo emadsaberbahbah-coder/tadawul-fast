@@ -3,9 +3,17 @@
 """
 scripts/run_dashboard_sync.py
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.76.1)
+TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.76.2)
 ================================================================================
 PRODUCTION-HARDENED | ASYNC | NON-BLOCKING | COMPILEALL-SAFE | SCHEMA-FIRST
+
+v6.76.2 - the prices of a closed exchange are told as the final count has them (2026-12-26)
+Global_Markets fell under its 95 % on 26 December because two closed weekdays
+had tagged every price of ten exchanges stale. core/data_validity.py 1.0.3
+counts them; the number is told among the reasons as exchange_closed_counted.
+_record_acquisition_census takes it from the names that are counted in the
+end - less the kept and the noncurrent ones - and tells none where there is
+none (P2 of ChatGPT's review of 7c802854). Nothing else changes.
 
 v6.76.1 - preserve ISO time and offsets in Last Updated cells (2026-12-18)
 
@@ -2266,7 +2274,7 @@ except ModuleNotFoundError:  # direct ``python scripts/run_dashboard_sync.py``
 # Zero functions removed; additive only; every new behavior ENV-gated with
 # defaults preserving v6.44.1 byte-identically.
 # =============================================================================
-SCRIPT_VERSION = "6.76.1"
+SCRIPT_VERSION = "6.76.2"
 # v6.76.0 (2026-12-11) - HOLDINGS-MASK + PF-TAIL [the portfolio leg]:
 #   WHY: (1) the public run log named a holding in 6 of the last 29 syncs
 #   ("[OHLC-READBACK v6.41.0] My_Portfolio | ... | attr(1): <symbol>"), and
@@ -14378,7 +14386,9 @@ def _record_acquisition_census(res: Any, headers: Any, rows: Any,
     meta["quote_asof_known"] = len(census.quote_asof_known)
     meta["acquisition_unknown"] = len(census.unknown)
     meta["acquisition_invalid"] = len(census.requested - success - census.unknown)
-    reasons = dict(census.reason_counts)
+    reasons = {name: n for name, n in census.reason_counts.items() if name != "exchange_closed_counted"}
+    if success & census.exchange_closed:           # 6.76.2: of the names that are counted in the end
+        reasons["exchange_closed_counted"] = len(success & census.exchange_closed)
     replaced = len((census.successful - success) & census.requested)
     if replaced:
         reasons["preserved_or_replaced_origin"] = replaced

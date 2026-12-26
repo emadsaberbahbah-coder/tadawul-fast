@@ -210,7 +210,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
     ("core.execution_accounting", "__version__", "1.0.1", "offline execution accounting"),
     ("core.portfolio_reconciliation", "__version__", '1.1.0', "portfolio input reconciliation"),
     ("core.sheet_presentation", "__version__", '1.0.2', "sheet presentation"),
-    ("core.data_validity", "DATA_VALIDITY_VERSION", "1.0.2", "price acquisition evidence"),
+    # 2026-12-26 (pin only): 1.0.2 -> 1.0.3 (the census counts the newest price of an exchange that has held no session since).
+    ("core.data_validity", "DATA_VALIDITY_VERSION", "1.0.3", "price acquisition evidence"),
+    ("core.exchange_sessions", "EXCHANGE_SESSIONS_VERSION", "1.0.0", "exchange sessions"),
     ("integrations.google_sheets_service", "SERVICE_VERSION", "6.2.2", "Sheets publication writer"),
     ("core.enriched_quote", "MODULE_VERSION", "4.11.2", "enriched quote"),
     # 2026-10-27 (A2; manifest pin only, SCRIPT_VERSION unchanged as in the
@@ -377,7 +379,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-09 (pin only): 6.74.0 -> 6.75.0 (the report's summary carries readiness_committed; observability only).
     # 2026-12-11 (pin only): 6.75.0 -> 6.76.0 (the portfolio leg prints "[holding]" for what the page holds
     # and can clear the rows left under a shorter block; the market pages are untouched).
-    ("run_dashboard_sync", "6.76.1", "dashboard sync"),
+    ("run_dashboard_sync", "6.76.2", "dashboard sync"),
     ("refresh_shariah_authority", "1.2.0", "shariah refresh"),
     ("backup_workbook", "1.5.1", "workbook backup"),
     ("pit_snapshot", "1.1.1", "pit snapshot"),
