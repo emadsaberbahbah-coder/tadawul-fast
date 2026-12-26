@@ -3386,8 +3386,13 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     held_max = int(k.get("sector_held_max", 0) or 0)                              # 1.10.0 [SECTOR-HELD]
     held_sec: Dict[str, int] = {}
     if held_max > 0:
-        for sym in lots.get("held", {}):
-            hs = sector_key(text((sources.get(sym) or {}).get("sector")))           # 1.10.1: GICS name
+        # 1.40.1 (P1-2 of ChatGPT's review of f24b1f11): a holding is counted in the sector of its SECURITY, however its lot spells it, and once
+        said: Dict[str, str] = {}
+        for sym, src_ in sources.items():
+            if text(src_.get("sector")):
+                said.setdefault(plan_publication.security_key(sym), text(src_.get("sector")))
+        for own in sorted({plan_publication.security_key(sym): 0 for sym in lots.get("held", {})}):
+            hs = sector_key(said.get(own, ""))                                      # 1.10.1: GICS name
             if hs:
                 held_sec[hs] = held_sec.get(hs, 0) + 1
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)

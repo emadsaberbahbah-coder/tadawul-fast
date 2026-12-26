@@ -563,9 +563,10 @@ def proved_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False)
     have = {k[len(ns):]: v for k, v in sealed(rows, day).items() if k.startswith(REHEARSAL) is rehearsal}
     gone = withdrawals_of(rows, day, rehearsal)
     out: Dict[str, Any] = {"session": day, "class": "rehearsal" if rehearsal else "of record", "sources": {}}
+    refused = second_authority(rows, day, rehearsal)                           # 1.0.5: what gives no authority keeps no place either
     for source in SOURCES:
         doc = have.get(source)
-        if doc is None:
+        if doc is None or source in refused:
             continue
         seal, said = seal_of(rows, ns + source), doc["sources"][source]
         out["sources"][source] = {
@@ -1099,6 +1100,11 @@ def _read_at(row: Dict[str, Any], day: str) -> Optional[_dt.datetime]:
 def sealed(rows: Sequence[Dict[str, Any]], day: str) -> Dict[str, Dict[str, Any]]:
     """kind -> the document whose seal counts. Body, seal and proof name one session, one kind, one receipt and one whole digest,
     they come in that order, and the job that read the seal back had ended inside the window."""
+    return {kind: doc for kind, (doc, _at) in _proved(rows, day).items()}
+
+
+def _proved(rows: Sequence[Dict[str, Any]], day: str) -> Dict[str, Tuple[Dict[str, Any], _dt.datetime]]:
+    """kind -> (the document whose seal counts, the first reading that proved it)."""
     start, _opens = window_of(day)
     bodies, out = _bodies(rows, day), {}
     for kind in KINDS:
@@ -1110,8 +1116,33 @@ def sealed(rows: Sequence[Dict[str, Any]], day: str) -> Dict[str, Dict[str, Any]
             if r["row_kind"] == "proof" and (r["session"], r["kind"], r["receipt_id"], r["sha256"]) == (day, kind, s["receipt_id"], s["sha256"]):
                 seen = _read_at(r, day)
                 if seen is not None and s["written_at"] <= seen:
-                    out[kind] = found[0]
+                    out[kind] = (found[0], min(seen, out[kind][1]) if kind in out else seen)
     return out
+
+
+SECOND_AUTHORITY = "the %s's decision, proved before, holds one of its securities: a security has one authority a session"
+
+
+def authority(doc: Dict[str, Any], source: str) -> Dict[str, str]:
+    """1.0.5 PURE: {security: the name it has there} of the picks that a list's decision gives a right to: a purchase, one that was made already,
+    and a pick that waits and keeps its place (plan_publication.RETAINED). A name without a ticket, a pipeline row, has none."""
+    said = ((doc.get("sources") or {}).get(source) or {}).get("decisions") or []
+    return {plan_publication.security_key(x.get("symbol")): str(x.get("symbol")) for x in said if x.get("decision") in (*plan_publication.RETAINED, "EXECUTED")}
+
+
+def second_authority(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False) -> Dict[str, str]:
+    """1.0.5 PURE: {list: why} of a list whose seal counts and gives no authority all the same - the other list's decision of this session and class
+    holds one of its securities, under any spelling, and was proved first (of two proofs of one moment the main list's). ChatGPT's review of
+    f24b1f11, P1-1: "Two separately proved receipts can authorize the same security twice ... Preserve the earlier proved authority. Refuse
+    conflicting new authority. Detect an already contradictory stored pair independently in the decision and retention readers." record()
+    refuses such a seal before it is written or proved; this is for a pair that stands in the store all the same."""
+    ns = REHEARSAL if rehearsal else ""
+    got = _proved(rows, day)
+    a, b = (got.get(ns + s) for s in SOURCES)
+    if a is None or b is None or not set(authority(a[0], SOURCES[0])) & set(authority(b[0], SOURCES[1])):
+        return {}
+    first, later = SOURCES if a[1] <= b[1] else SOURCES[::-1]
+    return {later: SECOND_AUTHORITY % plan_publication.LISTS[first]}
 
 
 def decision_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = False) -> Optional[Dict[str, Any]]:
@@ -1123,10 +1154,15 @@ def decision_of(rows: Sequence[Dict[str, Any]], day: str, rehearsal: bool = Fals
     got = {k[len(ns):]: v for k, v in sealed(rows, day).items() if k.startswith(REHEARSAL) is rehearsal}
     if not got:
         return None
+    refused = second_authority(rows, day, rehearsal)                           # 1.0.5: a security has one authority a session
+    got = {k: v for k, v in got.items() if k not in refused}
     base = next(got[k] for k in (*SOURCES, "technical") if k in got)
     sources, parts = {}, {}
     for s in SOURCES:
         doc = got.get(s)
+        if s in refused:
+            sources[s] = {"decisions": [], "bought": 0, "day": "technical", "faults": [refused[s]]}
+            continue
         if doc is not None:
             sources[s] = doc["sources"][s]
             parts[s] = {"receipt_id": seal_of(rows, ns + s)["receipt_id"], "built_at": doc["built_at"], "evidence": doc["evidence"]}
@@ -1211,11 +1247,24 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
     if moved:
         want = [k for k in want if k not in moved]
         _out("a seal that an earlier run left is not proved: it names other picks or tickets than this receipt (%s)" % ", ".join(k[len(ns):] for k in moved))
+
+    def barred(kinds: Sequence[str], proved: Dict[str, Dict[str, Any]]) -> List[str]:
+        """The lists of `kinds` whose picks in this receipt hold a security that the other list's proved decision holds (authority())."""
+        out = []
+        for k in kinds:
+            mine = k[len(ns):]
+            other = next((x for x in SOURCES if x != mine), None) if mine in SOURCES else None
+            if other and ns + other in proved and set(authority(receipt, mine)) & set(authority(proved[ns + other], other)):
+                out.append(k)
+                _out("the %s is not sealed: %s" % (plan_publication.LISTS[mine], SECOND_AUTHORITY % plan_publication.LISTS[other]))
+        return out
+    second = barred(want, got)
+    want = [k for k in want if k not in second]
     if any(receipt["sources"][s]["day"] == "technical" and ns + s not in got for s in SOURCES) and ns + "technical" not in got:
         want.append(ns + "technical")
     left = [k for k in (ns + "technical",) if k not in got and k not in want and seal_of(rows, k) is not None]      # a list's own seal that an earlier run left is proved by a run that speaks for that list
     if not want and not left:
-        return "%s: %s" % ("not proved" if moved else "already sealed", withdraw(store, receipt, rows, now, run_id))
+        return "%s: %s" % ("not proved" if moved else "refused: the other list holds the security" if second else "already sealed", withdraw(store, receipt, rows, now, run_id))
     body = canonical(receipt)
     sha = digest(body)
     row = {"session": day, "run_id": run_id or None, "script_version": __version__}
@@ -1257,6 +1306,7 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
     if other:
         seals = {k: s for k, s in seals.items() if k not in other}
         _out("a seal that another run wrote is not proved: it names other picks or tickets than this receipt (%s)" % ", ".join(k[len(ns):] for k in other))
+    seals = {k: s for k, s in seals.items() if k not in barred(list(seals), sealed(rows, day))}      # the other list may have been proved since: by the last reading
     if not seals:
         return "not proved: the seal does not count; %s" % withdraw(store, receipt, rows, now, run_id)
     for k, s in seals.items():

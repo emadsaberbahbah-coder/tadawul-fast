@@ -1359,3 +1359,134 @@ def test_a11_the_calendar_asks_for_both_spellings_once_and_publishes(monkeypatch
     at = next(r for r in page if any(str(c).startswith(dp.QUAL_TITLE) for c in r))
     at[:] = [str(c).replace("(2)", "(3)") for c in at]
     assert "twice" not in state() and state()["whole"] is False and "not whole" in sync.page_fault(page, sync.PLAN_PAGE)
+
+
+# ----------------------------------------------------------------------------- A12: a security has one authority a session, and a holding one sector (after ChatGPT's review of f24b1f11)
+MAIN, LIST2 = R.SOURCES
+
+
+def _two(status, other, reverse, later=0, monkeypatch=None):
+    """Two receipts of one session, each with one list on whole evidence and the other one technical: the main list's QQA-B.US, and the rebound list's `other`.
+    (the store, what record() said of each, in the order of the runs). later: the minutes that the second run comes after the first."""
+    T = S.T
+    s, words = T.Store(), []
+    for i, r in enumerate(_receipts(status, other)[::-1 if reverse else 1]):
+        s.now = T.NOW + dt.timedelta(minutes=i * later)
+        words.append(R.record(s, r, str(i)))
+    return s, words
+
+
+def _receipts(status, other):
+    """[the receipt whose main list decides QQA-B.US, the one whose rebound list decides `other`]: the other list of each has a technical day."""
+    T = S.T
+    cuts = [[T.row("QQA-B.US", status=status), T.row("QQB.US", status="CHECK", labels=SECOND, Rank=901)], [T.row("QQB.US", status="CHECK"), T.row(other, labels=SECOND, Rank=901)]]
+    out = []
+    for rows in cuts:
+        page = [*T.REB_PAGE[:-1], ["1", rows[1]["Symbol"]]]
+        out.append(T.receipt(T.bound(rows, reb=dict(T.listed(page=page), page_sha256=T.pp.page_sha(page, "rebound_watch")))))
+    return out
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("other", ["QQA-B.US", "QQA.B.US"])
+@pytest.mark.parametrize("status", ["OPEN", "WAIT"])
+def test_a12_the_second_list_is_refused_what_the_first_was_proved(reverse, other, status):
+    """P1-1 of f24b1f11: "before granting a source its first economic proof, compare its effective picks against the other source's already proved decision
+    for that session and class. Preserve the earlier proved authority. Refuse conflicting new authority." """
+    s, words = _two(status, other, reverse)
+    first, second = (LIST2, MAIN) if reverse else (MAIN, LIST2)
+    assert words[0].startswith("sealed") and words[1].startswith("refused: the other list holds the security"), words
+    assert {r["kind"] for r in s.seals()} == {R.REHEARSAL + first, R.REHEARSAL + "technical"}
+    day = S.T.DAY1.isoformat()
+    end, kept = R.decision_of(s.data, day, True), R.proved_of(s.data, day, True)
+    assert set(end["parts"]) == {first} == set(kept["sources"]) and end["sources"][second]["day"] == "technical" and not R.authority(end, second) and len(R.authority(end, first)) == 1
+    n = len(s.data)
+    assert _two(status, other, reverse)[1] == words and len(s.data) == n and R.second_authority(s.data, day, True) == {}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a12_two_securities_have_two_authorities(reverse):
+    """"Preserve independent completion for genuinely distinct securities.\""""
+    s, words = _two("OPEN", "QQAB.US", reverse)
+    day = S.T.DAY1.isoformat()
+    assert all(w.startswith("sealed") for w in words) and set(R.proved_of(s.data, day, True)["sources"]) == {MAIN, LIST2} == set(R.decision_of(s.data, day, True)["parts"])
+
+
+def test_a12_a_name_without_a_ticket_bars_nothing():
+    """"A pipeline row with no ticket remains outside this restriction": the main list passes QQA-B over, and the rebound list buys it."""
+    T = S.T
+    cuts = [[T.row("QQB.US", status="CHECK"), T.row("QQA.B.US", labels=SECOND, Rank=901)], [T.row("QQC.US"), T.row("QQA-B.US", "PIPELINE", ""), T.row("QQB.US", status="CHECK", labels=SECOND, Rank=901)]]
+    for order in (cuts, cuts[::-1]):
+        s = T.Store()
+        for i, rows in enumerate(order):
+            page = [*T.REB_PAGE[:-1], ["1", next(r["Symbol"] for r in rows if r["Labels"] == SECOND)]]
+            assert R.record(s, T.receipt(T.bound(rows, reb=dict(T.listed(page=page), page_sha256=T.pp.page_sha(page, "rebound_watch")))), str(i)).startswith("sealed")
+        end = R.decision_of(s.data, T.DAY1.isoformat(), True)
+        assert set(end["parts"]) == {MAIN, LIST2} and [sorted(R.authority(end, x)) for x in R.SOURCES] == [["QQC.US"], ["QQA.B.US"]]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("later", [0, 5])
+def test_a12_a_pair_that_stands_in_the_store_all_the_same_is_read_as_one(monkeypatch, reverse, later):
+    """"Detect an already contradictory stored pair independently in the decision and retention readers": two runs that did not see each other proved both. The
+    one that was proved first stands; of two proofs of one moment the main list's."""
+    real = R.authority
+    monkeypatch.setattr(R, "authority", lambda *a: {})
+    s, words = _two("OPEN", "QQA.B.US", reverse, later)
+    monkeypatch.setattr(R, "authority", real)
+    day = S.T.DAY1.isoformat()
+    first, second = (LIST2, MAIN) if reverse and later else (MAIN, LIST2)
+    assert all(w.startswith("sealed") for w in words) and set(R.sealed(s.data, day)) == {R.REHEARSAL + x for x in (MAIN, LIST2, "technical")}
+    why = "the %s's decision, proved before, holds one of its securities: a security has one authority a session" % pp.LISTS[first]
+    assert R.second_authority(s.data, day, True) == {second: why} and R.second_authority(s.data, day, False) == {}
+    end, kept = R.decision_of(s.data, day, True), R.proved_of(s.data, day, True)
+    assert set(end["parts"]) == {first} == set(kept["sources"]) and end["sources"][second] == {"decisions": [], "bought": 0, "day": "technical", "faults": [why]} and end["kind"] == "technical"
+    assert len(kept["sources"][first]["picks"]) == 1 and pp.security_key(kept["sources"][first]["picks"][0]["symbol"]) == "QQA.B.US"
+    assert end["evidence"] == R.sealed(s.data, day)[R.REHEARSAL + first]["evidence"] != R.sealed(s.data, day)[R.REHEARSAL + second]["evidence"]      # the decision is the standing receipt's
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a12_a_seal_that_the_other_list_overtook_is_not_proved(reverse):
+    """Two runs at once. While this one writes its body, the other list's seal and proof arrive: this run's own seal is written, and has no proof. "Refuse
+    conflicting new authority": by the last reading, the one that a proof names."""
+    T = S.T
+    mine, others = _receipts("OPEN", "QQA.B.US")[::-1 if reverse else 1]
+    other = T.Store()
+    assert R.record(other, others, "1").startswith("sealed")
+
+    class Overtaken(T.Store):
+        reads = 0
+
+        def rows(self, day):
+            self.reads += 1
+            if self.reads == 2:                                               # after this run's body, before its seals
+                self.data += copy.deepcopy(other.data)
+                self.names.update(other.names)
+            return super().rows(day)
+    s = Overtaken()
+    word = R.record(s, mine, "2")
+    first, second = (MAIN, LIST2) if reverse else (LIST2, MAIN)
+    day = T.DAY1.isoformat()
+    assert word == "sealed: a receipt of an earlier run is the decision" and R.REHEARSAL + second in {r["kind"] for r in s.seals()}, word      # the technical seal's; this list's own seal is there
+    assert set(R.sealed(s.data, day)) == {R.REHEARSAL + first, R.REHEARSAL + "technical"} and set(R.decision_of(s.data, day, True)["parts"]) == {first} and R.second_authority(s.data, day, True) == {}
+    assert R.record(s, mine, "3").startswith("refused: the other list holds the security")      # and the next run of the step does not prove it either
+
+
+def test_a12_what_gives_a_right():
+    doc = {"sources": {MAIN: {"decisions": [{"symbol": s, "decision": d} for s, d in (("QQA-B.US", "BUY"), ("QQB.US", "WAIT"), ("QQC.US", "EXECUTED"), ("QQD.US", "NO BUY"), ("QQE.US", "NO DECISION"), ("QQF.US", "NOT KNOWN"))]}}}
+    assert R.authority(doc, MAIN) == {"QQA.B.US": "QQA-B.US", "QQB.US": "QQB.US", "QQC.US": "QQC.US"} and R.authority(doc, LIST2) == {} == R.authority({}, MAIN)
+
+
+@pytest.mark.parametrize("lots_,counted", [
+    (("QQZ-B.US", "QQC.US"), 2), (("QQZ.B.US", "QQC.US"), 2), (("QQZ B.US", "QQC.US"), 2), (("QQZ/B.US", "QQC"), 2), (("NYSE:QQZ-B", "QQC.N"), 2), (("QQZB.US", "QQC.US"), 1), (("QQZ-B.US", "QQZ.B.US"), 1), (("QQZ-B.US", "QQZ B.US", "QQZ.B.US"), 1),
+    (("QQC.US", "QQC", "qqc.us"), 1), (("QQZ-B.US", "QQC.US", "QQC"), 2), (("QQZ-B.L", "QQC.US"), 1), (("QQY.B.US", "QQC.US"), 2)])
+def test_a12_a_holding_is_counted_in_the_sector_of_its_security_and_once(fills, monkeypatch, tmp_path, lots_, counted):
+    """P1-2 of f24b1f11: "Use the canonical security identity for the source lookup and count each held security once. Keep the existing sector limit and ordering.\""""
+    S.one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_SECTOR_HELD_MAX", "2")
+    monkeypatch.setattr(S, "SOURCES", [*S.SOURCES, *(S.src(s, "50", "70", "51", "Technology") for s in ("QQZ-B.US", "QQC.US")), S.src("QQY.B.US", "50", "70", "51", ""), S.src("QQY-B.US", "50", "70", "51", "Technology")])      # the last: a row without its sector says nothing of the security
+    b = S.tabs(qual=S.both(80, 60), _Portfolio_CostBasis=table(*(lot(x) for x in lots_)))
+    day, _ = sealed(b, monkeypatch, tmp_path)
+    row = next(r for r in S.ledger(b) if r["Symbol"] == "QQA.US")
+    assert day == "BUY" and (row["Kind"] == "PICK") is (counted < 2), row["Waiting For"]
+    assert counted < 2 or "Technology" in row["Waiting For"]

@@ -63,6 +63,13 @@ P1-2, two places for one security. QQA-B.US and QQA.B.US, each ranked, priced an
 
 P1-3, the rest after a sale. A lot of QQA sold yesterday let QQA.US back at once. `lots_of` gives what the lots say of a security under any spelling: its holding, and the last sale inside the cool-down. The page names the spelling. The re-entry test, which only observes, still reads the letters; it needs the same identity before anybody enforces it.
 
+## After the review of f24b1f11 (HOLD: 11 of the reviewer's 20 cases failed)
+P1-1, two receipts, one security. The check of the last round works inside one record of the plan. Two runs of the step, each with one list on whole evidence, sealed and proved QQA-B.US for the main list and QQA.B.US for the rebound list: two purchases of one security, and a WAIT of the first beside the purchase of the second. A security now has one authority a session (`authority`): a purchase, one that was made already, and a pick that waits and keeps its place. `record()` asks the other list's proved decision of the session and class before it writes a list's seal, and again by the last reading before it proves one: the list that comes second is not sealed, or its seal stays without a proof, and the step says "refused: the other list holds the security". The earlier proved decision stands as it is. A pair that stands in the store all the same, from two runs that did not see each other, is read as one by `decision_of()` and `proved_of()`: the list that was proved first stands, of two proofs of one moment the main list's, and the other has a technical day with that cause and keeps no place at the next cut (`second_authority`). Two securities have two authorities, and a name without a ticket bars nothing.
+
+P1-2, the sector limit counted holdings by their letters. With two Technology holdings under a limit of two, a lot spelt QQZ.B.US beside the page's QQZ-B.US was no Technology holding, and a third one was bought. A holding is now counted in the sector of its security, however the lot spells it, and once. The limit and the order are as they were.
+
+P1-3 is the class share as the book names it: closed in the shared identity (the request below this one).
+
 ## What leaves no mark
 A dry run; a run with `TFB_PLAN_PUBLICATION` off; a run that stops before it asks (a decision page that is not whole). Those know nothing new, and the last whole page stands for its 36 hours.
 
@@ -71,7 +78,7 @@ A run that fails after it asked makes the next day's main list technical unless 
 The first run after the merge gives the mark and the record their names. Until it has published, the main list's day is technical.
 
 ## Tests
-`tests/test_calendar_attempts.py`: 740 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py`, `_4c22b9b2.py` and `_ecee1f95.py`: the reviewer's 10, 24, 19, 17, 10, 21, 22 and 23, byte for byte. 199 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
+`tests/test_calendar_attempts.py`: 770 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py`, `_4c22b9b2.py`, `_ecee1f95.py` and `_f24b1f11.py`: the reviewer's 10, 24, 19, 17, 10, 21, 22, 23 and 20, byte for byte. 216 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
 
 ## Rollback
 Revert the commit. The tab may stay; nothing else reads it.
