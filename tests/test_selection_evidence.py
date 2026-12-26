@@ -1051,7 +1051,7 @@ def shift(b, n, qual, cal_whole=True):
 
 def utc(hhmm, n=0):
     """`hhmm` UTC on 10 Nov 2026, or `n` days after it. The US session of those days opens at 14:30 UTC; its receipt is taken from 10:30 on."""
-    return dt.datetime(2026, 11, 10 + n, int(hhmm[:2]), int(hhmm[3:]), tzinfo=dt.timezone.utc)
+    return dt.datetime(2026, 11, 10, int(hhmm[:2]), int(hhmm[3:]), tzinfo=dt.timezone.utc) + dt.timedelta(days=n)
 
 
 def receipt_step(b, store, when, tmp_path, **change):
