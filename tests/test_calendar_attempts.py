@@ -1795,14 +1795,14 @@ def test_a14_a_load_of_the_main_list_that_does_not_end_takes_no_withdrawal_of_th
     ns = "" if of_record else R.REHEARSAL
     R.record(s, opened, "1", lambda: ["calendar"])
     assert set(R.sealed(s.data, DAY_)) == {ns + LIST2}
-    s.stuck = (what, MAIN)
+    s.stuck, rows_ = (what, MAIN), len(s.data)
     late = gone(1)
     with pytest.raises(ConnectionError):
-        R.record(s, late, "2")
-    rows_ = len(s.data)
+        R.record(s, late, "2")                                                # what is withdrawn comes before what is granted (P1-1 of the review of 365e9dfd)
+    assert _taken(s, of_record) == [(LIST2, "QQB.US")] and s.kinds()[rows_:rows_ + 2] == ["withdrawal", "withdrawal_proof"]
+    rows_ = len(s.data) - 2
     with pytest.raises(R.Pending, match="a job of this name is running"):
         R.record(s, late, "3")
-    assert _taken(s, of_record) == [(LIST2, "QQB.US")] and s.kinds()[rows_:] == ["withdrawal", "withdrawal_proof"]
     assert set(R.sealed(s.data, DAY_)) == {ns + LIST2}                         # nothing is granted while the load is under way
     with pytest.raises(R.Pending):
         R.record(s, late, "4")
@@ -1838,23 +1838,29 @@ def test_a14_three_loads_that_failed_for_good_take_no_withdrawal_with_them(monke
     assert _taken(s) == [(LIST2, "QQB.US")] and set(R.sealed(s.data, DAY_)) == {R.REHEARSAL + LIST2}
 
 
-def test_a14_after_the_open_a_load_that_does_not_end_takes_back_nothing(monkeypatch):
-    """"Preserve the opening deadline": the reading after the stop is of the open, and nothing is written by it."""
-    s = Stuck(now=S.T.NOW + dt.timedelta(minutes=80))
+@pytest.mark.parametrize("closes", [True, False])
+def test_a14_after_the_open_a_load_that_does_not_end_takes_back_nothing(monkeypatch, closes):
+    """"Keep the deadline tests for withdrawals whose evidence first becomes available at or after the open." The main list's proof ends while the other list's run asks for
+    the shared name, and the reading after that stop is of the open: nothing is written by it. A minute earlier it is."""
+    class Lands(Slow):
+        def add(self, r, job_id):
+            if self.pending and job_id == FIRST + "_1":
+                self.land()
+                if closes:
+                    self.now = R.window_of(DAY_)[1]
+            return super().add(r, job_id)
+    s = Lands(hold=1, now=S.T.NOW + dt.timedelta(minutes=80))
     pair, opened, gone = _both(monkeypatch, s)
-    R.record(s, opened, "1", lambda: ["calendar"])
-    s.stuck = ("seal", MAIN)
-    late = gone(1)
     with pytest.raises(ConnectionError):
-        R.record(s, late, "2")
-    rows_, s.closes = len(s.data), True
+        R.record(s, opened, "1")
     with pytest.raises(R.Pending):
-        R.record(s, late, "3")
-    assert s.now == R.window_of(DAY_)[1] and _taken(s) == [] and len(s.data) == rows_
+        R.record(s, gone(0), "2")
+    assert R.REHEARSAL + MAIN in R.sealed(s.data, DAY_) and _taken(s) == ([] if closes else [(MAIN, "QQA.US")])
+    assert ("withdrawal" in s.kinds()) is not closes
 
 
 def test_a14_a_run_whose_proofs_are_read_back_at_the_open_takes_back_nothing(monkeypatch):
-    """The same deadline where nothing stopped the run: its proofs are read back as the session opens. They stand, and no withdrawal is begun."""
+    """The same deadline where nothing stopped the run: its proofs are read back as the session opens. They stand, and no withdrawal work is begun then."""
     class AtTheOpen(Stuck):
         armed = hot = False
 
@@ -1871,8 +1877,11 @@ def test_a14_a_run_whose_proofs_are_read_back_at_the_open_takes_back_nothing(mon
     R.record(s, opened, "1", lambda: ["calendar"])
     late, s.armed = gone(1), True
     assert R.withdrawn_since(opened, late, LIST2, s.now) == ["QQB.US"]
-    assert R.record(s, late, "2") == "sealed" and s.now == R.window_of(DAY_)[1]
-    assert _taken(s) == [] and "withdrawal" not in s.kinds() and set(R.sealed(s.data, DAY_)) == {R.REHEARSAL + MAIN, R.REHEARSAL + LIST2}
+    begun, real = [], R.withdraw
+    monkeypatch.setattr(R, "withdraw", lambda store, receipt, rows, now, run_id: begun.append(now) or real(store, receipt, rows, now, run_id))
+    assert R.record(s, late, "2") == "sealed; 1 purchase(s) withdrawn since" and s.now == R.window_of(DAY_)[1]
+    assert len(begun) == 1 and begun[0] < R.window_of(DAY_)[1]                # the work before the grant, and none after the read-back
+    assert _taken(s) == [(LIST2, "QQB.US")] and set(R.sealed(s.data, DAY_)) == {R.REHEARSAL + MAIN, R.REHEARSAL + LIST2}
 
 
 def test_a14_a_load_that_does_not_end_writes_nothing_where_the_plan_withdrew_nothing(monkeypatch):
@@ -1925,15 +1934,17 @@ def test_a14_another_failure_is_no_occasion_to_write(monkeypatch):
         def rows(self, day):
             got = super().rows(day)
             return [r for r in got[0] if not (r["row_kind"] == "seal" and r["kind"].endswith(MAIN))], got[1], got[2]
-    b = Blind(now=s.now)
-    b.data, b.names = s.data, s.names
-    with pytest.raises(RuntimeError, match="a seal was not read back"):
-        R.record(b, late, "2")
-    assert _taken(b) == []
     s.cut = (s.step + 1, "before")
     with pytest.raises(ConnectionError):
-        R.record(s, late, "3")
-    assert _taken(s) == []
+        R.record(s, late, "2")
+    assert _taken(s) == [] and "withdrawal" not in s.kinds()                  # the store did not answer the first reading: nothing is established
+    b = Blind(now=s.now)
+    b.data, b.names = s.data, s.names
+    begun, real = [], R.withdraw
+    monkeypatch.setattr(R, "withdraw", lambda *a: begun.append(1) or real(*a))
+    with pytest.raises(RuntimeError, match="a seal was not read back"):
+        R.record(b, late, "3")
+    assert len(begun) == 1 and _taken(b) == [(LIST2, "QQB.US")]               # written before the grant, and no work after the failure
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -1967,3 +1978,188 @@ def test_a14_whatever_does_not_end_a_withdrawal_that_is_due_is_written_by_the_ru
     assert had <= set(R.sealed(s.data, DAY_)) and s.kinds().count("withdrawal") == s.kinds().count("withdrawal_proof") == 1
     if both or how == "in":
         assert "1 purchase(s) withdrawn since" in word, word
+
+
+# ---------------------------------------------------------------- A15: what is withdrawn comes before what is granted, and none holds another back (ChatGPT's review of 365e9dfd)
+def _all_gone(monkeypatch, s, pair, of_record=False):
+    """The receipt of the look in which both purchases are withdrawn."""
+    s.now += dt.timedelta(minutes=5)
+    monkeypatch.setattr(S.T, "NOW", s.now)
+    r = S.T.gone([dict(x, Status="INVALIDATED") for x in pair], at=(s.now - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return dict(r, **{"class": "of record", "rehearsal_because": []}) if of_record else r
+
+
+@pytest.mark.parametrize("of_record", [False, True])
+@pytest.mark.parametrize("busy", [MAIN, LIST2])
+@pytest.mark.parametrize("what", ["withdrawal", "withdrawal_proof"])
+@pytest.mark.parametrize("how", ["stuck", "dead"])
+def test_a15_one_withdrawal_that_cannot_be_written_leaves_the_other(monkeypatch, of_record, busy, what, how):
+    """Its load is under way, or every job of its name has failed. The other one is written by the very run that meets the failure, the failure is raised at the end, and
+    each was tried once."""
+    s = Stuck()
+    pair, opened, _gone = _both(monkeypatch, s, of_record)
+    assert R.record(s, opened, "1") == "sealed"
+    late = _all_gone(monkeypatch, s, pair, of_record)
+    setattr(s, how, (what, busy))
+    s.tried.clear()
+    with pytest.raises(ConnectionError if how == "stuck" else RuntimeError):
+        R.record(s, late, "2")
+    free = {MAIN: (LIST2, "QQB.US"), LIST2: (MAIN, "QQA.US")}[busy]
+    assert _taken(s, of_record) == [free]
+    assert s.tried.count("withdrawal") == (1 + R.SEAL_TRIES if how == "dead" and what == "withdrawal" else 2)
+    if what == "withdrawal":
+        rows_ = len(s.data)
+        with pytest.raises(R.Pending if how == "stuck" else RuntimeError):
+            R.record(s, late, "3")
+        assert _taken(s, of_record) == [free] and len(s.data) == rows_        # and nothing is written twice
+    setattr(s, how, None)
+    s.names = {k: v for k, v in s.names.items() if v == "done"}
+    assert "1 purchase(s) withdrawn since" in R.record(s, late, "4") and set(_taken(s, of_record)) == {(MAIN, "QQA.US"), (LIST2, "QQB.US")}
+
+
+def test_a15_a_withdrawal_that_cannot_be_written_grants_nothing(monkeypatch):
+    """"Preserve the pending failure at the end and grant nothing through it": the main list's seal is not begun while the other list's withdrawal is under way."""
+    s = Stuck()
+    _pair_, opened, gone = _both(monkeypatch, s)
+    R.record(s, opened, "1", lambda: ["calendar"])
+    late, s.stuck = gone(1), ("withdrawal", LIST2)
+    before = len(s.data)
+    for n, stop in enumerate((ConnectionError, R.Pending), 2):
+        with pytest.raises(stop):
+            R.record(s, late, str(n))
+        assert len(s.data) == before and set(R.sealed(s.data, DAY_)) == {R.REHEARSAL + LIST2} and "seal" not in s.tried[-1:]
+
+
+@pytest.mark.parametrize("dies", ["reading", "open"])
+def test_a15_after_a_failure_the_next_one_needs_a_reading_of_its_own_before_the_open(monkeypatch, dies):
+    """The first withdrawal's answer is lost, and then the store does not answer, or answers at the open: the other one is not written, and the first failure is raised."""
+    class Dies(Stuck):
+        hit = False
+
+        def add(self, r, job_id):
+            try:
+                return super().add(r, job_id)
+            except ConnectionError:
+                self.hit = True
+                raise
+
+        def rows(self, day):
+            if self.hit and dies == "reading":
+                raise TimeoutError("no answer")
+            if self.hit:
+                self.now = R.window_of(DAY_)[1]
+            return super().rows(day)
+    s = Dies()
+    pair, opened, _gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    late, s.stuck = _all_gone(monkeypatch, s, pair), ("withdrawal", MAIN)
+    with pytest.raises(ConnectionError, match="the load is under way"):
+        R.record(s, late, "2")
+    assert _taken(s) == [] and "withdrawal" not in s.kinds()
+
+
+def test_a15_after_a_withdrawal_the_grant_goes_on_from_a_new_reading_and_its_clock(monkeypatch):
+    """The withdrawal takes the last minute: it stands, and nothing is granted after the open. In time, the grant follows and the word says both."""
+    class Last(Stuck):
+        def add(self, r, job_id):
+            ok = super().add(r, job_id)
+            if r["row_kind"] == "withdrawal_proof" and self.closes:
+                self.now = R.window_of(DAY_)[1] - dt.timedelta(seconds=1)
+                self.armed = 2
+            return ok
+
+        def rows(self, day):
+            if getattr(self, "armed", 0):
+                self.armed -= 1
+                if not self.armed:
+                    self.now = R.window_of(DAY_)[1]
+            return super().rows(day)
+    for closes in (True, False):
+        with monkeypatch.context() as m:
+            s = Last(closes=closes)
+            _p, opened, gone = _both(m, s)
+            R.record(s, opened, "1", lambda: ["calendar"])
+            word = R.record(s, gone(1), "2")
+            assert _taken(s) == [(LIST2, "QQB.US")]
+            assert word == ("too late: nothing granted; 1 purchase(s) withdrawn since" if closes else "sealed; 1 purchase(s) withdrawn since")
+            assert (R.REHEARSAL + MAIN in R.sealed(s.data, DAY_)) is not closes
+
+
+class Landing(Stuck):
+    """Stuck, and a first proof that is under way ends when a row of the kind `lands` is written."""
+    lands = None
+
+    def add(self, r, job_id):
+        if self.pending and r["row_kind"] == self.lands:
+            self.land()
+        return super().add(r, job_id)
+
+
+@pytest.mark.parametrize("ends", ["not sealed", "three seals failed", "a seal under way"])
+def test_a15_a_proof_that_ends_while_the_run_is_at_work_is_taken_back_by_that_run(monkeypatch, ends):
+    """The other list's proof is under way when the run begins, so that nothing is established yet; it ends while the main list's body is written. Whether the run then
+    ends by itself, or by three seals that failed for good, or by one that is under way, its last reading shows the proof, and the withdrawal is written."""
+    s = Landing(hold=0)
+    _p, opened, gone = _both(monkeypatch, s)
+    s.hold = 1
+    with pytest.raises(ConnectionError):
+        R.record(s, opened, "1", lambda: ["calendar"])
+    assert not R.sealed(s.data, DAY_) and s.firsts() == {FIRST + "_1": "running"}
+    late, s.lands = gone(1), "body"
+    if ends == "not sealed":
+        assert R.record(s, late, "2", lambda: ["calendar"]).endswith("1 purchase(s) withdrawn since")
+    elif ends == "three seals failed":
+        s.dead = ("seal", MAIN)
+        with pytest.raises(RuntimeError, match="^every job of this name has failed$"):
+            R.record(s, late, "2")
+    else:
+        s.names["tfb_receipt_seal_%s_%s_1" % (DAY_.replace("-", ""), R.REHEARSAL + MAIN)] = "running"
+        with pytest.raises(R.Pending):
+            R.record(s, late, "2")
+    assert _taken(s) == [(LIST2, "QQB.US")]
+
+
+@pytest.mark.parametrize("second", ["fails too", "is read back at the open"])
+def test_a15_the_first_failure_is_the_one_that_is_raised(monkeypatch, second):
+    class Two(Stuck):
+        def add(self, r, job_id):
+            if r["row_kind"] == "withdrawal" and r["kind"].endswith(LIST2):
+                if second == "fails too":
+                    raise TimeoutError("the second one")
+                self.now = R.window_of(DAY_)[1]
+            return super().add(r, job_id)
+    s = Two()
+    pair, opened, _gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    late, s.stuck = _all_gone(monkeypatch, s, pair), ("withdrawal", MAIN)
+    with pytest.raises(ConnectionError, match="the load is under way"):
+        R.record(s, late, "2")
+    assert _taken(s) == []
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_a15_a_withdrawal_whose_proof_is_not_read_back_is_not_said(monkeypatch, both):
+    class Blind(Stuck):
+        def rows(self, day):
+            got = super().rows(day)
+            return [r for r in got[0] if r["row_kind"] != "withdrawal_proof"], got[1], got[2]
+    s = Blind()
+    pair, opened, gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    with pytest.raises(RuntimeError, match="a withdrawal's proof was not read back"):
+        R.record(s, _all_gone(monkeypatch, s, pair) if both else gone(1), "2")
+
+
+@pytest.mark.parametrize("second", [0, -1])
+def test_a15_a_withdrawal_that_is_read_back_at_the_open_has_no_proof(monkeypatch, second):
+    class Slowly(Stuck):
+        def add(self, r, job_id):
+            if r["row_kind"] == "withdrawal":
+                self.now = R.window_of(DAY_)[1] + dt.timedelta(seconds=second)
+            return super().add(r, job_id)
+    s = Slowly()
+    _p, opened, gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    word = R.record(s, gone(1), "2")
+    assert ("withdrawal_proof" in s.kinds()) is (second < 0) and (_taken(s) == []) is (second == 0)
+    assert word == ("too late: a withdrawal was not read back before the open and does not count" if second == 0 else "already sealed: 1 purchase(s) withdrawn since")
