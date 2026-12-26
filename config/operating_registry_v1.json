@@ -27,6 +27,11 @@
   "starts": {
     "first_session": "2027-01-04",
     "freeze_by": "2026-12-31T21:00:00Z",
+    "freeze_window": {
+      "from": "2026-12-30T21:00:00Z",
+      "to": "2026-12-31T10:30:00Z",
+      "why": "After the session of 30 Dec, whose receipt is the last that the freeze rests on, and complete before the day of 31 Dec begins its own. The export of the store is made fresh for it. freeze_by stays the last moment of all: a freeze between the two times is made only by a reviewed change of this window."
+    },
     "prerequisites": [
       "the selection arms' rehearsal of the week of 24 Dec 2026 is recorded whole",
       "the reconciliation of 28 Dec 2026 passes"

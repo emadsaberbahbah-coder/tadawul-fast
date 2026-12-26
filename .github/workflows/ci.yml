@@ -2585,7 +2585,7 @@ jobs:
             tests/test_paper_portfolio.py \
             tests/test_paper_ledger.py tests/test_paper_review_1724b16a.py tests/test_paper_review_7293e9cf.py tests/test_paper_review_4892dde7.py tests/test_paper_review_92256f6e.py tests/test_paper_review_0e770cce.py tests/test_paper_review_c7b6b3be.py tests/test_paper_review_80c66a4c.py \
             tests/test_operating_registry.py \
-            tests/test_freeze_registry.py tests/test_freeze_review_15a0899f.py tests/test_freeze_review_42a34637.py \
+            tests/test_freeze_registry.py tests/test_freeze_review_15a0899f.py tests/test_freeze_review_42a34637.py tests/test_freeze_review_1596cfe6.py \
             tests/test_chain_o1.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
