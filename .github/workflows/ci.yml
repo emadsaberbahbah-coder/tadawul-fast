@@ -2324,6 +2324,7 @@ jobs:
             tests/test_provider_capability_routing.py \
             tests/test_successful_acquisition_freshness.py \
             tests/test_data_validity_token_anchor.py \
+            tests/test_closed_exchange_census.py \
             tests/test_portfolio_acquisition_census.py \
             tests/test_portfolio_active_targets.py \
             tests/test_portfolio_ledger_labels.py \
@@ -2981,7 +2982,8 @@ jobs:
       # pinned exchange_calendars + pandas, which only this job installs (the
       # lean lane would importorskip the whole module and prove nothing).
       - name: 🗓️ Run venue calendar coverage regressions (OB v1.26.2)
-        run: python -m pytest -q tests/test_venue_calendar_ext.py
+        # + the closed exchanges of core/exchange_sessions.py 1.0.0 against the same package (the lean lane has its own copy of three calendars).
+        run: python -m pytest -q tests/test_venue_calendar_ext.py tests/test_closed_exchange_census.py
 
       # v1.1.234: the earnings request's outcome from the provider's real code
       # through the calendar's run, the plan's cut and the receipt's rule. It
