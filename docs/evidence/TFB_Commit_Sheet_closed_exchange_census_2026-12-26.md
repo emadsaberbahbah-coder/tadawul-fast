@@ -17,7 +17,7 @@ The engine counts every weekday after a price as a session. Its own comment says
 
 `acquisition_census()` counts such a row when all of this holds:
 
-1. The tag is the only thing that speaks against the row. The other rules judge it without the tag, unchanged.
+1. The tag stands there once, as a word of its own, and is the only thing that speaks against the row. The other rules judge it without the tag, unchanged.
 2. The row carries the whole receipt of a successful acquisition: its status, the time it was asked for, the provider that the row names, and the price's own time, on the day that the tag names. The sheet's own stamp, by which an ordinary row without a receipt may be judged, never takes the place of one of the four.
 3. The price was made in a session of the name's own exchange: on a day that the calendar has open, once that day's session had opened.
 4. No session of that exchange opened after the price and was over when the price was asked for.
@@ -54,6 +54,9 @@ The price times of the archive of 26 December, 02:53 UTC, held to the rule: all 
 - **P1-3, evidence against the calendar that disappeared.** Under another spelling of the exchange, and in a row that was kept from an earlier run: the refresh stayed under its limit and the audit reached it. Point 5. Only spellings of the very same exchange are taken together (33 of them); Berlin, Hamburg or Shenzhen get no calendar of their country's main exchange.
 - **P2, the number that was told** was that of the count before the refresh's last exclusions.
 
+## After the review of 10459636 (HOLD: one case)
+The four points above are closed. One damaged receipt was left: `acquisition_status:price_bar_stale:2026-12-23:3s`. The tag was taken out of the middle of the status, the status was then empty, and the sheet's older stamp said the hour again. The tag is now taken out only where it is a word of its own, and the receipt is read from what is left: all four words, the status "success".
+
 A row that the identity firewall strips and replaces by an older one takes its evidence with it. The refresh, which had seen it, is then the stricter of the two.
 
 ## Limits
@@ -64,7 +67,7 @@ A row that the identity firewall strips and replaces by an older one takes its e
 
 ## Tests
 
-`tests/test_closed_exchange_census.py`, 82 cases. The rows carry the tag that the engine itself writes for the hour of the refresh. An outage of an open exchange stays under the limit. The lean lane has three calendars of its own; the full lane checks them against the package, and the closings of this winter for ten exchanges. 41 faults put into the three files on purpose, all caught. The refresh and the full-coverage audit are run on the same page and count alike.
+`tests/test_closed_exchange_census.py`, 93 cases. The rows carry the tag that the engine itself writes for the hour of the refresh. An outage of an open exchange stays under the limit. The lean lane has three calendars of its own; the full lane checks them against the package, and the closings of this winter for ten exchanges. 42 faults put into the three files on purpose, all caught. The refresh and the full-coverage audit are run on the same page and count alike.
 
 ## Way back
 

@@ -257,6 +257,36 @@ def test_only_a_whole_receipt_says_when_a_price_was_asked_for(gone, evening):
     assert "price_bar_stale" not in plain[HEADERS.index("Warnings")] and census([plain], asked).successful == {"QQB.DE"}
 
 
+@pytest.mark.parametrize("asked", [SAT, datetime(2026, 12, 28, 18, 40, tzinfo=timezone.utc)])
+@pytest.mark.parametrize("token", ["acquisition_status", "acquisition_acquired_at", "acquisition_provider", "acquisition_quote_asof", "note"])
+def test_the_tag_inside_another_word_is_no_tag(token, asked):
+    """Taken out of the status "price_bar_stale:2026-12-23:2s" it left no status at all, and the sheet's older stamp said the hour again. The tag is a word of its
+    own; a receipt that holds it holds no receipt, and the row stays what the tag makes it."""
+    w, tag = HEADERS.index("Warnings"), "price_bar_stale:2026-12-23:2s"
+    own = without(quote("QQA.DE", xetra(23), asked), "price_bar_stale", sheet=SAT if asked == SAT else MON)
+    inside, both = without(own, token), without(quote("QQA.DE", xetra(23), asked), token, sheet=SAT if asked == SAT else MON)
+    for row in (inside, both):                                               # in place of the word's value alone, and beside a tag that is one
+        row[w] += "; %s:%s" % (token, tag)
+    beside = list(own)
+    beside[w] += "; %s %s" % (token, tag)
+    assert tag not in own[w] and all(tag in row[w] for row in (inside, both, beside))
+    for row in (inside, both, beside):
+        assert not census([row], asked).successful, (token, row[w])
+    assert bool(census([own], asked).successful) and not census([own], asked).exchange_closed      # without the tag it is an ordinary row, as ever
+
+
+def test_a_damaged_receipt_takes_no_page_over_its_limit():
+    """The reviewer's case on 10459636: the refresh said 19 of 20 instead of 18, and the audit 95 % and a pass instead of 90 %."""
+    evening = datetime(2026, 12, 28, 18, 40, tzinfo=timezone.utc)
+    damaged = without(quote("QQA.DE", xetra(23), evening), "acquisition_status", "price_bar_stale", sheet=MON)
+    damaged[HEADERS.index("Warnings")] += "; acquisition_status:price_bar_stale:2026-12-23:3s"
+    rows = [damaged, *[quote(f"QF{i}", evening - timedelta(hours=1), evening) for i in range(18)], quote("QD0", datetime(2026, 11, 5, 21, 0, tzinfo=timezone.utc), evening)]
+    seen = census(rows, evening)
+    audit = audit_grid([HEADERS, *rows], Rule("Global_Markets", 20, 30, 95, 99, 95), HEADERS, evening)
+    assert (len(seen.successful), audit.fresh) == (18, 18) and not seen.exchange_closed
+    assert not coverage_validity(20, 18).valid and [line for line in audit.failures if "acquisition coverage 90.0 below 95%" in line]
+
+
 @pytest.mark.parametrize("change,counted", [({}, True), ({"acquisition_status": "preserved"}, False), ({"acquisition_status": "Success"}, True), ({"acquisition_provider": "eodhd"}, False), ({"acquisition_provider": ""}, False), ({"acquisition_acquired_at": "2026-12-26"}, False)])
 def test_the_receipt_may_stand_in_fields_of_its_own(change, counted):
     row = quote("QQA.DE", xetra(23))

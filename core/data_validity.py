@@ -21,9 +21,10 @@ DATA_VALIDITY_VERSION = "1.0.3"
 #   The engine counts weekdays as sessions, so two closed weekdays in a row tag
 #   every name of an exchange price_bar_stale. On 26 December that alone put
 #   Global_Markets at 93.8 % (limit 95 %): main page withheld, no daily plan.
-#   The CENSUS now counts such a row when that tag is all that speaks against
-#   it, its receipt is a whole one of a successful acquisition (status, time,
-#   provider and the price's own time, on the tag's day), the price was made
+#   The CENSUS now counts such a row when that tag, a word of its own, is all
+#   that speaks against it, its receipt is a whole one of a successful
+#   acquisition without it (status, time, provider and the price's own time, on
+#   the tag's day; ChatGPT's review of 10459636), the price was made
 #   once that day's session of its own exchange had opened, and no session of
 #   that exchange (core/exchange_sessions.py) opened after it and was over by
 #   its retrieval. One price of the same exchange, under any of its spellings
@@ -67,7 +68,7 @@ _TOKEN_KEYS = frozenset({
 _PROVIDER_KEYS = frozenset({"dataprovider", "provider", "datasource", "source", "primaryprovider"})
 _QUOTE_TIME_KEYS = frozenset({"pricebarts", "quotetimestamp", "regularmarkettime"})
 _WARNING_KEYS = frozenset({"warnings", "warning", "flags", "rowwarnings", "error", "errors", "errormessage"})
-_STALE_BAR = re.compile(r"(?<![a-z0-9_])price_bar_stale:(\d{4}-\d{2}-\d{2}):\d+s(?![a-z0-9_])", re.I)
+_STALE_BAR = re.compile(r"(?:^|(?<=;))\s*price_bar_stale:(\d{4}-\d{2}-\d{2}):\d+s\s*(?=;|$)", re.I)      # a token of its own, never a part of another
 _QUOTE_SAID = re.compile(r"(?<![a-z0-9_])acquisition_quote_asof:([^;]+)", re.I)
 _SYMBOL_DOMAIN_RE = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^&/]{0,23}$")
 
@@ -364,8 +365,8 @@ def _but_for_bar_age(row: Mapping[str, Any], now: datetime, max_age_seconds: flo
             text = _warning_text(value)
             days += _STALE_BAR.findall(text)
             rest[name] = _STALE_BAR.sub("", text)
-    said = _receipt(row)
-    if len(days) != 1 or not all(said.get(token) for token in _TOKEN_KEYS):      # (a status that is not "success" fails below)
+    said = _receipt(rest)
+    if len(days) != 1 or not all(said.get(token) for token in _TOKEN_KEYS) or said["acquisition_status"].lower() != "success":
         return None
     verdict = row_acquisition(rest, now, max_age_seconds)
     quote = verdict.quote_asof
