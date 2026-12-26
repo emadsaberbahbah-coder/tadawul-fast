@@ -239,8 +239,10 @@ not say whether it was bought takes nothing back (unsaid_lots). After its review
 It reads CHECK - neither to be bought, nor withdrawn, nor said to be bought - and the next look that can tell decides. A lot that is Active
 without a day on which it can have been bought is such a lot too, and of two columns of one name neither is believed (lot_day, lots_header).
 After its review of 4c22b9b2: the cell of that day says one whole date or none (lot_date), and whose a lot is, is said by the security: under
-another spelling of a pick's name a lot that is held is one that cannot tell, and at the cut the name is held already (read_ledger_lots: alike).
-Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_date, lot_day. Rollback: git revert.
+another spelling of a pick's name a lot that is held is one that cannot tell, and at the cut the name is held already (lots_of).
+After its review of ecee1f95: a name that was sold rests under every spelling of its security (lots_of); two rows of the main page that are one
+security make the main list's day technical (plan_publication.repeated); and the rebound list buys no security that the main list has.
+Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_date, lot_day, lots_of. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -2575,10 +2577,22 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
                     trip["shares"] += shares
                 else:
                     trip["unread"] += 1
-    return {"held": held, "alike": {plan_publication.security_key(s): s for s in sorted(held)}, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by, "mv_ccy": mv_ccy,
+    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by, "mv_ccy": mv_ccy,
             "ccy_by": ccy_by,
             "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold,
             "last_trip": last_trips(trips)}
+
+
+def lots_of(lots: Dict[str, Any], symbol: str) -> Tuple[str, Optional[int], str]:
+    """1.40.1 PURE: what the portfolio ledger (read_ledger_lots) says of the SECURITY of a name, however its lots spell it - (the name of a holding
+    or '', the days since it was sold inside the cool-down or None, the name of that sale). A holding of QQA was none of QQA.US (P1-3 of
+    ChatGPT's review of 4c22b9b2), and neither was its sale of yesterday (P1-3 of its review of ecee1f95: "The same security cannot regain
+    eligibility through a spelling change"). The name's own letters go first."""
+    own = plan_publication.security_key(symbol)
+    of = lambda names: sorted((s for s in names if s == symbol or plan_publication.security_key(s) == own), key=lambda s: (s != symbol, s))  # noqa: E731
+    recent = lots.get("recent") or {}
+    held, sold = of(lots.get("held") or {}), min(of(recent), key=lambda s: recent[s], default="")
+    return held[0] if held else "", recent.get(sold), sold
 
 
 def last_trips(trips: Dict[str, Dict[int, Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
@@ -3133,12 +3147,12 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                                   k.get("cut_at")) if k.get("evidence") and "earnings" in k and not q.get("rebound") else None)
         divd = (k.get("dividends") or {}).get(text(q["symbol"]).upper()) if not q.get("rebound") else None      # 1.40.0 [DIVIDEND-EVIDENCE]
         deferred, gate, by_div = bool(reason), False, False
-        if q["symbol"] in lots.get("held", {}):
-            reason = "already held"
-        elif plan_publication.security_key(q["symbol"]) in lots.get("alike", {}):      # 1.40.1 (P1-3 of 4c22b9b2): a holding under another spelling is one
-            reason = "already held (the portfolio ledger has it as %s)" % lots["alike"][plan_publication.security_key(q["symbol"])]
-        elif q["symbol"] in lots.get("recent", {}):
-            reason = "sold %d day(s) ago (cool-down %d days)" % (lots["recent"][q["symbol"]], k["cooldown"])
+        holding, sold_ago, sale_as = lots_of(lots, q["symbol"])                   # 1.40.1: by the security, however its lots spell it
+        as_ = lambda name: "" if name == q["symbol"] else " (the portfolio ledger has it as %s)" % name  # noqa: E731
+        if holding:
+            reason = "already held" + as_(holding)
+        elif sold_ago is not None:
+            reason = "sold %d day(s) ago (cool-down %d days)%s" % (sold_ago, k["cooldown"], as_(sale_as))
         elif not c["price"] or c["price"] <= 0:
             reason = "no price on its source page"
         elif c["ccy"] not in k["ccy"]:
@@ -3940,7 +3954,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
     the names the engine's list already carries (its own pass decided them); `per` = the day's picks by sector."""
     rows: List[Dict[str, Any]] = []
     left: Dict[str, int] = {}
-    known = {text(x).upper() for x in seen}
+    known = {plan_publication.security_key(x) for x in seen}                  # 1.40.1 (P1-2 of ecee1f95): by the security, however either list spells it
 
     def leave(why: str) -> None:
         left[why] = left.get(why, 0) + 1
@@ -3950,7 +3964,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
         src = sources.get(sym) or {}
         price, high = num(src.get("price")), r.get("high52")
         sec = r.get("sector") or src.get("sector") or ""
-        if sym in known:
+        if plan_publication.security_key(sym) in known:
             leave("on the engine's list")
         elif not price or price <= 0 or not high or high <= 0:
             leave("no price today or no 52-week high")

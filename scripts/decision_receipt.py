@@ -504,10 +504,14 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
                 moved.setdefault(m.get("row"), []).append(wrong)
         unsaid = (record.get("looks") or [{}])[-1].get("unsaid") or []
         seen: Dict[Tuple[str, str], int] = {}
+        buys: Dict[str, set] = {}
         for n, (first, r) in enumerate(zip(plan_publication.originals(made), plan_publication.by_name(grid, day.isoformat()))):      # the verified rows alone (P1-4)
             pick, sym = first["Kind"] == "PICK", first["Symbol"]
             source = source_of(first["Labels"]) if first["Kind"] in ("PICK", plan_publication.DIAGNOSTIC) else "primary"
-            seen[(source, sym)] = seen.get((source, sym), 0) + 1
+            own_word = plan_publication.security_key(sym)                      # 1.0.5 (P1-2 of ecee1f95): the security, however a row spells it
+            seen[(source, own_word)] = seen.get((source, own_word), 0) + 1
+            if pick:
+                buys.setdefault(own_word, set()).add(source)
             if source in done:
                 continue                                                      # that source has decided: no name
             say = own.setdefault(source, []).append
@@ -527,6 +531,8 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
                     say(UNSAID if sym.upper() in unsaid else "a pick has no verdict (%s)" % (status if status == "CHECK" else "its status is not known"))
         if any(n > 1 for n in seen.values()):
             both.append("a source decided one name twice")
+        if any(len(x) > 1 for x in buys.values()):
+            both.append("the two lists buy one security")
     return {s: sorted({*both, *v}) for s, v in own.items()}
 
 

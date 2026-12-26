@@ -1270,3 +1270,92 @@ def test_a10_an_ambiguous_table_notes_no_purchase():
     assert list(dp.bought_lots(grid())) == [("QQA.US", "2026-11-10")] and [dp.bought_lots(grid(**{k: c})) for k in ("twice", "gone") for c in dp.LOT_SAYS] == [{}] * 6
     assert dp.bought_lots(grid(twice="Shares"))[("QQA.US", "2026-11-10")]["shares"] == 10.0 and dp.bought_lots(table(lot(day="2026-11-101"), lot(day="2026-11-10 or 2026-11-11")).values) == {}
     assert dp.lots_header([[], ["x"], dp.LOT_SAYS])[0] == 2 and dp.lots_header([]) == (None, {}) and dp.read_ledger_lots(grid(), dt.date(2026, 11, 9), 10)["held"] == {"QQA.US": dt.date(1970, 1, 1)}      # a day that is still to come is none
+
+
+# ----------------------------------------------------------------------------- A11: one security has one place on a list, one purchase and one rest after its sale, however its name is written
+SECOND = "SKILL-UNPROVEN \u00b7 SECOND SOURCE - the rebound list of 2027-01-03, place 1"
+ONE = [("QQA-B.US", "QQA.B.US"), ("QQA.US", "QQA"), ("NG.US", "NG"), ("QQA.US", "QQA.N"), ("LINK-B.US", "LINK.B.US")]
+TWO = [("QQA-B.US", "QQAB.US"), ("QQA.US", "QQA-B.US"), ("QQA.US", "QQAB.US"), ("NG.US", "NGB.US")]
+
+
+def listed(monkeypatch, first, second, **tabs_):
+    """The workbook with these two names on the main page, each ranked, priced and on the calendar by itself, and seats for two."""
+    S.one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_PICKS", "2")
+    of = lambda rows: [[{"QQA.US": first, "QQB.US": second}.get(c, c) for c in r] for r in rows]  # noqa: E731
+    monkeypatch.setattr(S, "SOURCES", of(S.SOURCES))
+    return S.tabs(qual=of(S.both(80, 80)), cal=of(S.CAL_TWO), **tabs_)
+
+
+@pytest.mark.parametrize("first,second", [*ONE, *TWO])
+def test_a11_two_rows_of_one_security_are_no_list(fills, monkeypatch, tmp_path, first, second):
+    """P1-2 of ecee1f95: "I prefer a technical list when two independently presented candidate rows are the same security and the evidence does not establish which row governs"."""
+    b = listed(monkeypatch, first, second)
+    day, store = sealed(b, monkeypatch, tmp_path, look="10:00", at="11:05")
+    said, words = S.record(b)["cut"], "rows of the main page's table are one security under two spellings"
+    if (first, second) in TWO:
+        assert sorted(x for x, _labels in S.picks(b)) == sorted([first, second]) and day == "BUY" and "twice" not in said["sources"]["primary"] and pp.technical(said)["primary"] == ""
+        return
+    assert S.picks(b) == [] and day in (None, "technical") and not R.withdrawals_of(S.stored(store), DAY6, True)
+    assert said["sources"]["primary"]["whole"] is False and said["sources"]["primary"]["twice"] == 1 and said["disposition"]["primary"] == words == pp.technical(said)["primary"] == pp.source_faults(S.record(b))["primary"]
+    assert set(S.kinds(b).values()) <= {pp.DIAGNOSTIC, "PIPELINE"} and all(words in r["Labels"] for r in S.ledger(b))
+
+
+@pytest.mark.parametrize("first,second", [*ONE, *TWO])
+def test_a11_the_receipt_refuses_two_purchases_of_one_security_by_itself(first, second):
+    """The same: "The receipt must independently refuse two purchase authorizations for one security, including across the two sources" - whatever the plan's own record says of its lists."""
+    T, two = S.T, (first, second) in TWO
+    mine = T.receipt(T.run([T.row(first), T.row(second, Rank=2)]))["sources"]["primary"]
+    assert (mine["day"] == "BUY" and mine["bought"] == 2) is two and ("a source decided one name twice" in mine["faults"]) is not two, mine["faults"]
+    lists = T.receipt(T.run([T.row(first), T.row(second, labels=SECOND)]))["sources"]
+    assert {x["day"] for x in lists.values()} == ({"BUY"} if two else {"technical"}) and all(("the two lists buy one security" in x["faults"]) is not two for x in lists.values())
+    waits = T.receipt(T.run([T.row(first, "PIPELINE", ""), T.row(second, labels=SECOND)]))["sources"]      # one purchase, and a name that waits: that the plan gives such a name no second chance is its own rule
+    assert "." not in second or waits["rebound_list"]["day"] == "BUY" and waits["primary"]["day"] == "NO BUY"      # (a name without an exchange is no row of the plan, for the receipt)
+
+
+def test_a11_the_second_list_buys_no_security_of_the_first():
+    from tests import test_daily_plan_v1310_rebound as B  # noqa: PLC0415
+    from tests.test_plan_publication import LIST  # noqa: PLC0415
+    left = lambda *seen: dp.rebound_rows(dp.read_rebound(B.page()), dp.read_sources([B.SRC]), B.TODAY, B.K(), seen, {}, 1)[1].get("on the engine's list", 0)  # noqa: E731
+    assert [left(x) for x in ("LOW1.US", "LOW1", "low1.us", "NYSE:LOW1", "LOW1.N")] == [1] * 5 and [left(x) for x in ("LOW1.L", "LOW1-B", "LOW1=F", "")] == [0] * 4
+    bare = dp.read_rebound([["LOW1" if c == "LOW1.US" else c for c in r] for r in B.page()])      # and when the second list is the one that spells it another way
+    assert dp.rebound_rows(bare, dp.read_sources([B.SRC]), B.TODAY, B.K(), ["LOW1.US"], {}, 1)[1]["on the engine's list"] == 1
+    grid = lambda second: [*LIST[:3], ["1", "QQR.US"], ["2", second]]  # noqa: E731
+    assert [pp.rebound_state(grid(x), ["QQR.US", x])["whole"] for x in ("QQS.US", "QQRB.US", "QQR-B.US", "QQR", "QQR.N", "QQR.US")] == [True] * 3 + [False] * 3
+
+
+@pytest.mark.parametrize("name,rests", [("QQA.US", True), ("QQA", True), ("qqa.us", True), ("NYSE:QQA", True), ("QQA.N", True), ("QQAB.US", False), ("QQA.L", False), ("QQA-B", False), ("QQA=F", False)])
+@pytest.mark.parametrize("ago", [0, 1, 10, 11])
+def test_a11_the_rest_after_a_sale_is_the_securitys(monkeypatch, name, rests, ago):
+    """P1-3 of ecee1f95: "The same security cannot regain eligibility through a spelling change"."""
+    S.one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_COOLDOWN_DAYS", "10")
+    sold = lot(name, "Inactive", "2026-10-01")
+    sold[LOTS.index("Sell Date")] = (dt.date(2026, 11, 10) - dt.timedelta(days=ago)).isoformat()
+    b = S.tabs(qual=S.both(80, 60), _Portfolio_CostBasis=table(sold))
+    assert S.run(b, monkeypatch=monkeypatch) == 0
+    row = next(r for r in S.ledger(b) if r["Symbol"] == "QQA.US")
+    assert (row["Kind"] == "PICK") is not (rests and ago <= 10), row
+    if row["Kind"] != "PICK":
+        assert row["Waiting For"].startswith("sold %d day(s) ago (cool-down 10 days)" % ago) and ("(the portfolio ledger has it as %s)" % name.upper() in row["Waiting For"]) is (name.upper() != "QQA.US"), row["Waiting For"]
+
+
+def test_a11_what_the_lots_say_of_a_security():
+    day, of = dt.date(2026, 10, 1), dp.lots_of
+    assert of({"held": {"QQA": day, "QQA.US": day}, "recent": {"QQA.US": 9, "QQA": 1}}, "QQA.US") == ("QQA.US", 1, "QQA")      # the last sale, under whichever name
+    assert of({"recent": {"QQA": 3, "QQA.US": 3}}, "QQA.US") == ("", 3, "QQA.US") and of({"held": {"QQA.N": day, "QQA": day}}, "QQA.US") == ("QQA", None, "")
+    assert of({}, "QQA.US") == ("", None, "") == of({"held": {"QQAB.US": day}, "recent": {"QQA.L": 1, "QQB.US": 0}}, "QQA.US") and of({"recent": {"QQA": 0}}, "QQA.US") == ("", 0, "QQA")
+
+
+def test_a11_the_calendar_asks_for_both_spellings_once_and_publishes(monkeypatch, tmp_path):
+    from tests.test_dividend_evidence import paying, ran  # noqa: PLC0415
+    names = ("QQA-B.US", "QQA.B.US")
+    code, _grid, _tab, said, _book, asked, _w = ran(monkeypatch, tmp_path, {"QQA-B.US": [paying("2026-11-12", 8.13)]}, main=names)
+    assert code == 0 and sorted(said["answered"]) == sorted(names) and [c for c, _d in asked] == ["QQA-B.US"] and {v[0][1] for v in said["known"].values()} == {8.13}
+    # a table that is not whole for another reason as well is no table for either of them
+    page = [list(r) for r in listed(monkeypatch, *names).tabs["Top_10_Investments"].values]
+    state = lambda: pp.board_state(page, dp.QUAL_TITLE, [q["symbol"] for q in dp.read_qualified(page)])  # noqa: E731
+    assert state()["twice"] == 1 and state()["whole"] is False and sync.page_fault(page, sync.PLAN_PAGE) == ""
+    at = next(r for r in page if any(str(c).startswith(dp.QUAL_TITLE) for c in r))
+    at[:] = [str(c).replace("(2)", "(3)") for c in at]
+    assert "twice" not in state() and state()["whole"] is False and "not whole" in sync.page_fault(page, sync.PLAN_PAGE)

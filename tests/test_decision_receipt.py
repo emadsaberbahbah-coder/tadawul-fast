@@ -198,12 +198,12 @@ def test_d1_when_a_receipt_is_due(at, said):
 
 # ---------------------------------------------------------------- D2
 def test_d2_each_source_by_itself_and_every_row_word_for_word():
-    second = row("QQA.US", labels="SKILL-UNPROVEN · SECOND SOURCE - the rebound list of 2027-01-03, place 1")
+    second = row("QQS.US", labels="SKILL-UNPROVEN · SECOND SOURCE - the rebound list of 2027-01-03, place 1")      # 1.0.5: a name of its own - two lists that buy one security decide nothing (test_a11)
     rows = [row(), row("QQB.US", status="INVALIDATED", **{"Status Reason": "at the stop"}), row("QQP.US", "PIPELINE", ""), second]
     got = receipt(run(rows))
     p, b = got["sources"]["primary"], got["sources"]["rebound_list"]
     assert got["kind"] == "economic" and [(x["symbol"], x["decision"]) for x in p["decisions"]] == [("QQA.US", "BUY"), ("QQB.US", "NO BUY"), ("QQP.US", "NO BUY")]
-    assert [x["symbol"] for x in b["decisions"]] == ["QQA.US"] and b["day"] == p["day"] == "BUY" and p["bought"] == 1
+    assert [x["symbol"] for x in b["decisions"]] == ["QQS.US"] and b["day"] == p["day"] == "BUY" and p["bought"] == 1
     assert [x["ledger_row"] for x in p["decisions"]] == [{k: str(v) for k, v in x.items()} for x in rows[:3]] and p["decisions"][1]["waits_for"] == "at the stop"
     assert p["decisions"][0]["pages"]["reading"] == "AGREE" and p["decisions"][0]["said_on_the_page"] == "PAPER BUY"
     h = got["holdings"][0]

@@ -888,7 +888,7 @@ def page_fault(values: Any, page: str = "") -> str:
         from scripts import plan_publication  # noqa: PLC0415
         from scripts.daily_plan import QUAL_TITLE, read_qualified  # noqa: PLC0415
         st = plan_publication.board_state(values, QUAL_TITLE, [q["symbol"] for q in read_qualified(values)])
-        if not st["whole"]:
+        if not st["whole"] and not st.get("twice"):                             # 1.3.7: two spellings of one security are both asked about; the plan decides nothing on such a list
             return "its table of qualified names is not whole (%d title(s), %s declared, %d ranked, %d read%s)" % (
                 st["titles"], "no count" if st["declared"] is None else st["declared"], st["ranked"], st["read"],
                 "" if st["header"] else ", no header with every column")

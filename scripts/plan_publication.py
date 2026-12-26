@@ -239,10 +239,19 @@ def board_head(board: Sequence[Sequence[Any]], title: str) -> Optional[int]:
     return next((n for n in range(start + 1, min(start + 4, len(rows))) if "Symbol" in rows[n] and "Rank" in rows[n]), None)
 
 
+def repeated(names: Sequence[str]) -> int:
+    """1.1.2 PURE: how many of these names are a security that another one of them is already: QQA-B.US and QQA.B.US, each ranked and priced, were
+    two places of one list and two purchases (P1-2 of ChatGPT's review of ecee1f95: "Apply the security identity to recommendation uniqueness
+    as well. I prefer a technical list when two independently presented candidate rows are the same security and the evidence does not
+    establish which row governs"). QQA-B.US and QQAB.US are two securities."""
+    return len(names) - len({security_key(n) for n in names})
+
+
 def board_state(board: Sequence[Sequence[Any]], title: str, read: Sequence[str]) -> Dict[str, Any]:
     """What the main page's table was: {"titles", "declared", "header", "ranked", "read", "whole"}. Whole: one title that counts its names, the
     header under it with every column that the plan reads, and that many names read, none of them twice, and as many ranked rows down to
-    the next section: a blank row does not end the table (P1-6 of da0d4ce1)."""
+    the next section: a blank row does not end the table (P1-6 of da0d4ce1). "twice", of a table that is whole but for that: its rows that are a
+    security of another row (repeated)."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in board]
     at = [n for n, r in enumerate(rows) if any(c.startswith(title) for c in r)]
     m = re.search(r"\((\d+)\)\s*$", next((c for c in rows[at[0]] if c.startswith(title)), "")) if at else None
@@ -261,8 +270,15 @@ def board_state(board: Sequence[Sequence[Any]], title: str, read: Sequence[str])
         c = r[rows[head].index("Rank")] if len(r) > rows[head].index("Rank") else ""
         ranked += bool(re.fullmatch(r"[0-9]+(?:\.0+)?", c))
     declared = int(m.group(1)) if m else None
-    return {"titles": len(at), "declared": declared, "header": header, "ranked": ranked, "read": len(read),
-            "whole": len(at) == 1 and header and declared is not None and declared == ranked == len(read) == len(set(read))}
+    counted = len(at) == 1 and header and declared is not None and declared == ranked == len(read) == len(set(read))
+    twice = repeated(read) if counted else 0
+    return {"titles": len(at), "declared": declared, "header": header, "ranked": ranked, "read": len(read), "whole": counted and not twice, **({"twice": twice} if twice else {})}
+
+
+def board_fault(said: Any) -> str:
+    """1.1.2 PURE: '' when the main page's table was whole at the cut (board_state), else why not - one word for the plan and for the receipt."""
+    said = said if isinstance(said, dict) else {}
+    return "" if said.get("whole") is True else "rows of the main page's table are one security under two spellings" if said.get("twice") else "the main page's table was not whole at the cut"
 
 
 def table_state(name: str, grid: Sequence[Sequence[Any]], raw: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
@@ -315,14 +331,14 @@ def tables_fault(tables: Optional[Dict[str, Any]]) -> str:
 def rebound_state(grid: Sequence[Sequence[Any]], read: Sequence[str]) -> Dict[str, Any]:
     """What the rebound list's table was: {"tables", "places", "read", "whole"}. Whole: one table, every place of it was read, and
     they are as many as the page says, once, that it lists - none is said too - with the places 1, 2, 3 and so on, under a header with
-    every column that the plan reads, once."""
+    every column that the plan reads, once, and none of its names is the security of another one (repeated)."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in grid]
     at = [n for n, r in enumerate(rows) if r and r[0] == "List" and "Symbol" in r]
     ranks = [int(float(r[0])) for r in rows[at[0] + 1:] if r and re.fullmatch(r"[0-9]+(?:\.0+)?", r[0])] if at else []
     places, header = len(ranks), bool(at) and all(rows[at[0]].count(c) == 1 for c in REBOUND_COLUMNS)
     said = [int(m.group(1)) for r in rows for m in [re.search(r"\| on the list (\d+)$", r[0] if r else "")] if m]
     return {"tables": len(at), "header": header, "places": places, "declared": said[0] if len(said) == 1 else None, "read": len(read),
-            "whole": len(at) == 1 and header and places == len(read) == len(set(read)) and said == [places] and ranks == list(range(1, places + 1))}
+            "whole": len(at) == 1 and header and places == len(read) and not repeated(read) and said == [places] and ranks == list(range(1, places + 1))}
 
 
 def _sha(v: Any) -> str:
@@ -883,7 +899,7 @@ def technical(cut: Dict[str, Any]) -> Dict[str, str]:
     both = both or (tables_fault(cut.get("tables")) if "tables" in cut else "")
     kept_ = (cut.get("evidence") or {}).get("retention") if isinstance(cut.get("evidence"), dict) else None
     both = both or (str(kept_.get("fault") or "") if isinstance(kept_, dict) else "")      # P1-2 of da2b4d5e: the ledger contradicts the proved decision of the session before
-    out["primary"] = both or ("" if (said.get("primary") or {}).get("whole") is True else "the main page's table was not whole at the cut")
+    out["primary"] = both or board_fault(said.get("primary"))
     cal = (cut.get("evidence") or {}).get("calendar") if isinstance(cut.get("evidence"), dict) else None
     if isinstance(cal, dict):
         # 1.1.2 (P1-2 of 0ee57970, P1-4 of b30e26fd): a run that asked and published nothing may have read that the report of a name has MOVED: the
@@ -1141,7 +1157,7 @@ def source_faults(record: Dict[str, Any]) -> Dict[str, str]:
     cut, out = record.get("cut") or {}, {}
     said = cut.get("sources") or {}
     whole = (said.get("primary") or {}).get("whole") is True
-    out["primary"] = "" if whole else "the main page's table was not whole at the cut"
+    out["primary"] = board_fault(said.get("primary"))
     if whole and cut.get("state") == "empty" and ((record.get("status") or {}).get("board") or {}).get("whole") is not True:
         out["primary"] = "the main page was not whole at the last look of a day without a name"
     late = "the last look of a day without a name made no cut: it says nothing of the lists" if cut.get("state") == "empty" and (record.get("status") or {}).get("made") is not True else ""
