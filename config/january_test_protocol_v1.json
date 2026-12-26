@@ -1,11 +1,13 @@
 {
   "protocol": "tfb-january-test",
-  "version": "0.9.3",
-  "status": "draft",
+  "version": "1.0.0",
+  "status": "frozen",
   "notes": [
     "The rules of a paper experiment: two rankings of the same covered set of US shares, each held as a 12-name paper book for 20 NYSE sessions, twice.",
     "A capture seals only while status is 'frozen'. A draft can be dry-run and never seals.",
-    "Nothing in this file names a share. The books, the rankings and the selected names live in the private archive, never in this repository or its logs."
+    "Nothing in this file names a share. The books, the rankings and the selected names live in the private archive, never in this repository or its logs.",
+    "Frozen as 1.0.0 before the first window opens (2026-12-31T21:00:00Z), after five complete dry runs of 15 to 19 December 2026. The commit that carries this file is its timestamp; its SHA-256 goes into every capture. The rules of selection are those of draft 0.9.3; 1.0.0 adds two floors under which a capture is not complete (min_band_names, min_present_share) and two more dry-run days.",
+    "From the first seal this file and scripts/january_test_seal.py cannot change: the second cohort is refused under any other bytes of either."
   ],
   "calendar": {
     "exchange": "NYSE",
@@ -16,6 +18,8 @@
   "universe": {
     "list": "the archive's latest US equity universe snapshot",
     "min_list_names": 3000,
+    "min_band_names": 1500,
+    "min_band_names_reason": "the names of the list inside the prescreen band below; it held 2,030 to 2,142 on each of the 46 days to 25 December 2026, so fewer means a list with holes, not a smaller market",
     "prescreen": {"cap_min_usd": 700000000, "cap_max_usd": 30000000000, "price_min_usd": 7.0},
     "security_type": "Common Stock",
     "issuer_country": "United States",
@@ -95,8 +99,10 @@
     "requests": ["universe list", "calendar bars", "bars", "fundamentals"],
     "attempts": 3,
     "max_failed_share": 0.01,
+    "min_present_share": 0.80,
     "max_hours": 2.5,
-    "complete": "the universe list holds at least min_list_names, every request group answered, failed names at most max_failed_share of the names read (the names inside the prescreen band), finished within max_hours and before the deadline, and the price date found equals the cohort's price date",
+    "complete": "the universe list holds at least min_list_names, at least min_band_names of them inside the prescreen band, every request group answered, failed names at most max_failed_share of the names read (the names inside the prescreen band), every field that a rule of eligibility or coverage reads present for at least min_present_share of the names read (a zero is absent, except a momentum of zero), finished within max_hours and before the deadline, and the price date found equals the cohort's price date",
+    "min_present_share_reason": "an answer without data is valid for one name, not for a list: a provider that answers and leaves a field empty for most names is half silent, and the first complete capture of a window is its seal for good; the five full dry runs of 15 to 19 December 2026 held 91.2 % or more of every field",
     "no_coverage": "a valid answer; never the same as a failed request"
   },
   "cohorts": [
@@ -111,7 +117,7 @@
     "entry": "regular-session open of the entry date",
     "exit": "regular-session close of the exit date"
   },
-  "dry_run_dates": ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"],
+  "dry_run_dates": ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-29", "2026-12-30"],
   "result": {
     "primary": "the arithmetic mean over the two cohorts of challenger net return minus comparator net return",
     "pass_mean_excess_pp": 0.50,

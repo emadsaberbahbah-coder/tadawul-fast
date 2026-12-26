@@ -1,6 +1,9 @@
 # =============================================================================
 # 🔏 January Test Sealed Snapshot — one capture of the inputs, never replaced
 # =============================================================================
+# VERSION 1.0.1 (2026-12-25) -- the protocol is frozen as 1.0.0 and two more
+#       dry-run days, 29 and 30 December, rehearse the frozen file and the
+#       code of january_test_seal.py 1.1.1 before the first window opens.
 # VERSION 1.0.0 (2026-12-15) -- owner request 15 Dec 2026 09:25 Riyadh: go
 #       ahead with the preparation of the January test.
 # scripts/january_test_seal.py v1.0.0 takes the one capture a paper
@@ -24,7 +27,7 @@
 # SCHEDULE: GitHub has started a daily job of this repository 11 to 15 hours
 #       late, so each window is covered many times, starting well before it
 #       opens. Cohort 1: 31 Dec 21:00 UTC to 4 Jan 12:30 UTC. Cohort 2: 1 Feb
-#       21:00 UTC to 2 Feb 12:30 UTC. Dry runs: 16 to 19 Dec.
+#       21:00 UTC to 2 Feb 12:30 UTC. Dry runs: 16 to 19, 29 and 30 Dec.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User, and the fundamentals provider's key
 #       (EODHD_API_KEY). One capture is about 20,000 provider calls.
@@ -39,6 +42,7 @@ on:
   schedule:
     # dry runs on the protocol's dry-run dates (one a day is kept)
     - cron: "17 2,14 16-19 12 *"
+    - cron: "17 1,7,13 29,30 12 *"
     # cohort 1: from well before the window opens to its last morning
     - cron: "17 9-23 31 12 *"
     - cron: "17 */2 1-3 1 *"

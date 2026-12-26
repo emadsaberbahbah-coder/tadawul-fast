@@ -176,6 +176,24 @@ v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
   * The failure limit's denominator is the names read (inside the prescreen
     band), as the code always counted; protocol 0.9.3 says so (0.9.2 said "the
     screened list").
+
+1.1.1 (2026-12-25) - A HALF-SILENT SOURCE IS NOT A CAPTURE
+  An answer without data is valid for one name: some companies have no analyst
+  target. The code read a whole list the same way: a provider that answered
+  every request and left one field empty for most names made a "complete"
+  capture of a handful of covered names, and the first complete capture of a
+  window is its seal for good. Two floors, both decided before any lock, so the
+  attempt ends incomplete and the next run of the window reads again:
+  * at least min_band_names of the list (protocol 1.0.0: 1,500; it held 2,030
+    to 2,142 on each of the 46 days to 25 December) are inside the prescreen
+    band, or nothing is asked;
+  * every field that a rule of eligibility or coverage reads (READ_FIELDS) is
+    there for at least min_present_share (80 %) of the names read; a zero is
+    absent, because the provider fills zeros in (not for momentum: a price may
+    be where it was). The five full dry runs of 15 to 19 December held 91.2 %
+    or more of every field.
+  The counts are in the manifest. Protocol 1.0.0 is the frozen file; its rules
+  of selection are those of draft 0.9.3.
 """
 from __future__ import annotations
 
@@ -199,7 +217,7 @@ import archive_market_series as ams  # same folder: the Yahoo reader and the Big
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
 import capture_safety as cs          # same folder: NYSE's frozen calendar, the paginated reader, the table check
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
 TABLE_ATTEMPTS = "jt_capture_attempts"
@@ -212,6 +230,10 @@ COST_FUNDAMENTALS = 10            # provider calls charged per fundamentals requ
 SEAL_BUDGET_SHARE = 0.95          # a seal may use this share of the provider's day
 RAW_CHUNK_BYTES = 24 * 1024 * 1024
 UTC = _dt.timezone.utc
+# 1.1.1: every field that eligibility_fail, share_classes and coverage_fail read (a test holds the two together)
+READ_FIELDS = ("close", "dollar_volume", "bars_30", "history", "momentum", "sec_type", "country", "currency", "exchange",
+               "sector", "industry", "issuer_number", "market_cap", "target", "eps_now", "eps_90", "eps_analysts",
+               "fiscal_end")
 
 _S, _F, _I, _B = "STRING", "FLOAT", "INTEGER", "BOOLEAN"
 
@@ -1084,6 +1106,12 @@ NAME_FIELDS = [f["name"] for f in SCHEMA_NAMES]
 DIGEST_SKIP = ("capture_id", "capture_date")
 
 
+def there(r: Dict[str, Any], field: str) -> bool:
+    """1.1.1: the field carries a value. A zero is a filler, except for momentum: a price may be where it was."""
+    v = r.get(field)
+    return v not in (None, "") and (v != 0 or field == "momentum")
+
+
 def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
                 cohort: Optional[Dict[str, Any]], now_fn: Callable[[], _dt.datetime],
                 sleep: Callable[[float], None] = time.sleep, pause: float = 0.1, limit: int = 0,
@@ -1147,6 +1175,12 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
     rows = [dict(n, fail=None, eligible=False, covered=False, ranked=False,
                  sel_challenger=False, sel_comparator=False) for n in names]
     candidates = [r for r in rows if prescreen_fail(r, proto) is None]
+    least = int(proto["universe"].get("min_band_names") or 0)
+    if len(candidates) < least:                                 # 1.1.1: the list itself is thin: no name is asked for
+        result["counts"].update(candidates=len(candidates))
+        result.update(reason=f"only {len(candidates)} names of the list are inside the prescreen band; the least is {least}",
+                      finished_at=now_fn())
+        return result
     if limit and limit > 0:
         candidates = candidates[:limit]
     wanted = {r["symbol"] for r in candidates}
@@ -1203,8 +1237,10 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
 
     finished = now_fn()
     result["finished_at"] = finished
-    result["counts"].update(candidates=len(candidates), failed=failed, unreadable=unreadable)
+    present = {f: sum(1 for r in candidates if there(r, f)) for f in READ_FIELDS}
+    result["counts"].update(candidates=len(candidates), failed=failed, unreadable=unreadable, present=present)
     hours = (finished - started).total_seconds() / 3600.0
+    thin = [f for f in READ_FIELDS if present[f] < float(cap["min_present_share"]) * len(candidates)]
     reason = None
     if not candidates:
         reason = "no name inside the prescreen band"
@@ -1215,6 +1251,9 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
         reason = f"{failed} of {len(candidates)} names failed; the limit is {float(cap['max_failed_share']):.1%}"
     elif hours > float(cap["max_hours"]):
         reason = f"the capture took {hours:.1f} hours; the limit is {float(cap['max_hours']):.0f}"
+    elif thin:                                               # 1.1.1: decided before the lock, so the window can retry
+        reason = (f"too few of the {len(candidates)} names carry " + ", ".join(f"{f} ({present[f]})" for f in thin)
+                  + f"; the least is {float(cap['min_present_share']):.0%}")
     elif mode == "seal" and cohort is not None:
         if price_date != cohort["price_date"]:
             reason = f"the price date found is {price_date}; the cohort's is {cohort['price_date']}"

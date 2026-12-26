@@ -2,7 +2,7 @@
 
 Every symbol here is invented (ZQ...). No real share, book or ranking appears.
 
-S1   the protocol file: draft, two cohorts of 20 NYSE sessions, books add up
+S1   the protocol file: frozen by its SHA-256, two cohorts of 20 NYSE sessions, books add up
 S2   decide(): idle, dry run, seal, refused, never a second seal, cohort order
 S3   numbers: zero and negative are values; the EPS record is the "+1y" one, under either key
 S4   bar facts: 30-session dollar volume (a missing session is zero), momentum t-21 over t-126
@@ -43,8 +43,11 @@ S38-S41 v1.1.0 (ChatGPT's second recheck): a failure after every name answered i
 S42-S43 v1.1.0 (third recheck): every column of a stored name is checked; an answer counts when it arrives
 S44-S46 v1.1.0 (third recheck): raw answers re-hashed before a resume; nested errors; one protocol and code for both cohorts
 S47-S51 v1.1.0 (fourth recheck): every write made once under a job-id chain; errors inside lists
+S52  v1.1.1: a list on which most names lack a field that the rules read is a half-silent provider, not a capture;
+     a list with too few names inside the band is a list with holes
 """
 import datetime as dt
+import inspect
 import io
 import json
 import re
@@ -64,12 +67,15 @@ import january_test_seal as jt  # noqa: E402
 UTC = dt.timezone.utc
 PRICE_DATE = "2026-12-31"
 HOLIDAYS = {"2027-01-01", "2027-01-18", "2027-02-15"}
+# the frozen protocol and the code that selects under it, by their bytes (see the two S1 tests)
+PROTOCOL_SHA = "dce14b17f03f80628968af14f32b009562c1938d018097caf3c104f8ca9608b7"
+CODE_SHA = "b06aa4708f5daa44aafcdffefec9460e50c8daa8e4aa514c74a39c1ae30448d2"
 
 
 def proto(**over):
     p, _sha = jt.load_protocol()
     p = json.loads(json.dumps(p))
-    p["universe"]["min_list_names"] = 0
+    p["universe"]["min_list_names"] = p["universe"]["min_band_names"] = 0       # 36 invented names, not 7,500
     p.update(over)
     return p
 
@@ -179,10 +185,10 @@ def row(res, sym):
 
 
 # --------------------------------------------------------------------------- S1
-def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
+def test_s1_the_protocol_is_frozen_with_two_cohorts_of_twenty_sessions():
     p, digest = jt.load_protocol()
-    assert p["status"] == "draft" and p["version"] == "0.9.3"
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert p["status"] == "frozen" and p["version"] == "1.0.0"
+    assert digest == PROTOCOL_SHA                                       # a registered file: never edited, not even its spaces
     assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
     assert [c["id"] for c in p["cohorts"]] == [1, 2]
     for c in p["cohorts"]:
@@ -208,8 +214,29 @@ def test_s1_the_protocol_names_no_share():
 
 
 # --------------------------------------------------------------------------- S2
+def test_s1_the_selection_code_is_pinned_until_the_second_cohort_is_sealed():
+    """The second cohort is refused under other bytes of the script than the first seal's (S46): a change of
+    scripts/january_test_seal.py between 1 January and 2 February 2027 would lose it. Change this pin only before the
+    first seal, or after the second."""
+    assert jt.SCRIPT_SHA == CODE_SHA
+
+
+def test_s1_the_dry_run_days_have_a_start_and_come_before_the_first_window():
+    p, _ = jt.load_protocol()
+    wf = (ROOT / ".github" / "workflows" / "january_test_seal.yml").read_text(encoding="utf-8")
+    started = set()
+    for minute, hours, days, month, dow in (c.split() for c in re.findall(r'cron: "([^"]+)"', wf)):
+        assert minute.isdigit() and dow == "*"
+        for part in days.split(","):
+            lo, _, hi = part.partition("-")
+            started |= {(int(month), d) for d in range(int(lo), int(hi or lo) + 1)}
+    for day in p["dry_run_dates"]:
+        d = dt.date.fromisoformat(day)
+        assert (d.month, d.day) in started and day + "T23:59:59Z" < p["cohorts"][0]["window_start"]
+
+
 def test_s2_decide():
-    p = proto()
+    p = proto(status="draft")
     frozen = proto(status="frozen")
     at = lambda s: jt.parse_ts(s)  # noqa: E731
     assert jt.decide(p, at("2026-12-15T10:00:00Z"), [], False)[0] == "idle"
@@ -398,7 +425,7 @@ def test_s12_a_complete_capture():
     res, src = run_capture(names, bars, funds)
     assert res["complete"] and res["reason"] is None and res["price_date"] == PRICE_DATE
     assert res["counts"] == {"screened": 36, "candidates": 36, "failed": 0, "unreadable": 0, "eligible": 36, "covered": 30,
-                             "ranked": 25}
+                             "ranked": 25, "present": dict.fromkeys(jt.READ_FIELDS, 36)}
     assert res["sectors"] == SIX                                           # S10: counts, then the alphabet
     assert res["sector_counts"]["Energy"] == res["sector_counts"]["Basic Materials"] == 3
     assert "Real Estate" not in res["sector_counts"]
@@ -463,6 +490,151 @@ def test_s13_no_data_is_an_answer_not_a_failure():
     res, _src = run_capture(names, bars, funds)
     assert res["complete"] and res["counts"]["failed"] == 0
     assert [row(res, names[i]["symbol"])["fail"] for i in range(4)] == ["no_bars", "no_fundamentals", "no_bars", "no_fundamentals"]
+
+
+BAR_FIELDS = ("close", "dollar_volume", "bars_30", "history", "momentum")
+GENERAL = {"sec_type": "Type", "currency": "CurrencyCode", "exchange": "Exchange", "sector": "Sector", "industry": "Industry",
+           "issuer_number": "CIK"}
+TREND = {"eps_now": "epsTrendCurrent", "eps_90": "epsTrend90daysAgo", "eps_analysts": "earningsEstimateNumberOfAnalysts"}
+
+
+def _silent(fund, field, value=None):
+    """One name's fundamentals with one field left empty (or filled with a zero), as a provider that answers and says
+    nothing."""
+    f = json.loads(json.dumps(fund))
+    if field in GENERAL:
+        f["General"][GENERAL[field]] = value
+    elif field == "country":
+        f["General"]["AddressData"]["Country"] = value
+    elif field == "market_cap":
+        f["Highlights"]["MarketCapitalization"] = value
+    elif field == "target":
+        f["AnalystRatings"]["TargetPrice"] = value
+    elif field in TREND:
+        f["Earnings"]["Trend"]["2027-12-31"][TREND[field]] = value
+    else:
+        assert field == "fiscal_end" and value is None
+        f["Earnings"] = "NA"                                           # the whole record: its day is its key
+    return f
+
+
+@pytest.mark.parametrize("field,value", [(f, None) for f in jt.READ_FIELDS if f not in BAR_FIELDS]
+                         + [(f, "0") for f in ("market_cap", "target", "eps_now", "eps_90", "eps_analysts")])
+def test_s52_a_list_on_which_most_names_lack_a_field_is_not_a_capture(field, value):
+    """1.1.1: an answer without data is valid for one name (S13), not for a list. The least is 80 % of the names read:
+    of 36 names 29 are enough and 28 are not. A zero counts as absent: the provider fills zeros in."""
+    gone = [field] if field != "fiscal_end" else ["eps_now", "eps_90", "eps_analysts", "fiscal_end"]
+    for n_without, whole in ((0, True), (7, True), (8, False), (36, False)):
+        names, bars, funds = world()
+        for n in names[:n_without]:
+            funds[n["symbol"]] = _silent(funds[n["symbol"]], field, value)
+        res, src = run_capture(names, bars, funds)
+        assert res["counts"]["present"] == {f: 36 - n_without * (f in gone) for f in jt.READ_FIELDS}
+        assert res["complete"] is whole and res["counts"]["failed"] == 0 and len(src.calls) == 1 + 2 * 36
+        if whole:
+            assert res["reason"] is None and res["counts"]["ranked"] > 0
+        else:
+            assert res["reason"] == ("too few of the 36 names carry "
+                                     + ", ".join(f"{f} ({36 - n_without})" for f in jt.READ_FIELDS if f in gone)
+                                     + "; the least is 80%")
+            assert res["counts"]["ranked"] == 0 and not any(r["sel_challenger"] or r["sel_comparator"] for r in res["rows"])
+
+
+def test_s52_the_least_share_itself_is_enough_and_the_names_read_are_the_measure():
+    names, bars, funds = world()
+    for n in names[:7]:
+        funds[n["symbol"]] = _silent(funds[n["symbol"]], "target")
+    res, _src = run_capture(names, bars, funds, limit=35)              # 28 of 35 = 80 %
+    assert res["complete"] and res["counts"]["present"]["target"] == 28
+    names += [{"symbol": f"ZR{i:03d}.US", "list_market_cap": 1e8, "list_price": 5.0} for i in range(64)]
+    res, _src = run_capture(names, bars, funds, limit=35)              # names outside the band are not read, nor counted
+    assert res["complete"] and res["counts"]["screened"] == 100 and res["counts"]["candidates"] == 35
+
+
+def test_s52_a_price_that_is_where_it_was_is_a_value():
+    names, bars, funds = world()
+    for n in names[:20]:
+        bars[n["symbol"]] = mk_bars(far=50.0, near=50.0)
+    res, _src = run_capture(names, bars, funds)
+    assert res["complete"] and res["counts"]["present"]["momentum"] == 36 and row(res, names[0]["symbol"])["momentum"] == 0.0
+    assert jt.there({"momentum": 0.0}, "momentum") and not jt.there({"momentum": None}, "momentum")
+    assert not any(jt.there({f: 0.0}, f) for f in ("target", "market_cap", "eps_now", "eps_90", "eps_analysts", "close"))
+    assert not jt.there({"sector": ""}, "sector") and not jt.there({}, "sector") and jt.there({"sector": "Energy"}, "sector")
+
+
+def test_s52_price_histories_that_most_names_lack():
+    names, bars, funds = world()
+    for n in names[:8]:
+        bars[n["symbol"]] = [b for b in bars[n["symbol"]] if b["date"] != PRICE_DATE]     # no bar at the price date
+    for n in names[8:16]:
+        bars[n["symbol"]] = "no_data"
+    res, _src = run_capture(names, bars, funds)
+    here = res["counts"]["present"]
+    assert here["close"] == 20 and here["bars_30"] == here["dollar_volume"] == here["history"] == 28
+    assert not res["complete"] and res["reason"].startswith("too few of the 36 names carry close (20), dollar_volume (28), bars_30 (28), ")
+
+
+def test_s52_every_field_the_rules_read_is_guarded():
+    """A rule that reads a new field adds it to READ_FIELDS, or names it here as one that may be empty."""
+    src = "".join(inspect.getsource(f) for f in (jt.eligibility_fail, jt.coverage_fail, jt.share_classes))
+    read = set(re.findall(r"\br(?:\.get\(|\[)\"([a-z0-9_]+)\"", src))
+    may_be_empty = {"primary_ticker", "last_split_date", "delisted", "bar_error"}        # empty says something of its own
+    of_ours = {"symbol", "fail", "revision", "upside", "has_price_date", "bars_status", "fundamentals_status"}
+    assert read - may_be_empty - of_ours == set(jt.READ_FIELDS) and len(set(jt.READ_FIELDS)) == len(jt.READ_FIELDS) == 18
+
+
+def test_s52_a_silent_answer_lacks_every_field_and_a_failed_request_is_named_first():
+    names, bars, funds = world()
+    for n in names[:8]:
+        funds[n["symbol"]] = "no_data"
+    res, _src = run_capture(names, bars, funds)
+    assert res["counts"]["present"] == {f: 36 if f in BAR_FIELDS else 28 for f in jt.READ_FIELDS}
+    assert not res["complete"] and res["reason"].count("(28)") == 13
+    bars[names[20]["symbol"]] = "failed"                               # a request that failed is the graver reason
+    res, _src = run_capture(names, bars, funds)
+    assert res["reason"] == "1 of 36 names failed; the limit is 1.0%"
+
+
+def test_s52_a_half_silent_window_is_read_again_and_the_next_whole_capture_is_the_seal(store, capsys):
+    """Before the lock: the attempt has its end on record, nothing is locked, and the window goes on."""
+    kept = dict(store.funds)
+    for n in store.names[:20]:
+        store.funds[n["symbol"]] = _silent(kept[n["symbol"]], "target")
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 1
+    assert modes(store) == ["reserved", "seal"] and not any(a["sealed"] for a in store.tables[jt.TABLE_ATTEMPTS])
+    (a,) = ends(store)
+    assert a["reason"] == "too few of the 36 names carry target (16); the least is 80%" and not a["complete"]
+    assert json.loads(a["manifest"])["counts"]["present"]["target"] == 16
+    assert "carry target (16)" in capsys.readouterr().err
+    store.funds.update(kept)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0
+    first, second = ends(store)
+    assert second["sealed"] and not first["sealed"]
+    assert json.loads(second["manifest"])["window"] == {"earlier_incomplete": 1, "resumed": False}
+
+
+def test_s52_a_list_with_holes_asks_for_no_name(store):
+    names, bars, funds = world()
+    p = proto()
+    p["universe"]["min_band_names"] = 36
+    res, src = run_capture(names, bars, funds, p=p, limit=5)           # the list is measured, not the limited run
+    assert res["complete"] and len(src.calls) == 1 + 2 * 5
+    names[3]["list_market_cap"], names[4]["list_price"] = None, None   # rows without their value or price
+    res, src = run_capture(names, bars, funds, p=p)
+    assert res["reason"] == "only 34 names of the list are inside the prescreen band; the least is 36"
+    assert not res["complete"] and src.calls == [("bars", "SPY")] and res["counts"] == {"screened": 36, "candidates": 34}
+    # inside a window: on record as incomplete, nothing locked, the next run reads again
+    p["status"], store.names[0]["list_price"] = "frozen", None
+    assert store.go("2026-12-31T22:00:00Z", p=p, write=True) == 1
+    assert modes(store) == ["reserved", "seal"] and "inside the prescreen band" in ends(store)[0]["reason"]
+    store.names[0]["list_price"] = 50.0
+    assert store.go("2027-01-01T02:00:00Z", p=p, write=True) == 0 and ends(store)[1]["sealed"]
+
+
+def test_s52_the_frozen_floors():
+    p, _ = jt.load_protocol()
+    assert p["universe"]["min_band_names"] == 1500 and p["universe"]["min_list_names"] == 3000
+    assert p["capture"]["min_present_share"] == 0.80 and p["capture"]["max_failed_share"] == 0.01
 
 
 def test_s13_a_short_list_and_a_silent_calendar_stop_before_any_name():
@@ -659,7 +831,7 @@ def test_s15_the_seal_is_written_last_appended_and_never_replaced(store, capsys)
 
 
 def test_s15_a_draft_protocol_never_seals(store):
-    assert store.go("2026-12-31T22:00:00Z", p=proto(), write=True) == 1
+    assert store.go("2026-12-31T22:00:00Z", p=proto(status="draft"), write=True) == 1
     assert store.tables == {} and store.sources == []
 
 
@@ -897,9 +1069,9 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- S24
 def test_s24_pin_workflow_and_append_only_source():
-    assert jt.__version__ == "1.1.0"
+    assert jt.__version__ == "1.1.1"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("january_test_seal", "1.1.0",' in pins
+    assert '("january_test_seal", "1.1.1",' in pins
     src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
         assert word not in src
@@ -968,6 +1140,8 @@ def test_s25_a_name_without_ratings_goes_through_the_funnel():
 def test_s26_an_answer_that_cannot_be_read_fails_its_own_name_only(monkeypatch):
     names, bars, funds = world()
     wide = names + [{"symbol": f"ZQ9{i:03d}.US", "list_market_cap": 5e9, "list_price": 50.0} for i in range(200)]
+    for i, n in enumerate(wide[36:]):
+        bars[n["symbol"]], funds[n["symbol"]] = mk_bars(), mk_fund(issuer=f"9{i:09d}")
     real_fund, real_bars = jt.parse_fundamentals, jt.bar_facts
     bad_fund, bad_bars = names[0]["symbol"], names[1]["symbol"]
 

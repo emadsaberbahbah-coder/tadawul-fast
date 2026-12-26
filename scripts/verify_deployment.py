@@ -496,7 +496,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-15 (same day): 1.0.1 -> 1.0.2 (the issuer's country is the headquarters address, a primary ticker
     # refuses a name only when it is listed outside the US, a zero 90 days ago beside a non-zero now is a filler).
     # 2026-12-17 (pin only): 1.0.2 -> 1.1.0 [V6-SAFEGUARDS] (paginated reads, outage-proof table check, NYSE calendar, reservation).
-    ("january_test_seal", "1.1.0", "january test sealed snapshot"),
+    # 2026-12-25 (pin only): 1.1.0 -> 1.1.1 (a list on which most names lack one of the inputs is not a complete capture); protocol 1.0.0, frozen.
+    ("january_test_seal", "1.1.1", "january test sealed snapshot"),
     # 2026-12-16 (new script, pinned on arrival): the research history - daily bars of about sixty US-listed
     # funds from their first day and of every US common stock, listed or delisted, from 2000, appended to four
     # research tables (config/research_history_v1.json). Data only: it ranks nothing, measures no return,
