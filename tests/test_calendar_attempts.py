@@ -1097,11 +1097,11 @@ def test_a9_a_look_that_cannot_tell_a_purchase_takes_nothing_back(fills, bench, 
     prices(bench, "40", "11:55")
     bench.tabs["_Portfolio_CostBasis"] = grid
     sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")
-    assert standing(store) and S.record(bench)["looks"][-1]["unsaid"] == ["QQA.US"] and not S.record(bench).get("crossings"), name
+    assert standing(store) and S.record(bench)["looks"][-1]["unsaid"] == ["QQA.US"] and not S.record(bench).get("crossings") and S.ledger(bench, DAY6)[0]["Status"] == "CHECK", name
     prices(bench, price, "12:15")
     bench.tabs["_Portfolio_CostBasis"] = table(lot() if end == "bought" else lot(status="Inactive", day="2026-10-01"))
     sealed(bench, monkeypatch, tmp_path, store, "12:20", "12:25")
-    assert "unsaid" not in S.record(bench)["looks"][-1] and S.ledger(bench, DAY6)[0]["Status"] == ("EXECUTED" if end == "bought" else "INVALIDATED")
+    assert "unsaid" not in S.record(bench)["looks"][-1] and S.ledger(bench, DAY6)[0]["Status"] == ("EXECUTED" if end == "bought" else "INVALIDATED" if price == "40" else "OPEN")
     assert standing(store) is (end == "bought" or price == "50"), (name, price)
 
 
@@ -1115,8 +1115,109 @@ def test_a9_a_purchase_that_the_lots_show_is_not_taken_back(bench, monkeypatch, 
 
 
 def test_a9_the_lots_are_read_where_the_plan_reads_them():
-    rows = [["_Portfolio_CostBasis"], ["Status:"], [], LOTS]
-    said = lambda *more, names=("QQA.US", "QQB.US"), head=rows: dp.unsaid_lots([*head, *more], names)  # noqa: E731
-    assert said() == said(lot(), lot("QQB.US", "INACTIVE")) == dp.unsaid_lots([], ("QQA.US",)) == said(lot("QQC.US", "?"), []) == []
+    day, rows = dt.date(2026, 11, 10), [["_Portfolio_CostBasis"], ["Status:"], [], LOTS]
+    said = lambda *more, names=("QQA.US", "QQB.US"), head=rows: dp.unsaid_lots([*head, *more], names, day)  # noqa: E731
+    assert said() == said(lot(), lot("QQB.US", "INACTIVE")) == dp.unsaid_lots([], ("QQA.US",), day) == said(lot("QQC.US", "?"), []) == []
     assert said(lot(status="?")) == ["QQA.US"] == said(lot("qqa.us ", ""), lot("QQB.US")) and said(lot(status=""), lot("QQB.US", "x")) == ["QQA.US", "QQB.US"]
     assert said(lot(), head=[[]] * 8 + [LOTS]) == ["QQA.US"] and said(lot("QQC.US"), head=[]) == []      # the plan looks for the header in the first eight rows
+    assert said(lot(day="")) == said(lot(day="soon")) == said(lot(day="11/31/2026")) == said(lot(day="2026-11-11")) == said(lot(day="2027-11-10"), lot(day="2026-10-01")) == ["QQA.US"]      # no day on which it can have been bought
+    assert said(lot(day="11/10/2026")) == said(lot(day="2026-11-10 00:00:00")) == said(lot(day="2026-11-09")) == said(lot(status="Inactive", day="")) == []
+    assert said(lot(), lot(day="")) == said(lot(status="?"), lot()) == [] and said(lot("QQB.US"), lot(day="")) == said(lot(status="Inactive"), lot(day="")) == ["QQA.US"]      # a lot that is held and says it was bought today decides for its own name
+
+
+# ----------------------------------------------------------------------------- A10: a look whose lots do not say whether a pick was bought gives no verdict
+CANNOT = {**{"no column of " + c: table(lot(), gone=c) for c in dp.LOT_SAYS}, **{c + " twice": table(lot(), twice=c) for c in dp.LOT_SAYS}, "no header": table(lot(), bare=True), "a status that is none": table(lot(status="held?")),
+          "no day": table(lot(day="")), "a word for its day": table(lot(day="unknown")), "a day that no month has": table(lot(day="2026-11-31")), "a day that is still to come": table(lot(day="2027-11-10")),
+          "one of its two lots": table(lot(day="2026-10-01"), lot(day=""))}
+SAID = {"bought today": table(lot()), "held since October": table(lot(day="2026-10-01")), "sold in October": table(lot(status="Inactive", day="2026-10-01")), "none": table()}
+
+
+def looked(b, monkeypatch, tmp_path, store, lots, price, at):
+    """A look at `at` on these lots and that price, and the receipt's step five minutes later: (the pick's row, the last look, the receipt's word on the main list)."""
+    hour, minute = map(int, at.split(":"))
+    prices(b, price, "%02d:%02d" % divmod(hour * 60 + minute - 5, 60))
+    b.tabs["_Portfolio_CostBasis"] = lots
+    sealed(b, monkeypatch, tmp_path, store, at, "%02d:%02d" % divmod(hour * 60 + minute + 5, 60))
+    return S.ledger(b, DAY6)[0], S.record(b)["looks"][-1]
+
+
+@pytest.mark.parametrize("then", sorted(SAID))
+@pytest.mark.parametrize("name", sorted(CANNOT))
+def test_a10_what_cannot_be_told_authorizes_nothing_and_the_next_look_decides(bench, monkeypatch, tmp_path, name, then):
+    """P1-1 of 27a64105: "It cannot authorize a new purchase or establish a withdrawal at that look"."""
+    store = S.T.Store()
+    row, look = looked(bench, monkeypatch, tmp_path, store, CANNOT[name], "50", "11:00")
+    assert (row["Status"], row["Status Reason"], look["unsaid"]) == ("CHECK", dp.UNSAID, ["QQA.US"]) and not standing(store) and "rehearsal-primary" not in {r["kind"] for r in store.seals()}, (row, look)
+    row, look = looked(bench, monkeypatch, tmp_path, store, SAID[then], "50", "11:20")
+    assert row["Status"] == ("EXECUTED" if then == "bought today" else "OPEN") and "unsaid" not in look and standing(store) is (then != "bought today"), (row, look)
+
+
+@pytest.mark.parametrize("why", ["its stop", "a near report", "nothing"])
+@pytest.mark.parametrize("then", sorted(SAID))
+@pytest.mark.parametrize("name", sorted(CANNOT))
+def test_a10_what_cannot_be_told_takes_nothing_back_and_makes_no_purchase(bench, monkeypatch, tmp_path, name, then, why):
+    """P1-2 of 27a64105: "An ambiguous lot cannot establish EXECUTED ... let a later unambiguous look establish the execution or qualifying crossing"."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    assert standing(store) and (why != "a near report" or step(monkeypatch, tmp_path, "11:30", 2, dates="2026-11-12") == 0)
+    price = "40" if why == "its stop" else "50"
+    row, look = looked(bench, monkeypatch, tmp_path, store, CANNOT[name], price, "12:00")
+    assert (row["Status"], look["unsaid"]) == ("CHECK", ["QQA.US"]) and standing(store) and not S.record(bench).get("crossings"), (row, look)
+    row, look = looked(bench, monkeypatch, tmp_path, store, SAID[then], price, "12:20")
+    end = "EXECUTED" if then == "bought today" else "OPEN" if why == "nothing" else "INVALIDATED"
+    assert row["Status"] == end and standing(store) is (end != "INVALIDATED"), (row, look)      # and without TFB_PLAN_FILL_WINS: CHECK is no end
+
+
+@pytest.mark.parametrize("name", ["no day", "Symbol twice", "Status twice", "Buy Date twice"])
+@pytest.mark.parametrize("then", sorted(SAID))
+def test_a10_a_withdrawal_waits_while_the_last_look_cannot_tell(fills, bench, monkeypatch, tmp_path, then, name):
+    """The price crossed the stop at noon, on lots without the pick, and no receipt was made; twenty minutes later the lots name it and cannot say whether it was bought. If it was, that
+    comes first: the crossing is kept until a look can say. And TFB_PLAN_FILL_WINS makes no purchase of it on a table that is ambiguous."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    prices(bench, "40", "11:55")
+    bench.tabs["_Portfolio_CostBasis"] = table()
+    assert S.run(bench, now=S.utc("12:00"), monkeypatch=monkeypatch) == 0 and S.ledger(bench, DAY6)[0]["Status"] == "INVALIDATED"
+    row, look = looked(bench, monkeypatch, tmp_path, store, CANNOT[name], "50", "12:20")
+    assert (row["Status"], look["unsaid"]) == ("INVALIDATED", ["QQA.US"]) and standing(store) and len(S.record(bench)["crossings"]) == 1
+    row, _look = looked(bench, monkeypatch, tmp_path, store, SAID[then], "50", "12:40")
+    assert (row["Status"], standing(store)) == (("EXECUTED", True) if then == "bought today" else ("INVALIDATED", False)), row
+
+
+def test_a10_the_lot_of_one_pick_keeps_no_other_back():
+    """Two picks. The lot of the second cannot be read: the list authorizes nothing, and a near report still withdraws the first. A second pick without a verdict for any other reason, or a
+    look on damaged tables, leaves a stop alone, as before."""
+    T, two = S.T, [S.T.row(), S.T.row("QQB.US", Rank=2)]
+    first, now_ = T.receipt(T.run(two)), [dict(two[0], Status="INVALIDATED"), dict(two[1], Status="CHECK")]
+
+    def seen(unsaid=None, tables=""):
+        pub = T.pp.read(T.later(now_, was=two))
+        pub["transitions"][-2].update(price=50.0)                              # above its stop: it is the report that withdraws it
+        pub["status"]["names"]["QQA.US"].update(price=50.0)
+        pub["looks"][-1].update(tables_fault=tables, **({"unsaid": unsaid} if unsaid else {}))
+        then = T.receipt(T.run(now_, pub=T.pp.cells(pub)))
+        return then["sources"]["primary"], then
+    for unsaid, tables, word, gone in ((["QQB.US"], "", "any change", ["QQA.US"]), (None, "", "a stop", []), (["QQA.US"], "", "a stop", []), (["QQB.US"], "x: Global_Markets", "a stop", []), (["QQA.US", "QQB.US"], "", "any change", [])):
+        mine, then = seen(unsaid, tables)
+        assert mine["day"] == "technical" and mine["withdraws_on"] == word and (R.UNSAID in mine["faults"]) is ("QQB.US" in (unsaid or [])), (unsaid, tables, mine["faults"])
+        assert R.withdrawn_since(first, then, "primary", T.OPENS) == gone, (unsaid, tables)
+
+
+def test_a10_a_look_that_gave_no_verdict_bears_none():
+    """What the day's status rests on: the look that changed a row. One whose lots could not say was made on damaged tables, and gave CHECK; the next one, on whole tables, the verdict. A
+    CHECK for any other reason, or another row's change at that look, is held to its tables as before."""
+    T, two, mid = S.T, [S.T.row(), S.T.row("QQB.US", Rank=2)], "2027-01-04T12:45:00Z"
+    now_ = [two[0], dict(two[1], Status="WAIT")]
+    for unsaid, other_at, day, word in ((["QQA.US"], None, "BUY", "CHECK"), (None, None, "technical", "CHECK"), (["QQB.US"], None, "technical", "CHECK"), (["QQA.US"], mid, "technical", "CHECK"), (["QQA.US"], None, "technical", "WAIT")):
+        pub = T.pp.read(T.later(now_, was=two))
+        a, b = dict(pub["transitions"][-1], row=0, symbol="QQA.US", at=mid, used_at=mid, quote_at="2027-01-04T12:40:00Z"), pub["transitions"].pop()
+        pub["transitions"] += [dict(a, **{"from": "OPEN", "to": word}), *([dict(b, at=other_at, used_at=other_at, quote_at="2027-01-04T12:40:00Z")] if other_at else []), dict(a, **{"from": word, "to": "OPEN"}, at=b["at"], used_at=b["at"]), *([] if other_at else [b])]
+        pub["looks"].insert(-1, dict(pub["looks"][-1], at=mid, used_at=mid, tables_fault="x: _Portfolio_CostBasis", **({"unsaid": unsaid} if unsaid else {})))
+        got = T.receipt(T.run(now_, pub=T.pp.cells(pub)))["sources"]["primary"]
+        assert got["day"] == day and (day == "BUY" or got["faults"] == ["a look that the day's status rests on: x: _Portfolio_CostBasis"]), (unsaid, other_at, got["faults"])
+
+
+def test_a10_an_ambiguous_table_notes_no_purchase():
+    """The Filled column of an earlier day is written once: two columns of one name give it nothing (the first was believed)."""
+    grid = lambda **kw: table(lot(), **kw).values  # noqa: E731
+    assert list(dp.bought_lots(grid())) == [("QQA.US", "2026-11-10")] and [dp.bought_lots(grid(**{k: c})) for k in ("twice", "gone") for c in dp.LOT_SAYS] == [{}] * 6
+    assert dp.bought_lots(grid(twice="Shares"))[("QQA.US", "2026-11-10")]["shares"] == 10.0
+    assert dp.lots_header([[], ["x"], dp.LOT_SAYS])[0] == 2 and dp.lots_header([]) == (None, {}) and dp.read_ledger_lots(grid(), dt.date(2026, 11, 9), 10)["held"] == {"QQA.US": dt.date(1970, 1, 1)}      # a day that is still to come is none

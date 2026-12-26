@@ -14,7 +14,8 @@ the same tickets (as_before). And what allowed a purchase is not asked of what w
 that has crossed its stop needs the plan's record and whole tables of prices - and the price, its time and the stop say that it has, not the
 words of the status (crossings, daily_plan.stop_crossed), nor what else a later look says: a call's time, a pick beside it without a verdict,
 the prices of another look, a money column of the lots. That the pick was bought comes before its stop: a look whose lots name it and cannot say
-so withdraws nothing (P1-2 of its review of 3b824b62; daily_plan.unsaid_lots). The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
+so withdraws nothing (P1-2 of its review of 3b824b62; daily_plan.unsaid_lots), nor does an earlier look while the last one cannot say so; it gives the pick no verdict, so it
+authorizes nothing, and it keeps no other pick's withdrawal back (P1-1 and P1-2 of its review of 27a64105). The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
 and a withdrawal that was written is proved by any later run (unproved). (P1-1 to P1-3 of ChatGPT's reviews of b30e26fd and of eaf15b1a.) What
 is proved is what the last reading holds, seal and whole body, and what this run stands by - also a seal that landed while it was at work
 (P1-1 and P1-2 of its review of ef43203f). And a run stands by a seal only from the same record of the plan's day, or from one that goes on from it
@@ -171,6 +172,7 @@ FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/rebound_watch
 REGISTRY = "config/operating_registry_v1.json"
 SALES = ("SELL", "SELL HALF", "TAKE PROFIT")                                              # what lowers a holding
 STATUS = {"OPEN": "BUY", "WAIT": "WAIT", "EXECUTED": "EXECUTED", "INVALIDATED": "NO BUY"}
+UNSAID = "a pick has no verdict: the lots name it and do not say whether it was bought"      # daily_plan.unsaid_lots, on the last look
 RECOMMENDED = ("Entry", "Zone Low", "Zone High", "Qty", "Stop", "TP1", "TP2", "Rank", "Score", "ROI 12M %")
 _ID = re.compile(r"^[A-Za-z0-9_\-]+$")
 _REBOUND = re.compile(r"(?:^|· )\s*SECOND SOURCE\b")
@@ -359,7 +361,8 @@ def cut_faults(record: Dict[str, Any], reg: Dict[str, Any], now: _dt.datetime, s
     at, sizing = _when_iso(made.get("at")), made.get("sizing") or {}
     cash = sizing.get("cash") or {}
     render = _riyadh(made.get("render"), made.get("render_at"))
-    changed = {m.get("at") for m in record.get("transitions") or []}          # what the plan says of a row now was given by the last look, or by one that changed it
+    silent = {(x.get("at"), sym) for x in looks for sym in x.get("unsaid") or []}      # a look that could not say whether a pick was bought gave it no verdict: nothing rests on it
+    changed = {m.get("at") for m in record.get("transitions") or [] if m.get("to") != "CHECK" or (m.get("at"), str(m.get("symbol")).upper()) not in silent}      # what the plan says of a row now was given by the last look, or by one that changed it
     damaged = [plan_publication.tables_fault(made.get("tables")), *(x.get("tables_fault", "not said") for n, x in enumerate(looks) if x.get("made") or x.get("at") in changed or n == len(looks) - 1)]
     if stops:                                                                 # each price that has crossed its stop is held to the tables of its own look (crossings)
         damaged = []
@@ -490,6 +493,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
             wrong = transition_fault(m)
             if wrong:
                 moved.setdefault(m.get("row"), []).append(wrong)
+        unsaid = (record.get("looks") or [{}])[-1].get("unsaid") or []
         seen: Dict[Tuple[str, str], int] = {}
         for n, (first, r) in enumerate(zip(plan_publication.originals(made), plan_publication.by_name(grid, day.isoformat()))):      # the verified rows alone (P1-4)
             pick, sym = first["Kind"] == "PICK", first["Symbol"]
@@ -511,7 +515,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
             elif pick and not stops:
                 status = r["Status"].upper()
                 if status not in STATUS:
-                    say("a pick has no verdict (%s)" % (status if status == "CHECK" else "its status is not known"))
+                    say(UNSAID if sym.upper() in unsaid else "a pick has no verdict (%s)" % (status if status == "CHECK" else "its status is not known"))
         if any(n > 1 for n in seen.values()):
             both.append("a source decided one name twice")
     return {s: sorted({*both, *v}) for s, v in own.items()}
@@ -878,7 +882,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
         s["faults"] = fault.get(name, [])
         s["day"] = "OFF" if name not in fault else "technical" if fault[name] else "BUY" if s["bought"] else "NO BUY"
         if fault.get(name) and not bare[name]:                                # it authorizes nothing; what a purchase that is sealed already can be withdrawn on (withdrawn_since):
-            s["withdraws_on"] = "a stop" if plain[name] else "any change"     # where only the calendar as it stands NOW speaks against the list, whatever the plan's own chain says
+            s["withdraws_on"] = "a stop" if set(plain[name]) - {UNSAID} else "any change"      # where only the calendar as it stands NOW speaks against the list, or the lot of a pick beside it, whatever the plan's own chain says
     held = securities_of(d)
     holdings = [{"symbol": sym, "lots": [{k: h.get(k) for k in HOLDING if k in h} for h in x["lots"]], "qty": x["qty"], "stop": x["stop"], "decision": x["decision"],
                  "quantity_touched": x["touched"], "quantity_remaining": x["left"], "said_on_the_page": x["do"], "order": x["order"]} for sym, x in held.items()]
@@ -1277,8 +1281,10 @@ def withdrawn_since(decided: Dict[str, Any], later: Dict[str, Any], source: str,
     if order_fault(b, opens):
         return []
     own = later["sources"].get(source) or {}                                  # a list whose evidence bears no withdrawal has no `original` in it (build)
-    now_said, out = {x["row"]: x for x in own.get("decisions") or []}, []
+    now_said, out, unsaid = {x["row"]: x for x in own.get("decisions") or []}, [], more[-1].get("unsaid") or []
     for x in decided["sources"][source]["decisions"]:
+        if str(x["symbol"]).upper() in unsaid:                                # the last look could not say whether it was bought, which comes before any withdrawal: the next one that can decides
+            continue
         y = now_said.get(x["row"]) or {}
         mine = [(n, m) for n, m in enumerate(moves) if m.get("row") == x["row"]]
         if not mine or any(m.get("symbol") != x["symbol"] for _n, m in mine) or any(p[1].get("to") != q[1].get("from") for p, q in zip(mine, mine[1:])):

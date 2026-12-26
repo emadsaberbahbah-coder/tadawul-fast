@@ -37,6 +37,18 @@ P1-1, a pending seal that was proved from another history of the plan's day. Wha
 
 P1-2, a stop that a money column of the lots had stopped. A look whose table of the lots lacked nothing but the realized gain showed the price at 40 under a stop of 46, the plan said INVALIDATED, and the purchase stood: the receipt took every damaged table but the calendar's two for a damaged price. Whether a price crossed a stop now rests on the two tables that hold prices, the ticket and the times (`plan_publication.price_tables_fault`). One thing of the lots does come before a stop: that the pick was bought. A look whose lots name the pick and cannot say whether it was bought (its status, its day or its symbol cannot be read) takes nothing back and says so in the record (`unsaid`, `daily_plan.unsaid_lots`); the next look that can read them decides. A price table that is damaged shows no crossing, as before.
 
+## After the review of 27a64105 (HOLD: 12 of the reviewer's 21 cases failed)
+P1-1, an Active lot whose day of purchase cannot be read. The plan took it for a lot of 1970, so the pick was "not bought": it was authorized at the first look, and withdrawn at a later one when its price was under the stop. P1-2, an ambiguous table that made a purchase. Of two columns of one name the first was believed, the row read EXECUTED, and that word is final: the clean look after it, without any lot of the pick, could no longer withdraw it. The other order of the same columns gave the other end.
+
+**One answer for both: a look that cannot tell whether a pick was bought gives that pick no verdict.** `daily_plan.unsaid_lots` is asked before anything is said to be bought. The row reads CHECK, with the words "the portfolio ledger names it and does not say whether it was bought". CHECK is the plan's own word for a look that can neither open nor invalidate, and no end: the page offers no purchase, the receipt authorizes none, nothing is withdrawn, and the next look that can tell gives EXECUTED, INVALIDATED or OPEN on its own evidence.
+- A lot cannot tell when its status is none, or when it is Active and its day is blank, no date, or still to come. A lot that does say that the name was bought today decides for its name, whatever stands beside it. A table cannot tell when one of the three columns that say it (Symbol, Status, Buy Date) is missing or stands there twice; it then speaks for every pick that it names.
+- Rows that read EXECUTED or INVALIDATED keep their word, and `TFB_PLAN_FILL_WINS` works as before - on a lot that can be read.
+- The receipt withdraws nothing of a name while the plan's last look cannot tell, not on an earlier look either: a crossing of noon is kept, and counts as soon as a look says that the pick was not bought.
+- The lot of one pick keeps no other pick's withdrawal back. And a look that changed a row to CHECK for this reason alone is not one that the day's status rests on, so the next clean look can authorize although the first one's table was damaged. A CHECK for any other reason is held as before.
+- The Filled note of an earlier day is written once, so it takes nothing from an ambiguous table either.
+
+One expectation of the case before changed with it: a pick whose price was under its stop at the look that could not tell, and above it at the next one, reads OPEN now. It read INVALIDATED on the page while the store kept its purchase.
+
 ## What leaves no mark
 A dry run; a run with `TFB_PLAN_PUBLICATION` off; a run that stops before it asks (a decision page that is not whole). Those know nothing new, and the last whole page stands for its 36 hours.
 
@@ -45,7 +57,7 @@ A run that fails after it asked makes the next day's main list technical unless 
 The first run after the merge gives the mark and the record their names. Until it has published, the main list's day is technical.
 
 ## Tests
-`tests/test_calendar_attempts.py`: 313 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py` and `_3b824b62.py`: the reviewer's 10, 24, 19, 17 and 10, byte for byte. 126 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
+`tests/test_calendar_attempts.py`: 540 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py` and `_27a64105.py`: the reviewer's 10, 24, 19, 17, 10 and 21, byte for byte. 156 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
 
 ## Rollback
 Revert the commit. The tab may stay; nothing else reads it.

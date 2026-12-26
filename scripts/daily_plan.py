@@ -235,8 +235,10 @@ rule for the cut and for this). The receipt asks it (decision_receipt 1.0.5). Th
 were: a near report withdraws a pick by the plan's own rule. After its review of eaf15b1a: the later reading looks the dividend tab up by
 security, as the cut does, and stop_crossed() is the plan's own stop rule on a price, its time and the ticket alone, for the receipt.
 After its review of 3b824b62: a damaged money column of the lots does not stand in the way of that rule; a look whose lots name a pick and do
-not say whether it was bought takes nothing back (unsaid_lots).
-Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots. Rollback: git revert.
+not say whether it was bought takes nothing back (unsaid_lots). After its review of 27a64105: such a look gives that pick no verdict at all.
+It reads CHECK - neither to be bought, nor withdrawn, nor said to be bought - and the next look that can tell decides. A lot that is Active
+without a day on which it can have been bought is such a lot too, and of two columns of one name neither is believed (lot_day, lots_header).
+Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_day. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -2475,6 +2477,22 @@ def lot_ccy(symbol: str, ccy: Any) -> str:
     return "SAR" if s.endswith(".SR") else "USD" if s.endswith(".US") else ""
 
 
+LOT_SAYS = ("Symbol", "Status", "Buy Date")                         # what says whose a lot is, whether it is held, and since when
+
+
+def lots_header(values: Sequence[Sequence[Any]]) -> Tuple[Optional[int], Dict[str, int]]:
+    """1.40.1 PURE: table_index() of the lots when each of the three columns that say it stands there ONCE, else (None, {}): of two columns of
+    one name the first was believed, and the same lots in another order said another thing (P1-2 of ChatGPT's review of 27a64105)."""
+    h, col = table_index(values, LOT_SAYS)
+    return (h, col) if h is not None and all([text(c) for c in values[h]].count(n) == 1 for n in LOT_SAYS) else (None, {})
+
+
+def lot_day(v: Any, today: _dt.date) -> Optional[_dt.date]:
+    """1.40.1 PURE: the day that a lot was bought. None for a cell that cannot be one: blank, no date, or a day that is still to come."""
+    d = parse_date(v)
+    return d if d is not None and d <= today else None
+
+
 def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown: int) -> Dict[str, Any]:
     """Active lots (symbol -> buy date, sector unknown), their SAR value, and names sold inside the cool-down.
     1.20.0 [LOT-AT-COST]: 'unvalued' is the cost in SAR of each Active lot with no market value yet (by symbol),
@@ -2503,7 +2521,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             continue
         status = text(cell(r, col.get("Status"))).lower()
         if status == "active":
-            bd = parse_date(cell(r, col.get("Buy Date"))) or _dt.date(1970, 1, 1)
+            bd = lot_day(cell(r, col.get("Buy Date")), today) or _dt.date(1970, 1, 1)      # held, and no word on whether since the plan's day: unsaid_lots()
             held[sym] = max(bd, held.get(sym, bd))
             mv += num(cell(r, col.get("Market Value SAR"))) or 0.0
             mv_by[sym] = mv_by.get(sym, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
@@ -4117,18 +4135,24 @@ def stop_crossed(ticket: Dict[str, Any], price: Any, quote_at: Optional[_dt.date
     return pick_status(row, round(px - amt, 4) if amt and px > amt else px, {}, day, None, 0, "VERIFIED", quote_at, used_at, 96.0 if limit is None else limit, True)[0] == "INVALIDATED"
 
 
-def unsaid_lots(values: Sequence[Sequence[Any]], names: Sequence[str]) -> List[str]:
-    """1.40.1 PURE: those of `names` that the cost table names while it does not say whether they were bought: it has no header that read_ledger_lots()
-    knows, or one of the three columns that say it stands there twice, or the name's own lot has a status that is none. EXECUTED comes before a
-    stop, so a look that cannot tell it takes no purchase back (P1-2 of ChatGPT's review of 3b824b62); any other fault of the table, a money
+def unsaid_lots(values: Sequence[Sequence[Any]], names: Sequence[str], today: _dt.date) -> List[str]:
+    """1.40.1 PURE: those of `names`, the picks of `today`, that the cost table names while it does not say whether they were bought: it has no
+    header that says whose its lots are (lots_header), or a lot of the name has a status that is none, or is Active without a day on
+    which it can have been bought. EXECUTED comes before a stop, so a look that cannot tell it takes no purchase back (P1-2 of ChatGPT's
+    review of 3b824b62) and gives no verdict at all (P1-1 and P1-2 of its review of 27a64105: "An ambiguous lot cannot establish EXECUTED").
+    A lot that does say that the name was bought today decides for it, whatever stands beside it. Any other fault of the table, a money
     column that is gone, stands in the way of nothing."""
-    need = ("Symbol", "Status", "Buy Date")
-    h, col = table_index(values, need)
-    if h is None or any([text(c) for c in values[h]].count(c) != 1 for c in need):
-        there = {text(c).upper() for r in values for c in r}                  # wherever the table names it
-    else:
-        there = {text(cell(r, col["Symbol"])).upper() for r in list(values)[h + 1:] if text(cell(r, col["Status"])).lower() not in ("active", "inactive")}
-    return sorted(set(names) & there)
+    h, col = lots_header(values)
+    if h is None:
+        return sorted(set(names) & {text(c).upper() for r in values for c in r})      # wherever the table names it
+    unsaid, bought = set(), set()
+    for r in list(values)[h + 1:]:
+        sym, status, day = text(cell(r, col["Symbol"])).upper(), text(cell(r, col["Status"])).lower(), lot_day(cell(r, col["Buy Date"]), today)
+        if status not in ("active", "inactive") or status == "active" and day is None:
+            unsaid.add(sym)
+        elif status == "active" and day == today:
+            bought.add(sym)
+    return sorted((set(names) & unsaid) - bought)
 
 
 def fmt(v: Any, nd: int = 2) -> str:
@@ -4207,7 +4231,7 @@ def bought_lots(values: Sequence[Sequence[Any]]) -> Dict[Tuple[str, str], Dict[s
     {'shares': the shares bought that day (0 when the ledger does not say), 'lots': the lot keys
     'SYMBOL|date|price'}. A row without a symbol or a buy date is not a lot."""
     out: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    h, col = table_index(values, ("Symbol", "Status", "Buy Date"))
+    h, col = lots_header(values)
     if h is None:
         return out
     for r in list(values)[h + 1:]:
@@ -4308,16 +4332,23 @@ def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
     return out
 
 
+UNSAID = "the portfolio ledger names it and does not say whether it was bought"
+
+
 def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]],
                    cal: Dict[str, Dict[str, Any]], held: Dict[str, _dt.date], plan_date: _dt.date,
                    earn_guard: int, stamp: str, live: Optional[Dict[str, str]] = None,
                    now: Optional[_dt.datetime] = None, max_age_h: float = 0.0, need_time: bool = False,
                    ticket: bool = False, future_min: float = 0.0,
-                   revoke: Optional[Dict[str, str]] = None, fill_wins: bool = False) -> None:
+                   revoke: Optional[Dict[str, str]] = None, fill_wins: bool = False, unsaid: Sequence[str] = ()) -> None:
     for d in day_rows:
         if text(d["Kind"]) != "PICK":
             continue
         sym = text(d["Symbol"]).upper()
+        if sym in unsaid:                                              # 1.40.1: bought or not? This look cannot say (unsaid_lots), so it gives no verdict
+            if text(d["Status"]) not in ("EXECUTED", "INVALIDATED"):
+                d["Status"], d["Status Reason"], d["Status At (Riyadh)"] = "CHECK", UNSAID, stamp
+            continue
         if fill_wins and text(d["Status"]) == "INVALIDATED":           # 1.34.0 [FILL-WINS] (CG-24, CG-48)
             bd = held.get(sym)
             if bd is not None and bd >= plan_date:                     # the broker's fact wins; the reason is kept
@@ -4994,10 +5025,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if revoke:
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
         used_at = clock()                                                       # 1.37.0: no price of this look may be of a later time
+        unsaid = unsaid_lots(lot_grid, [text(d["Symbol"]).upper() for d in today_rows], today)      # 1.40.1: before anything is said to be bought
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
                        now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
                        ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke,    # 1.26.0
-                       fill_wins=bool(k.get("fill_wins")))                                     # 1.34.0
+                       fill_wins=bool(k.get("fill_wins")), unsaid=unsaid)                      # 1.34.0
         first = today_rows[0]
         info["headline"] = "Plan of %s · cut %s Riyadh from the main page's render of %s (%s) · status " \
                            "checked %s" % (day, text(first["Cut At (Riyadh)"]), text(first["Source Render"]),
@@ -5005,7 +5037,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         info["money"] = money_line(today_rows, "each stop is the Exit Plan's first stop for the pick"
                                    if k.get("stop_match") == "on" else "stop %s%% under the entry" % fmt(k["stop_pct"], 0))
     else:
-        used_at = clock()
+        used_at, unsaid = clock(), []
         info["headline"] = "Plan of %s · not cut yet · checked %s Riyadh" % (day, stamp)
         _out(info.get("no_picks", "no plan"))
     detail = log_detail()                                                            # 1.10.2 [LOG-PRIVACY]
@@ -5054,7 +5086,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     _out("wrote %d ledger row(s) and the %s page" % (len(all_rows), PAGE_TAB))
     if k.get("publication"):
         write_publication(book, day, clock(), cut_kind, state, today_rows, sources, cal, at_cut, plan_publication.day_rows(ledger_grid, day),
-                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables, lot_grid)
+                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables, unsaid)
     return 0, bool(today_rows)
 
 
@@ -5153,7 +5185,7 @@ def cash_evidence(cash: float, source: str, panel: Optional[float], snap: Option
 def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Dict[str, Any], today_rows: Sequence[Dict[str, Any]],
                       sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], at_cut: Dict[str, Any], before: Sequence[Sequence[str]],
                       board_now: Dict[str, Any], used_at: Optional[_dt.datetime] = None, tables: Optional[Dict[str, Any]] = None,
-                      lots: Sequence[Sequence[Any]] = ()) -> bool:
+                      unsaid: Sequence[str] = ()) -> bool:
     """1.37.0 [PUBLICATION]: the record of this publication (scripts/plan_publication.py), written last and made from the day's record before
     it. A fault is said and changes nothing: the page and the ledger are written."""
     from scripts import sheets_quota  # noqa: PLC0415
@@ -5163,7 +5195,7 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
         board_now["whole"] and state["verified"] and state["finished"] and state["today"])))
     look["crossed"] = [text(d["Symbol"]).upper() for d in today_rows if stop_crossed(d, (sources.get(text(d["Symbol"]).upper()) or {}).get("price"),
                        (sources.get(text(d["Symbol"]).upper()) or {}).get("quote_at"), used_at or at, knobs()["quote_max_h"])]      # 1.40.1: also of a pick that has another reason already
-    look["unsaid"] = unsaid_lots(lots, [text(d["Symbol"]).upper() for d in today_rows])      # 1.40.1: bought or not? EXECUTED comes before a stop
+    look["unsaid"] = list(unsaid)                                              # 1.40.1: bought or not? EXECUTED comes before a stop
     try:
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:
