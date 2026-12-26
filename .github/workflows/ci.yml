@@ -2548,6 +2548,8 @@ jobs:
             tests/test_chain_dispatch.py \
             tests/test_daily_plan.py \
             tests/test_market_regime.py \
+            tests/test_market_regime_review_5fe4943f.py \
+            tests/test_market_regime_review_a4db04a4.py \
             tests/test_today_action_plan.py \
             tests/test_tap_v1110_ticket.py \
             tests/test_tap_v1120_stop_under.py \

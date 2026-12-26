@@ -2,7 +2,18 @@
 """
 scripts/market_regime.py - the US market regime, for the live plan
 ==================================================================
-VERSION 1.1.2 (2026-12-23) - first written 2026-11-18 (1.0.0)
+VERSION 1.1.3 (2026-12-25) - first written 2026-11-18 (1.0.0)
+1.1.3 [NEWEST-SESSION]: read() gives the state of the last completed session or none. It gave the state of the last session it had
+found, up to five days old, without a word: Yahoo can leave a session's row empty for a day, and the cut of 23 Dec 2026 stood on
+21 Dec (stress, a buy) while the close of 22 Dec had made the market weak (no new US buy); 16 Dec stood on 14 Dec. Now the session
+wanted is the exchange calendar's (last_session). A host whose answer lacks its completed bar, or one of the 250 closes that the state
+reads, or holds them on two bases (an adjusted close missing beside adjusted ones), is not the last word: the other host is asked,
+after a 404 too. When neither gives the whole window on one basis the state is not read, and the plan's rule for a state that was not
+read decides (TFB_PLAN_STATE_UNREAD). A price in the head of an answer is a quote and never stands for a close, of the fund or of
+the VIX (ChatGPT's review of 5fe4943f: "A lone metadata quote has no authority to establish the market state in this release").
+And once a host has said that the VIX's own session of that day has not ended, no other host's answer makes its bar a close: the VIX is
+not read (index_open; its review of a4db04a4).
+read_states(), the labels and every figure are unchanged. Rollback: git revert.
 1.1.2: read_states() also says which sessions each of its two series was read on ("fund_days", "vix_days") and on which
 of the fund's sessions the dividend adjustment was not read ("fund_unadjusted"; None: the answer carries no adjusted
 close at all, which establishes no factor). A state is dated by the fund's last bar whatever lies behind it: with a fund close missing among the 250
@@ -52,12 +63,15 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.exit_plan import YAHOO_HOSTS, YAHOO_UA, parse_chart, split_open_session, unadjusted_days  # noqa: E402
+from scripts import us_sessions  # noqa: E402
+from scripts.exit_plan import YAHOO_HOSTS, YAHOO_UA, parse_chart, sessions_to, split_open_session, unadjusted_days  # noqa: E402
 
-__version__ = "1.1.2"
+__version__ = "1.1.3"
 UTC = _dt.timezone.utc
 LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 PATH = "/v8/finance/chart/{sym}?range=2y&interval=1d"
+READS = 250                                      # 1.1.3: the closes one state reads (metrics: the fall from the highest of 250)
+VIX = "%5EVIX"                                   # the index, as the chart is asked for it
 _SLEEP = time.sleep
 
 
@@ -154,39 +168,98 @@ class _Bars(list):
     unadjusted: Optional[List[_dt.date]] = None
 
 
-def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float = 20.0) -> List[Any]:
+def last_session(now: _dt.datetime) -> _dt.date:
+    """1.1.3: the newest US session whose regular hours have ended at `now`, by the exchange's calendar."""
+    day = now.astimezone(us_sessions.NEW_YORK).date()
+    while us_sessions.bar_state(day, now) != "done":
+        day -= _dt.timedelta(days=1)
+    return day
+
+
+def lost_sessions(days: Sequence[_dt.date], want: _dt.date, n: int = READS) -> List[_dt.date]:
+    """1.1.3 (pure): which of the `n` US sessions that end on `want` have no close among `days`. Every one of them is asked for: a history
+    that begins later has lost what lies before it, and the highest close of the 250 may lie there (P1-3 of ChatGPT's review of 5fe4943f:
+    "A host that supplies only 249 or 51 observations can therefore satisfy the check"). Where the calendar's table does not hold the
+    window, `want` itself and `n` days up to it are asked for."""
+    have = set(days)
+    asked = sessions_to(want, n)
+    if asked is None:
+        return [] if want in have and sum(1 for d in have if d <= want) >= n else [want]
+    return [d for d in asked if d not in have]
+
+
+def evidence_gap(bars: Sequence[Any], want: _dt.date, n: int = READS) -> str:
+    """1.1.3 (pure): '' when `bars` hold a close for each of the `n` sessions that end on `want`, all on one basis; else what they lack, in words.
+    One basis: every one of those closes with its dividend adjustment, or the answer without any adjusted close at all (_Bars.unadjusted)."""
+    days = [b[0] for b in bars]
+    lost = lost_sessions(days, want, n)
+    if lost:
+        return "no close for the session of %s%s" % (lost[-1].isoformat(), " and %d earlier" % (len(lost) - 1) if len(lost) > 1 else "")
+    read = set(sessions_to(want, n) or sorted(d for d in days if d <= want)[-n:])
+    bare = [d for d in (getattr(bars, "unadjusted", None) or []) if d in read]
+    return "%d close(s) without the dividend adjustment that the others have (%s)" % (len(bare), bare[-1].isoformat()) if bare else ""
+
+
+def index_open(payload: Any, now_ts: float, want: _dt.date) -> bool:
+    """1.1.3 (pure): whether an answer says that the index's own session of `want` has not ended: its regular hours end after the reading, on that
+    New York day. Hours of another day, or none, say nothing."""
+    try:
+        end = float(payload["chart"]["result"][0]["meta"]["currentTradingPeriod"]["regular"]["end"])
+        return end > now_ts and _dt.datetime.fromtimestamp(end, UTC).astimezone(us_sessions.NEW_YORK).date() == want
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+        return False
+
+
+def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float = 20.0,
+          want: Optional[_dt.date] = None, n: int = READS) -> List[Any]:
+    """The completed bars of the first host that answers. 1.1.3: with `want`, of the first whose answer has the whole evidence of the `n`
+    sessions that end on it (evidence_gap), whatever the other one failed with; else of the first, for the reader to refuse. A completed
+    bar is one of the series itself: split_open_session() sets the bar of an open session aside, by the exchange's calendar for the fund
+    and by the index's own hours for the VIX, and nothing puts it back: once a host has said that the VIX's session of `want` has not
+    ended, no other host is asked, and the VIX is not read (P1 of ChatGPT's review of a4db04a4: "Missing or stale metadata from another
+    host cannot establish completion")."""
+    first: List[Any] = []
     for host in YAHOO_HOSTS:
         req = urllib.request.Request("https://" + host + PATH.format(sym=ysym),
                                      headers={"User-Agent": YAHOO_UA, "Accept": "application/json"})
         try:
             with opener(req, timeout) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
+            if want is not None and ysym == VIX and index_open(payload, now_ts, want):
+                return _Bars()
             bars = parse_chart(payload)
             if bars:
                 out = _Bars(split_open_session(payload, bars, now_ts, ysym)[0])
                 out.unadjusted = unadjusted_days(payload)                               # 1.1.2
-                return out
+                if want is None or not evidence_gap(out, want, n):
+                    return out
+                first = first or out
         except Exception as exc:  # noqa: BLE001
-            if getattr(exc, "code", None) == 404:
-                return []
+            if getattr(exc, "code", None) == 404 and want is None:                    # the registered reader, as it was; the plan's asks the other host too
+                return first
         _SLEEP(1.0)
-    return []
+    return first
 
 
 def read(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]] = None,
          max_age_days: int = 5) -> Dict[str, Any]:
-    """{"ok", "label", "date", "metrics", "text"} for the last completed US session, or {"ok": False, "why"}.
+    """{"ok", "label", "date", "metrics", "text"} for the last completed US session, or {"ok": False, "why"}. 1.1.3: for that session and no
+    earlier one (last_session), and only on the whole evidence of the 250 sessions that its state reads (evidence_gap).
     Unadjusted closes are not available from parse_chart; its dividend-adjusted closes move SPY's figures by a few
     hundredths of a percent, well inside every threshold's margin except on the line itself."""
     now = now or _dt.datetime.now(UTC)
     opener = opener or _default_opener
-    spy = _bars("SPY", opener, now.timestamp())
+    want = last_session(now)
+    spy = _bars("SPY", opener, now.timestamp(), want=want)
     if len(spy) < 51:
         return {"ok": False, "why": "S&P 500 fund history not read (%d sessions)" % len(spy)}
     day = spy[-1][0]
     if (now.date() - day).days > max_age_days:
         return {"ok": False, "why": "the last S&P 500 fund session read is %s" % day.isoformat()}
-    vix_bars = _bars("%5EVIX", opener, now.timestamp())
+    gap = evidence_gap(spy, want)                                                # 1.1.3
+    if gap:
+        return {"ok": False, "why": "the S&P 500 fund has %s; the last one read is %s" % (gap, day.isoformat())}
+    vix_bars = _bars(VIX, opener, now.timestamp(), want=want, n=1)
     # the VIX close of the SAME session, as the view joins it; an earlier close is never carried forward
     vix = next((b[4] / (b[5] or 1.0) for b in vix_bars if b[0] == day), None)
     m = metrics([b[4] for b in spy], vix)
