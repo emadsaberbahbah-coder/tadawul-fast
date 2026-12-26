@@ -15,7 +15,8 @@ that has crossed its stop needs the plan's record and whole tables of prices - a
 words of the status (crossings, daily_plan.stop_crossed), nor what else a later look says: a call's time, a pick beside it without a verdict,
 the prices of another look, a money column of the lots. That the pick was bought comes before its stop: a look whose lots name it and cannot say
 so withdraws nothing (P1-2 of its review of 3b824b62; daily_plan.unsaid_lots), nor does an earlier look while the last one cannot say so; it gives the pick no verdict, so it
-authorizes nothing, and it keeps no other pick's withdrawal back (P1-1 and P1-2 of its review of 27a64105). The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
+authorizes nothing, and it keeps no other pick's withdrawal back (P1-1 and P1-2 of its review of 27a64105). Neither the tables nor the price of such a look bear on
+what a later one says (verdicts; P1-1 of its review of 4c22b9b2). The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
 and a withdrawal that was written is proved by any later run (unproved). (P1-1 to P1-3 of ChatGPT's reviews of b30e26fd and of eaf15b1a.) What
 is proved is what the last reading holds, seal and whole body, and what this run stands by - also a seal that landed while it was at work
 (P1-1 and P1-2 of its review of ef43203f). And a run stands by a seal only from the same record of the plan's day, or from one that goes on from it
@@ -310,6 +311,7 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
     first: Dict[str, List[str]] = {s: [] for s in SOURCES}
     last: Dict[str, List[str]] = {s: [] for s in SOURCES}
     ended = {m.get("row") for m in record.get("transitions") or [] if m.get("to") in ("INVALIDATED", "EXECUTED") and m.get("at") != status.get("at")}      # not judged again
+    unsaid = (record.get("looks") or [{}])[-1].get("unsaid") or []            # not judged at all by the last look
     for n, row in enumerate(plan_publication.originals(made)):
         pick, sym = row.get("Kind") == "PICK", row.get("Symbol") or ""
         source = source_of(row.get("Labels")) if row.get("Kind") in ("PICK", plan_publication.DIAGNOSTIC) else "primary"      # a diagnostic row is of its own list
@@ -323,7 +325,7 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
             first[source].append("a pick was sized on a price of a later time than the cut, or too old for it")
         if at is not None and (_when_iso(x.get("row_at")) or at) > at:
             first[source].append("a call or a high that the cut was made on is of a later time than the cut")
-        if pick and n not in ended and any((_when_iso(y.get(c)) or end) > end for c in ("quote_at", "row_at")):
+        if pick and n not in ended and sym.upper() not in unsaid and any((_when_iso(y.get(c)) or end) > end for c in ("quote_at", "row_at")):
             last[source].append("a price or a call of the last look is of a later time than the look")
     for source, part in (made.get("considered") or {}).items():                # taken or turned away: each name was judged by its price (P1-3 of 7353ffd9)
         if source not in first or (source == "rebound_list" and not asked):
@@ -340,6 +342,14 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
         elif plan_publication.names_fault(made, source):                       # an answer that a name needed, or a number of its profit test, was not there
             first[source].append(plan_publication.names_fault(made, source))
     return first, last
+
+
+def verdicts(record: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """1.0.5 PURE: the changes of a status that rest on something. A look whose lots could not say whether a pick was bought (daily_plan.unsaid_lots)
+    gave it CHECK for that reason alone: it read neither the tables of that look nor the price beside it, and no fault of theirs is one of
+    what the plan says later."""
+    silent = {(x.get("at"), sym) for x in record.get("looks") or [] for sym in x.get("unsaid") or []}
+    return [m for m in record.get("transitions") or [] if m.get("to") != "CHECK" or (m.get("at"), str(m.get("symbol")).upper()) not in silent]
 
 
 def cut_faults(record: Dict[str, Any], reg: Dict[str, Any], now: _dt.datetime, stops: bool = False) -> List[str]:
@@ -361,8 +371,7 @@ def cut_faults(record: Dict[str, Any], reg: Dict[str, Any], now: _dt.datetime, s
     at, sizing = _when_iso(made.get("at")), made.get("sizing") or {}
     cash = sizing.get("cash") or {}
     render = _riyadh(made.get("render"), made.get("render_at"))
-    silent = {(x.get("at"), sym) for x in looks for sym in x.get("unsaid") or []}      # a look that could not say whether a pick was bought gave it no verdict: nothing rests on it
-    changed = {m.get("at") for m in record.get("transitions") or [] if m.get("to") != "CHECK" or (m.get("at"), str(m.get("symbol")).upper()) not in silent}      # what the plan says of a row now was given by the last look, or by one that changed it
+    changed = {m.get("at") for m in verdicts(record)}                         # what the plan says of a row now was given by the last look, or by one that changed it
     damaged = [plan_publication.tables_fault(made.get("tables")), *(x.get("tables_fault", "not said") for n, x in enumerate(looks) if x.get("made") or x.get("at") in changed or n == len(looks) - 1)]
     if stops:                                                                 # each price that has crossed its stop is held to the tables of its own look (crossings)
         damaged = []
@@ -489,7 +498,7 @@ def record_faults(record: Optional[Dict[str, Any]], grid: Sequence[Sequence[Any]
         done = settled(record, day, reg, klass, proved)
         own = {s: [] if s in done else [*later, *v] for s, v in own.items()}
         moved: Dict[int, List[str]] = {}
-        for m in (record.get("transitions") or []) if not stops else ():
+        for m in verdicts(record) if not stops else ():
             wrong = transition_fault(m)
             if wrong:
                 moved.setdefault(m.get("row"), []).append(wrong)

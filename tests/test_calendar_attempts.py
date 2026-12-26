@@ -1121,12 +1121,19 @@ def test_a9_the_lots_are_read_where_the_plan_reads_them():
     assert said(lot(status="?")) == ["QQA.US"] == said(lot("qqa.us ", ""), lot("QQB.US")) and said(lot(status=""), lot("QQB.US", "x")) == ["QQA.US", "QQB.US"]
     assert said(lot(), head=[[]] * 8 + [LOTS]) == ["QQA.US"] and said(lot("QQC.US"), head=[]) == []      # the plan looks for the header in the first eight rows
     assert said(lot(day="")) == said(lot(day="soon")) == said(lot(day="11/31/2026")) == said(lot(day="2026-11-11")) == said(lot(day="2027-11-10"), lot(day="2026-10-01")) == ["QQA.US"]      # no day on which it can have been bought
-    assert said(lot(day="11/10/2026")) == said(lot(day="2026-11-10 00:00:00")) == said(lot(day="2026-11-09")) == said(lot(status="Inactive", day="")) == []
+    assert said(lot(day="2026-11-10 00:00:00")) == said(lot(day="2026-11-10T14:35")) == said(lot(day="2026-11-09")) == said(lot(status="Inactive", day="")) == []
+    for whole, day_ in (("2026-10-09", dt.date(2026, 10, 9)), (" 10/13/2026 ", dt.date(2026, 10, 13)), ("13/10/2026", dt.date(2026, 10, 13)), ("10/10/2026 9:05", dt.date(2026, 10, 10)), ("2026-11-10 23:59:59", day), ("2026-11-10T14:35:00", day), ("10/13/2026 09:05:00", dt.date(2026, 10, 13)), (day, day)):
+        assert dp.lot_date(whole) == day_ and said(lot(day=str(whole))) == []
+    for none in ("11/10/2026", "2026-11-101", "2026-11-09 or 2026-11-10", "x2026-11-10", "2026-11-10?", "2026-11-10 25:00", "2026-11-10T14:35:00Z", "46336", "2026-13-10", "10-Nov", 46336, None, ""):      # two days, more than a day, or none
+        assert dp.lot_date(none) is None and said(lot(day=none)) == ["QQA.US"], none
     assert said(lot(), lot(day="")) == said(lot(status="?"), lot()) == [] and said(lot("QQB.US"), lot(day="")) == said(lot(status="Inactive"), lot(day="")) == ["QQA.US"]      # a lot that is held and says it was bought today decides for its own name
 
 
 # ----------------------------------------------------------------------------- A10: a look whose lots do not say whether a pick was bought gives no verdict
-CANNOT = {**{"no column of " + c: table(lot(), gone=c) for c in dp.LOT_SAYS}, **{c + " twice": table(lot(), twice=c) for c in dp.LOT_SAYS}, "no header": table(lot(), bare=True), "a status that is none": table(lot(status="held?")),
+LATE = "a price or a call of the last look is of a later time than the look"
+CANNOT = {"two days in the cell": table(lot(day="2026-11-09 or 2026-11-10")), "a digit more than a day": table(lot(day="2026-11-101")), "a date of two readings": table(lot(day="11/10/2026")),
+          "another spelling, bought today": table(lot("QQA")), "another spelling, held since October": table(lot("QQA", day="2026-10-01")), "another spelling, no day": table(lot("QQA", day="")), "another spelling, no header": table(lot("QQA"), bare=True),
+          "another spelling beside an old lot": table(lot(day="2026-10-01"), lot("NASDAQ:QQA")), **{"no column of " + c: table(lot(), gone=c) for c in dp.LOT_SAYS}, **{c + " twice": table(lot(), twice=c) for c in dp.LOT_SAYS}, "no header": table(lot(), bare=True), "a status that is none": table(lot(status="held?")),
           "no day": table(lot(day="")), "a word for its day": table(lot(day="unknown")), "a day that no month has": table(lot(day="2026-11-31")), "a day that is still to come": table(lot(day="2027-11-10")),
           "one of its two lots": table(lot(day="2026-10-01"), lot(day=""))}
 SAID = {"bought today": table(lot()), "held since October": table(lot(day="2026-10-01")), "sold in October": table(lot(status="Inactive", day="2026-10-01")), "none": table()}
@@ -1188,8 +1195,11 @@ def test_a10_the_lot_of_one_pick_keeps_no_other_back():
     T, two = S.T, [S.T.row(), S.T.row("QQB.US", Rank=2)]
     first, now_ = T.receipt(T.run(two)), [dict(two[0], Status="INVALIDATED"), dict(two[1], Status="CHECK")]
 
-    def seen(unsaid=None, tables=""):
+    def seen(unsaid=None, tables="", late=None):
         pub = T.pp.read(T.later(now_, was=two))
+        if late:                                                               # the price of this pick is of a later time than the look
+            pub["status"]["names"][late].update(quote_at="2027-01-04T12:55:00Z")
+            pub["transitions"][-1 if late == "QQB.US" else -2].update(quote_at="2027-01-04T12:55:00Z")
         pub["transitions"][-2].update(price=50.0)                              # above its stop: it is the report that withdraws it
         pub["status"]["names"]["QQA.US"].update(price=50.0)
         pub["looks"][-1].update(tables_fault=tables, **({"unsaid": unsaid} if unsaid else {}))
@@ -1199,6 +1209,9 @@ def test_a10_the_lot_of_one_pick_keeps_no_other_back():
         mine, then = seen(unsaid, tables)
         assert mine["day"] == "technical" and mine["withdraws_on"] == word and (R.UNSAID in mine["faults"]) is ("QQB.US" in (unsaid or [])), (unsaid, tables, mine["faults"])
         assert R.withdrawn_since(first, then, "primary", T.OPENS) == gone, (unsaid, tables)
+    assert R.withdrawn_since(first, seen(["QQB.US"], late="QQB.US")[1], "primary", T.OPENS) == ["QQA.US"] and not R.withdrawn_since(first, seen(late="QQB.US")[1], "primary", T.OPENS)
+    mine, then = seen(["QQB.US"], late="QQA.US")                               # and the price of the first is held to its look as ever: the second pick's lot excuses it of nothing
+    assert LATE in mine["faults"] and mine["withdraws_on"] == "a stop" and not R.withdrawn_since(first, then, "primary", T.OPENS) and LATE not in seen(["QQB.US"], late="QQB.US")[0]["faults"]
 
 
 def test_a10_a_look_that_gave_no_verdict_bears_none():
@@ -1215,9 +1228,45 @@ def test_a10_a_look_that_gave_no_verdict_bears_none():
         assert got["day"] == day and (day == "BUY" or got["faults"] == ["a look that the day's status rests on: x: _Portfolio_CostBasis"]), (unsaid, other_at, got["faults"])
 
 
+@pytest.mark.parametrize("stamp", ["", "soon", "2026-11-10 12:30:00"])      # no time, no time that is one, one that is later than the look
+@pytest.mark.parametrize("sealed_before,report", [(True, True), (True, False), (False, False)])
+def test_a10_a_price_that_the_look_did_not_use_bears_nothing(bench, monkeypatch, tmp_path, stamp, sealed_before, report):
+    """The look at noon could not say whether QQA was bought, so it read no price of it. What is wrong with the time of that price is no fault of what the next look says: a near
+    report withdraws the purchase, and a list without a seal gets one."""
+    store = sealed(bench, monkeypatch, tmp_path)[1] if sealed_before else S.T.Store()
+    bench.tabs["Global_Markets"] = Sheet([[c.replace("2026-11-10 11:55:00", stamp) for c in r] for r in falls(bench, "50").values])
+    bench.tabs["_Portfolio_CostBasis"] = CANNOT["no day"]
+    sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")
+    assert S.ledger(bench, DAY6)[0]["Status"] == "CHECK" and standing(store) is sealed_before
+    assert not report or step(monkeypatch, tmp_path, "12:10", 2, dates="2026-11-12") == 0
+    row, _look = looked(bench, monkeypatch, tmp_path, store, SAID["none"], "50", "12:20")
+    assert (row["Status"], standing(store)) == (("INVALIDATED", False) if report else ("OPEN", True)), row
+
+
+def test_a10_whose_a_lot_is():
+    """P1-3 of 4c22b9b2: "Use that identity when determining whether a lot speaks about a pick ... Keep distinct securities separate"."""
+    day, names = dt.date(2026, 11, 10), ("QQA.US", "QQB-C.US", "2222.SR")
+    said = lambda *rows, **kw: dp.unsaid_lots(table(*rows, **kw).values, names, day)  # noqa: E731
+    for other, mine in (("QQA", "QQA.US"), ("qqa ", "QQA.US"), ("QQA-US", None), ("QQAB.US", None), ("QQAB", None), ("QQA.TO", None), ("QQA-A.US", None), ("QQB.C.US", "QQB-C.US"), ("QQB-C", "QQB-C.US"), ("QQB.US", None), ("2222", "2222.SR"), ("2222.US", None)):
+        want = [mine] if mine else []
+        assert said(lot(other)) == said(lot(other, day="2026-10-01")) == said(lot(other, day="")) == said(lot(other, status="?")) == said(lot(other), bare=True) == said(lot(other), twice="Status") == want, other
+        assert said(lot(other, status="Inactive")) == [] and (not mine or said(lot(other), lot(mine)) == [] and said(lot(other), lot(mine, day="2026-10-01")) == want), other      # a lot in the pick's own spelling that says today
+
+
+@pytest.mark.parametrize("name,kind", [("QQA.US", "PIPELINE"), ("QQA", "PIPELINE"), ("qqa", "PIPELINE"), ("QQAB.US", "PICK"), ("QQA.TO", "PICK")])
+def test_a10_a_holding_under_another_spelling_is_not_bought_again(monkeypatch, name, kind):
+    """At the cut too: the plan passed over a name that the lots have in its own letters alone."""
+    S.one_seat(monkeypatch)
+    b = S.tabs(qual=S.both(80, 60), _Portfolio_CostBasis=table(lot(name, day="2026-10-01")))
+    assert S.run(b, monkeypatch=monkeypatch) == 0 and S.kinds(b) == {"QQA.US": kind, "QQB.US": "PIPELINE" if kind == "PICK" else "PICK"}
+    row = next(r for r in S.ledger(b) if r["Symbol"] == "QQA.US")
+    assert kind == "PICK" or row["Waiting For"].startswith("already held") and ("as QQA)" in row["Waiting For"]) is (name != "QQA.US"), row["Waiting For"]
+    assert "unsaid" not in S.record(b)["looks"][-1]                            # the record names a pick alone: a name that waits has no verdict to miss
+
+
 def test_a10_an_ambiguous_table_notes_no_purchase():
     """The Filled column of an earlier day is written once: two columns of one name give it nothing (the first was believed)."""
     grid = lambda **kw: table(lot(), **kw).values  # noqa: E731
     assert list(dp.bought_lots(grid())) == [("QQA.US", "2026-11-10")] and [dp.bought_lots(grid(**{k: c})) for k in ("twice", "gone") for c in dp.LOT_SAYS] == [{}] * 6
-    assert dp.bought_lots(grid(twice="Shares"))[("QQA.US", "2026-11-10")]["shares"] == 10.0
+    assert dp.bought_lots(grid(twice="Shares"))[("QQA.US", "2026-11-10")]["shares"] == 10.0 and dp.bought_lots(table(lot(day="2026-11-101"), lot(day="2026-11-10 or 2026-11-11")).values) == {}
     assert dp.lots_header([[], ["x"], dp.LOT_SAYS])[0] == 2 and dp.lots_header([]) == (None, {}) and dp.read_ledger_lots(grid(), dt.date(2026, 11, 9), 10)["held"] == {"QQA.US": dt.date(1970, 1, 1)}      # a day that is still to come is none

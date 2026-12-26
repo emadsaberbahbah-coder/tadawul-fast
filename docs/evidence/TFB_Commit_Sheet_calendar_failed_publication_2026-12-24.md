@@ -49,6 +49,13 @@ P1-1, an Active lot whose day of purchase cannot be read. The plan took it for a
 
 One expectation of the case before changed with it: a pick whose price was under its stop at the look that could not tell, and above it at the next one, reads OPEN now. It read INVALIDATED on the page while the store kept its purchase.
 
+## After the review of 4c22b9b2 (HOLD: 12 of the reviewer's 22 cases failed; "I accept your choice of CHECK for ambiguous lots")
+P1-1, a CHECK that decided nothing still damaged the next decision. The change to CHECK stood in the record with the price beside it. That price had not been read, and a stamp of a later time, or none, made the day technical for good: the next clean look authorized nothing, and a near report withdrew nothing. `verdicts()` is now the one list of the changes that rest on something, for the tables and for the price; the look that cannot tell is left out of both, for that pick alone. Every other change, the last look and a crossed stop are held as before.
+
+P1-2, the day of a purchase was the first thing in the cell that looked like one: 2026-11-101 was the 10th, and "2026-11-09 or 2026-11-10" the 9th. `lot_date` takes one whole date, with or without a time of day, and nothing beside it. A date that is two days to two people (11/10/2026) is none. The note of an earlier day's purchase uses the same reading. The other dates of the workbook are read as before.
+
+P1-3, a lot of QQA said nothing of the pick QQA.US. Whose a lot is, is now said by the shared identity (`plan_publication.security_key`); QQAB.US stays another security. Only the pick's own spelling can say that it was bought. Under another spelling, a lot that is held makes the look one that cannot tell, whatever its day is. The same hole stood at the cut, where a holding under another spelling was bought a second time: the name is "already held" there now, and the page says under which spelling. Not changed: the cool-down after a sale and the re-entry test read a closed lot by its letters, as they did.
+
 ## What leaves no mark
 A dry run; a run with `TFB_PLAN_PUBLICATION` off; a run that stops before it asks (a decision page that is not whole). Those know nothing new, and the last whole page stands for its 36 hours.
 
@@ -57,7 +64,7 @@ A run that fails after it asked makes the next day's main list technical unless 
 The first run after the merge gives the mark and the record their names. Until it has published, the main list's day is technical.
 
 ## Tests
-`tests/test_calendar_attempts.py`: 540 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py` and `_27a64105.py`: the reviewer's 10, 24, 19, 17, 10 and 21, byte for byte. 156 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
+`tests/test_calendar_attempts.py`: 683 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py` and `_4c22b9b2.py`: the reviewer's 10, 24, 19, 17, 10, 21 and 22, byte for byte. 176 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
 
 ## Rollback
 Revert the commit. The tab may stay; nothing else reads it.

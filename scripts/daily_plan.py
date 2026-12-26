@@ -238,7 +238,9 @@ After its review of 3b824b62: a damaged money column of the lots does not stand 
 not say whether it was bought takes nothing back (unsaid_lots). After its review of 27a64105: such a look gives that pick no verdict at all.
 It reads CHECK - neither to be bought, nor withdrawn, nor said to be bought - and the next look that can tell decides. A lot that is Active
 without a day on which it can have been bought is such a lot too, and of two columns of one name neither is believed (lot_day, lots_header).
-Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_day. Rollback: git revert.
+After its review of 4c22b9b2: the cell of that day says one whole date or none (lot_date), and whose a lot is, is said by the security: under
+another spelling of a pick's name a lot that is held is one that cannot tell, and at the cut the name is held already (read_ledger_lots: alike).
+Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_date, lot_day. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -2487,9 +2489,23 @@ def lots_header(values: Sequence[Sequence[Any]]) -> Tuple[Optional[int], Dict[st
     return (h, col) if h is not None and all([text(c) for c in values[h]].count(n) == 1 for n in LOT_SAYS) else (None, {})
 
 
+def lot_date(v: Any) -> Optional[_dt.date]:
+    """1.40.1 PURE: the ONE day that the purchase cell of a lot says: a whole date, with or without a time of day, and nothing else in the cell.
+    parse_date() takes the first date that it finds in a text, so 2026-11-101 was the 10th, and "2026-11-09 or 2026-11-10" the 9th (P1-2
+    of ChatGPT's review of 4c22b9b2). None too for a date that two people read as two days: 11/10/2026."""
+    said, days = text(v), set()
+    for form in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y"):
+        for time in ("", " %H:%M", " %H:%M:%S", "T%H:%M", "T%H:%M:%S"):
+            try:
+                days.add(_dt.datetime.strptime(said, form + time).date())
+            except ValueError:
+                continue
+    return days.pop() if len(days) == 1 else None
+
+
 def lot_day(v: Any, today: _dt.date) -> Optional[_dt.date]:
-    """1.40.1 PURE: the day that a lot was bought. None for a cell that cannot be one: blank, no date, or a day that is still to come."""
-    d = parse_date(v)
+    """1.40.1 PURE: the day that a lot was bought. None for a cell that says none (lot_date), or one that is still to come."""
+    d = lot_date(v)
     return d if d is not None and d <= today else None
 
 
@@ -2559,7 +2575,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
                     trip["shares"] += shares
                 else:
                     trip["unread"] += 1
-    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by, "mv_ccy": mv_ccy,
+    return {"held": held, "alike": {plan_publication.security_key(s): s for s in sorted(held)}, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by, "mv_ccy": mv_ccy,
             "ccy_by": ccy_by,
             "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold,
             "last_trip": last_trips(trips)}
@@ -3119,6 +3135,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         deferred, gate, by_div = bool(reason), False, False
         if q["symbol"] in lots.get("held", {}):
             reason = "already held"
+        elif plan_publication.security_key(q["symbol"]) in lots.get("alike", {}):      # 1.40.1 (P1-3 of 4c22b9b2): a holding under another spelling is one
+            reason = "already held (the portfolio ledger has it as %s)" % lots["alike"][plan_publication.security_key(q["symbol"])]
         elif q["symbol"] in lots.get("recent", {}):
             reason = "sold %d day(s) ago (cool-down %d days)" % (lots["recent"][q["symbol"]], k["cooldown"])
         elif not c["price"] or c["price"] <= 0:
@@ -4141,18 +4159,25 @@ def unsaid_lots(values: Sequence[Sequence[Any]], names: Sequence[str], today: _d
     which it can have been bought. EXECUTED comes before a stop, so a look that cannot tell it takes no purchase back (P1-2 of ChatGPT's
     review of 3b824b62) and gives no verdict at all (P1-1 and P1-2 of its review of 27a64105: "An ambiguous lot cannot establish EXECUTED").
     A lot that does say that the name was bought today decides for it, whatever stands beside it. Any other fault of the table, a money
-    column that is gone, stands in the way of nothing."""
-    h, col = lots_header(values)
+    column that is gone, stands in the way of nothing.
+    WHOSE A LOT IS, is said by the security and not by the letters (P1-3 of its review of 4c22b9b2; plan_publication.security_key): QQA is a lot
+    of QQA.US, and QQAB.US is none. Only the pick's own spelling can say that it was bought; under another one a lot that is held says that
+    nothing is known, whatever its day is: the pick may be a second purchase of what is held already."""
+    key, h, col = plan_publication.security_key, *lots_header(values)
     if h is None:
-        return sorted(set(names) & {text(c).upper() for r in values for c in r})      # wherever the table names it
-    unsaid, bought = set(), set()
+        there = {key(c) for r in values for c in r if text(c)}                   # wherever the table names it
+        return sorted(n for n in set(names) if key(n) in there)
+    unsaid, bought, alike = set(), set(), {}
     for r in list(values)[h + 1:]:
         sym, status, day = text(cell(r, col["Symbol"])).upper(), text(cell(r, col["Status"])).lower(), lot_day(cell(r, col["Buy Date"]), today)
-        if status not in ("active", "inactive") or status == "active" and day is None:
+        if not sym or status == "inactive":
+            continue
+        alike.setdefault(key(sym), set()).add(sym)
+        if status != "active" or day is None:
             unsaid.add(sym)
-        elif status == "active" and day == today:
+        elif day == today:
             bought.add(sym)
-    return sorted((set(names) & unsaid) - bought)
+    return sorted(n for n in set(names) - bought if n in unsaid or alike.get(key(n), {n}) - {n})
 
 
 def fmt(v: Any, nd: int = 2) -> str:
@@ -4236,7 +4261,7 @@ def bought_lots(values: Sequence[Sequence[Any]]) -> Dict[Tuple[str, str], Dict[s
         return out
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
-        bd = parse_date(cell(r, col.get("Buy Date")))
+        bd = lot_date(cell(r, col.get("Buy Date")))
         if not sym or bd is None:
             continue
         shares = num(cell(r, col.get("Shares")))
@@ -5025,7 +5050,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if revoke:
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
         used_at = clock()                                                       # 1.37.0: no price of this look may be of a later time
-        unsaid = unsaid_lots(lot_grid, [text(d["Symbol"]).upper() for d in today_rows], today)      # 1.40.1: before anything is said to be bought
+        unsaid = unsaid_lots(lot_grid, [text(d["Symbol"]).upper() for d in today_rows if text(d["Kind"]) == "PICK"], today)      # 1.40.1: before anything is said to be bought
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
                        now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
                        ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke,    # 1.26.0
