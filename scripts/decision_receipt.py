@@ -25,7 +25,7 @@ The first economic proof of a session and class has ONE job name, which BigQuery
 the other list was proved took the decision over when it ended, by its earlier reading. While a job of that name runs, or its end is not known,
 no list is proved; a list that comes when the other one is proved is held to it, as before (P1-1 of ChatGPT's review of ad15fd36).
 What the plan has withdrawn is written before anything more is granted, at every reading of the store, each purchase by itself (record,
-withdraw; its reviews of 365e9dfd, bdfc33ba and da09f1f8).
+withdraw; its reviews of 365e9dfd, bdfc33ba, da09f1f8 and 6d1a28f1).
 A write that grants and does not end takes no withdrawal with it: the store is read again, and before the open the purchases that the plan has
 withdrawn of what is proved by then are written; the run then stops as it did (record; the P1 of its review of 8cec5573).
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
@@ -1264,7 +1264,8 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
                 raise
             if what == NOTHING:
                 break
-            told.append(what)
+            if what != ELSEWHERE:
+                told.append(what)
             rows_, now_, job_ = store.rows(day)                                # and this one may show another proof
         return rows_, now_, job_
 
@@ -1274,7 +1275,7 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
         return word
     first = look((rows, now, job))
     if first[1] >= opens:
-        return told[0] if told[0].startswith("too late") else word_of("too late: nothing granted")
+        return told[0] if told and told[0].startswith("too late") else word_of("too late: nothing granted")
     try:
         return word_of(_record(store, receipt, run_id, still, first, look, told))
     except RuntimeError as stop:
@@ -1410,6 +1411,7 @@ def _stamp(t: _dt.datetime) -> str:
 
 
 NOTHING = "nothing written"
+ELSEWHERE = "withdrawn by another run meanwhile"                              # withdraw(): nothing of its own, and its caller's reading is not the last one any more
 
 
 def withdrawn_since(decided: Dict[str, Any], later: Dict[str, Any], source: str, by: _dt.datetime) -> List[str]:
@@ -1508,6 +1510,7 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
 
     def due() -> Optional[Tuple[str, str, Optional[Dict[str, Any]]]]:
         """The next one that the last reading shows and that was not tried: (source, the purchase, its row where an earlier run left it without a proof)."""
+        done.update(withdrawals_of(rows, day, bool(ns)))                      # another job's too: what is proved needs no second proof, and the window is another one's
         have = sealed(rows, day)
         for source in SOURCES:
             decided = have.get(ns + source)
@@ -1517,6 +1520,7 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
                 if (source, sym) not in done and (source, sym) not in tried:
                     return source, sym, mine.get(sym)
         return None
+    looked = False                                                            # whether the store was read here
     failed, closed, fresh = None, False, True                                 # the first failure; whether a reading was of the open; whether nothing was proved since the last one
     while True:
         one = due()
@@ -1548,6 +1552,10 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
                 break
             if not any(r["row_kind"] == "withdrawal" and r["kind"] == kind and r["sha256"] == sha == digest(r.get("body") or "") for r in rows):
                 raise RuntimeError("a withdrawal was not read back")
+            looked = True
+            done.update(withdrawals_of(rows, day, bool(ns)))
+            if (source, sym) in done:                                         # proved by another job while this one was at work
+                continue
             _put(store, dict(row, sha256=sha, row_kind="withdrawal_proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": job})),
                  name % ("withdrawal_proof", kind + "_" + digest(_stamp(now) + sha + (run_id or ""))[:16]))
             done.add((source, sym))
@@ -1572,7 +1580,7 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
         raise failed
     if closed:
         return late
-    return "%d purchase(s) withdrawn since" % n if n else NOTHING
+    return "%d purchase(s) withdrawn since" % n if n else ELSEWHERE if looked else NOTHING
 
 
 def _book(book: Any) -> Any:

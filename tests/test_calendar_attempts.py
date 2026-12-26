@@ -2318,3 +2318,40 @@ def test_a15_the_stop_of_a_grant_has_the_later_failure_behind_it(monkeypatch):
     with pytest.raises(R.Pending, match="written by another job") as said_:
         R.record(s, gone(0), "2")
     assert isinstance(said_.value.__cause__, ConnectionError)
+
+
+@pytest.mark.parametrize("closes", [True, False])
+def test_a15_a_withdrawal_that_another_job_ended_is_not_proved_twice_and_the_grant_has_the_last_clock(monkeypatch, closes):
+    """The withdrawal's proof of an earlier run ends as this run reads the row back. No second proof is written; and the main list is granted from a reading of its own
+    after that, or, when that one is of the open, not at all."""
+    class Other(Stuck):
+        held = None
+
+        def rows(self, day):
+            if self.held and self.armed:
+                self.armed -= 1
+                if not self.armed:
+                    r, job = self.held
+                    self.held = None
+                    self.names.pop(job)
+                    assert super().add(r, job)
+                    self.last = closes
+            elif getattr(self, "last", False):
+                self.now = R.window_of(DAY_)[1]
+            return super().rows(day)
+
+        def add(self, r, job_id):
+            if r["row_kind"] == "withdrawal_proof" and self.held is None and not hasattr(self, "last"):
+                self.held, self.names[job_id] = (r, job_id), "running"
+                raise ConnectionError("the load is under way")
+            return super().add(r, job_id)
+    s = Other(now=S.T.NOW + dt.timedelta(minutes=80))
+    _p, opened, gone = _both(monkeypatch, s)
+    R.record(s, opened, "1", lambda: ["calendar"])
+    late, s.armed = gone(1), 0
+    with pytest.raises(ConnectionError):
+        R.record(s, late, "2")
+    s.armed = 2                                                               # the first reading, and the one before its proof
+    word = R.record(s, late, "3")
+    assert _taken(s) == [(LIST2, "QQB.US")] and s.kinds().count("withdrawal_proof") == 1
+    assert word == ("too late: nothing granted" if closes else "sealed") and (R.REHEARSAL + MAIN in R.sealed(s.data, DAY_)) is not closes
