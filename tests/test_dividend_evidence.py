@@ -971,6 +971,40 @@ def test_d9_whatever_a_hand_does_the_plan_loses_no_dividend(monkeypatch, tmp_pat
             assert mine <= kept_of(said, s), (s, mine, said, seed)
 
 
+# ----------------------------------------------------------------------------- D10: whose an entry is, by the one rule for the spellings of a security
+@pytest.mark.parametrize("named,code", [
+    ("QQA.L", "QQA.LSE"), ("QQA.LSE", "QQA.LSE"), ("QQA", "QQA.LSE"), ("qqa.kl ", "QQA.KLSE"), ("QQA.NS", "QQA.NSE"), ("QQA.BO", "QQA.BSE"), ("QQA.DE", "QQA.XETRA"), ("QQA.KS", "QQA.KO"), ("QQA.TO", "QQA.TO"), ("QQA", "QQA.TO"), ("QQA.IS", "QQA.IS"), ("QQA", "QQA.IS"),
+    ("QQA.IS.US", "QQA-IS.US"), ("QQA-IS", "QQA-IS.US"), ("QQA-L", "QQA-L.US"), ("QQA.L.US", "QQA-L.US"), ("QQA.B", "QQA-B.US"), ("QQA-B", "QQA-B.US"), ("QQA.B.US", "QQA-B.US"), ("QQA.B", "QQA-B.TO"), ("QQA-B.TO", "QQA-B.TO"), ("QQA", "QQA.US"), ("0700", "0700.HK"), (123, "123.US")])
+def test_d10_a_name_of_the_asked_security_in_any_spelling_is_its_own(named, code):
+    """P1-2 of 4872a6e5: London's own QQA.L, in the answer to QQA.LSE, was another security, and its dividend nobody's."""
+    days, outcome, why = cp._div_read([paying("2026-11-12", 8.13, code=named)], DAY, code)
+    assert (outcome, why) == ("answered", "") and [(d["ex_date"], d["amount"]) for d in days] == [("2026-11-12", 8.13)]
+    assert cp._div_read([paying("2026-11-12", 8.13, Ticker=named, error="quota")], DAY, code)[0][0]["ex_date"] == "2026-11-12"      # beside an error: its day, without an amount
+
+
+@pytest.mark.parametrize("named,code", [
+    ("QQA.IS", "QQA-IS.US"), ("QQA.LS", "QQA-LS.US"), ("QQA.TO", "QQA-TO.US"), ("QQA.L", "QQA-L.US"), ("QQA.IS.US", "QQA.IS"), ("QQA-IS", "QQA.IS"), ("QQA.L.US", "QQA.LSE"), ("QQA-L", "QQA.LSE"), ("QQA.US", "QQA.TO"), ("QQA.TO", "QQA.US"), ("QQA.BO", "QQA.NSE"), ("QQA.F", "QQA.XETRA"),
+    ("QQAB", "QQA-B.US"), ("QQA", "QQA-B.US"), ("QQA", "QQA-B.TO"), ("QQA.B", "QQA.US"), ("QQB", "QQA.US"), ("QQB.LSE", "QQA.LSE"), ("700", "0700.HK")])
+def test_d10_a_name_of_another_listing_is_not(named, code):
+    """P1-3 of 4872a6e5: "A fully identified separate listing must take precedence over the bare-ticker interpretation"."""
+    for entry in (paying("2026-11-12", 8.13, code=named), paying("2026-11-12", 8.13, code=code, symbol=named)):      # one name of another security is enough
+        days, outcome, why = cp._div_read([entry, paying("2026-12-12", 0.3, code=code)], DAY, code)
+        assert outcome == "malformed" and why == "1 of 2 entries names another security" and [d["ex_date"] for d in days] == ["2026-12-12"]
+
+
+@pytest.mark.parametrize("suffix", ["IS", "LS", "TO", "L"])
+def test_d10_a_listing_and_the_share_class_of_its_letters_keep_their_own(monkeypatch, tmp_path, suffix):
+    """Both stand on the page, and each is asked. The share's answer that names the listing gives neither of them a day, nor clears the share."""
+    monkeypatch.setenv("TFB_CALENDAR_SUFFIX_MAP", "on")
+    listing, share, ask = "QQA." + suffix, "QQA.%s.US" % suffix, {"L": "QQA.LSE"}.get(suffix, "QQA." + suffix)
+    answers_ = {ask: [paying("2026-11-20", 0.4, code=listing)], "QQA-%s.US" % suffix: [paying("2026-11-12", 8.13, code=share)]}
+    _c, _g, _t, said, *_r = ran(monkeypatch, tmp_path, answers_, main=(listing, share))
+    assert sorted(said["answered"]) == sorted([listing, share]) and {k: v[0][0] for k, v in said["known"].items()} == {listing: "2026-11-20", share: "2026-11-12"}
+    answers_["QQA-%s.US" % suffix] = [paying("2026-11-12", 8.13, code=listing)]
+    _c, _g, _t, said, *_r = ran(monkeypatch, tmp_path, answers_, main=(listing, share))
+    assert said["answered"] == [listing] and share in said["unread"] and {k: [d[0] for d in v] for k, v in said["known"].items()} == {listing: ["2026-11-20"]}, said
+
+
 def test_d5_from_the_request_to_the_receipt(monkeypatch, tmp_path):
     """QQB's dividend of 16 % goes ex tomorrow. Its request answered: it waits by the rule and the day decides. Its request failed: nothing is
     bought, and the day is technical - before 1.40.0 it was a clean BUY at the full price."""

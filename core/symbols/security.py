@@ -23,7 +23,7 @@ from typing import Any
 from core.symbols.normalize import is_ksa, to_eodhd_symbol
 
 __version__ = "1.0.0"
-__all__ = ["us_class", "explicit_us", "venue_code", "request_code", "one_word", "security_key"]
+__all__ = ["us_class", "explicit_us", "venue_code", "request_code", "one_word", "security_key", "names_asked"]
 
 
 def us_class(symbol: str) -> str:
@@ -102,3 +102,19 @@ def security_key(symbol: Any) -> str:
     """One word for every spelling of one security: of the code that it is
     asked under, else of the symbol itself. '' for no symbol."""
     return one_word(request_code(symbol) or symbol)
+
+
+def names_asked(named: Any, code: Any) -> bool:
+    """Whether what an answer calls its security is the security that was
+    asked about under `code` (P1-2 and P1-3 of ChatGPT's review of 4872a6e5:
+    "Resolve incoming identifiers using the shared security identity and the
+    actual request context. A fully identified separate listing must take
+    precedence over the bare-ticker interpretation."). A name that says its
+    venue is compared as a whole: QQA.L is QQA.LSE, and under QQA-IS.US the
+    name QQA.IS is the listing in Istanbul, not the US class share. A ticker
+    to which only the default venue would be added - QQA, QQA-B - is read by
+    the request that it answers: under QQA.TO the name QQA is that listing."""
+    word, key = one_word(named), security_key(named)
+    if key.rpartition(".")[0] != word:                                        # the venue stands in the name itself
+        return key == security_key(code)
+    return word == one_word(code).rpartition(".")[0]

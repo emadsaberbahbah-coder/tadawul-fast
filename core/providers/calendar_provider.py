@@ -37,6 +37,9 @@ the plan and the receipt too, under its old names here. AFTER ITS REVIEW OF
 d5b16476: the dividend requests go by it too - the venue first, the class
 spelling of the endpoint after it. QQA.IS and QQA.IS.US were one request, for
 the US class share, and the listing's dividend was nobody's.
+AFTER ITS REVIEW OF 4872a6e5: what an answer calls its security is read by the
+same rule (core/symbols/security.py, names_asked) and no longer by its letters:
+QQA.L is QQA.LSE's own, and QQA.IS is not the US class share QQA.IS.US.
 Added: 7 (_div_requests, _div_read, _div_foreign, _div_error, _div_details_of,
 _div_detail_on, fetch_next_exdiv_report). Removed: 0.
 
@@ -579,7 +582,8 @@ __all__ = [
 try:  # pragma: no cover - environment dependent
     from core.symbols.normalize import is_ksa as _is_ksa  # type: ignore
     from core.symbols.normalize import to_eodhd_symbol as _to_eodhd  # type: ignore
-    from core.symbols.security import explicit_us as _explicit_us, request_code as _request_code, us_class as _us_class, venue_code as _calendar_code  # type: ignore
+    from core.symbols.security import explicit_us as _explicit_us, names_asked as _names_asked, request_code as _request_code  # type: ignore
+    from core.symbols.security import us_class as _us_class, venue_code as _calendar_code  # type: ignore
 except Exception:  # standalone fallback (mirrors eodhd_provider's guard style)
     _KSA_RE = re.compile(r"^\d{4}(\.SR)?$", re.IGNORECASE)
 
@@ -604,6 +608,10 @@ except Exception:  # standalone fallback (mirrors eodhd_provider's guard style)
 
     def _request_code(symbol: Any, venues: bool = True) -> str:  # type: ignore
         return _to_eodhd(symbol)
+
+    def _names_asked(named: Any, code: Any) -> bool:  # type: ignore
+        said, asked = (str(x or "").strip().upper().replace("-", ".") for x in (named, code))
+        return said in (asked, asked.rpartition(".")[0])
 
 
 # ----------------------------------------------------------------------------- #
@@ -1937,10 +1945,12 @@ def _div_foreign(item: Dict[str, Any], code: str) -> bool:
     """PURE (v1.6.0): an entry of the answer for `code` that names ANOTHER
     security (ChatGPT's review of 10c21c5a: a dividend of December under the
     code QQA was taken as QQB's own answer, and QQB was bought). A field that
-    is there is read by its name in any case of its letters."""
-    word = lambda v: str(v or "").strip().upper().replace("-", ".")  # noqa: E731
-    own = (word(code), word(code.rpartition(".")[0] or code))
-    return any(str(key).strip().lower() in ("code", "symbol", "ticker") and word(v) and word(v) not in own for key, v in item.items())
+    is there is read by its name in any case of its letters, and what it says
+    by the one rule for the spellings of a security (names_asked): read by its
+    letters, London's own QQA.L was another security than the QQA.LSE that was
+    asked, and Istanbul's QQA.IS the US class share's own (P1-2 and P1-3 of
+    its review of 4872a6e5)."""
+    return any(str(key).strip().lower() in ("code", "symbol", "ticker") and str(v or "").strip() and not _names_asked(v, code) for key, v in item.items())
 
 
 def _div_error(item: Dict[str, Any]) -> bool:
