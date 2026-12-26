@@ -81,6 +81,11 @@ P1-3, LINK-B.DE and LINK.B.DE were asked about on two exchanges. The normalizer 
 
 On the calendar's page of 26 December every name says its exchange, and none of its 178 requests changes. Another 3,000 random edits, with these names and amounts, lost no dividend and made no amount smaller.
 
+## After the review of ce2e39ae (HOLD: 6 of the reviewer's 15 cases failed)
+P1-1, the one finding: a class share as the book itself names it. `exit_plan.book_symbol` writes the broker's QQA B as QQA B.US, and QQA/B as QQA/B.US. `page_word` knew the broker's class only in a name without its exchange; with .US behind it the shared normalizer dropped the space and read QQAB.US, another security. A dividend under the book's spelling was nobody's, and the class share was picked the day before it. The class is now read in the ticker itself, with the exchange behind it or without: QQA B.US, QQA/B.US, QQA B.N and NYSE:QQA B are QQA-B.US, and QQAB.US stays what it is. Runs of blanks in a name count as one. The same rule reads the lots (#1364).
+
+By the reviewer's ruling of that day, invented spellings and unsupported punctuation follow in recovery with their cases.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -89,7 +94,7 @@ On the calendar's page of 26 December every name says its exchange, and none of 
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 1160 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py`, `_47d06934.py`, `_b989a776.py` and `_334dd86e.py`: the reviewer's 23, 19, 17, 16, 12, 31, 30 and 43, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088..., 8ac0d184..., 9086fc1f...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15, 32, 21 and 34 of the eight corrections.
+`tests/test_dividend_evidence.py`: 1277 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py`, `_47d06934.py`, `_b989a776.py`, `_334dd86e.py` and `_ce2e39ae.py`: the reviewer's 23, 19, 17, 16, 12, 31, 30, 43 and 15, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088..., 8ac0d184..., 9086fc1f..., and faca8feb... for the last one as it was pasted). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15, 32, 21, 34 and 4 of the nine corrections.
 
 ## Rollback
 Revert the commit: the five scripts and the new module go together.

@@ -1118,6 +1118,20 @@ def test_d11_a_ticker_with_nothing_beside_it_is_a_share_of_the_united_states(wor
     assert security.security_key(word + "-USD") == (word + ".USD" if word in N.CRYPTO_COMMON or word in N.FIAT_CODES else word + ".USD.US")      # a pair is a pair
 
 
+@pytest.mark.parametrize("word", WORDS)
+def test_d12_a_brokers_class_is_the_tickers_own_with_the_exchange_behind_it(word):
+    """P1-1 of ChatGPT's review of ce2e39ae: "A broker's own class spelling changes security when the workbook adds .US" - the book's own name of a class share
+    (exit_plan.book_symbol) is the class share, and never the ticker of the same letters."""
+    from scripts.exit_plan import book_symbol  # noqa: PLC0415
+    own, plain = word + ".B.US", security.security_key(word + "B.US")
+    spelt = [word + c + y for c in (" B", "/B", "-B", ".B", "  B") for y in (".US", ".N", ".NYSE", " US", " US EQUITY", "")]
+    for name in (*spelt, *("NYSE:" + x for x in spelt), *(book_symbol(word + c) for c in (" B", "/B", "-B", ".B")), " %s B.us " % word.lower()):
+        assert security.security_key(name) == own != plain and (name == word + ".B" or security.explicit_us(name)), name
+        assert ".B" in name.upper() or security.request_code(name) == word + "-B.US", name                 # asked for as the provider lists a class
+    assert security.security_key(book_symbol(word + "B")) == plain == security.security_key(word + "B") and plain != own
+    assert security.security_key(word + " B.L") != own and security.security_key(word + "/B.TO") != own      # another exchange's own spelling is not made a US share
+
+
 def test_d11_every_prefix_of_the_normalizer_has_its_meaning():
     others = {x + ":" for x in (*security._BEFORE, *security._NOISE)} - {*N.COMMON_PREFIXES}
     assert {*N.COMMON_PREFIXES} - {x + ":" for x in (*security._BEFORE, *security._NOISE)} == {"TADAWUL:"} and {security._BEFORE[x[:-1]] for x in others} == {"US"} and set(security._BEFORE.values()) <= {x[1:] for x in N.EXCHANGE_SUFFIXES} | set(security._KINDS)

@@ -56,9 +56,15 @@ def page_word(symbol: Any) -> str:
     a second time (P1-1 of its review of ecee1f95: "Use the lot's context
     when comparing an unqualified ticker with an explicit US equity"). What
     says that it is something else is left as it is: NG=F, LINK-USD, ^DJI,
-    COMM:NG, CRYPTO:LINK, QQA.L. THIS IS FOR THE WORKBOOK'S NAMES ALONE; what
-    a provider's answer calls its security is read by names_asked()."""
-    word = str(symbol or "").strip().upper()
+    COMM:NG, CRYPTO:LINK, QQA.L. A class as a broker writes it is the
+    ticker's own, with the exchange behind it or without: the book's QQA B.US
+    and QQA/B.US are QQA-B.US, where the normalizer dropped the space and read
+    QQAB.US, another security (P1-1 of its review of ce2e39ae: "recognize the
+    broker's class separator in the ticker portion after resolving the
+    explicit US venue, before the shared normalizer can remove the space").
+    THIS IS FOR THE WORKBOOK'S NAMES ALONE; what a provider's answer calls
+    its security is read by names_asked()."""
+    word = " ".join(str(symbol or "").upper().split())
     head, colon, rest = word.partition(":")
     says = _BEFORE.get(head.strip(), "") if colon else ""
     if says or colon and head.strip() in _NOISE:
@@ -69,8 +75,10 @@ def page_word(symbol: Any) -> str:
     named, _dot, last = word.rpartition(".")
     if named and (last in _NOISE or last in _SAYS_US or last == "INDEX"):    # the normalizer drops the last one, and reads a share in DJI.INDEX
         word = named + {"INDEX": ".INDX"}.get(last, "" if last in _NOISE else ".US")
-    broker = _BROKERS.fullmatch(word)
-    word = "%s-%s" % broker.groups() if broker else word
+    ticker, _dot, last = word.rpartition(".")
+    listed = ".US" if ticker and last == "US" else ""                        # the exchange stands behind the ticker, and the class is the ticker's own
+    broker = _BROKERS.fullmatch(ticker if listed else word)
+    word = "%s-%s" % broker.groups() + listed if broker else word
     if not word or not says:
         return word + ".US" if _SHARE.fullmatch(word) and not _pair(word) else word
     return word if "." in word and _venue(word.rpartition(".")[2]) == _venue(says) else word + "." + says

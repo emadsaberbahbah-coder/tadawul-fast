@@ -2993,7 +2993,7 @@ jobs:
       # fixtures together: only this job installs both (the lean lane has no
       # httpx, the contract lane no PyYAML).
       - name: 🗓️ Run the earnings request outcomes end to end
-        run: python -m pytest -q tests/test_calendar_request_outcomes.py tests/test_calendar_reserved_columns.py tests/test_dividend_evidence.py tests/test_dividend_review_10c21c5a.py tests/test_dividend_review_5bdf9f08.py tests/test_dividend_review_577ef970.py tests/test_dividend_review_d5b16476.py tests/test_dividend_review_4872a6e5.py tests/test_dividend_review_47d06934.py tests/test_dividend_review_b989a776.py tests/test_dividend_review_334dd86e.py
+        run: python -m pytest -q tests/test_calendar_request_outcomes.py tests/test_calendar_reserved_columns.py tests/test_dividend_evidence.py tests/test_dividend_review_10c21c5a.py tests/test_dividend_review_5bdf9f08.py tests/test_dividend_review_577ef970.py tests/test_dividend_review_d5b16476.py tests/test_dividend_review_4872a6e5.py tests/test_dividend_review_47d06934.py tests/test_dividend_review_b989a776.py tests/test_dividend_review_334dd86e.py tests/test_dividend_review_ce2e39ae.py
 
       - name: 📐 Run supplier and scoring margin unit regressions
         run: |
