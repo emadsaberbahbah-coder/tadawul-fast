@@ -2,7 +2,7 @@
 """scripts/selection_arms.py - does the system choose better stocks when quality is measured among peers, and when no
 sector takes more than two places?
 
-VERSION 1.1.0 (2026-12-22)
+VERSION 1.1.1 (2026-12-26)
 
 WHY
 Owner, 22 Dec 2026 10:20 Riyadh: focus more on selecting the right opportunity. Counted on eight weekly captures, without
@@ -57,6 +57,14 @@ HOW IT IS READ
                 is lost for good; a week without a record is lost.
   rehearsal     --rehearse does the same on the rehearsal tables, twice at one moment: the second pass must find the first
                 one's row and write nothing. A question or a load that names a real table stops it.
+1.1.1 - A REHEARSAL THAT PASSED SAYS SO IN A ROW (ChatGPT's review of 1596cfe6, P1-2: an interrupted second pass left the two rows of
+  a whole rehearsal, and nothing that told them from one). When both second passes have found their first one's record, and
+  only then, one row goes to selection_arms_rehearsal_passes: the formation, the repository, this workflow run, its attempt and
+  the commit, and of each of the two records its id and its text's digest; the clock is read anew for it. The row is read
+  back whole, its load job's id and end go to the rehearsal's commit rows, and the clock, that end and the end of the
+  read-back must all lie before the entry open. The two records are those that the second passes confirmed, by id and digest, and
+  the last reading must hold each of them once and unchanged. Only then does the rehearsal say that it passed. A run that does not know its own repository, run, attempt
+  and commit records no pass, and has not passed. The record of a week, its verdict and the real tables are as they were.
 
 GATE
   TFB_SELECTION_ARMS=off stops it. --counts reads the lists and no return. The log and the file hold counts, sector names
@@ -79,7 +87,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -107,6 +115,8 @@ TABLES = ("selection_arms_weeks", "selection_arms_commits", "selection_arms_verd
 REHEARSAL = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits", "selection_arms_rehearsal_verdicts")
 SOURCES = (("v6_capture_attempts", "v6_capture_names"), ("selection_arms_captures", "selection_arms_capture_names"))      # whose reading of the inputs
 LIMITED = ("selection_arms_rehearsal_captures", "selection_arms_rehearsal_capture_names")        # a rehearsal's weekly reading: few names, never a record's
+PASSES = "selection_arms_rehearsal_passes"        # 1.1.1: one row for a rehearsal whose two second passes both found their first one's record
+RUN_OF = (("repository", "GITHUB_REPOSITORY"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"), ("code_commit", "GITHUB_SHA"))
 MODES = {"dry_run": "dry_run", "seal_result": "seal", "weekly": "weekly"}                          # the row's word for a reading, and its manifest's
 AWAITED = "a page was loaded minutes ago and its completion row is not there yet"
 SKEW = _dt.timedelta(minutes=5)                   # how far the runner's clock and BigQuery's may be apart
@@ -629,6 +639,19 @@ SCHEMA_COMMITS = _AS([
     ("payload_sha256", _S, "REQUIRED", "the row's own digest"),
     ("job_id", _S, "REQUIRED", "BigQuery's load job that wrote the row"),
     ("ended_at", _T, "REQUIRED", "when that job ended, by BigQuery's own word"), *_RAN])
+SCHEMA_PASSES = _AS([
+    ("run", _S, "REQUIRED", "sa-<UTC time>-<random>: the pass's own id; its load job is in selection_arms_rehearsal_commits under it"),
+    ("formation", "DATE", "REQUIRED", "the rehearsed week; the table's partition"),
+    ("made_at", _T, "REQUIRED", "the runner's clock, read anew after the second pass of the second reading"),
+    ("weekly_run", _S, "REQUIRED", "the row of selection_arms_rehearsal_weeks that the weekly reading's first pass wrote and its second found"),
+    ("weekly_sha256", _S, "REQUIRED", "that row's payload_sha256"),
+    ("v6_run", _S, "REQUIRED", "the same for score v6's reading"),
+    ("v6_sha256", _S, "REQUIRED", "that row's payload_sha256"),
+    ("repository", _S, "REQUIRED", "GITHUB_REPOSITORY"),
+    ("run_attempt", _S, "REQUIRED", "GITHUB_RUN_ATTEMPT: the attempt of run_id that rehearsed"),
+    ("payload_sha256", _S, "REQUIRED", "the SHA-256 of pass_text() of all the above but run and made_at, with run_id and code_commit"), *_RAN])
+SPEC_PASSES = (SCHEMA_PASSES, "formation", [], "Selection arms: a rehearsal in which both readings were recorded and found again by their second pass "
+               "(--rehearse); append-only; nothing of a real week")
 SPECS = ((SCHEMA_WEEKS, "formation", [], "Selection arms: each week's lists as they stood before its entry open (selection_arms.py --record); "
           "append-only; the payload is private"),
          (SCHEMA_COMMITS, "formation", [], "Selection arms: the load job of each recorded week and when it ended; append-only"),
@@ -645,6 +668,7 @@ class Weeks(pr.Tables):
         self.tables = REHEARSAL if rehearsal else TABLES
         self.weeks, self.commits, self.verdicts = self.tables
         self.run: Optional[str] = None                             # the row that the last look wrote or found
+        self.sha: Optional[str] = None                             # and its text's digest, as that look made it (1.1.1)
         self._inputs: Dict[str, Any] = {}
 
     def query(self, sql: str) -> List[Dict[str, Any]]:
@@ -698,7 +722,7 @@ class Weeks(pr.Tables):
     def append(self, table: str, row: Dict[str, Any]) -> Dict[str, Any]:
         """One row, by one load job; that job's id and end are handed back."""
         import archive_symbol_deep as asd
-        spec, receipt = SPECS[self.tables.index(table)], {}
+        spec, receipt = SPEC_PASSES if table == PASSES else SPECS[self.tables.index(table)], {}
         asd.ensure_table(self.session, self.project, self.dataset, table, spec=spec)
         if asd.load(self.session, self.project, self.dataset, self.location, table, None, [row], row["run_id"] or "", schema=spec[0],
                     disposition="WRITE_APPEND", receipt=receipt) != 1:
@@ -845,7 +869,7 @@ def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callab
            only: Sequence[Tuple[str, str]] = ()) -> str:
     """One look: 'recorded', 'unchanged', or why nothing was to be written; io.run is the row's. Without an open week nothing
     is asked. fresh and only are a rehearsal's: write even when the last row says the same, and read this source alone."""
-    io.run = None
+    io.run = io.sha = None
     io.forget()
     now = now_fn()
     week_open = open_week(reg, now, io.rehearsal)
@@ -871,7 +895,7 @@ def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callab
     before = None if fresh else last_row(io.rows(io.weeks, f))
     if before is not None and before["payload_sha256"] == sha and not untimely(io, before, deadline):
         _out(said)
-        io.run = before["run"]
+        io.run, io.sha = before["run"], sha
         return "unchanged: the last row of this week says the same"
     made = now_fn()
     if made >= deadline:                                           # the last look at the clock before anything is sent
@@ -885,7 +909,7 @@ def record(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callab
     why = untimely(io, row, deadline)
     if why:
         raise Stop("BigQuery does not say that the week's row was there before the entry open: " + why)
-    io.run = row["run"]
+    io.run, io.sha = row["run"], sha
     _out(f"{said}; there by BigQuery's own word {(deadline - proven(io, row)).total_seconds() / 3600:.1f} hours before the open"
          + ("" if week["origin"] == "forward" or io.rehearsal else "; the paper ledger had not begun before this close: the week will be lost"))
     return "recorded"
@@ -976,10 +1000,70 @@ def reconcile(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Cal
     return out
 
 
+def pass_text(row: Dict[str, Any]) -> str:
+    """What a pass binds, as one canonical text: the week, whose run it was, and the two records by id and digest."""
+    return v6.canonical({"formation": str(row["formation"])[:10], **{k: row[k] for k, _env in RUN_OF},
+                         "records": [{"reading": k, "run": row[k + "_run"], "payload_sha256": row[k + "_sha256"]} for k in ("weekly", "v6")]}).decode("ascii")
+
+
+def keep_pass(io: Weeks, reg: Dict[str, Any], pair: Sequence[Tuple[str, Optional[str], Optional[str]]], now_fn: Callable[[], _dt.datetime]) -> str:
+    """1.1.1: the row that says that this rehearsal's two second passes found their first one's records. pair: (the reading's table, the
+    record's id, its digest) as each second pass confirmed them, the weekly reading's, then score v6's. Returns what to say; stops unless the
+    row is loaded, read back whole and proved before the entry open. The conditions are ChatGPT's (rulings on messages 79 and 80): written
+    only after both second passes; bound to the formation, the repository, the workflow run, its attempt, the commit and both records by
+    id and digest - those that were confirmed, and the last reading must hold each of them once, whole and unchanged; a clock read anew, not the
+    passes' moment; its own load job; a read-back that ended before the open; a commit that says what that load's answer said."""
+    if not io.rehearsal:
+        raise Stop("a pass is a rehearsal's")
+    made = now_fn()
+    week_open = open_week(reg, made, True)
+    if week_open is None:
+        raise Stop("the entry has opened: no pass is recorded")
+    f, _entry, deadline = week_open
+    whose = {k: (os.environ.get(env) or "").strip() for k, env in RUN_OF}
+    if not all(whose.values()):
+        raise Stop("the rehearsal does not know its own repository, run, attempt and commit: no pass is recorded")
+    if [x[0] for x in pair] != [LIMITED[1], SOURCES[0][1]] or not all(run and sha for _table, run, sha in pair) or pair[0][1] == pair[1][1]:
+        raise Stop("the rehearsal has not confirmed one record of each reading")
+    there = io.rows(io.weeks, f)
+    for table, run, sha in pair:
+        mine = [r for r in there if r["run"] == run]
+        if len(mine) != 1 or str(mine[0]["formation"])[:10] != f:
+            raise Stop("a record of the rehearsal is not one row of the open week")
+        text = str(mine[0]["payload"])
+        if not hashlib.sha256(text.encode("utf-8")).hexdigest() == mine[0]["payload_sha256"] == sha or json.loads(text)["reading"]["table"] != table:
+            raise Stop("a record of the rehearsal is not the one that its second pass confirmed")
+        if (mine[0].get("run_id") or "", mine[0].get("code_commit") or "") != (whose["run_id"], whose["code_commit"]):
+            raise Stop("a record of the rehearsal is another run's")
+    told = {"weekly_run": pair[0][1], "weekly_sha256": pair[0][2], "v6_run": pair[1][1], "v6_sha256": pair[1][2],
+            "repository": whose["repository"], "run_attempt": whose["run_attempt"]}
+    row = {**_row(made, f, **told), "code_commit": whose["code_commit"], "run_id": whose["run_id"]}
+    row["payload_sha256"] = hashlib.sha256(pass_text(row).encode("ascii")).hexdigest()
+    receipt = io.append(PASSES, row)
+    back = [r for r in io.rows(PASSES, f) if r["run"] == row["run"]]
+    if (len(back) != 1 or any(back[0].get(k) != row[k] for k in (*told, "payload_sha256", "script_version", "code_commit", "run_id"))
+            or pass_text(back[0]) != pass_text(row) or pr._ts(back[0]["made_at"]) != pr._ts(row["made_at"])):
+        raise Stop("the rehearsal's pass was not read back whole")
+    done = now_fn()                                                # the read-back has ended by this clock
+    if done >= deadline:
+        raise Stop("the rehearsal's pass was not read back before the entry open")
+    if not receipt.get("job_id") or not receipt.get("ended_at"):
+        raise Stop("the load of the rehearsal's pass has no job, or no end, in its own answer")
+    io.append(io.commits, {**_row(done, f, payload_sha256=row["payload_sha256"], job_id=receipt["job_id"], ended_at=receipt["ended_at"]), "run": row["run"]})
+    ended = pr._ts(receipt["ended_at"])
+    said = [r for r in io.rows(io.commits, f) if r["run"] == row["run"]]
+    if len(said) != 1 or (said[0]["payload_sha256"], said[0].get("job_id"), pr._ts(said[0]["ended_at"]), pr._ts(said[0]["made_at"])) != (row["payload_sha256"], receipt["job_id"], ended, pr._ts(pr._iso(done))):
+        raise Stop("the commit of the rehearsal's pass does not say what its load's answer said")
+    if ended >= deadline or ended < made - SKEW:
+        raise Stop("BigQuery does not say that the rehearsal's pass was there before the entry open")
+    return f"the pass of both readings is a row of {PASSES}, read back, there by BigQuery's own word {(deadline - ended).total_seconds() / 3600:.1f} hours before the open"
+
+
 def rehearse(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callable[[], _dt.datetime]) -> bool:
     """The whole path twice at one moment, for the weekly reading's few names and then for score v6's reading: the first pass
-    must write a new row, the second must find that very row and write nothing."""
-    began, passed = now_fn(), []
+    must write a new row, the second must find that very row and write nothing. When both have done so, that is recorded
+    (keep_pass()), and only a recorded pass is said to have passed."""
+    began, passed, pair = now_fn(), [], []
     for i, (title, source) in enumerate((("the weekly reading", LIMITED), ("score v6's reading", SOURCES[0]))):
         now = began + _dt.timedelta(seconds=i)                     # one moment for both passes, and another for the other source
         first = record(io, reg, proto, lambda: now, fresh=True, only=[source])
@@ -991,6 +1075,9 @@ def rehearse(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Call
             raise Stop("the second pass did not find the first one's record")
         _out(f"rehearsal, {title}: the first pass wrote and proved a new row of {io.weeks}, the second found that row and wrote nothing")
         passed.append(title)
+        pair.append((source[1], io.run, io.sha))                  # as the second pass confirmed them
+    if len(passed) == 2:
+        _out("rehearsal: " + keep_pass(io, reg, pair, now_fn))
     _out({2: "REHEARSAL PASSED with both readings; the real tables were neither read nor written", 0: "nothing could be rehearsed now"}.get(
         len(passed), f"rehearsed in part, with {''.join(passed)} alone: the other one is still to come"))
     return True

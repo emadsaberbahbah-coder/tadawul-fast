@@ -2487,6 +2487,7 @@ jobs:
             tests/test_bulk_bars.py \
             tests/test_selection_arms.py \
             tests/test_selection_arms_record.py \
+            tests/test_selection_arms_review_499ec9de.py \
             tests/test_exit_replay.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
