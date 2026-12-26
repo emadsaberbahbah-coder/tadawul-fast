@@ -223,6 +223,29 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.40.1 (2026-12-24): A CALENDAR RUN THAT ASKED AND PUBLISHED NOTHING STANDS IN THE WAY [FAILED-PUBLICATION] (ChatGPT's ruling before the
+freeze). A run whose record would not fit its cell published nothing, as it should - and had just read a report of 12 November, while
+the page that was left said 24 December; the cut that followed bought on the older page. The cut now reads the mark that a run leaves
+before it asks the provider (run_calendar_sync 1.3.7) beside the last run's record: when the two are not of ONE run the calendar is not
+shown to be the whole of what is known, and the main list's day is technical, whatever its names say, until a run has published.
+After ChatGPT's review of 0ee57970: what a run says after the cut counts too, until the day is sealed. calendar_since() holds the main list's
+picks to the calendar as it stands at a later moment: a run that asked and published nothing, an answer that was no report, a nearer
+report, another dividend inside the days of the two rules, a dividend tab that the run's record does not bear out (dividend_tab_fault: one
+rule for the cut and for this). The receipt asks it (decision_receipt 1.0.5). The cut, its later looks and the status of a pick are as they
+were: a near report withdraws a pick by the plan's own rule. After its review of eaf15b1a: the later reading looks the dividend tab up by
+security, as the cut does, and stop_crossed() is the plan's own stop rule on a price, its time and the ticket alone, for the receipt.
+After its review of 3b824b62: a damaged money column of the lots does not stand in the way of that rule; a look whose lots name a pick and do
+not say whether it was bought takes nothing back (unsaid_lots). After its review of 27a64105: such a look gives that pick no verdict at all.
+It reads CHECK - neither to be bought, nor withdrawn, nor said to be bought - and the next look that can tell decides. A lot that is Active
+without a day on which it can have been bought is such a lot too, and of two columns of one name neither is believed (lot_day, lots_header).
+After its review of 4c22b9b2: the cell of that day says one whole date or none (lot_date), and whose a lot is, is said by the security: under
+another spelling of a pick's name a lot that is held is one that cannot tell, and at the cut the name is held already (lots_of).
+After its review of ecee1f95: a name that was sold rests under every spelling of its security (lots_of); two rows of the main page that are one
+security make the main list's day technical (plan_publication.repeated); and the rebound list buys no security that the main list has.
+After its reviews of f24b1f11 and ad15fd36: a holding is counted in the sector of its security, however its lot spells it, and once in every
+sector that the rows of that security name - no order of the rows decides which of two is so.
+Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_date, lot_day, lots_of. Rollback: git revert.
+
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
 a row like that of a name without a dividend: the plan bought it at a price, a size and a stop that the dividend leaves the next morning.
@@ -1002,7 +1025,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.40.0"
+__version__ = "1.40.1"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -2246,6 +2269,63 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
     return out
 
 
+def read_calendar_run(book: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """1.40.1 [FAILED-PUBLICATION]: (the record of the run that made the calendar, the mark of the last run that asked the provider). The mark is read
+    LAST: a run that begins while this reads is seen. What could not be read is not known: no record, and a mark without a name."""
+    from scripts import sheets_quota  # noqa: PLC0415
+    read = lambda tab, rng: sheets_quota.call(lambda: _read(book, tab, rng), _SLEEP, _out, "reading the run of the calendar") or []  # noqa: E731
+    try:
+        made_by = plan_publication.read_producer(read(plan_publication.producer_tab("calendar_sync"), "A1:C2"), "calendar_sync")
+        return made_by, plan_publication.read_attempt(read(plan_publication.ATTEMPT_TAB, plan_publication.ATTEMPT_RANGE))
+    except Exception as e:  # noqa: BLE001 - a record that was not read shows nothing: names without a row cannot wait by rule
+        _out("calendar: the record of the run that made it was not read (%s)" % type(e).__name__)
+        return None, {"at": None, "run_id": None, "id": None}
+
+
+def calendar_since(made: Dict[str, Any], grid: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]], made_by: Optional[Dict[str, Any]], begun: Optional[Dict[str, Any]],
+                   now: _dt.datetime) -> Dict[str, Any]:
+    """1.40.1 [FAILED-PUBLICATION] PURE: the earnings calendar as it stands NOW against what the day's cut (made: its record) stands on - {"at",
+    "page_sha256", "producer", "begun", "fault": '' when the page is shown to be the whole work of the last run that asked, "names":
+    {SYMBOL: '' or why its purchase does not stand on it} of each pick of the main list}.
+    P1-1 of ChatGPT's review of 0ee57970: "Preserve the cut. Require current publication evidence through the first economic seal". The cut is
+    not changed and nothing is chosen anew. But a run that asked after the cut and published nothing, an answer that was no report, a
+    nearer report or another dividend say something about a purchase that nobody has authorized yet: the receipt does not seal it
+    (decision_receipt 1.0.5). A near report withdraws the pick by the plan's own rule at its next look.
+    div: the dividend tab as it stands now. It is held to the run's record by the rule of the cut (dividend_tab_fault), and as a table of its own
+    (plan_publication.table_state), as the cut holds it."""
+    from scripts.decision_receipt import source_of  # noqa: PLC0415
+    cal, part = ((made.get("evidence") or {}).get("calendar")) or {}, ((made.get("considered") or {}).get("primary")) or {}
+    page, today = text(cal.get("page")), now.astimezone(RIYADH).date()
+    state = plan_publication.calendar_state(grid, now, made_by, page or "-", begun)
+    out = {"at": plan_publication.stamp(now), "page_sha256": state.get("page_sha256"), "producer": state.get("producer"), "begun": begun, "fault": state["complete_why"], "names": {}}
+    if not out["fault"] and not plan_publication.table_state("Dividend_Events", div)["whole"]:
+        out["fault"] = "its dividend tab is damaged, contradicts itself or was not read"
+    rows, shown, wrote = read_earnings(grid), dividend_rows(div), plan_publication.dividend_tab_written(state.get("producer"))
+    for row in plan_publication.originals(made):
+        sym = text(row.get("Symbol")).upper()
+        if row.get("Kind") != "PICK" or source_of(row.get("Labels")) != "primary":      # the rebound list has a rule of its own
+            continue
+        earn = earnings_evidence(rows.get(sym), today, num(cal.get("earn_days")) if num(cal.get("earn_days")) is not None else 7.0, state, now)
+        x = (part.get(sym) or {}).get("dividend") or {}
+        word, known = plan_publication.dividend_answer(state.get("producer"), sym)
+        by = parse_date(x.get("on")) + _dt.timedelta(days=int(num(x["within"]))) if parse_date(x.get("on")) and num(x.get("within")) is not None else today
+        near = lambda days: [list(d) for d in days if today <= parse_date(d[0]) <= by]  # noqa: B023,E731 - in the days that a rule looks at
+        if out["fault"]:
+            why = "the calendar is not shown to be the whole work of the last run that asked the provider: %s" % out["fault"]
+        elif earn["state"] == "BLOCK" or not earn["eligible"]:
+            why = earn["why"]
+        elif word != "answered":
+            why = "the calendar's last request for its dividend gave no answer (%s)" % word
+        elif dividend_tab_fault(shown.get(plan_publication.security_key(sym)) or [], known, wrote, today):      # by the calendar's own word for the security (P1-4 of eaf15b1a)
+            why = dividend_tab_fault(shown.get(plan_publication.security_key(sym)) or [], known, wrote, today)
+        elif near([[a, b, c.upper()] for a, b, c in known]) != near(x.get("days") or []):
+            why = "its dividends are no longer those that it was sized on"
+        else:
+            why = ""
+        out["names"][sym] = why
+    return out
+
+
 def read_earnings(cal: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
     """1.38.0 [SELECTION-EVIDENCE] PURE: what the calendar holds of each name's next report - {SYMBOL: {"date": its day or None, "count": the
     stored day count or None, "failed": its row says that the provider gave nothing, "answer": how the calendar's own request for it went
@@ -2403,6 +2483,36 @@ def lot_ccy(symbol: str, ccy: Any) -> str:
     return "SAR" if s.endswith(".SR") else "USD" if s.endswith(".US") else ""
 
 
+LOT_SAYS = ("Symbol", "Status", "Buy Date")                         # what says whose a lot is, whether it is held, and since when
+
+
+def lots_header(values: Sequence[Sequence[Any]]) -> Tuple[Optional[int], Dict[str, int]]:
+    """1.40.1 PURE: table_index() of the lots when each of the three columns that say it stands there ONCE, else (None, {}): of two columns of
+    one name the first was believed, and the same lots in another order said another thing (P1-2 of ChatGPT's review of 27a64105)."""
+    h, col = table_index(values, LOT_SAYS)
+    return (h, col) if h is not None and all([text(c) for c in values[h]].count(n) == 1 for n in LOT_SAYS) else (None, {})
+
+
+def lot_date(v: Any) -> Optional[_dt.date]:
+    """1.40.1 PURE: the ONE day that the purchase cell of a lot says: a whole date, with or without a time of day, and nothing else in the cell.
+    parse_date() takes the first date that it finds in a text, so 2026-11-101 was the 10th, and "2026-11-09 or 2026-11-10" the 9th (P1-2
+    of ChatGPT's review of 4c22b9b2). None too for a date that two people read as two days: 11/10/2026."""
+    said, days = text(v), set()
+    for form in ("%Y-%m-%d", "%m/%d/%Y", "%d/%m/%Y"):
+        for time in ("", " %H:%M", " %H:%M:%S", "T%H:%M", "T%H:%M:%S"):
+            try:
+                days.add(_dt.datetime.strptime(said, form + time).date())
+            except ValueError:
+                continue
+    return days.pop() if len(days) == 1 else None
+
+
+def lot_day(v: Any, today: _dt.date) -> Optional[_dt.date]:
+    """1.40.1 PURE: the day that a lot was bought. None for a cell that says none (lot_date), or one that is still to come."""
+    d = lot_date(v)
+    return d if d is not None and d <= today else None
+
+
 def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown: int) -> Dict[str, Any]:
     """Active lots (symbol -> buy date, sector unknown), their SAR value, and names sold inside the cool-down.
     1.20.0 [LOT-AT-COST]: 'unvalued' is the cost in SAR of each Active lot with no market value yet (by symbol),
@@ -2431,7 +2541,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             continue
         status = text(cell(r, col.get("Status"))).lower()
         if status == "active":
-            bd = parse_date(cell(r, col.get("Buy Date"))) or _dt.date(1970, 1, 1)
+            bd = lot_day(cell(r, col.get("Buy Date")), today) or _dt.date(1970, 1, 1)      # held, and no word on whether since the plan's day: unsaid_lots()
             held[sym] = max(bd, held.get(sym, bd))
             mv += num(cell(r, col.get("Market Value SAR"))) or 0.0
             mv_by[sym] = mv_by.get(sym, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
@@ -2473,6 +2583,18 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             "ccy_by": ccy_by,
             "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold,
             "last_trip": last_trips(trips)}
+
+
+def lots_of(lots: Dict[str, Any], symbol: str) -> Tuple[str, Optional[int], str]:
+    """1.40.1 PURE: what the portfolio ledger (read_ledger_lots) says of the SECURITY of a name, however its lots spell it - (the name of a holding
+    or '', the days since it was sold inside the cool-down or None, the name of that sale). A holding of QQA was none of QQA.US (P1-3 of
+    ChatGPT's review of 4c22b9b2), and neither was its sale of yesterday (P1-3 of its review of ecee1f95: "The same security cannot regain
+    eligibility through a spelling change"). The name's own letters go first."""
+    own = plan_publication.security_key(symbol)
+    of = lambda names: sorted((s for s in names if s == symbol or plan_publication.security_key(s) == own), key=lambda s: (s != symbol, s))  # noqa: E731
+    recent = lots.get("recent") or {}
+    held, sold = of(lots.get("held") or {}), min(of(recent), key=lambda s: recent[s], default="")
+    return held[0] if held else "", recent.get(sold), sold
 
 
 def last_trips(trips: Dict[str, Dict[int, Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
@@ -2667,6 +2789,16 @@ def dividend_rows(div: Sequence[Sequence[Any]]) -> Dict[str, List[Tuple[Optional
     return out
 
 
+def dividend_tab_fault(rows: Sequence[Tuple[Optional[_dt.date], Optional[float], str]], known: Sequence[Sequence[Any]], wrote: bool, today: _dt.date) -> str:
+    """1.40.1 PURE: '' when what the dividend tab shows of a name (dividend_rows) is what the record of the calendar's run holds of it (known), else
+    that the two do not agree. wrote: that run wrote the tab. One rule for the cut (dividend_evidence) and for every reading of the
+    calendar after it (calendar_since; P1-3 of ChatGPT's review of b30e26fd)."""
+    held = [(parse_date(x[0]), x[1], x[2].upper()) for x in known]
+    same = lambda a, b: a[0] == b[0] and a[2] == b[2] and ((a[1] is None and b[1] is None) or (a[1] is not None and b[1] is not None and abs(a[1] - b[1]) <= 1e-6))  # noqa: E731
+    strange = any(not any(same(r, x) for x in held) and (wrote or r[0] is None or r[0] >= today) for r in rows)
+    return "the calendar's dividend tab and the record of its run do not agree on its dividends" if strange or (wrote and not rows and any(x[1] is not None for x in held)) else ""
+
+
 def dividend_evidence(symbol: str, ccy: str, price: Any, rows: Sequence[Tuple[Optional[_dt.date], Optional[float], str]], today: Optional[_dt.date], days_max: float,
                       offset: int, calendar: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """1.40.0 [DIVIDEND-EVIDENCE] PURE: one name of the main list against what the calendar's run KNOWS of its dividends - {"state": CLEAR (none in
@@ -2697,12 +2829,8 @@ def dividend_evidence(symbol: str, ccy: str, price: Any, rows: Sequence[Tuple[Op
         out["why"] = "the record of the calendar's run does not say how its dividend requests went"
         return out
     ahead = [(day, amount, money.upper()) for day, amount, money in ((parse_date(x[0]), x[1], x[2]) for x in known) if day >= today]
-    held = [(parse_date(x[0]), x[1], x[2].upper()) for x in known]
-    same = lambda a, b: a[0] == b[0] and a[2] == b[2] and ((a[1] is None and b[1] is None) or (a[1] is not None and b[1] is not None and abs(a[1] - b[1]) <= 1e-6))  # noqa: E731
-    wrote = plan_publication.dividend_tab_written(cal.get("producer"))
-    strange = [r for r in rows if not any(same(r, x) for x in held) and (wrote or r[0] is None or r[0] >= today)]
-    if strange or (wrote and not rows and any(x[1] is not None for x in held)):
-        out["why"] = "the calendar's dividend tab and the record of its run do not agree on its dividends"
+    out["why"] = dividend_tab_fault(rows, known, plan_publication.dividend_tab_written(cal.get("producer")), today)
+    if out["why"]:
         return out
     usable = lambda x: x[1] is not None and x[1] > 0 and x[2] == own  # noqa: E731
     left = lambda x: (x[0] - today).days  # noqa: E731
@@ -3021,10 +3149,12 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                                   k.get("cut_at")) if k.get("evidence") and "earnings" in k and not q.get("rebound") else None)
         divd = (k.get("dividends") or {}).get(text(q["symbol"]).upper()) if not q.get("rebound") else None      # 1.40.0 [DIVIDEND-EVIDENCE]
         deferred, gate, by_div = bool(reason), False, False
-        if q["symbol"] in lots.get("held", {}):
-            reason = "already held"
-        elif q["symbol"] in lots.get("recent", {}):
-            reason = "sold %d day(s) ago (cool-down %d days)" % (lots["recent"][q["symbol"]], k["cooldown"])
+        holding, sold_ago, sale_as = lots_of(lots, q["symbol"])                   # 1.40.1: by the security, however its lots spell it
+        as_ = lambda name: "" if name == q["symbol"] else " (the portfolio ledger has it as %s)" % name  # noqa: E731
+        if holding:
+            reason = "already held" + as_(holding)
+        elif sold_ago is not None:
+            reason = "sold %d day(s) ago (cool-down %d days)%s" % (sold_ago, k["cooldown"], as_(sale_as))
         elif not c["price"] or c["price"] <= 0:
             reason = "no price on its source page"
         elif c["ccy"] not in k["ccy"]:
@@ -3258,9 +3388,17 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     held_max = int(k.get("sector_held_max", 0) or 0)                              # 1.10.0 [SECTOR-HELD]
     held_sec: Dict[str, int] = {}
     if held_max > 0:
-        for sym in lots.get("held", {}):
-            hs = sector_key(text((sources.get(sym) or {}).get("sector")))           # 1.10.1: GICS name
+        # 1.40.1 (P1-2 of ChatGPT's review of f24b1f11): a holding is counted in the sector of its SECURITY, however its lot spells it, and once.
+        # Where the source rows of one security name different sectors, no order of the rows decides which one is so: the holding is counted
+        # once in each of them (P1-2 of its review of ad15fd36: "withhold any purchase whose eligibility depends on resolving that
+        # disagreement in its favor"). A row without a sector says nothing, and two spellings of one sector are one (sector_key: 1.10.1)
+        said: Dict[str, set] = {}
+        for sym, src_ in sources.items():
+            hs = sector_key(text(src_.get("sector")))
             if hs:
+                said.setdefault(plan_publication.security_key(sym), set()).add(hs)
+        for own in sorted({plan_publication.security_key(sym) for sym in lots.get("held", {})}):
+            for hs in sorted(said.get(own, ())):
                 held_sec[hs] = held_sec.get(hs, 0) + 1
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))
@@ -3826,7 +3964,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
     the names the engine's list already carries (its own pass decided them); `per` = the day's picks by sector."""
     rows: List[Dict[str, Any]] = []
     left: Dict[str, int] = {}
-    known = {text(x).upper() for x in seen}
+    known = {plan_publication.security_key(x) for x in seen}                  # 1.40.1 (P1-2 of ecee1f95): by the security, however either list spells it
 
     def leave(why: str) -> None:
         left[why] = left.get(why, 0) + 1
@@ -3836,7 +3974,7 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
         src = sources.get(sym) or {}
         price, high = num(src.get("price")), r.get("high52")
         sec = r.get("sector") or src.get("sector") or ""
-        if sym in known:
+        if plan_publication.security_key(sym) in known:
             leave("on the engine's list")
         elif not price or price <= 0 or not high or high <= 0:
             leave("no price today or no 52-week high")
@@ -4024,6 +4162,48 @@ def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt
         "price %s is below the entry zone, above the stop" % fmt(price)
 
 
+def stop_crossed(ticket: Dict[str, Any], price: Any, quote_at: Optional[_dt.datetime], used_at: Optional[_dt.datetime], max_age_h: Any) -> bool:
+    """1.40.1 PURE: is this price, of quote_at and read at used_at, at or below the stop of the ledger's row (ticket)? pick_status() on the price
+    alone, with nothing in front of it: a report that is near is named before the stop, and the words of a status say one of its reasons
+    (P1-3 of ChatGPT's review of eaf15b1a: "The displayed reason must not determine whether a price crossed a stop"). A price without a
+    time, of a later time than the look, or older than the plan's own limit (max_age_h) shows nothing; one from before the ex-date is
+    read less the dividend that the levels were lowered by, as refresh_status() reads it."""
+    px, day, stop = num(price), parse_date(ticket.get("Plan Date")), num(ticket.get("Stop"))
+    if px is None or day is None or stop is None or stop <= 0 or quote_at is None or used_at is None or quote_at > used_at:
+        return False
+    amt = pre_exdiv_amount(text(ticket.get("Labels")), quote_at, day, session_market(ticket.get("Symbol"), text(ticket.get("Ccy"))))
+    row = {"symbol": text(ticket.get("Symbol")).upper(), "stop": stop, "zone_low": num(ticket.get("Zone Low")) or 0.0, "zone_high": num(ticket.get("Zone High")) or 0.0}
+    limit = num(max_age_h)
+    return pick_status(row, round(px - amt, 4) if amt and px > amt else px, {}, day, None, 0, "VERIFIED", quote_at, used_at, 96.0 if limit is None else limit, True)[0] == "INVALIDATED"
+
+
+def unsaid_lots(values: Sequence[Sequence[Any]], names: Sequence[str], today: _dt.date) -> List[str]:
+    """1.40.1 PURE: those of `names`, the picks of `today`, that the cost table names while it does not say whether they were bought: it has no
+    header that says whose its lots are (lots_header), or a lot of the name has a status that is none, or is Active without a day on
+    which it can have been bought. EXECUTED comes before a stop, so a look that cannot tell it takes no purchase back (P1-2 of ChatGPT's
+    review of 3b824b62) and gives no verdict at all (P1-1 and P1-2 of its review of 27a64105: "An ambiguous lot cannot establish EXECUTED").
+    A lot that does say that the name was bought today decides for it, whatever stands beside it. Any other fault of the table, a money
+    column that is gone, stands in the way of nothing.
+    WHOSE A LOT IS, is said by the security and not by the letters (P1-3 of its review of 4c22b9b2; plan_publication.security_key): QQA is a lot
+    of QQA.US, and QQAB.US is none. Only the pick's own spelling can say that it was bought; under another one a lot that is held says that
+    nothing is known, whatever its day is: the pick may be a second purchase of what is held already."""
+    key, h, col = plan_publication.security_key, *lots_header(values)
+    if h is None:
+        there = {key(c) for r in values for c in r if text(c)}                   # wherever the table names it
+        return sorted(n for n in set(names) if key(n) in there)
+    unsaid, bought, alike = set(), set(), {}
+    for r in list(values)[h + 1:]:
+        sym, status, day = text(cell(r, col["Symbol"])).upper(), text(cell(r, col["Status"])).lower(), lot_day(cell(r, col["Buy Date"]), today)
+        if not sym or status == "inactive":
+            continue
+        alike.setdefault(key(sym), set()).add(sym)
+        if status != "active" or day is None:
+            unsaid.add(sym)
+        elif day == today:
+            bought.add(sym)
+    return sorted(n for n in set(names) - bought if n in unsaid or alike.get(key(n), {n}) - {n})
+
+
 def fmt(v: Any, nd: int = 2) -> str:
     x = num(v)
     return "" if x is None else ("{:,.%df}" % nd).format(x)
@@ -4100,12 +4280,12 @@ def bought_lots(values: Sequence[Sequence[Any]]) -> Dict[Tuple[str, str], Dict[s
     {'shares': the shares bought that day (0 when the ledger does not say), 'lots': the lot keys
     'SYMBOL|date|price'}. A row without a symbol or a buy date is not a lot."""
     out: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    h, col = table_index(values, ("Symbol", "Status", "Buy Date"))
+    h, col = lots_header(values)
     if h is None:
         return out
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
-        bd = parse_date(cell(r, col.get("Buy Date")))
+        bd = lot_date(cell(r, col.get("Buy Date")))
         if not sym or bd is None:
             continue
         shares = num(cell(r, col.get("Shares")))
@@ -4201,16 +4381,23 @@ def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
     return out
 
 
+UNSAID = "the portfolio ledger names it and does not say whether it was bought"
+
+
 def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]],
                    cal: Dict[str, Dict[str, Any]], held: Dict[str, _dt.date], plan_date: _dt.date,
                    earn_guard: int, stamp: str, live: Optional[Dict[str, str]] = None,
                    now: Optional[_dt.datetime] = None, max_age_h: float = 0.0, need_time: bool = False,
                    ticket: bool = False, future_min: float = 0.0,
-                   revoke: Optional[Dict[str, str]] = None, fill_wins: bool = False) -> None:
+                   revoke: Optional[Dict[str, str]] = None, fill_wins: bool = False, unsaid: Sequence[str] = ()) -> None:
     for d in day_rows:
         if text(d["Kind"]) != "PICK":
             continue
         sym = text(d["Symbol"]).upper()
+        if sym in unsaid:                                              # 1.40.1: bought or not? This look cannot say (unsaid_lots), so it gives no verdict
+            if text(d["Status"]) not in ("EXECUTED", "INVALIDATED"):
+                d["Status"], d["Status Reason"], d["Status At (Riyadh)"] = "CHECK", UNSAID, stamp
+            continue
         if fill_wins and text(d["Status"]) == "INVALIDATED":           # 1.34.0 [FILL-WINS] (CG-24, CG-48)
             bd = held.get(sym)
             if bd is not None and bd >= plan_date:                     # the broker's fact wins; the reason is kept
@@ -4647,13 +4834,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         _out("forecast record whole: built %s (%s h before the cut), scored through %s (%s US session(s) behind), %d row(s)" % (
                             k["record_state"].get("built"), k["record_state"].get("age_h"), k["record_state"].get("through"),
                             k["record_state"].get("sessions_behind"), k["record_state"].get("rows") or 0))
-                made_by = None                                         # ruling i on 5b57d31b: the calendar's own run, by its record
+                made_by, begun = None, None                            # ruling i on 5b57d31b: the calendar's own run, by its record
                 if k.get("evidence"):
-                    try:
-                        made_by = plan_publication.read_producer(_read(book, plan_publication.producer_tab("calendar_sync"), "A1:C2") or [], "calendar_sync")
-                    except Exception as e:  # noqa: BLE001 - a record that was not read shows nothing: names without a row cannot wait by rule
-                        _out("calendar: the record of the run that made it was not read (%s)" % type(e).__name__)
-                k["earnings"], k["calendar"] = read_earnings(events[0]), plan_publication.calendar_state(events[0], cut_moment, made_by, PAGE)      # 1.38.0
+                    made_by, begun = read_calendar_run(book)             # 1.40.1 [FAILED-PUBLICATION]
+                k["earnings"], k["calendar"] = read_earnings(events[0]), dict(plan_publication.calendar_state(events[0], cut_moment, made_by, PAGE, begun), earn_days=k["earn_days"])      # 1.38.0
                 if k.get("loss_limit", "off") != "off":                  # 1.19.0 [LOSS-LIMIT]: one read per cut
                     try:
                         twr = read_twr(_read(book, NAV_TAB, "A1:B3000"))
@@ -4890,10 +5074,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if revoke:
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
         used_at = clock()                                                       # 1.37.0: no price of this look may be of a later time
+        unsaid = unsaid_lots(lot_grid, [text(d["Symbol"]).upper() for d in today_rows if text(d["Kind"]) == "PICK"], today)      # 1.40.1: before anything is said to be bought
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
                        now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
                        ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke,    # 1.26.0
-                       fill_wins=bool(k.get("fill_wins")))                                     # 1.34.0
+                       fill_wins=bool(k.get("fill_wins")), unsaid=unsaid)                      # 1.34.0
         first = today_rows[0]
         info["headline"] = "Plan of %s · cut %s Riyadh from the main page's render of %s (%s) · status " \
                            "checked %s" % (day, text(first["Cut At (Riyadh)"]), text(first["Source Render"]),
@@ -4901,7 +5086,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         info["money"] = money_line(today_rows, "each stop is the Exit Plan's first stop for the pick"
                                    if k.get("stop_match") == "on" else "stop %s%% under the entry" % fmt(k["stop_pct"], 0))
     else:
-        used_at = clock()
+        used_at, unsaid = clock(), []
         info["headline"] = "Plan of %s · not cut yet · checked %s Riyadh" % (day, stamp)
         _out(info.get("no_picks", "no plan"))
     detail = log_detail()                                                            # 1.10.2 [LOG-PRIVACY]
@@ -4950,7 +5135,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     _out("wrote %d ledger row(s) and the %s page" % (len(all_rows), PAGE_TAB))
     if k.get("publication"):
         write_publication(book, day, clock(), cut_kind, state, today_rows, sources, cal, at_cut, plan_publication.day_rows(ledger_grid, day),
-                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables)
+                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables, unsaid)
     return 0, bool(today_rows)
 
 
@@ -5048,7 +5233,8 @@ def cash_evidence(cash: float, source: str, panel: Optional[float], snap: Option
 
 def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Dict[str, Any], today_rows: Sequence[Dict[str, Any]],
                       sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], at_cut: Dict[str, Any], before: Sequence[Sequence[str]],
-                      board_now: Dict[str, Any], used_at: Optional[_dt.datetime] = None, tables: Optional[Dict[str, Any]] = None) -> bool:
+                      board_now: Dict[str, Any], used_at: Optional[_dt.datetime] = None, tables: Optional[Dict[str, Any]] = None,
+                      unsaid: Sequence[str] = ()) -> bool:
     """1.37.0 [PUBLICATION]: the record of this publication (scripts/plan_publication.py), written last and made from the day's record before
     it. A fault is said and changes nothing: the page and the ledger are written."""
     from scripts import sheets_quota  # noqa: PLC0415
@@ -5056,6 +5242,9 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
     root, env = Path(__file__).resolve().parents[1], dict(os.environ)
     look = dict(who, tables=tables, used_at=plan_publication.stamp(used_at or at), names=evidence_of([text(d["Symbol"]) for d in today_rows], sources, cal), board=dict(board_now, whole=bool(
         board_now["whole"] and state["verified"] and state["finished"] and state["today"])))
+    look["crossed"] = [text(d["Symbol"]).upper() for d in today_rows if stop_crossed(d, (sources.get(text(d["Symbol"]).upper()) or {}).get("price"),
+                       (sources.get(text(d["Symbol"]).upper()) or {}).get("quote_at"), used_at or at, knobs()["quote_max_h"])]      # 1.40.1: also of a pick that has another reason already
+    look["unsaid"] = list(unsaid)                                              # 1.40.1: bought or not? EXECUTED comes before a stop
     try:
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:

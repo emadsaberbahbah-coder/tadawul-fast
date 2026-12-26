@@ -463,7 +463,7 @@ def test_d9_pure_helpers(monkeypatch):
         assert sync._dividends_enabled() is armed, word
     monkeypatch.setenv("TFB_CAL_DIVIDENDS_SHEET", "Divs_Test")
     assert sync._dividends_sheet() == "Divs_Test"
-    assert sync.__version__ in ("1.3.2", "1.3.3", "1.3.4", "1.3.5", "1.3.6") and len(sync.DIV_HEADERS) == 10
+    assert sync.__version__ in ("1.3.2", "1.3.3", "1.3.4", "1.3.5", "1.3.6", "1.3.7") and len(sync.DIV_HEADERS) == 10
 
 
 def test_d10_workflow_mapping_and_pins():

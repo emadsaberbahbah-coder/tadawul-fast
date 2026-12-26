@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
 
+v1.1.2 (2026-12-24) - A RUN OF THE CALENDAR THAT ASKED AND PUBLISHED NOTHING (ChatGPT's ruling before the freeze: "a known failed
+publication must prevent fresh economic authorization"). The run leaves a mark before it asks the provider (ATTEMPT_TAB, attempt_cells)
+under a name of its own; its record carries the same name, and the cut keeps both. one_run_fault() holds the calendar to them: a page, a
+record and a mark that are not of ONE run, or not there, say that a run may have read something that no page and no record holds - a nearer
+report, perhaps. The list that the calendar serves then decides nothing, whatever its names say, and leaves no seat to the rebound list
+(technical; P1-4 of ChatGPT's review of b30e26fd for a mark that is missing and for a page of another run). The calendar's record is
+written for every run that wrote its page, also when the page reads as before, and by no run that a newer one has overtaken (main).
+The record keeps the first look on whole prices that shows a pick at or under its stop ("crossings"), also of a pick that another reason had
+turned away before (P1-3 of its review of ef43203f). What is damaged in the lots says nothing of a price; a look whose lots name a pick and do
+not say whether it was bought names it ("unsaid"), for that comes before its stop (P1-2 of its review of 3b824b62).
 v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
 name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
 list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
@@ -124,7 +134,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from scripts import us_sessions  # noqa: E402
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 TAB = "_Plan_Publication"
 FORMAT = "1"
 COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
@@ -229,10 +239,19 @@ def board_head(board: Sequence[Sequence[Any]], title: str) -> Optional[int]:
     return next((n for n in range(start + 1, min(start + 4, len(rows))) if "Symbol" in rows[n] and "Rank" in rows[n]), None)
 
 
+def repeated(names: Sequence[str]) -> int:
+    """1.1.2 PURE: how many of these names are a security that another one of them is already: QQA-B.US and QQA.B.US, each ranked and priced, were
+    two places of one list and two purchases (P1-2 of ChatGPT's review of ecee1f95: "Apply the security identity to recommendation uniqueness
+    as well. I prefer a technical list when two independently presented candidate rows are the same security and the evidence does not
+    establish which row governs"). QQA-B.US and QQAB.US are two securities."""
+    return len(names) - len({security_key(n) for n in names})
+
+
 def board_state(board: Sequence[Sequence[Any]], title: str, read: Sequence[str]) -> Dict[str, Any]:
     """What the main page's table was: {"titles", "declared", "header", "ranked", "read", "whole"}. Whole: one title that counts its names, the
     header under it with every column that the plan reads, and that many names read, none of them twice, and as many ranked rows down to
-    the next section: a blank row does not end the table (P1-6 of da0d4ce1)."""
+    the next section: a blank row does not end the table (P1-6 of da0d4ce1). "twice", of a table that is whole but for that: its rows that are a
+    security of another row (repeated)."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in board]
     at = [n for n, r in enumerate(rows) if any(c.startswith(title) for c in r)]
     m = re.search(r"\((\d+)\)\s*$", next((c for c in rows[at[0]] if c.startswith(title)), "")) if at else None
@@ -251,8 +270,15 @@ def board_state(board: Sequence[Sequence[Any]], title: str, read: Sequence[str])
         c = r[rows[head].index("Rank")] if len(r) > rows[head].index("Rank") else ""
         ranked += bool(re.fullmatch(r"[0-9]+(?:\.0+)?", c))
     declared = int(m.group(1)) if m else None
-    return {"titles": len(at), "declared": declared, "header": header, "ranked": ranked, "read": len(read),
-            "whole": len(at) == 1 and header and declared is not None and declared == ranked == len(read) == len(set(read))}
+    counted = len(at) == 1 and header and declared is not None and declared == ranked == len(read) == len(set(read))
+    twice = repeated(read) if counted else 0
+    return {"titles": len(at), "declared": declared, "header": header, "ranked": ranked, "read": len(read), "whole": counted and not twice, **({"twice": twice} if twice else {})}
+
+
+def board_fault(said: Any) -> str:
+    """1.1.2 PURE: '' when the main page's table was whole at the cut (board_state), else why not - one word for the plan and for the receipt."""
+    said = said if isinstance(said, dict) else {}
+    return "" if said.get("whole") is True else "rows of the main page's table are one security under two spellings" if said.get("twice") else "the main page's table was not whole at the cut"
 
 
 def table_state(name: str, grid: Sequence[Sequence[Any]], raw: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
@@ -289,6 +315,13 @@ def table_state(name: str, grid: Sequence[Sequence[Any]], raw: Optional[Sequence
     return out
 
 
+def price_tables_fault(said: Any) -> str:
+    """1.1.2 PURE: what tables_fault() said of a look (its "tables_fault"), without what it said of the tables that hold no price: the calendar and
+    the dividend tab (P1-2 of ChatGPT's review of b30e26fd), and the lots (P1-2 of its review of 3b824b62) - a gain that cannot be read says nothing
+    of a price under its stop. What the lots do say, that a pick was bought, comes before a stop: see daily_plan.unsaid_lots()."""
+    return "" if set(str(said).rsplit(": ", 1)[-1].split(", ")) <= {t for t, columns in TABLES.items() if columns is not _PRICED} else str(said)
+
+
 def tables_fault(tables: Optional[Dict[str, Any]]) -> str:
     """'' when every table that a look of the plan read was whole, else which was not."""
     bad = [t for t in TABLES if ((tables or {}).get(t) or {}).get("whole") is not True]
@@ -298,14 +331,14 @@ def tables_fault(tables: Optional[Dict[str, Any]]) -> str:
 def rebound_state(grid: Sequence[Sequence[Any]], read: Sequence[str]) -> Dict[str, Any]:
     """What the rebound list's table was: {"tables", "places", "read", "whole"}. Whole: one table, every place of it was read, and
     they are as many as the page says, once, that it lists - none is said too - with the places 1, 2, 3 and so on, under a header with
-    every column that the plan reads, once."""
+    every column that the plan reads, once, and none of its names is the security of another one (repeated)."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in grid]
     at = [n for n, r in enumerate(rows) if r and r[0] == "List" and "Symbol" in r]
     ranks = [int(float(r[0])) for r in rows[at[0] + 1:] if r and re.fullmatch(r"[0-9]+(?:\.0+)?", r[0])] if at else []
     places, header = len(ranks), bool(at) and all(rows[at[0]].count(c) == 1 for c in REBOUND_COLUMNS)
     said = [int(m.group(1)) for r in rows for m in [re.search(r"\| on the list (\d+)$", r[0] if r else "")] if m]
     return {"tables": len(at), "header": header, "places": places, "declared": said[0] if len(said) == 1 else None, "read": len(read),
-            "whole": len(at) == 1 and header and places == len(read) == len(set(read)) and said == [places] and ranks == list(range(1, places + 1))}
+            "whole": len(at) == 1 and header and places == len(read) and not repeated(read) and said == [places] and ranks == list(range(1, places + 1))}
 
 
 def _sha(v: Any) -> str:
@@ -627,6 +660,8 @@ def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], 
         return "the record of the calendar's run has no time"
     if cut is None or at > cut or (cut - at).total_seconds() / 3600.0 > CALENDAR_MAX_H:
         return "the calendar's run is of a later time than the cut, or of more than %g hours before it" % CALENDAR_MAX_H
+    if attempt_fault(producer, producer.get("begun")):                        # 1.1.2: is the last run that asked the provider the one that this record speaks of?
+        return attempt_fault(producer, producer.get("begun"))
     files_ = producer.get("files") if isinstance(producer.get("files"), dict) else {}
     if set(files_) != set(PRODUCERS["calendar_sync"]) or None in files_.values():
         return "the code of the calendar's run is not known"
@@ -635,6 +670,31 @@ def harvest_fault(producer: Any, page_sha256: Any, cut: Optional[_dt.datetime], 
     if page not in pages or took.get("reports") is not True:
         return "the calendar's run does not say that it harvested the page %s and how each request went" % page
     return ""
+
+
+def attempt_fault(producer: Any, begun: Any) -> str:
+    """1.1.2 PURE: '' when the last run of the calendar that asked the provider (begun: read_attempt()) is the very run whose record this is, else
+    why that is not known. The two are ONE RUN by the name that the run gave itself, and by nothing else (P1-3 of ChatGPT's review of
+    0ee57970: with times alone a run that began in the second of the last record, or whose record was written after a newer run had begun,
+    passed for the newest)."""
+    if not isinstance(begun, dict) or not begun.get("id") or when_utc(begun.get("at")) is None:
+        return "the mark of the calendar's last run is not there, or not whole: whether a later run asked the provider is not known"
+    if not isinstance(producer, dict) or producer.get("attempt") != begun["id"]:
+        return "a later run of the calendar (begun %s) asked the provider and left no record: what it read of a report or a dividend is not known" % begun["at"]
+    at = when_utc(producer.get("at"))
+    return "the calendar's record is of an earlier time than the mark of its own run" if at is None or at < when_utc(begun["at"]) else ""
+
+
+def one_run_fault(cal: Dict[str, Any]) -> str:
+    """1.1.2 PURE: '' when the page of the calendar that was read, the record of the run that made it and the mark of the last run that asked are of ONE run
+    (cal: calendar_state()'s), else which is not. P1-4 of ChatGPT's review of b30e26fd: "Require the page, producer record and attempt to
+    agree before seat allocation, independently of the exemption for a protective earnings BLOCK"."""
+    made = cal.get("producer")
+    if not isinstance(made, dict):
+        return "the run that made the calendar left no record"
+    if not cal.get("page_sha256") or made.get("page_sha256") != cal["page_sha256"]:
+        return "the calendar is not the page that its run's record speaks of"
+    return attempt_fault(made, cal.get("begun"))
 
 
 def producer_kept(producer: Any) -> Optional[Dict[str, Any]]:
@@ -647,14 +707,14 @@ def producer_kept(producer: Any) -> Optional[Dict[str, Any]]:
     return dict(producer, harvest={k: v for k, v in took.items() if k not in ("dates", "sources", "unread")}) if isinstance(took, dict) else dict(producer)
 
 
-def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None, producer: Any = None, page: str = "") -> Dict[str, Any]:
+def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = None, producer: Any = None, page: str = "", begun: Any = None) -> Dict[str, Any]:
     """1.1.0: the health of the earnings calendar as its own rows say it: {"rows", "failed": the rows whose Source says that the provider gave nothing,
     "answers": how many rows of each outcome (earnings_answer), "newest": the latest time on the page - of a date that was seen or of a
     request, "age_h", "fresh", "why"}. A page without a Source column says nothing of its health: "said" is False. With `at` (the cut),
     "fresh" says that the newest time still stands (answer_age). A time on the page that is no time (P2 of 5b57d31b) is a fault of the page:
     not fresh. With `page` (the page whose names the cut judges), "complete" says whether the calendar is demonstrably the whole work of
     one run that harvested that page (harvest_fault, on `producer`: the run's own record) - what a name WITHOUT a row is read by; the
-    record and the digest of the page as read are kept beside it."""
+    record and the digest of the page as read are kept beside it, and (1.1.2) the mark of the last run that asked the provider (begun)."""
     rows = [[str("" if c is None else c).strip() for c in r] for r in list(grid)]
     n = next((i for i, r in enumerate(rows[:8]) if "Symbol" in r and "Source" in r), None)
     if n is None:
@@ -680,7 +740,8 @@ def calendar_state(grid: Sequence[Sequence[Any]], at: Optional[_dt.datetime] = N
             out["age_h"] = round((at - when_riyadh(out["newest"])).total_seconds() / 3600.0, 2)
         out["fresh"] = not wrong
         if page:
-            out["page"], out["page_sha256"], out["producer"] = page, page_sha(grid, "calendar_sync"), producer_kept(producer)
+            out["page"], out["page_sha256"], out["begun"] = page, page_sha(grid, "calendar_sync"), begun
+            out["producer"] = producer_kept(dict(producer, begun=begun) if isinstance(producer, dict) and begun is not None else producer)
             out["complete_why"] = (wrong and "the calendar: " + wrong) or harvest_fault(out["producer"], out["page_sha256"], at, page)
             out["complete"] = not out["complete_why"]
     return out
@@ -838,7 +899,14 @@ def technical(cut: Dict[str, Any]) -> Dict[str, str]:
     both = both or (tables_fault(cut.get("tables")) if "tables" in cut else "")
     kept_ = (cut.get("evidence") or {}).get("retention") if isinstance(cut.get("evidence"), dict) else None
     both = both or (str(kept_.get("fault") or "") if isinstance(kept_, dict) else "")      # P1-2 of da2b4d5e: the ledger contradicts the proved decision of the session before
-    out["primary"] = both or ("" if (said.get("primary") or {}).get("whole") is True else "the main page's table was not whole at the cut")
+    out["primary"] = both or board_fault(said.get("primary"))
+    cal = (cut.get("evidence") or {}).get("calendar") if isinstance(cut.get("evidence"), dict) else None
+    if isinstance(cal, dict):
+        # 1.1.2 (P1-2 of 0ee57970, P1-4 of b30e26fd): a run that asked and published nothing may have read that the report of a name has MOVED: the
+        # page that was left blocked QQA on it, nothing else of the main list needed the calendar, and its seat went to the rebound list.
+        # Whom the main list would have taken is not known, so neither is what it leaves. Without a mark, or beside another run's record,
+        # nobody can say that this did not happen.
+        out["primary"] = out["primary"] or one_run_fault(cal)
     second = said.get("rebound_list") or {}
     if second.get("mode") != "off":
         out["rebound_list"] = both or ("" if second.get("whole") is True else "the rebound list was not whole at the cut: %s" % (second.get("why") or "not read"))
@@ -1006,10 +1074,20 @@ def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[st
                 said = (look.get("names") or {}).get(x[at["Symbol"]].upper()) or {}
                 moves.append({"row": n, "symbol": x[at["Symbol"]], "from": was, "to": x[at["Status"]], "at": look["at"], "used_at": look.get("used_at") or look["at"], "price": said.get("price"), "quote_at": said.get("quote_at"), "row_at": said.get("row_at"),
                               "why": x[at["Status Reason"]] if "Status Reason" in at else ""})
+    # 1.1.2 (P1-3 of eaf15b1a): a pick that is INVALIDATED keeps its word and is looked at no more; that its price crossed its stop is kept beside, from the
+    # first look on whole prices that shows it: the price may have come back at the next one. Not of a pick that the lots name without a word on whether
+    # it was bought (unsaid): that comes before a stop, and a later look may read it (P1-2 of 3b824b62)
+    torn_tables, crossed, stops = tables_fault(look.pop("tables", None)), look.pop("crossed", None) or [], list((old or {}).get("crossings") or [])
+    unsaid = look.pop("unsaid", None) or []
+    for n, x in enumerate(after) if not price_tables_fault(torn_tables) else ():
+        sym = x[at["Symbol"]].upper() if "Symbol" in at else ""
+        if sym in crossed and sym not in unsaid and n not in {c["row"] for c in stops}:
+            said = (look.get("names") or {}).get(sym) or {}
+            stops.append({"row": n, "symbol": x[at["Symbol"]], "at": look["at"], "used_at": look.get("used_at") or look["at"], "price": said.get("price"), "quote_at": said.get("quote_at")})
     look = dict(look, made=bool(cut) and cut is not first)                    # did this look make the cut that stands?
-    mine = {"at": look["at"], "tables_fault": tables_fault(look.pop("tables", None)), "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root))}
+    mine = {"at": look["at"], "tables_fault": torn_tables, "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root)), **({"unsaid": unsaid} if unsaid else {})}
     return {"format": FORMAT, "plan_date": day, "cut": cut, "earlier": earlier, "stood": stood, "broken": broken, "status": dict(look, rows=len(after), rows_sha256=digest(after)),
-            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves}
+            "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves, **({"crossings": stops} if stops else {})}
 
 
 def settings(env: Dict[str, str]) -> Dict[str, str]:
@@ -1079,7 +1157,7 @@ def source_faults(record: Dict[str, Any]) -> Dict[str, str]:
     cut, out = record.get("cut") or {}, {}
     said = cut.get("sources") or {}
     whole = (said.get("primary") or {}).get("whole") is True
-    out["primary"] = "" if whole else "the main page's table was not whole at the cut"
+    out["primary"] = board_fault(said.get("primary"))
     if whole and cut.get("state") == "empty" and ((record.get("status") or {}).get("board") or {}).get("whole") is not True:
         out["primary"] = "the main page was not whole at the last look of a day without a name"
     late = "the last look of a day without a name made no cut: it says nothing of the lists" if cut.get("state") == "empty" and (record.get("status") or {}).get("made") is not True else ""
@@ -1123,6 +1201,29 @@ def record_age_fault(cut: Dict[str, Any], source: str) -> str:
 
 def producer_tab(name: str) -> str:
     return "_Run_" + name
+
+
+ATTEMPT_TAB = "_Run_calendar_sync_begun"                                  # 1.1.2: private; one row: the calendar's last run that asked the provider
+
+
+ATTEMPT_RANGE = "A1:D2"
+_ATTEMPT_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def attempt_cells(at: _dt.datetime, run_id: Any = None, attempt: str = "") -> List[List[str]]:
+    """1.1.2: the mark that a run of the calendar leaves before it asks the provider. attempt: the name that the run gives itself, new for every
+    run (a workflow that is run again has the run id of the first); its record carries the same."""
+    return [["Calendar run begun", stamp(at), str(run_id or ""), str(attempt or "")]]
+
+
+def read_attempt(grid: Sequence[Sequence[Any]]) -> Optional[Dict[str, Any]]:
+    """1.1.2 PURE: that mark - {"at", "run_id", "id"}; None when no run has left one. What is there and is no whole mark has no name ("id": None):
+    something began, and what is not known."""
+    cells = [str("" if c is None else c).strip() for r in list(grid)[:1] for c in list(r)[:4]] + ["", "", "", ""]
+    if not any(str("" if c is None else c).strip() for r in grid for c in r):
+        return None
+    whole = cells[0] == "Calendar run begun" and when_utc(cells[1]) is not None
+    return {"at": cells[1] if whole else None, "run_id": cells[2] or None, "id": cells[3] if whole and _ATTEMPT_ID.fullmatch(cells[3]) else None}
 
 
 def page_sha(grid: Sequence[Sequence[Any]], name: str) -> str:
@@ -1231,10 +1332,20 @@ def main(argv: Optional[Sequence[str]] = None, *, book: Any = None, now: Optiona
         book = book if book is not None else sheets_quota.call(_open_book, time.sleep, out, "opening the workbook")
         page = sheets_quota.call(lambda: _read(book, *PAGES[a.producer]), time.sleep, out, "reading the page back")
         there = read_producer(_read(book, producer_tab(a.producer), "A1:C2") or [], a.producer)
-        if there is not None and there.get("page_sha256") == page_sha(page, a.producer):
+        same = there is not None and there.get("page_sha256") == page_sha(page, a.producer)
+        why = proved(a.producer, page, env.get(PROOF))
+        if a.producer == "calendar_sync" and not why:
+            # 1.1.2 (P1-3 of 0ee57970): a run that wrote the page anew, word for word, is still another run - it asked, and its record says
+            # so. And a run whose record comes after a newer one has begun is not the last: it leaves none, the newer run's word is awaited.
+            # (Without any mark on the workbook the record is written, and its reader refuses it: attempt_fault.)
+            mine, begun = proof_extra(env.get(PROOF)).get("attempt"), sheets_quota.call(lambda: read_attempt(_read(book, ATTEMPT_TAB, ATTEMPT_RANGE) or []), time.sleep, out, "reading the mark of the last run")
+            if begun is not None and (not mine or begun.get("id") != mine):
+                out("no record: another run of the calendar has begun since this one asked, or this one gave itself no name")
+                return 0
+            same = same and there.get("attempt") == mine
+        if same:
             out("the page is as it was: the record of the run that made it stays")
             return 0
-        why = proved(a.producer, page, env.get(PROOF))
         if why:
             out("no record: %s" % why)
             return 0
