@@ -108,6 +108,11 @@ P1, a withdrawal that another job has proved meanwhile. `withdraw()` knew what w
 
 The reviewer's suite stands byte for byte in `tests/test_attempt_review_6d1a28f1.py` (sha256 85b9c1bf...): 16 passed.
 
+## After the review of 2c768ec7 (HOLD: 4 of the reviewer's 8 cases failed)
+P1, a withdrawal that another run finished while this one read it back. The store and the clock were read again, but the event was kept out of the list whose length decides on the last look at the calendar, so the main list could be granted with an answer that was older than the withdrawal. The event is now in that list, whoever did the work; only the run's word and its message leave it out.
+
+The reviewer's suite stands byte for byte in `tests/test_attempt_review_2c768ec7.py` (sha256 5a8436d0...): 8 passed. The fault that had survived in the last round has its own case now, from the reviewer's description: a proof that arrives on the third reading, seven seconds before the open.
+
 ## What leaves no mark
 A dry run; a run with `TFB_PLAN_PUBLICATION` off; a run that stops before it asks (a decision page that is not whole). Those know nothing new, and the last whole page stands for its 36 hours.
 
@@ -116,7 +121,7 @@ A run that fails after it asked makes the next day's main list technical unless 
 The first run after the merge gives the mark and the record their names. Until it has published, the main list's day is technical.
 
 ## Tests
-`tests/test_calendar_attempts.py`: 976 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py`, `_4c22b9b2.py`, `_ecee1f95.py`, `_f24b1f11.py`, `_ad15fd36.py`, `_8cec5573.py`, `_365e9dfd.py`, `_bdfc33ba.py`, `_da09f1f8.py` and `_6d1a28f1.py`: the reviewer's 10, 24, 19, 17, 10, 21, 22, 23, 20, 26, 8, 12, 33, 15 and 16, byte for byte. For the last round: sixty random orders of runs, loads under way, loads that failed and loads that ended, after each of which the two readers say the same, a list keeps what it had, and two lists that hold one security never have theirs together; 18 of the sixty fail on ad15fd36. 303 deliberate faults, 302 caught; the other one (`due()` without its look at what another job has proved) costs a reading and changes no result, because the look right before the proof is there. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
+`tests/test_calendar_attempts.py`: 984 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py`, `_4c22b9b2.py`, `_ecee1f95.py`, `_f24b1f11.py`, `_ad15fd36.py`, `_8cec5573.py`, `_365e9dfd.py`, `_bdfc33ba.py`, `_da09f1f8.py`, `_6d1a28f1.py` and `_2c768ec7.py`: the reviewer's 10, 24, 19, 17, 10, 21, 22, 23, 20, 26, 8, 12, 33, 15, 16 and 8, byte for byte. For the last round: sixty random orders of runs, loads under way, loads that failed and loads that ended, after each of which the two readers say the same, a list keeps what it had, and two lists that hold one security never have theirs together; 18 of the sixty fail on ad15fd36. 307 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
 
 ## Rollback
 Revert the commit. The tab may stay; nothing else reads it.

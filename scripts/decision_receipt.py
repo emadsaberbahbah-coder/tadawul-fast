@@ -25,7 +25,7 @@ The first economic proof of a session and class has ONE job name, which BigQuery
 the other list was proved took the decision over when it ended, by its earlier reading. While a job of that name runs, or its end is not known,
 no list is proved; a list that comes when the other one is proved is held to it, as before (P1-1 of ChatGPT's review of ad15fd36).
 What the plan has withdrawn is written before anything more is granted, at every reading of the store, each purchase by itself (record,
-withdraw; its reviews of 365e9dfd, bdfc33ba, da09f1f8 and 6d1a28f1).
+withdraw; its reviews of 365e9dfd, bdfc33ba, da09f1f8, 6d1a28f1 and 2c768ec7).
 A write that grants and does not end takes no withdrawal with it: the store is read again, and before the open the purchases that the plan has
 withdrawn of what is proved by then are written; the run then stops as it did (record; the P1 of its review of 8cec5573).
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
@@ -1264,18 +1264,20 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
                 raise
             if what == NOTHING:
                 break
-            if what != ELSEWHERE:
-                told.append(what)
+            told.append(what)                                                 # also what another run did: the last look at the calendar is as old for it
             rows_, now_, job_ = store.rows(day)                                # and this one may show another proof
         return rows_, now_, job_
 
     def word_of(word: str) -> str:
         for what in told:
+            if what == ELSEWHERE:                                             # none of this run's work: no word of it
+                continue
             word = word[: -len(NOTHING)] + what if word.endswith(NOTHING) else "%s; %s" % (word, what)
         return word
     first = look((rows, now, job))
     if first[1] >= opens:
-        return told[0] if told and told[0].startswith("too late") else word_of("too late: nothing granted")
+        own_word = next((x for x in told if x != ELSEWHERE), "")
+        return own_word if own_word.startswith("too late") else word_of("too late: nothing granted")
     try:
         return word_of(_record(store, receipt, run_id, still, first, look, told))
     except RuntimeError as stop:
@@ -1287,6 +1289,8 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
         except Exception as later:  # noqa: BLE001 - the stop of the grant is the one that is raised, this one behind it
             behind = later
         for what in told[n:]:
+            if what == ELSEWHERE:
+                continue
             _out("%s, while a write of this run did not end" % what)
         if behind is not None:
             raise stop from behind

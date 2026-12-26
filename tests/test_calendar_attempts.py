@@ -2355,3 +2355,139 @@ def test_a15_a_withdrawal_that_another_job_ended_is_not_proved_twice_and_the_gra
     word = R.record(s, late, "3")
     assert _taken(s) == [(LIST2, "QQB.US")] and s.kinds().count("withdrawal_proof") == 1
     assert word == ("too late: nothing granted" if closes else "sealed") and (R.REHEARSAL + MAIN in R.sealed(s.data, DAY_)) is not closes
+
+
+@pytest.mark.parametrize("of_record", [False, True])
+@pytest.mark.parametrize("left", [7, 45])
+def test_a16_what_a_reading_shows_as_done_is_not_read_for_again(monkeypatch, of_record, left):
+    """Two main purchases and one of the second list have to be withdrawn seven seconds before the open. The first one's proof fails again in this run, the second one's
+    arrives on the third reading. It costs no reading more, so the third purchase's withdrawal is still in time; the first one's own failure is what stops the run."""
+    class Store(Stuck):
+        lost, reads, held, ticking, first = 0, 0, None, False, None
+
+        def add(self, r, job_id):
+            if self.lost and r["row_kind"] == "withdrawal_proof":
+                self.lost, self.first = self.lost - 1, self.first or r["sha256"]
+                if not self.lost:
+                    self.held, self.names[job_id] = (r, job_id), "running"
+                raise ConnectionError("lost reply")
+            if self.ticking:
+                if r["row_kind"] == "withdrawal_proof" and r["sha256"] == self.first:
+                    raise ConnectionError("the retry failed")
+                self.now += dt.timedelta(seconds=2)
+            return super().add(r, job_id)
+
+        def rows(self, day):
+            if self.ticking:
+                self.reads += 1
+                self.now += dt.timedelta(seconds=1)
+                if self.reads == 3:
+                    r, job = self.held
+                    self.names.pop(job)
+                    assert super().add(r, job)
+            return super().rows(day)
+
+    def cls(doc):
+        return dict(doc, **{"class": "of record", "rehearsal_because": []}) if of_record else doc
+    t, s, opens = S.T, Store(), R.window_of(DAY_)[1]
+    picks = [t.row(), t.row("QQB.US", Rank=2), t.row("QQF.US", Rank=901, labels=SECOND)]
+    R.record(s, cls(t.receipt(t.run(picks))), "1")
+    s.now = opens - dt.timedelta(minutes=1)
+    monkeypatch.setattr(t, "NOW", s.now)
+    prior = cls(t.gone([dict(x, Status="INVALIDATED") for x in picks[:2]] + picks[2:], at="2027-01-04T14:27:00Z"))
+    s.lost = 2
+    with pytest.raises(ConnectionError, match="lost reply"):
+        R.record(s, prior, "2")
+    s.now = opens - dt.timedelta(seconds=left)
+    monkeypatch.setattr(t, "NOW", s.now)
+    gone = [dict(x, Status="INVALIDATED") for x in picks]
+    a, b = prior["evidence"]["publication"], t.gone(gone, at="2027-01-04T14:29:00Z")["evidence"]["publication"]
+    b["looks"].insert(1, a["looks"][-1])
+    b["transitions"] = a["transitions"] + b["transitions"][-1:]
+    late = cls(t.receipt(t.run(gone, pub=t.pp.cells(b))))
+    s.ticking = True
+    with pytest.raises(ConnectionError, match="the retry failed"):
+        R.record(s, late, "3")
+    assert set(_taken(s, of_record)) == {(MAIN, "QQB.US"), (LIST2, "QQF.US")}
+
+
+class Elsewhere(Landing):
+    """Landing, and the proof of a withdrawal that the run "other" writes ends as somebody reads the store for the second time after it."""
+    delay = 0
+
+    def add(self, r, job_id):
+        if r["row_kind"] == "withdrawal_proof" and r["run_id"] == "other" and not self.delay:
+            self.pending.append((r, job_id))
+            self.names[job_id], self.delay = "running", 2
+            raise ConnectionError("lost reply")
+        return super().add(r, job_id)
+
+    def rows(self, day):
+        if self.delay == 1:
+            self.land()
+        self.delay = max(0, self.delay - 1)
+        return super().rows(day)
+
+
+@pytest.mark.parametrize("ends", ["sealed", "a seal under way", "too late"])
+def test_a16_what_another_run_withdrew_is_no_word_of_this_one(monkeypatch, capsys, ends):
+    """Another run's withdrawal makes the last look at the calendar old, as one of this run's does; the run's word and its message say nothing of it, because it is not
+    this run's work."""
+    s = Elsewhere(now=S.T.NOW + dt.timedelta(minutes=80))
+    _p, opened, gone = _both(monkeypatch, s)
+    R.record(s, opened, "1", lambda: ["calendar"])
+    late, calls = gone(1), []
+
+    def other():
+        with pytest.raises(ConnectionError, match="lost reply"):
+            R.record(s, late, "other")
+
+    def still():
+        calls.append(s.now)
+        if len(calls) == 2 and ends == "sealed":
+            other()
+        return []
+    capsys.readouterr()
+    if ends == "sealed":
+        assert R.record(s, opened, "2", still) == "sealed" and len(calls) == 3
+    elif ends == "too late":
+        other()
+        real = s.rows
+
+        def rows(day):
+            out = real(day)
+            if "withdrawal_proof" in s.kinds():                               # and that reading is of the open
+                s.now = R.window_of(DAY_)[1]
+            return out
+        s.rows = rows
+        s.delay = 2
+        assert R.record(s, opened, "2", still) == "too late: nothing granted"
+    else:
+        add = s.add
+
+        def busy(r, job_id):
+            if r["row_kind"] == "seal" and r["kind"].endswith(MAIN) and r["run_id"] == "2":
+                s.names[job_id] = "running"
+                other()
+                raise R.Pending("the load is under way")
+            return add(r, job_id)
+        s.add = busy
+        with pytest.raises(R.Pending, match="under way"):
+            R.record(s, opened, "2", still)
+    assert _taken(s) == [(LIST2, "QQB.US")] and s.kinds().count("withdrawal_proof") == 1
+    assert (R.REHEARSAL + MAIN in R.sealed(s.data, DAY_)) is (ends == "sealed")
+    assert "withdrawn" not in capsys.readouterr().out
+
+
+def test_a16_too_late_is_said_once_after_another_runs_withdrawal(monkeypatch):
+    """Another run did the first withdrawal; the next one, that a later reading shows, is of the open. The word is the withdrawal's own, as if the other run had not been."""
+    s = Landing(now=S.T.NOW + dt.timedelta(minutes=80))
+    _p, opened, _gone = _both(monkeypatch, s)
+    words = [R.ELSEWHERE, "too late: nothing withdrawn"]
+
+    def withdraw(*_a):
+        if len(words) == 1:
+            s.now = R.window_of(DAY_)[1]
+        return words.pop(0)
+    monkeypatch.setattr(R, "withdraw", withdraw)
+    assert R.record(s, opened, "1", lambda: []) == "too late: nothing withdrawn" and not words and not s.data
