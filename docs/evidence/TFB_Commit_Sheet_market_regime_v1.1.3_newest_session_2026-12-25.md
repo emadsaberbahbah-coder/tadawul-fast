@@ -50,6 +50,12 @@ arguments.
 
 `read_states()`, which the Exit Plan and the paper ledger read, is unchanged. Three older fixtures had 80 to 120 days of history and now have the 260 sessions of the exchange's calendar. The expectations of R7 and R8 that a quote gives a close are turned round.
 
+## After the review of a4db04a4 (26 December; HOLD: 6 of the reviewer's 16 cases failed)
+
+One finding. At 21:06 UTC the exchange has closed and the VIX's own session runs until 21:15. The first host says so, and its bar of the day is set aside as the bar of an open session. That answer then lacked the day's close, so the other host was asked, and where its answer named no hours, half of them, or yesterday's, its bar of the same day counted as a close: a calm or weak market read as stress for those nine minutes.
+
+Once a host has said that the index's session of the wanted day has not ended, no other host is asked for the index, and the VIX is not read: the state is the fund's alone and the text says "VIX not read", as for any day without the VIX. Said so means regular hours that end after the reading, on that New York day (`index_open()`); hours of another day, or none, say nothing. It holds in the plan's reading, for the VIX; the fund goes by the exchange's calendar, and `read_states()` asks as it did.
+
 ## What does not change
 
 The labels, their limits and every figure. `read_states()` and with it the Exit Plan. The fund closes that the sector
@@ -60,8 +66,10 @@ readings take. A VIX close that is missing: the other rules decide and the text 
 Nine tests of the reader's own. One of them writes 300 random histories, empties random rows at each host and gives random
 quotes: a state that is given is the one of the whole series, figure for figure, and it is given whenever one host allows
 it. The reviewer's suite stands byte for byte in `tests/test_market_regime_review_5fe4943f.py` (sha256 1ffe19fc...): all 17
-pass. Fourteen seeded faults of the correction are each caught. The suites that read this file, the plan, the Exit Plan or
-the pins pass (count in the request).
+pass. Fourteen seeded faults of the correction are each caught. For the round after it: the reviewer's 16 cases stand byte for
+byte in `tests/test_market_regime_review_a4db04a4.py` (sha256 c4a5e47d...), fifteen cases of the reader's own (R9) hold the
+rule whichever host says that the index is open, and ten seeded faults of it are each caught. The suites that read this file,
+the plan, the Exit Plan or the pins pass (count in the request).
 
 ## Left open
 

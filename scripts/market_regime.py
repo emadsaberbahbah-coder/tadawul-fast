@@ -11,6 +11,8 @@ reads, or holds them on two bases (an adjusted close missing beside adjusted one
 after a 404 too. When neither gives the whole window on one basis the state is not read, and the plan's rule for a state that was not
 read decides (TFB_PLAN_STATE_UNREAD). A price in the head of an answer is a quote and never stands for a close, of the fund or of
 the VIX (ChatGPT's review of 5fe4943f: "A lone metadata quote has no authority to establish the market state in this release").
+And once a host has said that the VIX's own session of that day has not ended, no other host's answer makes its bar a close: the VIX is
+not read (index_open; its review of a4db04a4).
 read_states(), the labels and every figure are unchanged. Rollback: git revert.
 1.1.2: read_states() also says which sessions each of its two series was read on ("fund_days", "vix_days") and on which
 of the fund's sessions the dividend adjustment was not read ("fund_unadjusted"; None: the answer carries no adjusted
@@ -69,6 +71,7 @@ UTC = _dt.timezone.utc
 LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 PATH = "/v8/finance/chart/{sym}?range=2y&interval=1d"
 READS = 250                                      # 1.1.3: the closes one state reads (metrics: the fall from the highest of 250)
+VIX = "%5EVIX"                                   # the index, as the chart is asked for it
 _SLEEP = time.sleep
 
 
@@ -197,12 +200,24 @@ def evidence_gap(bars: Sequence[Any], want: _dt.date, n: int = READS) -> str:
     return "%d close(s) without the dividend adjustment that the others have (%s)" % (len(bare), bare[-1].isoformat()) if bare else ""
 
 
+def index_open(payload: Any, now_ts: float, want: _dt.date) -> bool:
+    """1.1.3 (pure): whether an answer says that the index's own session of `want` has not ended: its regular hours end after the reading, on that
+    New York day. Hours of another day, or none, say nothing."""
+    try:
+        end = float(payload["chart"]["result"][0]["meta"]["currentTradingPeriod"]["regular"]["end"])
+        return end > now_ts and _dt.datetime.fromtimestamp(end, UTC).astimezone(us_sessions.NEW_YORK).date() == want
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+        return False
+
+
 def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float = 20.0,
           want: Optional[_dt.date] = None, n: int = READS) -> List[Any]:
     """The completed bars of the first host that answers. 1.1.3: with `want`, of the first whose answer has the whole evidence of the `n`
     sessions that end on it (evidence_gap), whatever the other one failed with; else of the first, for the reader to refuse. A completed
     bar is one of the series itself: split_open_session() sets the bar of an open session aside, by the exchange's calendar for the fund
-    and by the index's own hours for the VIX, and nothing puts it back."""
+    and by the index's own hours for the VIX, and nothing puts it back: once a host has said that the VIX's session of `want` has not
+    ended, no other host is asked, and the VIX is not read (P1 of ChatGPT's review of a4db04a4: "Missing or stale metadata from another
+    host cannot establish completion")."""
     first: List[Any] = []
     for host in YAHOO_HOSTS:
         req = urllib.request.Request("https://" + host + PATH.format(sym=ysym),
@@ -210,6 +225,8 @@ def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float =
         try:
             with opener(req, timeout) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
+            if want is not None and ysym == VIX and index_open(payload, now_ts, want):
+                return _Bars()
             bars = parse_chart(payload)
             if bars:
                 out = _Bars(split_open_session(payload, bars, now_ts, ysym)[0])
@@ -242,7 +259,7 @@ def read(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]
     gap = evidence_gap(spy, want)                                                # 1.1.3
     if gap:
         return {"ok": False, "why": "the S&P 500 fund has %s; the last one read is %s" % (gap, day.isoformat())}
-    vix_bars = _bars("%5EVIX", opener, now.timestamp(), want=want, n=1)
+    vix_bars = _bars(VIX, opener, now.timestamp(), want=want, n=1)
     # the VIX close of the SAME session, as the view joins it; an earlier close is never carried forward
     vix = next((b[4] / (b[5] or 1.0) for b in vix_bars if b[0] == day), None)
     m = metrics([b[4] for b in spy], vix)

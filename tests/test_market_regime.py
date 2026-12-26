@@ -310,6 +310,82 @@ def test_r8_a_state_that_is_given_is_the_one_of_the_whole_series():
     assert given > 100 and held > 40
 
 
+def _hours(hosts, said):
+    """The answers of `hosts`, each host's VIX with the regular hours that `said` gives it: {host number: (start, end) | None for no hours at all}."""
+    def opener(req, timeout):
+        data = json.loads(hosts(req, timeout).read())
+        times = said.get(mr.YAHOO_HOSTS.index(req.full_url.split("/")[2]))
+        if "VIX" in req.full_url and times is not None:
+            data["chart"]["result"][0]["meta"]["currentTradingPeriod"] = {"regular": {k: v.timestamp() for k, v in zip(("start", "end"), times) if v is not None}}
+        return Resp(json.dumps(data).encode())
+    return opener
+
+
+LIVE = (_at(12, 22, 14, 30), _at(12, 22, 21, 15))                                  # the index's own hours of Tuesday: it ends 15 minutes after the exchange
+
+
+def test_r9_what_an_answer_says_of_the_indexs_session():
+    """index_open(): the hours end after the reading, on the wanted New York day. Hours of another day, hours without an end, or none, say nothing."""
+    say = lambda end: {"chart": {"result": [{"meta": {"currentTradingPeriod": {"regular": {"end": end}}}}]}}  # noqa: E731
+    now = _at(12, 22, 21, 6).timestamp()
+    assert mr.index_open(say(_at(12, 22, 21, 15).timestamp()), now, TUE) and mr.index_open(say(str(int(_at(12, 22, 21, 15).timestamp()))), now, TUE)
+    assert not mr.index_open(say(_at(12, 22, 21, 15).timestamp()), _at(12, 22, 21, 15).timestamp(), TUE)      # at its end it has ended
+    assert not mr.index_open(say(_at(12, 21, 21, 15).timestamp()), now, TUE)       # yesterday's hours
+    assert not mr.index_open(say(_at(12, 23, 21, 15).timestamp()), now, TUE)       # tomorrow's: the hours have moved on, and Tuesday's session is over
+    assert not mr.index_open(say(_at(12, 22, 21, 15).timestamp()), now, MON)
+    assert mr.index_open(say(_at(12, 23, 0, 30).timestamp()), now, TUE)            # the day is New York's: half past seven on Tuesday evening there
+    for bad in (say(None), say("soon"), say(float("nan")), say(float("inf")), say(1e30), {}, {"chart": {"result": []}}, {"chart": None}, None, []):
+        assert not mr.index_open(bad, now, TUE)
+
+
+@pytest.mark.parametrize("first", ["open", "fails", "no bar"])
+@pytest.mark.parametrize("other", [None, (None, _at(12, 22, 21, 15)), (_at(12, 21, 14, 30), _at(12, 21, 21, 15)), LIVE])
+def test_r9_an_index_that_one_host_says_is_open_is_not_read_from_another(first, other):
+    """P1 of a4db04a4: "once a host establishes that the wanted VIX session has not ended, that fact stands for the whole reading." Whichever host says
+    so: the first one, with the other not asked any more; or the second one, after a first that failed or had no bar of the session."""
+    calm = [700.0] * 250
+    with_bar, without = _said(TUE, closes=calm, vix=26.0), _said(TUE, closes=calm, vix=None)
+    hosts = {"open": _hosts(with_bar), "fails": _hosts(dict(with_bar, **{"%5EVIX": None}), with_bar), "no bar": _hosts(without, with_bar)}[first]
+    if first == "fails":
+        inner = hosts
+
+        def hosts(req, timeout):                                              # the first host has no answer for the index
+            if "VIX" in req.full_url and mr.YAHOO_HOSTS[0] in req.full_url:
+                inner.asked.append((0, "%5EVIX"))
+                raise OSError("no answer")
+            return inner(req, timeout)
+        hosts.asked = inner.asked
+    said = {0: LIVE, 1: other} if first == "open" else {1: LIVE}
+    got = mr.read(_at(12, 22, 21, 6), _hours(hosts, said))
+    assert got["ok"] and got["label"] == "calm" and got["metrics"]["vix"] is None and "VIX not read" in got["text"]
+    assert hosts.asked == [(0, "SPY"), (0, "%5EVIX")] + [(1, "%5EVIX")] * (first != "open")
+    after = mr.read(_at(12, 22, 21, 16), _hours(hosts, said))                  # a minute after its end the same answers are a close
+    assert after["label"] == "stress" and after["metrics"]["vix"] == 26.0
+
+
+def test_r9_hours_that_have_moved_on_to_the_next_session_leave_the_close_a_close():
+    """In the evening the provider names the hours of Wednesday. They end after the reading and are not Tuesday's: Tuesday's close is read."""
+    calm = _said(TUE, closes=[700.0] * 250, vix=26.0)
+    got = mr.read(_at(12, 23, 4, 43), _hours(_hosts(calm), {0: (_at(12, 23, 14, 30), _at(12, 23, 21, 15))}))
+    assert got["label"] == "stress" and got["metrics"]["vix"] == 26.0 and got["date"] == TUE
+
+
+def test_r9_the_registered_reader_and_the_fund_are_as_they_were(monkeypatch):
+    """ "limited to the plan's reading and VIX": read_states() asks without a wanted session, and the fund is read by the exchange's calendar."""
+    calm = _said(TUE, closes=[700.0] * 250, vix=26.0)
+    now = _at(12, 22, 21, 6)
+    hosts = _hosts(calm)
+    old = mr._bars(mr.VIX, _hours(hosts, {0: LIVE}), now.timestamp())           # as read_states() asks: the open session's bar is set aside, the rest is there
+    assert [b[0] for b in old] == [dt.date(2026, 12, 18), MON] and hosts.asked == [(0, "%5EVIX")]
+    assert [b[0] for b in mr._bars(mr.VIX, _hours(_hosts(calm), {0: LIVE}), now.timestamp(), want=TUE, n=1)] == []
+
+    def fund_hours(req, timeout):                                             # the same hours on the fund's answer say nothing of the fund
+        data = json.loads(_hosts(calm)(req, timeout).read())
+        data["chart"]["result"][0]["meta"]["currentTradingPeriod"] = {"regular": {"start": LIVE[0].timestamp(), "end": LIVE[1].timestamp()}}
+        return Resp(json.dumps(data).encode())
+    assert mr._bars("SPY", fund_hours, now.timestamp(), want=TUE)[-1][0] == TUE
+
+
 def test_r6_manifest_and_ci():
     vd = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert '("market_regime", "%s", "market regime")' % mr.__version__ in vd and mr.__version__ == "1.1.3"
