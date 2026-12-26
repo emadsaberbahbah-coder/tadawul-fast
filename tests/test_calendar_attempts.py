@@ -1490,3 +1490,247 @@ def test_a12_a_holding_is_counted_in_the_sector_of_its_security_and_once(fills, 
     row = next(r for r in S.ledger(b) if r["Symbol"] == "QQA.US")
     assert day == "BUY" and (row["Kind"] == "PICK") is (counted < 2), row["Waiting For"]
     assert counted < 2 or "Technology" in row["Waiting For"]
+
+
+# ---------------------------------------------------------------- A13: the first proof of a session has one name (ChatGPT's review of ad15fd36)
+FIRST = "tfb_receipt_first_%s_rehearsal-authority" % S.T.DAY1.isoformat().replace("-", "")
+DAY_ = S.T.DAY1.isoformat()
+
+
+class Slow(S.T.Store):
+    """A store that keeps, of every load that went in, what it was, and in which a proof's load can be under way when its caller has lost the answer
+    (hold: how many of the next proofs) or fail for good (lose: how many after those)."""
+
+    def __init__(self, hold=0, lose=0, **kw):
+        super().__init__(**kw)
+        self.hold, self.lose, self.pending, self.went = hold, lose, [], {}
+
+    def add(self, r, job_id):
+        if r["row_kind"] == "proof" and job_id not in self.names and self.hold > 0:
+            self.hold -= 1
+            self.pending.append((r, job_id))
+            self.names[job_id] = "running"
+            raise ConnectionError("the load is under way")
+        if r["row_kind"] == "proof" and job_id not in self.names and self.lose > 0:
+            self.lose -= 1
+            self.names[job_id] = "failed"
+            raise ConnectionError("the load failed, and the answer is lost")
+        ok = super().add(r, job_id)
+        if ok:
+            self.went[job_id] = (r["row_kind"], r["kind"])
+        return ok
+
+    def land(self):
+        r, job = self.pending.pop(0)
+        del self.names[job]
+        assert self.add(r, job)
+
+    def firsts(self):
+        return {n: self.names[n] for n in self.names if "_first_" in n}
+
+
+def _parts(s, rehearsal=True):
+    """(the lists that the store's decision gives a receipt of their own, the lists that its proved decision holds): one answer in two readers."""
+    end = R.decision_of(s.data, DAY_, rehearsal)
+    return set((end or {}).get("parts", {})), set(R.proved_of(s.data, DAY_, rehearsal)["sources"])
+
+
+def test_a13_the_first_economic_proof_of_a_session_goes_under_the_one_name_and_no_other_does():
+    """The main list's proof has the name that the two lists share; the technical one's, and the other list's when it comes later, have names of their own."""
+    s = Slow()
+    one, other = _receipts("OPEN", "QQAB.US")                                 # two securities
+    assert R.record(s, one, "1") == "sealed" and s.firsts() == {FIRST + "_1": "done"} and s.went[FIRST + "_1"] == ("proof", R.REHEARSAL + MAIN)
+    assert sorted(v for n, v in s.went.items() if "_proof_" in n) == [("proof", R.REHEARSAL + "technical")]
+    s.now += dt.timedelta(minutes=1)
+    assert R.record(s, other, "2").startswith("sealed") and s.firsts() == {FIRST + "_1": "done"}
+    assert sorted(v for n, v in s.went.items() if "_proof_" in n) == [("proof", R.REHEARSAL + LIST2), ("proof", R.REHEARSAL + "technical")]
+    assert _parts(s) == ({MAIN, LIST2}, {MAIN, LIST2})
+
+
+def test_a13_one_receipt_with_both_lists_takes_the_name_once():
+    T = S.T
+    rows = [T.row("QQA-B.US"), T.row("QQS.US", labels=SECOND, Rank=901)]
+    page = [*T.REB_PAGE[:-1], ["1", "QQS.US"]]
+    both_ = T.receipt(T.bound(rows, reb=dict(T.listed(page=page), page_sha256=T.pp.page_sha(page, "rebound_watch"))))
+    s = Slow()
+    assert R.record(s, both_, "1") == "sealed" and s.went[FIRST + "_1"] == ("proof", R.REHEARSAL + MAIN) and s.firsts() == {FIRST + "_1": "done"}
+    assert [v for n, v in s.went.items() if "_proof_" in n] == [("proof", R.REHEARSAL + LIST2)] and _parts(s) == ({MAIN, LIST2}, {MAIN, LIST2})
+
+
+def test_a13_a_rehearsal_and_a_day_of_record_have_each_their_own_first():
+    T = S.T
+    s = Slow()
+    assert R.record(s, T.receipt(), "1") == "sealed" and R.record(s, T.of_record(), "2") == "sealed"
+    assert s.firsts() == {FIRST + "_1": "done", FIRST.replace("rehearsal-", "") + "_1": "done"}
+    assert s.went[FIRST.replace("rehearsal-", "") + "_1"] == ("proof", MAIN) and _parts(s, False) == _parts(s) and MAIN in _parts(s)[0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("other", ["QQA.B.US", "QQAB.US"])
+def test_a13_while_the_first_proof_is_under_way_nothing_else_is_proved_not_by_its_own_list_either(reverse, other):
+    """P1-1: "A competing proof must wait while the earlier conflicting grant remains outstanding." The list's own next run waits as the other list's does, and
+    so does a list of other securities: what the load under way will be is not known by its name."""
+    slow, fast = _receipts("OPEN", other)[::-1 if reverse else 1]
+    s = Slow(hold=1)
+    with pytest.raises(ConnectionError):
+        R.record(s, slow, "1")
+    for n, r in enumerate((slow, fast, slow), 2):
+        s.now += dt.timedelta(minutes=1)
+        with pytest.raises(R.Pending, match="a job of this name is running"):
+            R.record(s, r, str(n))
+        assert _parts(s) == (set(), set()) and s.firsts() == {FIRST + "_1": "running"} and "proof" not in s.kinds()
+    s.land()
+    mine, theirs = (LIST2, MAIN) if reverse else (MAIN, LIST2)
+    assert _parts(s) == ({mine}, {mine})
+    word = R.record(s, fast, "5")                                             # the technical seal that the first run left is proved here, whatever becomes of this list
+    assert word == "sealed: a receipt of an earlier run is the decision", word
+    assert _parts(s) == (({mine, theirs},) * 2 if other == "QQAB.US" else ({mine},) * 2) and s.firsts() == {FIRST + "_1": "done"}
+    assert R.record(s, fast, "6").startswith("already sealed" if other == "QQAB.US" else "refused: the other list holds the security")
+    assert R.record(s, slow, "7").startswith("already sealed") and _parts(s)[0] == ({mine, theirs} if other == "QQAB.US" else {mine})
+
+
+@pytest.mark.parametrize("next_is", ["its own list", "the other list"])
+def test_a13_a_first_proof_whose_load_failed_for_good_gives_the_name_on(next_is):
+    """The job of the name failed: nothing was loaded, and BigQuery says so. The next number of the name is the next one's, whoever comes; the one after it is second."""
+    slow, fast = _receipts("OPEN", "QQA.B.US")
+    s = Slow(lose=1)
+    with pytest.raises(ConnectionError):
+        R.record(s, slow, "1")
+    assert s.firsts() == {FIRST + "_1": "failed"} and _parts(s) == (set(), set())
+    s.now += dt.timedelta(minutes=1)
+    first, second = (slow, fast) if next_is == "its own list" else (fast, slow)
+    assert R.record(s, first, "2").startswith("sealed") and s.firsts() == {FIRST + "_1": "failed", FIRST + "_2": "done"}
+    won = MAIN if next_is == "its own list" else LIST2
+    assert s.went[FIRST + "_2"] == ("proof", R.REHEARSAL + won) and _parts(s) == ({won}, {won})
+    assert R.record(s, second, "3").startswith("refused: the other list holds the security") and _parts(s) == ({won}, {won})
+
+
+@pytest.mark.parametrize("state", ["unknown", "running"])
+def test_a13_a_first_proof_whose_end_is_not_known_is_waited_for_like_one_that_runs(state):
+    """BigQuery does not say what became of the job of the name: it may load its proof yet. The next number of the name is taken only after a job that
+    failed for good."""
+    slow, fast = _receipts("OPEN", "QQA.B.US")
+    s = Slow(lose=1)
+    with pytest.raises(ConnectionError):
+        R.record(s, slow, "1")
+    s.names[FIRST + "_1"] = state
+    for r in (fast, slow):
+        with pytest.raises(R.Pending, match="a job of this name is %s" % state):
+            R.record(s, r, "2")
+    assert s.firsts() == {FIRST + "_1": state} and _parts(s) == (set(), set()) and "proof" not in s.kinds()
+
+
+def test_a13_three_loads_that_failed_for_good_leave_no_name_and_no_authority():
+    slow, fast = _receipts("OPEN", "QQA.B.US")
+    s = Slow(lose=R.SEAL_TRIES)
+    for n in range(R.SEAL_TRIES):
+        with pytest.raises(ConnectionError):
+            R.record(s, slow, str(n))
+    for r in (slow, fast):
+        with pytest.raises(RuntimeError, match="every job of this name has failed"):
+            R.record(s, r, "9")
+    assert _parts(s) == (set(), set()) and set(s.firsts().values()) == {"failed"} and len(s.firsts()) == R.SEAL_TRIES
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("other", ["QQA.B.US", "QQAB.US"])
+def test_a13_a_first_proof_that_another_run_wrote_since_the_last_reading_stops_this_one(reverse, other):
+    """Two runs at once, and the other one's whole proof falls between this run's last reading and its own load: the name is taken, its job is done, and what
+    it loaded is not this run's. "Another final read alone is insufficient": this run writes no proof, and the next one reads what is there."""
+    mine, others = _receipts("OPEN", other)[::-1 if reverse else 1]
+
+    class Between(Slow):
+        inside = False
+
+        def add(self, r, job_id):
+            if r["row_kind"] == "proof" and not self.inside and not self.firsts():
+                self.inside = True
+                assert R.record(self, others, "the other run").startswith("sealed")
+                self.inside = False
+            return super().add(r, job_id)
+    s = Between()
+    with pytest.raises(R.Pending, match="the first proof of the session was written by another job since the last reading"):
+        R.record(s, mine, "1")
+    me, them = (LIST2, MAIN) if reverse else (MAIN, LIST2)
+    assert s.went[FIRST + "_1"] == ("proof", R.REHEARSAL + them) and _parts(s) == ({them}, {them}) and R.REHEARSAL + me in {r["kind"] for r in s.seals()}
+    word = R.record(s, mine, "2")
+    assert word.startswith("sealed" if other == "QQAB.US" else "refused: the other list holds the security"), word
+    assert _parts(s) == (({me, them},) * 2 if other == "QQAB.US" else ({them},) * 2) and s.firsts() == {FIRST + "_1": "done"}
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_a13_what_the_store_has_once_given_a_list_it_never_takes_back(seed):
+    """Random runs of two lists on a store whose proofs' loads are under way, fail for good or go in, in any order, and end at any time. After every step the
+    two readers say the same; a list that had its decision keeps it; and two lists that hold one security never have theirs together."""
+    rnd = random.Random(1300 + seed)
+    other = rnd.choice(["QQA-B.US", "QQA.B.US", "QQA.B.US", "QQAB.US"])
+    lists = _receipts(rnd.choice(["OPEN", "WAIT", "EXECUTED"]), other)
+    s = Slow()
+    had, lost = set(), 0
+    for n in range(rnd.randrange(6, 16)):
+        s.now += dt.timedelta(seconds=rnd.randrange(1, 90))
+        what = rnd.choice(["run", "run", "run", "land"]) if s.pending else "run"
+        if what == "land":
+            s.pending.insert(0, s.pending.pop(rnd.randrange(len(s.pending))))
+            s.land()
+        else:
+            how = rnd.choice(["hold", "hold", "lose", "in", "in", "in"]) if n else "hold"      # the first run's proof is under way, more often than not
+            s.hold, s.lose = int(how == "hold"), int(how == "lose" and lost < 2)
+            lost += s.lose
+            try:
+                R.record(s, lists[n % 2] if n < 2 else rnd.choice(lists), str(n))      # the two lists first, one after the other
+            except (ConnectionError, R.Pending):
+                pass
+            lost -= s.lose                                                    # one that was not used is not counted
+            s.hold = s.lose = 0
+        now, proved = _parts(s)
+        assert now == proved and had <= now and (other == "QQAB.US" or len(now) <= 1), (seed, n, what, had, now)
+        had = now
+    while s.pending:
+        s.land()
+    for r in (*lists, *lists):
+        s.now += dt.timedelta(seconds=30)
+        R.record(s, r, "end")
+    now, proved = _parts(s)
+    assert now == proved and had <= now and len(now) == (2 if other == "QQAB.US" else 1), (seed, had, now)
+
+
+# ---------------------------------------------------------------- A13: a holding whose rows name two sectors (P1-2 of the same review)
+def _sectors(monkeypatch, tmp_path, rows, held_, limit="2"):
+    """The day and the kinds with the source rows `rows` beside the two of every test, these lots, one seat and the limit of holdings in a sector."""
+    S.one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_SECTOR_HELD_MAX", limit)
+    monkeypatch.setattr(S, "SOURCES", [*S.SOURCES, *rows])
+    b = S.tabs(qual=S.both(80, 60), _Portfolio_CostBasis=table(*[lot(x) for x in held_]))
+    day, _ = sealed(b, monkeypatch, tmp_path)
+    return day, S.kinds(b), b
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0), (1, 0, 2)])
+def test_a13_a_holding_is_counted_once_in_every_sector_that_its_rows_name(fills, monkeypatch, tmp_path, order):
+    """One security under three spellings, in Technology, Energy and Utilities, and one more holding in each of the first two: the limit of two is reached in
+    both, in whatever order the rows stand, and neither the Technology name nor the Energy name is bought."""
+    rows = [S.src("QQZ.B.US", "50", "70", "51", "Information Technology"), S.src("QQZ-B.US", "50", "70", "51", "Energy"), S.src("QQZ/B.US", "50", "70", "51", "Utilities")]
+    more = [S.src("QQC.US", "50", "70", "51", "Technology"), S.src("QQD.US", "50", "70", "51", "Energy")]
+    day, kinds, _b = _sectors(monkeypatch, tmp_path, [*[rows[i] for i in order], *more], ["QQZ-B.US", "QQC.US", "QQD.US"])
+    assert day != "BUY" and "PICK" not in (kinds["QQA.US"], kinds["QQB.US"]), (day, kinds)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("sectors", [("Technology", "Information Technology"), ("Technology", ""), ("Technology", "Technology"), ("", "")])
+def test_a13_two_spellings_of_one_sector_or_a_row_without_one_count_the_holding_once(fills, monkeypatch, tmp_path, reverse, sectors):
+    """ "It should not increase the actual number of holdings reported": the one holding stands once in Technology, the limit of two is not reached, and the
+    Technology name is bought. With no sector on any row it is counted nowhere, as before."""
+    rows = [S.src("QQZ.B.US", "50", "70", "51", sectors[0]), S.src("QQZ-B.US", "50", "70", "51", sectors[1])][::-1 if reverse else 1]
+    day, kinds, _b = _sectors(monkeypatch, tmp_path, rows, ["QQZ-B.US"])
+    assert day == "BUY" and kinds["QQA.US"] == "PICK", (day, kinds)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a13_the_disagreement_holds_back_only_what_depends_on_it(fills, monkeypatch, tmp_path, reverse):
+    """The holding's rows say Energy and Utilities; the other holding is in Technology. The Technology name does not depend on which of the two is so: with a
+    limit of two it is bought. With a limit of one it is held back by the holding that is in Technology beyond doubt, and the Energy name by the one in doubt."""
+    rows = [S.src("QQZ.B.US", "50", "70", "51", "Energy"), S.src("QQZ-B.US", "50", "70", "51", "Utilities"), S.src("QQC.US", "50", "70", "51", "Technology")]
+    rows = rows[::-1] if reverse else rows
+    day, kinds, _b = _sectors(monkeypatch, tmp_path, rows, ["QQZ-B.US", "QQC.US"])
+    assert day == "BUY" and kinds["QQA.US"] == "PICK"

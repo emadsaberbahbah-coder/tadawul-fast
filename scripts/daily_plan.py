@@ -242,6 +242,8 @@ After its review of 4c22b9b2: the cell of that day says one whole date or none (
 another spelling of a pick's name a lot that is held is one that cannot tell, and at the cut the name is held already (lots_of).
 After its review of ecee1f95: a name that was sold rests under every spelling of its security (lots_of); two rows of the main page that are one
 security make the main list's day technical (plan_publication.repeated); and the rebound list buys no security that the main list has.
+After its reviews of f24b1f11 and ad15fd36: a holding is counted in the sector of its security, however its lot spells it, and once in every
+sector that the rows of that security name - no order of the rows decides which of two is so.
 Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots, lots_header, lot_date, lot_day, lots_of. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
@@ -3386,14 +3388,17 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     held_max = int(k.get("sector_held_max", 0) or 0)                              # 1.10.0 [SECTOR-HELD]
     held_sec: Dict[str, int] = {}
     if held_max > 0:
-        # 1.40.1 (P1-2 of ChatGPT's review of f24b1f11): a holding is counted in the sector of its SECURITY, however its lot spells it, and once
-        said: Dict[str, str] = {}
+        # 1.40.1 (P1-2 of ChatGPT's review of f24b1f11): a holding is counted in the sector of its SECURITY, however its lot spells it, and once.
+        # Where the source rows of one security name different sectors, no order of the rows decides which one is so: the holding is counted
+        # once in each of them (P1-2 of its review of ad15fd36: "withhold any purchase whose eligibility depends on resolving that
+        # disagreement in its favor"). A row without a sector says nothing, and two spellings of one sector are one (sector_key: 1.10.1)
+        said: Dict[str, set] = {}
         for sym, src_ in sources.items():
-            if text(src_.get("sector")):
-                said.setdefault(plan_publication.security_key(sym), text(src_.get("sector")))
-        for own in sorted({plan_publication.security_key(sym): 0 for sym in lots.get("held", {})}):
-            hs = sector_key(said.get(own, ""))                                      # 1.10.1: GICS name
+            hs = sector_key(text(src_.get("sector")))
             if hs:
+                said.setdefault(plan_publication.security_key(sym), set()).add(hs)
+        for own in sorted({plan_publication.security_key(sym) for sym in lots.get("held", {})}):
+            for hs in sorted(said.get(own, ())):
                 held_sec[hs] = held_sec.get(hs, 0) + 1
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))

@@ -21,6 +21,9 @@ and a withdrawal that was written is proved by any later run (unproved). (P1-1 t
 is proved is what the last reading holds, seal and whole body, and what this run stands by - also a seal that landed while it was at work
 (P1-1 and P1-2 of its review of ef43203f). And a run stands by a seal only from the same record of the plan's day, or from one that goes on from it
 in every letter (goes_on): the same tickets on a tab that was put back to an earlier look, or of a day cut in another way, prove nothing.
+The first economic proof of a session and class has ONE job name, which BigQuery takes once (record, _put): a proof whose load was under way when
+the other list was proved took the decision over when it ended, by its earlier reading. While a job of that name runs, or its end is not known,
+no list is proved; a list that comes when the other one is proved is held to it, as before (P1-1 of ChatGPT's review of ad15fd36).
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
 v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement before the freeze). A receipt is of record only for a
 session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
@@ -1203,15 +1206,16 @@ def missing_sessions(have: Sequence[str], first: _dt.date, last: _dt.date) -> Li
     return [x.isoformat() for x in days if session_open(x) is not None and x.isoformat() not in set(have)]
 
 
-def _put(store: Any, row: Dict[str, Any], name: str) -> None:
-    """One row under a job name that is used once. A taken name: its job is done - the row is there; it failed for good - the
-    next name; it runs or is not known - Pending."""
+def _put(store: Any, row: Dict[str, Any], name: str) -> bool:
+    """One row under a job name that is used once. A taken name: its job is done - a row is there; it failed for good - the
+    next name; it runs or is not known - Pending. True: this call's row went in. False: the job of that name had put its row there
+    before, and where a name is shared that row may be another's."""
     for n in range(1, SEAL_TRIES + 1):
         if store.add(row, "%s_%d" % (name, n)):
-            return
+            return True
         what = store.job("%s_%d" % (name, n))
         if what == "done":
-            return
+            return False
         if what != "failed":
             raise Pending("a job of this name is %s" % what)
     raise RuntimeError("every job of this name has failed")
@@ -1306,12 +1310,25 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
     if other:
         seals = {k: s for k, s in seals.items() if k not in other}
         _out("a seal that another run wrote is not proved: it names other picks or tickets than this receipt (%s)" % ", ".join(k[len(ns):] for k in other))
-    seals = {k: s for k, s in seals.items() if k not in barred(list(seals), sealed(rows, day))}      # the other list may have been proved since: by the last reading
+    proved = sealed(rows, day)
+    seals = {k: s for k, s in seals.items() if k not in barred(list(seals), proved)}      # the other list may have been proved since: by the last reading
     if not seals:
         return "not proved: the seal does not count; %s" % withdraw(store, receipt, rows, now, run_id)
+    # THE FIRST ECONOMIC PROOF OF A SESSION AND CLASS IS WRITTEN UNDER ONE JOB NAME, WHICH BIGQUERY TAKES ONCE (P1-1 of ChatGPT's review of
+    # ad15fd36: "make the grant of economic authority durable across interrupted proof writes. A competing proof must wait while the earlier
+    # conflicting grant remains outstanding"). The last reading is no judge of a proof whose load has not ended: a list whose proof was under
+    # way, its caller without an answer, had its authority from an earlier reading than the list that was proved meanwhile, and took it over
+    # when the load ended. Now a list is proved in one of two ways only. A list of this session and class is proved in the last reading: then
+    # the other one was held to it just above, and its proof has a name of its own. None is: then the proof goes under the name that the two
+    # lists share, and whoever has that name is the first. A job of that name that runs, or whose end is not known, stops this run (Pending);
+    # one that is done and not this call's own may be the other list's, and the next run of the step reads it and judges by it.
+    first = None if any(ns + x in proved for x in SOURCES) else next((k for k in seals if k[len(ns):] in SOURCES), None)
     for k, s in seals.items():
-        _put(store, dict(row, kind=k, receipt_id=s["receipt_id"], sha256=s["sha256"], row_kind="proof", written_at=_stamp(now),
-                         body=canonical({"read_at": _stamp(now), "job": _job})), base % "proof" + "_%s_%s" % (k, digest(_stamp(now) + (run_id or ""))[:12]))
+        proof = dict(row, kind=k, receipt_id=s["receipt_id"], sha256=s["sha256"], row_kind="proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": _job}))
+        if k != first:
+            _put(store, proof, base % "proof" + "_%s_%s" % (k, digest(_stamp(now) + (run_id or ""))[:12]))
+        elif not _put(store, proof, base % "first" + "_" + ns + "authority"):
+            raise Pending("the first proof of the session was written by another job since the last reading: the next run of the step reads it")
     rows, now, _job = store.rows(day)
     if not set(seals) <= set(sealed(rows, day)):
         raise RuntimeError("a proof was not read back")
