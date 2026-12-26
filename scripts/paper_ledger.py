@@ -636,6 +636,15 @@ def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, s
     return out
 
 
+def interrupted(written: Sequence[Dict[str, Any]], last_day: str) -> List[Dict[str, Any]]:
+    """What a run that ends without a choice of sources (Unsettled) leaves of each stream that stands (`written`: the rows of one class): that its evidence was not
+    looked at on this session, as an absence. A stream that was absent already keeps its first day, and one that has been away for too long is
+    withdrawn, as on any evening; the next run that tells a stream says that it answers. P1-1 of ChatGPT's ruling on e9aebc11: the evidence of a portfolio went on
+    the evening of such a run, no row said so, and the ten sessions began with the next run: "An interruption cannot restart a waiting period." """
+    stands = dict.fromkeys(stream_of(r) for r in written if r["row_kind"] not in ("bound", "evidence"))
+    return evidence_rows(written, [(key, "the run of this session was not settled: its evidence was not looked at") for key in stands], last_day, "0")
+
+
 # --------------------------------------------------------------------------- the market's states
 def read_market(now: _dt.datetime, opener: Callable[..., Any]) -> Dict[str, Any]:
     """The live exit rule's own reading of the US market (scripts.market_regime), with the figures that each session's state was made of:
@@ -1150,6 +1159,14 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
                 except Unsettled as exc:                                      # no finding: nothing of this class is told or bound today, and the other one goes on
                     unsettled = True
                     _out("%s: not settled: %s; nothing is told" % (cls, public(exc)))
+                    was = [*(r for r in written if r["class"] == cls), *seen[cls]["rows"]]
+                    marks = interrupted(was, last_day)
+                    marks += seal(was, marks, cls)
+                    for wrong in verify([*was, *marks]) if marks else ():
+                        raise RuntimeError("the rows of this run would not hold: %s" % wrong)
+                    if marks and _writes(env):
+                        put(tables, select, marks, now, env)
+                        _out("%s: the interruption is written: %d stream(s) whose evidence was not looked at" % (cls, sum(1 for r in marks if r["row_kind"] == "evidence")))
         return 1 if unsettled or any(seen[cls]["stop"] for cls in CLASSES) else 0
     except Exception as exc:  # noqa: BLE001
         _out("stopped: " + public(exc))

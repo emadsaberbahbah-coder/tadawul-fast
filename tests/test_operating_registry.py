@@ -148,7 +148,9 @@ def test_o1_what_the_reviewer_ruled_on_0_7_0():
     assert REG["version"] == "0.11.0" and len(REG["ruled_by_the_reviewer_on_0_10_0"]) == 6 and len(REG["ruled_by_the_reviewer_on_0_9_0"]) == 6 and len(REG["ruled_by_the_reviewer_on_0_7_0"]) == 5 and len(REG["ruled_by_the_reviewer_on_0_8_0"]) == 6
     O5, ledger = REG["O5_counterfactuals"], REG["O2_evidence"]["of_the_paper_ledger"]
     assert len(ledger["bound_once"]) == 4 and "ten sessions" in ledger["waited_for"] and pl.WAIT == 10 and pl.ENDED == ("contradicted", "withdrawn")
-    assert set(O5["when_evidence_stops_answering"]) == {"a_price_or_an_event", "a_decision", "a_contradiction", "other_settings_or_broken_ties", "never_mixed"}
+    stop = REG["O5_counterfactuals"]["when_evidence_stops_answering"]["an_interruption"]
+    assert "limited to %d combinations" % pl.COMBINATIONS in stop and "An interruption cannot restart a waiting period" in stop and "no evidence for promotion or funding" in stop
+    assert set(O5["when_evidence_stops_answering"]) == {"a_price_or_an_event", "an_interruption", "a_decision", "a_contradiction", "other_settings_or_broken_ties", "never_mixed"}
     said = O5["an_amendment"]
     assert len(said["it_says"]) == 5 and "None exists" in said["today"]
     assert "sealed in the record of the cut" in O5["hypothetical_ticket"] and "never worked out again" in O5["hypothetical_ticket"]

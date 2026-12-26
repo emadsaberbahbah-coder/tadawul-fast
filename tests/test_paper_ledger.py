@@ -2336,3 +2336,97 @@ def test_l26_nor_for_a_name_that_nothing_measures_or_a_portfolio_that_was_withdr
     rc, said, t = run(limit)
     assert (rc == 1) is (END(free) >= DAYS[evening].isoformat()), (seed, said)
     assert "not settled" in said if rc else (END(t), SOURCES(t), _standing(t)) == (END(free), SOURCES(free), _standing(free)), seed
+
+
+# ---------------------------------------------------------------- L27: a run that is not settled restarts no waiting period (the ruling on e9aebc11)
+def _interrupted_run(monkeypatch, capsys, plans, bars, steps):
+    """(exit codes, the ledger) of runs on these evenings; a step is (evening, limit, the bars that are away)."""
+    t, codes = Tables([], [], None), []
+    t.states = None
+    for k, limit, away in steps:
+        monkeypatch.setattr(L, "COMBINATIONS", limit)
+        t.sealed = [r for d, x in plans.items() if d <= k for r in _sealed(DAYS[d], x)]
+        t.bars = [b for b in bars if b["date"] <= DAYS[k].isoformat() and not (b["symbol"] == "KDO.US" and b["date"] in away)]
+        codes.append(_on(monkeypatch, capsys, t, k)[0])
+    return codes, t
+
+
+_MARKS = lambda t: [(r["event"], r["session"], json.loads(r["body"])["since"]) for r in t.ledger if r["row_kind"] == "evidence" and r["source"] == r["way"] == "primary"]  # noqa: E731
+
+
+@pytest.mark.parametrize("red", [(), (48,), (48, 49), (49, 50), (48, 50)])
+@pytest.mark.parametrize("back", [51, 57, 58, 59])
+def test_l27_the_day_on_which_the_evidence_went_stands_whether_that_run_was_settled_or_not(monkeypatch, capsys, red, back):
+    """KDO's portfolio loses a price from the 48th on. Runs in between are not settled, that of the 48th among them or not. The absence is of the 48th either way, and so
+    is the end of the ten sessions: back by the 57th it answers, later it is withdrawn for good."""
+    plans, bars = _beyond(3, last=59)
+    hole = {DAYS[24].isoformat()}
+    steps = [(26, 10 ** 6, ()), (46, 10 ** 6, ()), *((k, 4 if k in red else 10 ** 6, hole if k < back else ()) for k in range(48, back + 1))]
+    codes, t = _interrupted_run(monkeypatch, capsys, plans, bars, steps)
+    assert codes == [0, 0, *(1 if k in red and k >= 48 else 0 for k in range(48, back + 1))]
+    end = ("answers" if back <= 57 else "withdrawn", DAYS[min(back, 58)].isoformat(), DAYS[48].isoformat())
+    assert _MARKS(t) == [("absent", DAYS[48].isoformat(), DAYS[48].isoformat()), end], _MARKS(t)
+    assert L.verify([r for r in t.ledger if r["class"] == "of record"]) == []
+
+
+def test_l27_a_run_that_is_not_settled_marks_what_stands_and_tells_nothing(monkeypatch, capsys):
+    """Every stream that stands is marked once, with the cause; no figure, no source and no state is written; the next settled run says that each answers. The other
+    class is not touched. With the writing off nothing is written."""
+    plans, bars = _beyond(3, last=49)
+    codes, t = _interrupted_run(monkeypatch, capsys, plans, bars, [(26, 4, ()), (46, 4, ())])
+    before = list(t.ledger)
+    stands = {L.stream_of(r) for r in before if r["row_kind"] not in ("bound", "evidence")}
+    monkeypatch.setattr(L, "COMBINATIONS", 4)
+    t.sealed = [r for d, x in plans.items() for r in _sealed(DAYS[d], x)]
+    t.bars = [b for b in bars if b["date"] <= DAYS[48].isoformat()]
+    rc, said = _on(monkeypatch, capsys, t, 48)
+    new = t.ledger[len(before):]
+    marks = [r for r in new if r["row_kind"] == "evidence"]
+    assert codes == [0, 0] and rc == 1 and "the interruption is written: %d stream(s) whose evidence was not looked at" % len(stands) in said
+    assert {tuple(json.loads(r["body"])["stream"]) for r in marks} == stands and len(marks) == len(stands) and {r["event"] for r in marks} == {"absent"}
+    assert {json.loads(r["body"])["why"] for r in marks} == {"the run of this session was not settled: its evidence was not looked at"}
+    assert {(r["row_kind"], r["event"]) for r in new} - {("evidence", "absent")} <= {("bound", "ties"), ("bound", "decision"), ("bound", "missing")} and {r["class"] for r in new} == {"of record"}
+    n = len(t.ledger)
+    rc, _said = _on(monkeypatch, capsys, t, 48)                               # once more on the same evening: they are marked already
+    assert rc == 1 and len(t.ledger) == n
+    monkeypatch.setattr(L, "COMBINATIONS", 10 ** 6)
+    rc, _said = _on(monkeypatch, capsys, t, 48)
+    after = [r for r in t.ledger[n:] if r["row_kind"] == "evidence"]
+    assert rc == 0 and {tuple(json.loads(r["body"])["stream"]) for r in after} == stands and {r["event"] for r in after} == {"answers"}
+
+
+def test_l27_where_nothing_stands_yet_nothing_is_marked():
+    assert L.interrupted([], "2026-12-22") == []
+
+
+def test_l27_only_the_class_that_was_stopped_is_marked_and_only_when_the_ledger_writes(monkeypatch, capsys):
+    """A rehearsal of another name stands beside the decisions of record. The run that stops for the choice of record tells the rehearsals as on any evening, and
+    marks nothing of them. Without the switch a run marks nothing at all."""
+    plans, bars = _beyond(3, last=49)
+    t = Tables([], [], None)
+    t.states = None
+    monkeypatch.setattr(L, "COMBINATIONS", 4)
+    trial = _sealed(DAYS[25], receipt(DAYS[25], primary=[("KDR.US", "BUY")], cls="rehearsal"))
+    bars = bars + [b for b in _cut("KDR.US", deep={}) if b["date"] <= DAYS[49].isoformat()]
+
+    def run(k, **env):
+        t.sealed = trial + [r for d, x in plans.items() if d <= k for r in _sealed(DAYS[d], x)]
+        t.bars = [b for b in bars if b["date"] <= DAYS[k].isoformat()]
+        return _run(monkeypatch, capsys, t, AT(k), **env)[0]
+    assert run(46, TFB_PAPER_LEDGER_WRITE="on") == 0
+    n = len(t.ledger)
+    assert run(48) == 1 and len(t.ledger) == n                                # the switch is off
+    assert run(48, TFB_PAPER_LEDGER_WRITE="on") == 1
+    new = t.ledger[n:]
+    assert {r["class"] for r in new if r["row_kind"] == "evidence"} == {"of record"} and {json.loads(r["body"])["stream"][1] for r in new if r["row_kind"] == "evidence"} == {"of record"}
+    assert any(r["class"] == "rehearsal" and r["row_kind"] in ("portfolio", "name") for r in new)      # that class is told
+    assert L.verify([r for r in t.ledger if r["class"] == "of record"]) == [] == L.verify([r for r in t.ledger if r["class"] == "rehearsal"])
+
+
+def test_l27_the_mark_does_not_ask_more_of_the_next_run_than_what_stands(monkeypatch, capsys):
+    """The stopped run's session is the 48th, and what stands ends on the 46th. The next run has KDO's prices to the 47th alone: it tells to there, and that answers."""
+    plans, bars = _beyond(3, last=49)
+    codes, t = _interrupted_run(monkeypatch, capsys, plans, bars, [(26, 10 ** 6, ()), (46, 10 ** 6, ()), (48, 4, ()), (49, 10 ** 6, {DAYS[48].isoformat(), DAYS[49].isoformat()})])
+    assert codes == [0, 0, 1, 0] and END(t) == DAYS[47].isoformat()
+    assert [m[:2] for m in _MARKS(t)] == [("absent", DAYS[48].isoformat()), ("answers", DAYS[49].isoformat())]
+

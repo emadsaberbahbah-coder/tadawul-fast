@@ -193,3 +193,16 @@ P1-2, a name that nothing measures. The ordinary path waits for it on the table 
 The reviewer's suite stands byte for byte in `tests/test_paper_review_2d8dfb61.py` (sha256 2e212f73...): its 6 cases pass. L26 has forty more worlds at random: names with holes at their decisions, and ledgers that ran before with a price taken away. Outside the repository 440 more, none different; the code of 2d8dfb61 fails in six of them.
 
 10 deliberate faults, 6 caught. The other four are the rule's own words where no case tells them apart: that the withdrawn closes are kept when another stream is held back later; that the index is left out of the names that nothing measures; exactly as many days before a decision as the average needs; and a decision beyond the states' reach.
+
+## After the reviews of e9aebc11 (27 December; the evidence's first day BLOCKING, the search beyond the limit RECOVERY)
+The reviewer found three more runs that the limit of 256 combinations stops although they could have gone on, none of them with a wrong purchase, and ruled on their class. A stop by itself may follow in recovery. What may not: a stopped run said nothing of the evidence that went missing on its own evening, so the ten sessions began with the next run, and a portfolio that an unlimited search withdraws for good was accepted again.
+
+A run that ends without a choice of sources (`Unsettled`, on whatever path) now writes one thing: for every stream of that class that stands, that its evidence was not looked at on this session, as an absence, under the class's seal. An earlier absence keeps its first day, and one that has lasted more than ten sessions is withdrawn, as on any evening. No figure, source or state is written, and the run stays red. The next run that tells a stream says that it answers. The ordinary evening's calculation is as it was.
+
+This is stricter than a search without a limit, never milder: a stream whose evidence was whole all the time is absent for the days of the interruption, and one that is not told again within ten sessions is withdrawn.
+
+A run that stops for another cause, or that never starts, writes nothing, as before; what is missing then is dated by the next run that looks.
+
+**The limitation**, in the registry as `an_interruption` in the reviewer's words: the search is limited to 256 combinations on an evening, and a class whose choice cannot be settled may stop even when an earlier reporting end could have been established. Three such cases are known: a stream that is held back for the first time on that day, a later decision that cannot be measured on any source, and an index of which no return can be measured. Their correction and the reviewer's suite for them follow in recovery.
+
+The reviewer's suite stands byte for byte in `tests/test_paper_recovery_e9aebc11.py` (sha256 03c848e4...): its 4 cases pass, 2 of them failed before. L27: 24 cases, with runs that are stopped on the evening of the loss, after it, or on both. 8 deliberate faults, 7 caught; the other one leaves out the check of the rows before they are written, which the start of the next run makes again.
