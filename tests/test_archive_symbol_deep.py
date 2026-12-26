@@ -451,7 +451,7 @@ def test_d10_workflow():
                                             "github.event.inputs.outcome_bars == 'true' && 'on' || "
                                             "vars.TFB_DEEP_OUTCOME_BARS || 'off' }}")
     assert wf["jobs"]["deep"]["timeout-minutes"] == 45
-    assert asd.__version__ in ("1.4.1", "1.5.0", "1.5.1", "1.5.2", "1.5.3")   # 1.5.0 [OUTCOME-ALL]
+    assert asd.__version__ in ("1.4.1", "1.5.0", "1.5.1", "1.5.2", "1.5.3", "1.6.0")   # 1.5.0 [OUTCOME-ALL]
     # 1.2.0: the matured calls follow their own Variable, on by default
     assert env["TFB_DEEP_OUTCOME_MATURED"] == "${{ vars.TFB_DEEP_OUTCOME_MATURED || 'on' }}"
     # 1.3.0: the wide news sets follow their own Variable, on by default
@@ -820,3 +820,79 @@ def test_d14b_rebound_run_reads_and_logs(env, capsys, monkeypatch):
     bq3 = ReboundBQ(rows=DEEP_ROWS)
     rc, err, _ = _run_capture(["--write"], bq3, capsys, fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
     assert rc == 0 and bq3.asked == [] and "'rebound'" not in bq3.queries[0] and "rebound:" not in err
+
+
+# --------------------------------------------------------------------- D15 (1.6.0: the names of the sealed decisions)
+OWN_ROWS = [("QQH.US", "hold")] + DEEP_ROWS
+DECIDED_ROWS = [("QQA.US", "decided"), ("QQH.US", "decided"), ("ZZZ.US", "decided"), ("QQB.US", "decided")]
+
+
+def test_d15_the_query_asks_the_receipts_for_every_name(monkeypatch):
+    """Without the receipts every query is v1.5.3's, word for word; with them the names of BOTH lists are asked for, whatever
+    was decided about them, for as long as the paper ledger tells a return (365 sessions)."""
+    import decision_receipt as dr
+    ds = "p.d"
+    add = ("UNION ALL SELECT symbol, 'decided' FROM (SELECT JSON_VALUE(x, '$.symbol') AS symbol, MAX(session) AS last_day "
+           "FROM `p.d.decision_receipts`, UNNEST(ARRAY_CONCAT("
+           "IFNULL(JSON_QUERY_ARRAY(body, '$.sources.primary.decisions'), []), "
+           "IFNULL(JSON_QUERY_ARRAY(body, '$.sources.rebound_list.decisions'), []))) AS x "
+           "WHERE row_kind = 'body' AND session >= DATE_SUB(CURRENT_DATE(), INTERVAL 560 DAY) "
+           "GROUP BY symbol HAVING symbol IS NOT NULL ORDER BY last_day DESC, symbol LIMIT 300)\n")
+    for n in range(16):
+        flags = [bool(n >> k & 1) for k in range(4)]
+        base = asd.set_query(ds, *flags)
+        assert asd.set_query(ds, *flags, False) == base and "decided" not in base
+        assert asd.set_query(ds, *flags, True) == base + add
+    assert asd.DECIDED_TABLE == dr.TABLE and [s for s in dr.SOURCES if f"$.sources.{s}.decisions" not in add] == []
+    assert "'BUY'" not in add                                              # taken or not: the ledger follows both
+    # 365 sessions, with 11 holidays a year among the weekdays, end long before a name leaves the set
+    assert 365 * 365.25 / (365.25 * 5 / 7 - 11) < asd.DECIDED_DAYS - 20
+
+
+def test_d15_the_names_go_first_and_never_to_the_core_set():
+    core0, deep0 = asd.build_sets(_rows(OWN_ROWS), [])
+    core, deep = asd.build_sets(_rows(OWN_ROWS + REBOUND_ROWS + DECIDED_ROWS), [])
+    assert core == core0                                                   # no analyst or news call for them
+    assert deep["QQH.US"] == "hold" and {deep[s] for s in ("QQA.US", "QQB.US", "ZZZ.US")} == {"decided"} and deep["YYY.US"] == "rebound"
+    assert list(deep)[-6:] == ["QQA.US", "ZZZ.US", "QQB.US", "YYY.US", "R9.US", "2222.SR"]
+    # a full deep set: arm E's names, the ROI ranks and the leaders give way, a sealed decision's name never
+    _, tight = asd.build_sets(_rows(OWN_ROWS + REBOUND_ROWS + DECIDED_ROWS), [], deep_cap=len(core0) + 3)
+    assert {"QQA.US", "ZZZ.US", "QQB.US"} <= set(tight) and not {"YYY.US", "R9.US", "2222.SR"} & set(tight)
+    assert asd.CORE_CAP_WIDE + asd.DECIDED_CAP <= asd.DEEP_CAP               # both at their most: there is room
+
+
+class DecidedBQ(FakeBQ):
+    def __init__(self, there=(), broken=(), **kw):
+        super().__init__(**kw)
+        self.there, self.broken = there, broken
+
+    def get(self, url, timeout=None, **_):
+        name = url.rsplit("/", 1)[1]
+        if name in (asd.REBOUND_TABLE, asd.DECIDED_TABLE):
+            if name in self.broken:
+                raise OSError("network")
+            return Resp(200 if name in self.there else 404, {})
+        return super().get(url, timeout=timeout)
+
+
+def test_d15_a_run_reads_loads_and_tells_a_count(env, capsys):
+    bq, calls, eod = DecidedBQ(there=(asd.DECIDED_TABLE,), rows=OWN_ROWS + DECIDED_ROWS), [], []
+    rc, err, _ = _run_capture(["--write"], bq, capsys, fetch=bars_fetch(calls=calls), opener=make_opener(calls=eod))
+    assert rc == 0 and "'decided'" in bq.queries[0] and "'rebound'" not in bq.queries[0]
+    assert "decided: 4 name(s) of the sealed decisions in the deep set (bars only)\n" in err and "WARN" not in err
+    assert not any(s in err for s in ("QQA", "QQB", "QQH", "ZZZ"))             # the log is public: a count, no name
+    assert {"QQA", "QQB", "ZZZ"} <= set(calls) and not any(s in c for c in eod for s in ("QQA", "QQB", "ZZZ"))
+    loaded = {r["symbol"]: r["set_reason"] for ld in bq.loads if ld["table"] == "symbol_bars_daily" for r in ld["rows"]}
+    assert loaded["QQA.US"] == "decided" and loaded["QQH.US"] == "hold"
+    # a name that is no market symbol cannot be asked for, and the run says that one is missing
+    odd = DecidedBQ(there=(asd.DECIDED_TABLE,), rows=OWN_ROWS + DECIDED_ROWS + [("NOT A SYMBOL", "decided")])
+    rc, err, _ = _run_capture(["--write"], odd, capsys, fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
+    assert rc == 0 and "decided: 5 name(s) of the sealed decisions in the deep set (bars only); WARN 1 not in it\n" in err
+    # no receipt yet, or the check failing: v1.5.3's query and lines
+    for bq2 in (DecidedBQ(rows=OWN_ROWS), DecidedBQ(broken=(asd.DECIDED_TABLE,), rows=OWN_ROWS)):
+        rc, err, _ = _run_capture(["--write"], bq2, capsys, fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
+        assert rc == 0 and "'decided'" not in bq2.queries[0] and "decided:" not in err
+    # the bars alone need them
+    bq3 = DecidedBQ(there=(asd.DECIDED_TABLE,), rows=OWN_ROWS)
+    rc, err, _ = _run_capture(["--write", "--only", "news"], bq3, capsys, fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
+    assert "'decided'" not in bq3.queries[0] and "decided:" not in err

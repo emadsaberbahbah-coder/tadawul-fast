@@ -2,8 +2,27 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.5.3 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.6.0 (program register C8, Phase 3)
 ================================================================================
+v1.6.0 (2026-12-25) - [DECIDED] BARS FOR EVERY NAME OF A SEALED DECISION
+--------------------------------------------------------------------------------
+WHY: from 4 January the paper ledger follows every name of a sealed decision on
+these bars: its fill, its stop, its sale and its return up to 365 sessions later.
+No set of this job promises those names. The daily plan may take any of the
+first five names of the rebound list and this job took arm E's first three: on
+the 19 lists from 30 November to 24 December, 14 of the 31 names that stood at
+the fourth or the fifth place have no bars today. Of the main list 4 names have
+none, on 4 of the 6 sessions from 17 to 24 December. A purchase without them cannot be told, and with it neither the
+worth of that paper portfolio nor the size of its later purchases.
+WHAT: with the table decision_receipts present the set query adds a 'decided'
+reason: every name of both lists of a sealed receipt of the last DECIDED_DAYS
+(560; 365 sessions are some 530 days), the most recent first, at most DECIDED_CAP
+(300). build_sets() puts them in the DEEP set only (bars; no EODHD call), before
+arm E's names, so the cap of the deep set falls on other reasons. The receipt is
+sealed before the open and this job runs the next morning, before the ledger.
+One line names their count. The table missing or its check failing: the query
+and every log line are v1.5.3's. Rollback: revert this commit.
+--------------------------------------------------------------------------------
 v1.5.3 (2026-12-22) - [LOAD-RECEIPT] A CALLER CAN KEEP THE LOAD JOB'S ID AND END
 --------------------------------------------------------------------------------
 WHY: the recorder of the selection arms must prove, by BigQuery's own word, that
@@ -251,7 +270,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.5.3"
+__version__ = "1.6.0"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -274,6 +293,9 @@ MATURED_DAYS = 400              # v1.2.0: matured / expired buy and sell calls o
 REBOUND_TABLE = "rebound_watch_log"   # v1.4.0: scripts/rebound_watch.py's frozen lists
 REBOUND_DAYS = 400              # v1.4.0: arm E's names of the last 400 days
 REBOUND_CAP = 150               # v1.4.0: at most this many, the most recent first
+DECIDED_TABLE = "decision_receipts"   # v1.6.0: the sealed decisions (scripts/decision_receipt.py)
+DECIDED_DAYS = 560              # v1.6.0: 365 sessions, the longest return that the paper ledger tells, are some 530 days
+DECIDED_CAP = 300               # v1.6.0: at most this many, the most recent first
 MIN_BARS_SHARE = 0.8            # replace symbol_bars_daily only when this share answered
 MAX_EODHD_FAIL_SHARE = 0.2      # more failed EODHD calls than this share -> exit 1
 NEWS_DAYS = 30
@@ -465,8 +487,8 @@ def build_sets(rows: Iterable[Dict[str, Any]], extra: Sequence[str],
     """(core, deep) from the set query's rows {symbol, why}: core = holdings,
     board, roi25, extra, then (v1.3.0, only when the query returned them)
     movers and mega, in that priority, at most core_cap; deep = core then
-    (v1.4.0, only when the query returned them) rebound, then roi50 and
-    leaders (at most deep_cap) as {symbol: reason}."""
+    (v1.6.0 and v1.4.0, only when the query returned them) decided and
+    rebound, then roi50 and leaders (at most deep_cap) as {symbol: reason}."""
     by: Dict[str, List[str]] = {}
     for r in rows:
         sym = str(r.get("symbol") or "").strip().upper()
@@ -485,7 +507,7 @@ def build_sets(rows: Iterable[Dict[str, Any]], extra: Sequence[str],
                 deep[s] = why
             if s not in core and len(core) < core_cap:
                 core.append(s)
-    for why in ("rebound", "roi50", "leaders"):
+    for why in ("decided", "rebound", "roi50", "leaders"):
         for s in by.get(why, []):
             if s not in deep and len(deep) < deep_cap:
                 deep[s] = why
@@ -587,11 +609,24 @@ REBOUND_SQL = (
 )
 
 
-def set_query(ds: str, matured: bool, wide: bool = False, rebound: bool = False, all_calls: bool = False) -> str:
+# v1.6.0: the names of the sealed decisions, both lists, taken or not
+DECIDED_SQL = (
+    "UNION ALL SELECT symbol, 'decided' FROM (SELECT JSON_VALUE(x, '$.symbol') AS symbol, MAX(session) AS last_day "
+    "FROM `{ds}." + DECIDED_TABLE + "`, UNNEST(ARRAY_CONCAT("
+    "IFNULL(JSON_QUERY_ARRAY(body, '$.sources.primary.decisions'), []), "
+    "IFNULL(JSON_QUERY_ARRAY(body, '$.sources.rebound_list.decisions'), []))) AS x "
+    "WHERE row_kind = 'body' AND session >= DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY) "
+    "GROUP BY symbol HAVING symbol IS NOT NULL ORDER BY last_day DESC, symbol LIMIT {cap})\n"
+)
+
+
+def set_query(ds: str, matured: bool, wide: bool = False, rebound: bool = False, all_calls: bool = False,
+              decided: bool = False) -> str:
     """v1.2.0: the set query - the v1.1.0 text, plus the matured calls when asked;
     v1.3.0: plus the movers and the largest US names when asked;
     v1.4.0: plus arm E's names of the rebound list when asked;
-    v1.5.0: plus every called symbol of the last MATURED_DAYS days when asked (after the matured calls)."""
+    v1.5.0: plus every called symbol of the last MATURED_DAYS days when asked (after the matured calls);
+    v1.6.0: plus the names of the sealed decisions when asked."""
     q = SET_SQL.format(ds=ds)
     if matured:
         q += MATURED_SQL.format(ds=ds, days=MATURED_DAYS)
@@ -602,6 +637,8 @@ def set_query(ds: str, matured: bool, wide: bool = False, rebound: bool = False,
                              min_z=MOVERS_MIN_Z, movers=MOVERS_N, mega=MEGA_N)
     if rebound:
         q += REBOUND_SQL.format(ds=ds, days=REBOUND_DAYS, cap=REBOUND_CAP)
+    if decided:
+        q += DECIDED_SQL.format(ds=ds, days=DECIDED_DAYS, cap=DECIDED_CAP)
     return q
 
 
@@ -951,8 +988,9 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
         wide_on = news_wide_enabled()   # v1.3.0, default on
         rebound_on = (rebound_enabled() and "bars" in stages and
                       table_exists(session, project, dataset, REBOUND_TABLE))   # v1.4.0, default on
+        decided_on = "bars" in stages and table_exists(session, project, dataset, DECIDED_TABLE)   # v1.6.0
         rows = run_query(session, project, location,
-                         set_query(f"{project}.{dataset}", matured_on, wide_on, rebound_on, all_on))
+                         set_query(f"{project}.{dataset}", matured_on, wide_on, rebound_on, all_on, decided_on))
     except Exception as exc:  # noqa: BLE001
         _out(f"ERROR: {str(exc)[:400]}")
         return 2
@@ -971,6 +1009,11 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
     if rebound_on:   # v1.4.0: a line of its own, so the v1.3.1 lines stay as they were
         _out(f"rebound: {sum(1 for w in deep.values() if w == 'rebound')} name(s) of arm E's lists in the deep set "
              "(bars only)")
+    if decided_on:   # v1.6.0
+        said = {str(r.get("symbol") or "").strip().upper() for r in rows if r.get("why") == "decided"} - {""}
+        out_of_it = len(said - set(deep))
+        _out(f"decided: {len(said)} name(s) of the sealed decisions in the deep set (bars only)"
+             + (f"; WARN {out_of_it} not in it" if out_of_it else ""))
     rc = 0
     if "bars" in stages:
         bars, missing = collect_bars(deep, now, captured_at, run_id, fetch, sleep, tick=tick)
