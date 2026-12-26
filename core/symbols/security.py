@@ -18,9 +18,9 @@ PURE: nothing here reads the environment, a file or the network.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Tuple
 
-from core.symbols.normalize import is_ksa, to_eodhd_symbol
+from core.symbols.normalize import _YAHOO_TO_EODHD_SUFFIX, EXCHANGE_SUFFIXES, is_ksa, to_eodhd_symbol
 
 __version__ = "1.0.0"
 __all__ = ["us_class", "explicit_us", "venue_code", "request_code", "one_word", "security_key", "names_asked"]
@@ -51,6 +51,10 @@ def explicit_us(symbol: Any) -> bool:
     return str(symbol or "").strip().upper().endswith(".US")
 
 
+_VENUES = {"L": "LSE", "KL": "KLSE"}                                # EODHD's own codes of two exchanges that the shared table has under Yahoo's
+_UNLISTED = ("IS", "LS")                                             # exchanges of EODHD that the shared table does not list
+
+
 def venue_code(code: str, says_us: bool = False) -> str:
     """The code EODHD's earnings calendar knows for a to_eodhd_symbol code.
     Evidence (calendar_sync run 40498374271, 27 Oct): EODHD rejected every
@@ -63,12 +67,11 @@ def venue_code(code: str, says_us: bool = False) -> str:
     says_us (P1-4 of 013bbe3c): the page itself wrote ".US" - the code is a US
     class share's and is not repaired into the foreign listing; the repair is
     for a ".US" that the normalizer introduced."""
-    venues = {"L": "LSE", "KL": "KLSE"}
     parts = code.split(".")
-    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US" and not says_us:
+    if len(parts) == 3 and parts[0] and parts[1] in _UNLISTED and parts[2] == "US" and not says_us:
         return parts[0] + "." + parts[1]
-    if len(parts) == 2 and parts[0] and parts[1] in venues:
-        return parts[0] + "." + venues[parts[1]]
+    if len(parts) == 2 and parts[0] and parts[1] in _VENUES:
+        return parts[0] + "." + _VENUES[parts[1]]
     return code
 
 
@@ -104,6 +107,15 @@ def security_key(symbol: Any) -> str:
     return one_word(request_code(symbol) or symbol)
 
 
+def _listing(word: str) -> Tuple[str, str]:
+    """(the ticker, the exchange by the provider's code) of a one_word(); no
+    exchange where its last part is none that the shared table or the
+    provider has: QQA.B is a share class, QQA.INDEX nothing that is known."""
+    ticker, _dot, last = word.rpartition(".")
+    venue = _YAHOO_TO_EODHD_SUFFIX.get(last, _VENUES.get(last, last))
+    return (ticker, venue) if ticker and ("." + last in EXCHANGE_SUFFIXES or last in _UNLISTED) else (word, "")
+
+
 def names_asked(named: Any, code: Any) -> bool:
     """Whether what an answer calls its security is the security that was
     asked about under `code` (P1-2 and P1-3 of ChatGPT's review of 4872a6e5:
@@ -111,10 +123,18 @@ def names_asked(named: Any, code: Any) -> bool:
     actual request context. A fully identified separate listing must take
     precedence over the bare-ticker interpretation."). A name that says its
     venue is compared as a whole: QQA.L is QQA.LSE, and under QQA-IS.US the
-    name QQA.IS is the listing in Istanbul, not the US class share. A ticker
-    to which only the default venue would be added - QQA, QQA-B - is read by
-    the request that it answers: under QQA.TO the name QQA is that listing."""
-    word, key = one_word(named), security_key(named)
-    if key.rpartition(".")[0] != word:                                        # the venue stands in the name itself
-        return key == security_key(code)
-    return word == one_word(code).rpartition(".")[0]
+    name QQA.IS is the listing in Istanbul, not the US class share. One that
+    says none - QQA, QQA-B - is read by the request that it answers: under
+    QQA.TO the name QQA is that listing.
+    THE NAME IS TAKEN BY ITS LETTERS, never by what the pages' normalizer
+    makes of it (P1-2 and P1-3 of its review of 47d06934). That one reads a
+    bare NG as natural gas, PL as platinum and DJI as an index: a share's own
+    dividend was another security's. And it drops what it does not know from
+    LSE:QQA, QQA.TADAWUL, QQ_A.US and QQA.US? until QQA.US is left: another's
+    was the share's own. Here nothing is dropped or repaired, so what is no
+    plain name is nobody's."""
+    said = str(named or "").strip()
+    if not said or not said.isascii():                                       # another alphabet's i is none of ours
+        return False
+    word, (ticker, venue) = one_word(said), _listing(one_word(code))
+    return (_listing(word) if "." in said else (word, "")) in ((ticker, venue), (ticker, ""))

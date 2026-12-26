@@ -19,6 +19,7 @@ import pytest
 httpx = pytest.importorskip("httpx")
 
 from core.providers import calendar_provider as cp  # noqa: E402
+from core.symbols import security  # noqa: E402
 from scripts import daily_plan as dp  # noqa: E402
 from scripts import decision_receipt as R  # noqa: E402
 from scripts import plan_publication as pp  # noqa: E402
@@ -917,6 +918,28 @@ def test_d9_a_count_is_of_the_run_that_wrote_it_or_of_today(monkeypatch, tmp_pat
     assert got == code and (code == 0 or (writes == 0 and said is None))
 
 
+KNOWN = lambda day, amount: {"QQB.US": [[day, amount, "USD"]]}  # noqa: E731 - the last run's record
+
+
+@pytest.mark.parametrize("head", ["Ex-Div", "ExDiv", "Ex-Div Date", "When"])
+@pytest.mark.parametrize("day,rest,record,read,unread", [                      # the run's code where it can read the row's day under another header, and where it cannot
+    ("2026-11-08", [2], {}, 2, 2), ("11/8/2026", ["2"], {}, 2, 2), ("2026-11-05", [0.0], {}, 2, 2), ("2026-11-08", [0], {}, 0, 2),      # the row's own day has passed: the count was of it, or of no day that is known
+    ("2026-11-08", [3], KNOWN("2026-11-12", 8.13), 0, 0), ("2026-11-08", [4], KNOWN("2026-11-12", 8.13), 0, 0), ("2026-11-08", [5], KNOWN("2026-11-12", 8.13), 2, 2),
+    ("2026-12-20", [2], {}, 2, 2), ("2026-12-20", [0], {}, 2, 2), ("2026-12-20", [3], KNOWN("2026-11-12", 8.13), 0, 0), ("2026-11-12", [3], {}, 0, 2),
+    ("2026-12-20", [3, 8.13, "USD"], KNOWN("2026-11-12", 0.05), 2, 2), ("2026-12-20", [3, 8.13, "USD"], KNOWN("2026-11-12", 8.13), 0, 0), ("2026-11-12", [3, 8.13, "USD"], KNOWN("2026-11-12", 0.05), 0, 2),
+    ("2026-12-20", [-1], {}, 0, 2), ("2026-12-20", [""], {}, 0, 2),             # no count that holds anything back: only a day that nobody can read stops the run
+    ("", [0], {}, 2, 2), ("", ["0"], {}, 2, 2), ("", [0.0], {}, 2, 2), ("soon", [0], {}, 2, 2), ("", [0], KNOWN("2026-11-09", 8.13), 0, 0), ("", [""], {}, 0, 0), (None, [None], {}, 0, 0)])
+def test_d9_what_the_plan_goes_by_in_a_row_of_the_tab_is_asked_first(monkeypatch, tmp_path, head, day, rest, record, read, unread):
+    """P1-1 of 47d06934: "Determine whether the plan sees a nonnegative count independently of whether the alternative date parses. Preserve numeric zero". Under the plan's own header a day
+    that it reads is all that it goes by. Else its count needs the row's own day, or a dividend of the last run's record that has the row's amount too."""
+    def edit(page, tab):
+        tab[:] = [tab[0], ["QQB.US", day, *rest]]
+        tab[0][1] = head
+    got, saw, said, _p, _t, writes = edited(monkeypatch, tmp_path, FAR, FAR, edit, record=record)
+    assert got == (0 if head == "Ex-Div Date" and dp.parse_date(day) else unread if head == "When" else read) and (got == 0 or writes == 0 and said is None), (saw, said)
+    assert got or saw["QQB.US"] - ({("days", 0)} if str(day).endswith("08") else set()) <= kept_of(said, "QQB.US")      # a nought of the last run's own day: that dividend has gone ex
+
+
 def random_edit(rnd, page, tab):
     """What a hand can do to the two pages: rows and columns moved, headers renamed, days and counts changed, erased or written another way."""
     day = lambda: rnd.choice(["2026-11-%02d" % rnd.randint(8, 25), "11/%d/2026" % rnd.randint(8, 25), "2026-11-%02d 00:00:00" % rnd.randint(8, 25), "soon", ""])  # noqa: E731
@@ -926,7 +949,7 @@ def random_edit(rnd, page, tab):
         h = next((i for i, r in enumerate(grid) if "Symbol" in r), 0)
         if what == 0 and tab is grid:
             one = drow(rnd.choice(["QQB.US", "QQB", "QQA.US"]), day(), rnd.choice([8.13, "", 0.3]))
-            tab.append([*one[:2], rnd.choice([one[2], 0, 1, 2, 3]), *one[3:]])
+            tab.append([*one[:2], rnd.choice([one[2], 0, 1, 2, 3]), *one[3:]][:rnd.choice([3, 10])])
         elif what == 1:
             grid.insert(0, rnd.choice([[""], ["a note"], ["Symbol", "of what"]]))
         elif what == 2:
@@ -974,7 +997,8 @@ def test_d9_whatever_a_hand_does_the_plan_loses_no_dividend(monkeypatch, tmp_pat
 # ----------------------------------------------------------------------------- D10: whose an entry is, by the one rule for the spellings of a security
 @pytest.mark.parametrize("named,code", [
     ("QQA.L", "QQA.LSE"), ("QQA.LSE", "QQA.LSE"), ("QQA", "QQA.LSE"), ("qqa.kl ", "QQA.KLSE"), ("QQA.NS", "QQA.NSE"), ("QQA.BO", "QQA.BSE"), ("QQA.DE", "QQA.XETRA"), ("QQA.KS", "QQA.KO"), ("QQA.TO", "QQA.TO"), ("QQA", "QQA.TO"), ("QQA.IS", "QQA.IS"), ("QQA", "QQA.IS"),
-    ("QQA.IS.US", "QQA-IS.US"), ("QQA-IS", "QQA-IS.US"), ("QQA-L", "QQA-L.US"), ("QQA.L.US", "QQA-L.US"), ("QQA.B", "QQA-B.US"), ("QQA-B", "QQA-B.US"), ("QQA.B.US", "QQA-B.US"), ("QQA.B", "QQA-B.TO"), ("QQA-B.TO", "QQA-B.TO"), ("QQA", "QQA.US"), ("0700", "0700.HK"), (123, "123.US")])
+    ("QQA.IS.US", "QQA-IS.US"), ("QQA-IS", "QQA-IS.US"), ("QQA-L", "QQA-L.US"), ("QQA.L.US", "QQA-L.US"), ("QQA.B", "QQA-B.US"), ("QQA-B", "QQA-B.US"), ("QQA.B.US", "QQA-B.US"), ("QQA.B", "QQA-B.TO"), ("QQA-B.TO", "QQA-B.TO"), ("QQA", "QQA.US"), ("0700", "0700.HK"), (123, "123.US"), ("QQA.KO", "QQA.KO"), ("QQA.L", "QQA.L"), ("QQA.LSE", "QQA.L"), ("QQA.LS", "QQA.LS"),
+    *[(t, t + v) for t in ("NG", "PL", "GC", "CL", "LINK", "BTC", "DJI", "SPX", "EURUSD", "USD", "F", "T", "L", "IS", "US") for v in (".US", ".TO")], *[(t + ".US", t + ".US") for t in ("NG", "LINK", "DJI", "EURUSD", "US")], ("^QQA", "^QQA"), ("QQA-USD", "QQA-USD"), ("US", "US")])
 def test_d10_a_name_of_the_asked_security_in_any_spelling_is_its_own(named, code):
     """P1-2 of 4872a6e5: London's own QQA.L, in the answer to QQA.LSE, was another security, and its dividend nobody's."""
     days, outcome, why = cp._div_read([paying("2026-11-12", 8.13, code=named)], DAY, code)
@@ -984,12 +1008,22 @@ def test_d10_a_name_of_the_asked_security_in_any_spelling_is_its_own(named, code
 
 @pytest.mark.parametrize("named,code", [
     ("QQA.IS", "QQA-IS.US"), ("QQA.LS", "QQA-LS.US"), ("QQA.TO", "QQA-TO.US"), ("QQA.L", "QQA-L.US"), ("QQA.IS.US", "QQA.IS"), ("QQA-IS", "QQA.IS"), ("QQA.L.US", "QQA.LSE"), ("QQA-L", "QQA.LSE"), ("QQA.US", "QQA.TO"), ("QQA.TO", "QQA.US"), ("QQA.BO", "QQA.NSE"), ("QQA.F", "QQA.XETRA"),
-    ("QQAB", "QQA-B.US"), ("QQA", "QQA-B.US"), ("QQA", "QQA-B.TO"), ("QQA.B", "QQA.US"), ("QQB", "QQA.US"), ("QQB.LSE", "QQA.LSE"), ("700", "0700.HK")])
+    ("QQAB", "QQA-B.US"), ("QQA", "QQA-B.US"), ("QQA", "QQA-B.TO"), ("QQA.B", "QQA.US"), ("QQB", "QQA.US"), ("QQB.LSE", "QQA.LSE"), ("700", "0700.HK"),
+    *[(n % "QQA", "QQA.US") for n in ("LSE:%s", "TSX:%s", "US:%s", "NASDAQ:%s", "INDEX:%s", "FX:%s", "%s:US", "%s.TADAWUL", "%s.INDEX", "%s.STOCK", "%s.NASDAQ", "%s.SR", "%s.US?", "%s.US.", "%s..US", ".%s.US", "-%s", "%s-", "%s+", "%s*", "$%s", "^%s", "%s=F", "%s=X", "%s/US", "%s US", "%s (LSE)", "%s-US",
+                                   "%s-USD", "%s,US", "%s\u200b", "%s.US.US")], ("\uff31QA", "QQA.US"), ("QQ_A.US", "QQA.US"), ("QQ@A.US", "QQA.US"), ("QQ A.US", "QQA.US"), ("QQ.A.US", "QQA.US"), ("qq\u0131.us", "QQI.US"), ("NG=F", "NG.US"), ("NG.TO", "NG.US"), ("^DJI", "DJI.US"), ("LINK-USD", "LINK.US"), ("EURUSD=X", "EURUSD.US"),
+    ("LSE:QQA", "QQA.LSE"), ("QQA.TADAWUL", "QQA.SR"), ("QQA=F", "QQA")])
 def test_d10_a_name_of_another_listing_is_not(named, code):
     """P1-3 of 4872a6e5: "A fully identified separate listing must take precedence over the bare-ticker interpretation"."""
     for entry in (paying("2026-11-12", 8.13, code=named), paying("2026-11-12", 8.13, code=code, symbol=named)):      # one name of another security is enough
         days, outcome, why = cp._div_read([entry, paying("2026-12-12", 0.3, code=code)], DAY, code)
         assert outcome == "malformed" and why == "1 of 2 entries names another security" and [d["ex_date"] for d in days] == ["2026-12-12"]
+
+
+def test_d10_only_the_letters_of_a_name_are_read(monkeypatch):
+    """P1-2 and P1-3 of 47d06934: "Validate the incoming identifier before applying any lossy normalization". The pages' normalizer is not asked what an answer means."""
+    monkeypatch.setattr(security, "to_eodhd_symbol", lambda *_a, **_k: pytest.fail("asked"))
+    assert all(security.names_asked(t, t + ".US") for t in ("NG", "PL", "LINK", "DJI", "AAPL")) and not security.names_asked("LSE:QQA", "QQA.US")
+    assert not any(security.names_asked(x, "QQA.US") for x in (None, "", " ", 0, [], "US", ".US")) and not any(security.names_asked(x, x and "") for x in ("", " ", None))
 
 
 @pytest.mark.parametrize("suffix", ["IS", "LS", "TO", "L"])

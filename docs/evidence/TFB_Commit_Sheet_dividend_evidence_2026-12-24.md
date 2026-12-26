@@ -56,6 +56,13 @@ Points 1 to 4 are P1-1, a dividend that the plan sees and the next run drops. Th
 
 Without a hand on the pages none of this stops a run: 600 pairs of runs, none refused. With one, 6,000 random edits (lines, columns, headers, days, counts, spellings, names off the page) lost no dividend; about one in ten was refused.
 
+## After the review of 47d06934 (HOLD: 17 of the reviewer's 31 cases failed)
+P1-1, a count of days that the plan goes by and the next run dropped. Two forms: a count beside a day that has passed, where the day stands under a header that only the run can read ("Ex-Div"), and a count of nought that is a number and stands alone in its row (`str(0 or "")` is empty). The run asked first what it could read itself. It now asks first **what the plan goes by in that row**: the date where the plan reads one, else the count. A count of nought or more then needs a day that answers it, from this run or from the last one: a dividend of the last run's record, or the row's own day under another header, passed or not. If there is none, nothing is published and neither tab is written. Point 3 above held this for the rows whose day could not be read at all.
+
+P1-2 and P1-3, whose an entry is. `names_asked` gave the name in an answer to the pages' normalizer, which is made for what people type. It reads a bare NG as natural gas, PL as platinum, LINK as a coin and DJI as an index, so the dividend of a share with such a ticker was another security's, and the next empty answer cleared it. And it drops what it does not know, so LSE:QQB, TSX:QQB, QQB.TADAWUL, QQB.INDEX, QQ_B.US, QQ@B.US, QQB.US? and QQB.US. were all QQB.US. **The name is now taken by its letters.** Nothing is dropped or repaired. A dash and a dot in a ticker are one sign, as before (QQA-B, QQA.B). A last part that is an exchange, by the shared table or by the provider's own codes, is compared by the provider's code (QQA.L is QQA.LSE), and a name that says one is that listing's alone. A name that says none is held against the ticker of the request. The names that were taken before and are right are taken still; the normalizer, its other users and the settings are as they were. Only the fields `code`, `symbol` and `ticker` are read as a name, as before.
+
+Another 3,000 random edits, now also with short rows, lost no dividend.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -64,7 +71,7 @@ Without a hand on the pages none of this stops a run: 600 pairs of runs, none re
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 414 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py` and `_4872a6e5.py`: the reviewer's 23, 19, 17, 16 and 12, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23 and 15 of the five corrections.
+`tests/test_dividend_evidence.py`: 595 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py` and `_47d06934.py`: the reviewer's 23, 19, 17, 16, 12 and 31, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15 and 32 of the six corrections.
 
 ## Rollback
 Revert the commit: the five scripts and the new module go together.

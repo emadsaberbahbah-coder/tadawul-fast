@@ -627,6 +627,11 @@ from zoneinfo import ZoneInfo
 # rows (_div_table; it was the first row alone), a day on the calendar's own
 # page stands beside a later one of today's answer (page_exdivs), and a count
 # of days without a date that answers it stops the run (counted).
+# After its review of 47d06934: what the plan goes by in a row of the dividend
+# tab is asked first - the date where it reads one, else the count - and only
+# then what this run can read there. A count beside a day that has passed
+# under another header, and a count of nought that is a number and stands
+# alone in its row, were dropped while the plan held a purchase back by them.
 # Without the record of the cut the lane is 1.3.0's, request for request.
 # Added: 10 (dividend_record, known_dividends, prior_div_rows, dividend_read,
 # dividend_publish, also_ahead, also_said, _div_table, page_exdivs, counted).
@@ -2251,11 +2256,11 @@ def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, An
     still ahead (P1-1 of 577ef970: the first of two dividends had passed, and
     the second went with it). The table is where the plan finds it
     (_div_table). prior_div_rows.odd: [(the security, the cell, the row's count
-    of days, its amount, its currency, None)] of each such row - the plan judges
-    by the count, and a record that knows another dividend of the security
-    does not hold this one - and of each row whose date stands under another
-    name than the plan's: that one with its own day, which has to answer the
-    count that the plan goes by."""
+    of days, its amount, its currency, its own day or None)] of each such row -
+    the plan judges by the count, and a record that knows another dividend of
+    the security does not hold this one - and of each row whose date, passed
+    or not, stands under another name than the plan's: that day has to answer
+    the count that the plan goes by."""
     out: Dict[str, List[Dict[str, Any]]] = {}
     odd: Dict[str, str] = {}
     prior_div_rows.odd = []
@@ -2274,16 +2279,13 @@ def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, An
                                 for hit in [pattern.search(words)] if hit for ex, amount, money in _DIV_ONE.findall(hit.group(1)) if _future_date(ex)]
         beside = [*read(_DIV_ALSO), *(dict(d, said=True) for d in read(_DIV_SAID))]
         cell = str(get(row, "Ex-Div Date") or "").strip()
-        day = _sheet_day(cell)
-        if day is None:
-            if any(str(c or "").strip() for j, c in enumerate(row) if j != i_s) and _plan().parse_date(cell) is None:
-                odd[class_key(sym)] = (chr(ord("A") + i_d) if i_d >= 0 else "row ") + str(n)
-                prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], _plan().num(get(row, "Days To ExDiv")), _to_num(get(row, "Amount")), str(get(row, "Currency") or "").strip().upper(), None))
-        else:
-            count = _plan().num(get(row, "Days To ExDiv")) if unnamed else None
-            if count is not None and count >= 0:
-                odd[class_key(sym)] = chr(ord("A") + i_d) + str(n)
-                prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], count, None, "", day))
+        day, own, count = _sheet_day(cell), _plan().parse_date(cell), _plan().num(get(row, "Days To ExDiv"))
+        # what the plan goes by here: the date where it reads one, else the count, whatever this run can read under another name and whether or not that day
+        # has passed (P1-1 of ChatGPT's review of 47d06934). A count of nought is one, as a number too
+        if own is None and any(str("" if c is None else c).strip() for j, c in enumerate(row) if j != i_s) or own is not None and unnamed and count is not None and count >= 0:
+            odd[class_key(sym)] = (chr(ord("A") + i_d) if i_d >= 0 else "row ") + str(n)
+            prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], count, _to_num(get(row, "Amount")), str(get(row, "Currency") or "").strip().upper(), own.isoformat() if own is not None else None))
+        if day is not None:
             fixed = [day if name == "Ex-Div Date" else get(row, name) for name in DIV_HEADERS]
             one = parse_prior_div([list(DIV_HEADERS), fixed], guard=False).get(sym)
             beside = ([one] if one else []) + beside
@@ -2799,9 +2801,9 @@ def _run(argv: Optional[List[str]] = None) -> int:
         page_days, page_alone = page_exdivs(prior_values)
 
         def know(tab_rows: Dict[str, List[Dict[str, Any]]], odd: Dict[str, str]) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-            # a row without a date is the last run's own only when its record holds a dividend that answers all that the row still says: its count, its amount
-            # (a row whose date only this run can read: its count is of that date)
-            there = lambda key, n, amount, money, own: counted(n, [own], *runs) if own else any((n is None or n < 0 or counted(n, [day], *runs)) and (amount is None or any(a is not None and abs(a - amount) <= 1e-6 and (not money or c == money) for a, c in of))  # noqa: E731
+            # a row whose date the plan does not read is known only by a day that answers its count: the row's own, where only this run can read it, or a
+            # dividend of the last run's record that answers its amount too
+            there = lambda key, n, amount, money, own: counted(n, [own], *runs) or any((n is None or n < 0 or counted(n, [day], *runs)) and (amount is None or any(a is not None and abs(a - amount) <= 1e-6 and (not money or c == money) for a, c in of))  # noqa: E731
                                                       for day, of in (held_div.get(key) or {}).items())
             lost_ = sorted({cell for key, cell, *says in (prior_div_rows.odd if odd else ()) if not there(key, *says)})
             if lost_:
