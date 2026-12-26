@@ -2058,13 +2058,13 @@ def test_t5_the_receipt_measures_every_clearance_again_at_the_cuts_own_time(monk
 
 # ----------------------------------------------------------------------------- S6
 def test_s6_pins_and_ci():
-    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__, fr.__version__) == ("1.40.1", "1.1.2", "1.0.5", "1.3.7", "1.0.2")
+    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__, fr.__version__) == ("1.40.2", "1.1.2", "1.0.5", "1.3.7", "1.0.2")
     assert '__version__ = "1.6.0"' in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8")      # read, not imported: this suite runs without an HTTP library
     assert "[SELECTION-EVIDENCE]" in dp.__doc__ and "fa11e129" in dp.__doc__ and "fa11e129" in pp.__doc__ and "fa11e129" in R.__doc__
     assert all("5b57d31b" in (m.__doc__ or "") for m in (dp, pp, R, fr, paper_book)) and "5b57d31b" in (ROOT / "scripts/run_calendar_sync.py").read_text(encoding="utf-8")
     assert "5b57d31b" in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8") and paper_book.__version__ == "1.9.1"
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert all(p in pins for p in ('("daily_plan", "1.40.1", ', '("plan_publication", "1.1.2", ', '("decision_receipt", "1.0.5", ', '("run_calendar_sync", "1.3.7", ',
+    assert all(p in pins for p in ('("daily_plan", "1.40.2", ', '("plan_publication", "1.1.2", ', '("decision_receipt", "1.0.5", ', '("run_calendar_sync", "1.3.7", ',
                                    '("forecast_record", "1.0.2", ', '("core.providers.calendar_provider", "__version__", "1.6.0",', '("paper_book", "1.9.1", '))
     cal_wf = (ROOT / ".github/workflows/calendar_sync.yml").read_text(encoding="utf-8")      # the calendar's run leaves its record: one command, after a run that wrote
     assert 'if [[ "$MODE" == "--write" ]]; then python scripts/plan_publication.py --producer calendar_sync; fi' in cal_wf and cal_wf.index("python scripts/run_calendar_sync.py $MODE") < cal_wf.index("--producer calendar_sync; fi")

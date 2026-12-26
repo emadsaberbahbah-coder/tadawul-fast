@@ -223,6 +223,11 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.40.2 (2026-12-24): A SESSION WITHOUT A ROW BREAKS THE CONFIRMATION [CONFIRM-SESSIONS] (ChatGPT's P2-1 of a66133c9: "Preserve empty sessions
+explicitly throughout the confirmation window"). confirm_read() counted the last sessions that the ledger holds; a session on which no plan
+was cut, or whose cut left no row, was passed over. It now walks the market's own calendar. TFB_PLAN_CONFIRM is observe: a label and the
+READY words change, and no pick. Rollback: git revert.
+
 1.40.1 (2026-12-24): A CALENDAR RUN THAT ASKED AND PUBLISHED NOTHING STANDS IN THE WAY [FAILED-PUBLICATION] (ChatGPT's ruling before the
 freeze). A run whose record would not fit its cell published nothing, as it should - and had just read a report of 12 November, while
 the page that was left said 24 December; the cut that followed bought on the older page. The cut now reads the mark that a run leaves
@@ -1025,7 +1030,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.40.1"
+__version__ = "1.40.2"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1587,10 +1592,13 @@ def econ_group(symbol: Any, sector: Any, industry: Any, name: Any = "",
 
 def confirm_read(symbol: Any, ccy: Any, history: Optional[Dict[str, Sequence[str]]],
                  plan_date: Optional[_dt.date], need: int) -> Tuple[int, int]:
-    """PURE (1.18.0 [CONFIRM]). (have, seen). seen: how many of the last `need` plan days before plan_date that
-    were sessions of the name's own market the ledger holds. have: on how many of them, counted back from the
-    newest and stopping at the first one without it, the name was on the qualified list. A Saturday or a Sunday is
-    no US session and a Friday or a Saturday no Tadawul session; 1.36.0: nor is a closed day of the US exchange."""
+    """PURE (1.18.0 [CONFIRM]). (have, seen). The window is the last `need` SESSIONS of the name's own market before
+    plan_date. seen: how many of them the ledger holds. have: on how many of them, counted back from the newest and
+    stopping at the first one without it, the name was on the qualified list. A Saturday or a Sunday is no US session
+    and a Friday or a Saturday no Tadawul session; 1.36.0: nor is a closed day of the US exchange.
+    1.40.2 [CONFIRM-SESSIONS]: a session that the ledger does not hold - no plan was cut, or the cut left no row - is
+    a session on which the name was not listed. It was passed over: of the 10th, an empty 11th and the 12th the rule
+    counted two sessions in a row, and the 13th was confirmed."""
     if plan_date is None or need <= 0 or not history:
         return 0, 0
     market = session_market(symbol, ccy)
@@ -1600,13 +1608,18 @@ def confirm_read(symbol: Any, ccy: Any, history: Optional[Dict[str, Sequence[str
         d = parse_date(key)
         if d is not None and d < plan_date and in_session(d, market):
             by_day.setdefault(d, set()).update(text(n).upper() for n in names)
-    days = sorted(by_day, reverse=True)[:need]
+    days: List[_dt.date] = []                                 # the market's last sessions, by its calendar
+    d = plan_date - _dt.timedelta(days=1)
+    while len(days) < need and (plan_date - d).days <= 10 * need + 10:
+        if in_session(d, market):
+            days.append(d)
+        d -= _dt.timedelta(days=1)
     have = 0
     for d in days:
-        if sym not in by_day[d]:
+        if sym not in by_day.get(d, ()):
             break
         have += 1
-    return have, len(days)
+    return have, sum(1 for d in days if d in by_day)
 
 
 def ready_read(c: Dict[str, Any]) -> List[str]:
