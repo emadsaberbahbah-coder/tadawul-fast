@@ -10,19 +10,26 @@ it cannot be frozen, and then nothing is written:
   the draft      its status, no open question, no parent that is still missing, a first session that is open and ahead, before freeze_by
   the rehearsals each receipt that is handed in is one that COUNTS: its body whole, sealed, and the seal read back before the open, by the
                  receipt's own rule (decision_receipt.decision_of). A body that an interrupted run left behind is no rehearsal, whatever it
-                 holds. One of those that ran the code and the settings that are frozen decided every list that is on; another one, also the
-                 last, may have been a technical day. None that counts is left out: the store is asked for the ones that were not handed in
+                 holds. Each has the identity of its own session and body, and the session is over. The sessions that the registry designates
+                 (starts.rehearsals) are all there, and each decided every list that is on, by the code and with the settings that are frozen;
+                 another one, also the last, may have been a technical day. None that counts is left out: the store names the later ones
+  the code       every producer's receipt names each of its own files - what another one names of them says nothing for it - and they are the
+                 files that are frozen. A parent that no producer runs (the paper ledger, a workflow, a protocol) is byte for byte what the
+                 commit of the rehearsal held, and that commit is one of this checkout's history
   the settings   of each producer AS THE LAST RECEIPT RECORDED THEM, not as anybody believes them to be. Every receipt that is handed in has to
                  agree: a setting that moved between two rehearsals is named, and has to be looked at
-  the code       the files that the last rehearsal ran with are the files that are frozen: a parent that changed after it was never rehearsed
-  the public     the registry is public. A setting whose name is a secret's (and whose value is more than a switch: TFB_EXIT_MAIL is 1 or 0), or
-                 whose value looks like a security, an address or an account is not written, and nothing is frozen. A currency is named only in a setting that is for one (_CCY), by a code of CURRENCIES. An
-                 amount of money, or any number of 1,000 and more, is taken only when that very value already stands in a workflow of this
-                 public checkout as the setting's default: the freeze publishes no amount that was not public before it
+  the evidence   of each prerequisite: one run of this public repository, and the one that the store itself names for it (arms_of())
+  the public     the registry is public. A setting has a name that its producer's own workflow declares, and a value of a form that may stand
+                 there (form_fault()): a switch, a mode, one of its own WORDS, a small number, a day, a code of CURRENCIES in a setting that is for one,
+                 or the very value that the workflow gives it by default. So no security, address, account, or amount that was not public before.
+                 What the freeze has written is held to its forms once more as a whole (public_fault()): identities, digests, the commit,
+                 the evidence. What is refused is named by the name of its setting or its place, and never printed
   itself         the result is put before decision_receipt.registry_fault() for the first session: '' or it is not written
-INPUT: --basis, a JSON file {"receipts": [{"basis", "sha256"}, ...]}, the oldest first: the rows of basis_sql(), the read-only query (--sql) on
-tfb_archive.decision_receipts, as they came. A row is one session: what the store holds of its seals and proofs, and of each sealed body what a
-freeze needs - the bodies themselves are some 50 KB each - and which later sessions have a proof and were not asked for. The digest beside it says that nothing was lost on the way here. Nothing else is taken.
+INPUT: --basis, a JSON file {"receipts": [{"basis", "sha256"}, ...], "arms": [{"basis", "sha256"}]}, the oldest first: the rows of basis_sql() on
+tfb_archive.decision_receipts and of arms_sql() on the rehearsal tables of the selection arms, two read-only queries (--sql), as they came. A row is
+one session: what the store holds of its seals and proofs, and of each sealed body what a freeze needs - the bodies themselves are some 50 KB each,
+and private - and which later sessions have a proof and were not asked for. The digest beside it says that nothing was lost on the way here.
+Nothing else is taken.
 It sets no Variable, dispatches nothing, places no order. ROLLBACK: git revert of the registry (it is a draft again: rehearsals).
 """
 from __future__ import annotations
@@ -33,9 +40,11 @@ import datetime as _dt
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -48,8 +57,14 @@ __version__ = "1.0.0"
 VERSION = "1.0.0"                                                           # of the registry when it is frozen
 CURRENCIES = ("USD", "SAR")
 SWITCHES = ("on", "off", "true", "false", "1", "0")
-_PRIVATE = re.compile(r"\b[A-Z0-9-]{1,10}\.(?:US|SR)\b|@|\d{7,}|\bU\d{6,}\b")      # a security, an address, an account
-_CODE = re.compile(r"(?<![A-Za-z])(?:%s|EUR|GBP|AED|EGP)(?![A-Za-z])|[$€£]" % "|".join(CURRENCIES))
+MODES = (*SWITCHES, "enforce", "observe")                                    # what any setting may be; and the words of those that have some of their own
+STATES = ("calm", "weak", "stress", "drawdown", "crash_day")
+WORDS = {"TFB_PLAN_REGIME_BLOCK": STATES, "TFB_PLAN_REGIME_WATCH": STATES, "TFB_EXIT_MARKET_TURN_LABELS": STATES, "TFB_PLAN_STABLE": ("prefer", "strict"), "TFB_PLAN_QUOTE_TIME": ("required", "optional"),
+         "TFB_PLAN_STATE_UNREAD": ("cautious", "ignore"), "TFB_PLAN_RANKER": ("upside", "engine"), "TFB_PLAN_NAV_SCOPE": ("fundable", "all"), "TFB_PLAN_REENTRY_BASIS": ("profit", "price"),
+         "TFB_REBOUND_EARN_UNKNOWN": ("out", "keep"), "TFB_EXIT_TAB_ORDERS": ("capture", "legacy")}      # another word is a reviewed change of these lines
+_NAME = re.compile(r"TFB_[A-Z0-9_]+")
+_NUMBER = re.compile(r"-?[0-9]{1,3}(?:\.[0-9]{1,6})?")                             # less than 1,000: an amount above it is taken only when it is public already
+_DAY, _SHA, _COMMIT, _RUN = (re.compile(x) for x in (r"[0-9]{4}-[0-9]{2}-[0-9]{2}", r"[0-9a-f]{64}", r"[0-9a-f]{40}", r"run:[0-9]{6,20}"))
 _DEFAULT = re.compile(r"^\s*(TFB_[A-Z0-9_]+): \$\{\{ vars\.\1 \|\| '([^'\n]*)' \}\}", re.M)
 
 
@@ -58,24 +73,34 @@ def public_defaults(root: Path) -> Set[Tuple[str, str]]:
     return {pair for f in sorted((root / ".github" / "workflows").glob("*.yml")) for pair in _DEFAULT.findall(f.read_text(encoding="utf-8"))}
 
 
-def not_public(name: str, value: str, public: Set[Tuple[str, str]]) -> bool:
-    """PURE: a setting that has no place in a public file (see `the public` above)."""
-    if not name.startswith("TFB_") or _PRIVATE.search(value) or (plan_publication._SECRET.search(name) and value.strip().lower() not in SWITCHES):
-        return True
+def declared(root: Path) -> Dict[str, Set[str]]:
+    """{producer: the names of the settings that its own workflow speaks of}."""
+    at = {p: root / ".github" / "workflows" / (p + ".yml") for p in R.PRODUCERS}
+    return {p: set(_NAME.findall(f.read_text(encoding="utf-8"))) if f.is_file() else set() for p, f in at.items()}
+
+
+def form_fault(name: str, value: str, public: Set[Tuple[str, str]]) -> bool:
+    """PURE: is that no value which this setting may have in a public file? (P1-5 of ChatGPT's review of 15a0899f: "Constrain settings by their declared
+    names and permitted value forms" - a list of what is private knew QQA.US=1 and let qqa.us=1 through.)"""
+    if plan_publication._SECRET.search(name):
+        return value.strip().lower() not in SWITCHES
+    if (name, value) in public:
+        return False
     if name.endswith("_CCY"):
         return any(x.strip() not in CURRENCIES for x in value.split(","))
-    try:
-        large = not abs(float(value)) < 1000                                  # a number that is none is large too
-    except ValueError:
-        large = False
-    money = _CODE.search(value) or re.search(r"\d,\d{3}\b", value) or any(x in CURRENCIES for x in name.split("_"))
-    return bool(large or money) and (name, value) not in public
+    if any(x in CURRENCIES for x in name.split("_")):                        # an amount of money: only the one that is public
+        return True
+    return not (value == "" or _NUMBER.fullmatch(value) or _DAY.fullmatch(value) or all(x.strip().lower() in (*MODES, *WORDS.get(name, ())) for x in value.split(",")))
 
 
 _PARTS = (("code_files", "code.files"), ("cut_files", "evidence.publication.cut.files"), ("exit_files", "evidence.producers.exit_plan.files"),
           ("rebound_files", "evidence.producers.rebound_watch.files"), ("calendar_files", "evidence.publication.cut.evidence.calendar.producer.files"))
 _SETTINGS = (("daily_plan", "evidence.publication.cut.settings"), ("exit_plan", "evidence.producers.exit_plan.settings"), ("rebound_watch", "evidence.producers.rebound_watch.settings"),
              ("today_action_plan", "settings_now"), ("calendar_sync", "evidence.publication.cut.evidence.calendar.producer.settings"))
+_NEEDS = {"code_files": ("today_action_plan", R.FILES), "cut_files": ("daily_plan", plan_publication.FILES), "exit_files": ("exit_plan", plan_publication.PRODUCERS["exit_plan"]),
+          "rebound_files": ("rebound_watch", plan_publication.PRODUCERS["rebound_watch"]), "calendar_files": ("calendar_sync", plan_publication.PRODUCERS["calendar_sync"])}      # what each producer has to name by itself
+ARMS = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits", "selection_arms_rehearsal_verdicts")      # selection_arms.REHEARSAL (a test)
+READINGS = ("v6_capture_names", "selection_arms_rehearsal_capture_names")                                                # a rehearsal is whole with a record of each of the two
 
 
 def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
@@ -104,26 +129,105 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
             "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, picked, given, project, dataset, R.REHEARSAL, first, days, days))
 
 
+def arms_sql(project: str, dataset: str, formation: str) -> str:
+    """The read-only query for what proves the selection arms' prerequisites: one row, {"basis", "sha256"} as basis_sql() gives them. Of each row that a
+    rehearsal recorded for the week its run, whose reading it used, its digest and the digest of its text taken anew - the text is private -; the
+    commits of these rows; the verdicts on them."""
+    day = _dt.date.fromisoformat(formation).isoformat()
+    weeks, commits, verdicts = ("`%s.%s.%s` WHERE formation = DATE '%s'" % (project, dataset, t, day) for t in ARMS)
+    return ("WITH t AS (SELECT TO_JSON_STRING(STRUCT('%s' AS formation, "
+            "ARRAY(SELECT AS STRUCT run, run_id, CAST(entry AS STRING) AS entry, UNIX_MICROS(made_at) AS made_at, payload_sha256, TO_HEX(SHA256(payload)) AS text_sha256, "
+            "JSON_VALUE(payload, '$.reading.table') AS reading FROM %s ORDER BY made_at, run) AS weeks, "
+            "ARRAY(SELECT AS STRUCT run, payload_sha256, UNIX_MICROS(ended_at) AS ended_at FROM %s ORDER BY ended_at, run) AS commits, "
+            "ARRAY(SELECT AS STRUCT run, run_id, UNIX_MICROS(made_at) AS made_at, verdict, reason, record_run, payload_sha256 FROM %s ORDER BY made_at, run) AS verdicts)) AS basis) "
+            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t" % (day, weeks, commits, verdicts))
+
+
+def arms_of(row: Any) -> Tuple[Dict[str, str], str]:
+    """PURE: ({what is proved of the selection arms' week: the run of this repository that did it}, '') or ({}, why nothing is). RECORDED: a row of
+    each of the two readings, whose text is its digest's, there before the week's entry opened by its own commit. KEPT: every verdict on the week
+    says so of its last row, and was given after that open (selection_arms.verdict: one lost row loses the week for good)."""
+    try:
+        said = _text_of(row)
+        f, weeks = _dt.date.fromisoformat(said["formation"]).isoformat(), said["weeks"] or []
+        out: Dict[str, str] = {}
+        if any(w["text_sha256"] != w["payload_sha256"] for w in weeks):
+            return {}, "a recorded week of the selection arms does not carry its own digest"
+        entry = next(d for n in range(1, 10) for d in [_dt.date.fromisoformat(f) + _dt.timedelta(days=n)] if R.session_open(d) is not None)      # the session after the week's last one
+        opens = R.session_open(entry)
+        ended = {(c["run"], c["payload_sha256"]): R._micros(c["ended_at"]) for c in said["commits"] or []}
+        good = [w for w in weeks if w["entry"] == entry.isoformat() and max(ended.get((w["run"], w["payload_sha256"]), opens), R._micros(w["made_at"])) < opens]
+        last = max(weeks, key=lambda w: w["made_at"], default=None)
+        if last not in good or {w["reading"] for w in good} != set(READINGS):
+            return {}, "the selection arms' week of %s is not recorded whole: a row of each reading, there before its entry opened" % f
+        if len({w["payload_sha256"] for w in weeks if w["made_at"] == last["made_at"]}) != 1:
+            return {}, "two different records of the selection arms' week of %s have one moment" % f
+        out["selection_arms %s recorded" % f] = "run:%s" % last["run_id"]
+        judged = said["verdicts"] or []
+        if judged and all((v["verdict"], v["reason"], v["record_run"], v["payload_sha256"]) == ("kept", "the same", last["run"], last["payload_sha256"])
+                          and R._micros(v["made_at"]) >= opens for v in judged):
+            out["selection_arms %s kept" % f] = "run:%s" % judged[0]["run_id"]
+        return out, ""
+    except (AttributeError, KeyError, StopIteration, TypeError, ValueError) as e:
+        return {}, "a row of the basis is not one that arms_sql() gives (%s)" % type(e).__name__
+
+
+def _text_of(row: Any) -> Any:
+    """What a row of the basis says, once its text is the one that the query took the digest of."""
+    if hashlib.sha256(row["basis"].encode("utf-8")).hexdigest() != row["sha256"]:
+        raise ValueError("another digest")
+    return json.loads(row["basis"])
+
+
+def at_commit(root: Path, commit: str, files: Sequence[str]) -> Dict[str, str]:
+    """{file: its SHA-256 in that commit}, by the checkout's own history. {}: the checkout does not know the commit, or does not come from it: that is
+    no reviewed checkout. "The freeze cannot establish that earlier code ran by hashing today's checkout alone" (P1-3 of the review of 15a0899f)."""
+    def git(*a: str) -> "subprocess.CompletedProcess[bytes]":
+        return subprocess.run(["git", "-C", str(root), *a], capture_output=True, check=False)
+    if not _COMMIT.fullmatch(commit) or git("merge-base", "--is-ancestor", commit, "HEAD").returncode:
+        return {}
+    got = {f: git("cat-file", "blob", "%s:%s" % (commit, f)) for f in files}
+    return {f: hashlib.sha256(x.stdout).hexdigest() for f, x in got.items() if x.returncode == 0}
+
+
+def session_fault(day: str, now: _dt.datetime) -> str:
+    """PURE: '' when that is a session of the calendar and it is over, else why it can be no rehearsal yet."""
+    try:
+        d = _dt.date.fromisoformat(day)
+    except ValueError:
+        return "a receipt names no day"
+    if d.isoformat() != day or R.session_open(d) is None:
+        return "%s is no session of the calendar" % d
+    h, m = (R.us_sessions.hours(d) or ((0, 0), (0, 0)))[1]
+    return "" if _dt.datetime(d.year, d.month, d.day, h, m, tzinfo=ZoneInfo("America/New_York")) <= now else "the session of %s is not over" % d
+
+
 def made_with(b: Dict[str, Any]) -> Dict[str, Any]:
-    """PURE: the code and the settings of one body of the query's row. One file with two digests in one day "differs": said by freeze()."""
+    """PURE: the code and the settings of one body of the query's row. short: the files that a producer has to name and does not, for each by itself.
+    One file with two digests in one day "differs": said by freeze()."""
     files: Dict[str, Any] = {}
+    short: Dict[str, List[str]] = {}
     for name, _way in _PARTS:
-        for f, sha in (b.get(name) or {}).items():
+        mine = b.get(name) or {}
+        producer, needs = _NEEDS[name]
+        gone = sorted(f for f in needs if not _SHA.fullmatch(str(mine.get(f) or "")))
+        if gone:
+            short[producer] = gone
+        for f, sha in mine.items():
             files[f] = sha if files.get(f, sha) == sha else "differs"
-    return {"commit": b.get("commit"), "files": files, "settings": {p: (b.get("settings") or {}).get(p) or {} for p in R.PRODUCERS}}
+    return {"commit": b.get("commit"), "files": files, "short": short, "settings": {p: (b.get("settings") or {}).get(p) or {} for p in R.PRODUCERS}}
 
 
 def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     """PURE: (what the freeze reads of the rehearsal of one session, '') or (None, why it is none). Whether it counts is asked of the receipt's own
     rule: the rows of the store are put before decision_receipt.decision_of(), each body in short - by a digest of its own, in the place of the
     digest that the query found to be the body's - and the seals and the proofs as they are. So a body without a seal, a seal without a proof,
-    a proof that was read after the open and two seals on two receipts are here what they are for the paper ledger."""
+    a proof that was read after the open and two seals on two receipts are here what they are for the paper ledger. parts: the receipt of each list
+    that was decided; when they are two, both were made by the same code with the same settings."""
     try:
-        text = row["basis"]
-        if hashlib.sha256(text.encode("utf-8")).hexdigest() != row["sha256"]:
-            return None, "a row of the basis is not the one that the query gave: its digest differs"
-        said = json.loads(text)
-        day, short, rows, made, left_out = str(said["session"]), {}, [], {}, sorted(str(x) for x in said["left_out"] or [])
+        said = _text_of(row)
+        day, short, rows, made = str(said["session"]), {}, [], {}
+        left_out = sorted(_dt.date.fromisoformat(x).isoformat() for x in said["left_out"] or [])
         if R.session_open(_dt.date.fromisoformat(day)) is None:
             return None, "%s is no session of the calendar" % day
         for b in said.get("bodies") or []:
@@ -145,36 +249,62 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
         return None, "a row of the basis is not one that basis_sql() gives (%s)" % type(e).__name__
     if got is None:
         return None, "no rehearsal of %s counts: no body of it was sealed whole and read back before the open" % day
-    of = [x["evidence"]["receipt_id"] for x in got["parts"].values()] or [got["evidence"]["receipt_id"]]      # of a technical day: the technical receipt
-    first, days = made[of[0]], {x: got["sources"][x]["day"] for x in R.SOURCES}
-    if any(made_with(made[x]) != made_with(first) for x in of):
+    of = {x: part["evidence"]["receipt_id"] for x, part in got["parts"].items()} or {"technical": got["evidence"]["receipt_id"]}      # of a technical day: the technical receipt
+    first, days = made[next(iter(of.values()))], {x: got["sources"][x]["day"] for x in R.SOURCES}
+    if any(made_with(made[x]) != made_with(first) for x in of.values()):
         return None, "the lists of %s were decided by receipts with other code or other settings" % day
-    return dict(made_with(first), session=day, receipt_id=first["receipt_id"], sha256=first["sha256"], days=days, left_out=left_out), ""
+    return dict(made_with(first), session=day, parts={x: {"receipt_id": rid, "sha256": made[rid]["sha256"]} for x, rid in of.items()}, days=days, left_out=left_out), ""
 
 
-def settings_fault(receipts: Sequence[Dict[str, Any]], public: Set[Tuple[str, str]] = frozenset()) -> List[str]:
-    """What keeps the settings of the last receipt from being the ones to freeze: a producer without any, a name or a value that has no place in a
-    public file, a setting that another of the receipts has otherwise. Names only: a value is never said here."""
-    out, last = [], (receipts[-1].get("settings") or {})
+def settings_fault(receipts: Sequence[Dict[str, Any]], root: Path) -> List[str]:
+    """What keeps the settings of the last receipt from being the ones to freeze: a producer without any, a name that its workflow does not declare, a
+    value of a form that has no place in a public file, a setting that another of the receipts has otherwise. A value is never said here, nor a
+    name that no workflow has."""
+    out, last, names, public = [], (receipts[-1].get("settings") or {}), declared(root), public_defaults(root)
     for p in R.PRODUCERS:
         mine = last.get(p) or {}
         if not mine or not all(isinstance(k, str) and isinstance(v, str) for k, v in mine.items()):
             out.append("the last receipt does not hold the settings of %s" % p)
             continue
-        odd = sorted(k for k, v in mine.items() if not_public(k, v, public))
+        strange = sorted(k for k in mine if k not in names[p])
+        if strange:
+            out.append("%s has %d setting(s) that its workflow does not declare" % (p, len(strange)))
+        odd = sorted(k for k, v in mine.items() if k in names[p] and form_fault(k, v, public))
         if odd:
             out.append("%s has setting(s) that have no place in a public file: %s" % (p, ", ".join(odd)))
         for r in receipts[:-1]:
             other = (r.get("settings") or {}).get(p) or {}
-            moved = sorted(k for k in {*mine, *other} if mine.get(k) != other.get(k)) if other else []      # a receipt from before a producer was recorded says nothing of it
-            if moved:
-                out.append("%s ran with other settings on %s: %s" % (p, r.get("session"), ", ".join(moved)))
+            moved = sorted(k for k in {*mine, *other} if mine.get(k) != other.get(k) and k in names[p]) if other else []      # a receipt from before a producer was recorded says nothing of it
+            if moved or other and set(other) - names[p] != set(strange):
+                out.append("%s ran with other settings on %s: %s" % (p, r.get("session"), ", ".join(moved) or "a name that its workflow does not declare"))
     return out
 
 
-def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, now: _dt.datetime, passed: Sequence[str] = ()) -> Tuple[Optional[Dict[str, Any]], List[str]]:
-    """(the frozen registry, []) or (None, why not). PURE but for the files of `root`. passed: the evidence that each prerequisite of starts has passed -
-    one line for each of them, in their order."""
+def public_fault(reg: Dict[str, Any], new: Dict[str, Any], root: Path) -> List[str]:
+    """PURE but for the workflows of `root`: what of the registry the freeze has changed, and that has not the form it must have in a public file. The
+    whole of it, by place: nothing is written that no rule here speaks of. Its place is said, and never what stands there."""
+    names, public, got = declared(root), public_defaults(root), new.get("frozen_from") or {}
+    every = lambda x, form: isinstance(x, str) and form.fullmatch(x) is not None  # noqa: E731
+
+    def receipt(r: Dict[str, Any]) -> bool:
+        return (set(r) == {"session", "days", "parts"} and every(r["session"], _DAY) and set(r["days"]) == set(R.SOURCES) and set(r["days"].values()) <= {*R.WHOLE_DAYS, "OFF", "technical"}
+                and bool(r["parts"]) and set(r["parts"]) <= {*R.SOURCES, "technical"} and all(set(x) == {"receipt_id", "sha256"} and every(x["sha256"], _SHA) and x["receipt_id"] == R.receipt_id(r["session"], x["sha256"]) for x in r["parts"].values()))
+    ok = {"a part of it that the freeze does not set": {k for k in {*reg, *new} if reg.get(k) != new.get(k)} <= {"status", "version", "frozen_on", "parents", "settings", "frozen_from"},
+          "the status, the version or the time": (new.get("status"), new.get("version")) == ("frozen", VERSION) and every(new.get("frozen_on"), re.compile(_DAY.pattern + r"T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")),
+          "the parents": set(new.get("parents") or {}) == set(reg.get("parents") or {}) and all(every(x, _SHA) for x in new["parents"].values()),
+          "the settings": set(new.get("settings") or {}) == set(R.PRODUCERS) and all(k in names[p] and isinstance(v, str) and not form_fault(k, v, public) for p, x in new["settings"].items() for k, v in x.items()),
+          "frozen_from": set(got) == {"receipts", "commit", "prerequisites", "by"} and got["by"] == "scripts/freeze_registry.py %s" % __version__,
+          "the commit": every(got.get("commit"), _COMMIT),
+          "the evidence of the prerequisites": list(got.get("prerequisites") or {}) == list((reg.get("starts") or {}).get("prerequisites") or []) and all(every(x, _RUN) for x in (got.get("prerequisites") or {}).values()),
+          "the receipts": bool(got.get("receipts")) and all(receipt(r) for r in got["receipts"])}
+    return ["not in the form of a public file: %s" % k for k, good in ok.items() if not good]
+
+
+def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, now: _dt.datetime, passed: Sequence[str] = (), held: Optional[Dict[str, str]] = None,
+           was: Optional[Callable[[str, Sequence[str]], Dict[str, str]]] = None) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """(the frozen registry, []) or (None, why not). PURE but for the files of `root` and its history. passed: the evidence that each prerequisite of starts
+    has passed, one public reference for each of them, in their order. held: {what the store proves: the reference that it names for it} (arms_of()).
+    was(commit, files): what the files were in the commit of a rehearsal (at_commit())."""
     out: List[str] = []
     starts = reg.get("starts") or {}
     if reg.get("status") != "draft" or reg.get("frozen_on") is not None:
@@ -190,9 +320,17 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     except ValueError:
         first = None
         out.append("the registry names no first session, or no time for its freeze")
-    asked = list(starts.get("prerequisites") or [])
-    if len([x for x in passed if str(x).strip()]) != len(asked):
-        out.append("%d prerequisite(s) have to have passed, and %d line(s) of evidence were given" % (len(asked), len([x for x in passed if str(x).strip()])))
+    asked, ways, lines = list(starts.get("prerequisites") or []), list(starts.get("proved_by") or []), [str(x) for x in passed]
+    if not asked or len(ways) != len(asked):
+        out.append("the registry does not say of each prerequisite what proves it")
+    if len(lines) != len(asked) or not all(x.strip() for x in lines):
+        out.append("%d prerequisite(s) have to have passed, each with one reference: %d were given, %d of them empty" % (len(asked), len(lines), sum(1 for x in lines if not x.strip())))
+    else:
+        for n, (way, line) in enumerate(zip(ways, lines), 1):
+            if not _RUN.fullmatch(line):
+                out.append("the evidence of prerequisite %d is not a public reference: run:<the number of a run of this repository>" % n)
+            elif (held or {}).get(way) != line:
+                out.append("the evidence of prerequisite %d is not the run that the store names for it (%s)" % (n, way))
     parents = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() if (root / f).is_file() else None for f in reg.get("parents") or {}}
     gone = sorted(f for f, sha in parents.items() if sha is None)
     if gone:
@@ -200,33 +338,54 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     every = {*R.FILES, *plan_publication.FILES, *(f for x in plan_publication.PRODUCERS.values() for f in x)}
     if every - set(parents):
         out.append("file(s) of a decision that the registry does not name: %s" % ", ".join(sorted(every - set(parents))))
-    if not receipts or any(not r.get("receipt_id") or not re.fullmatch(r"[0-9a-f]{64}", str(r.get("sha256") or "")) for r in receipts) or \
-            [r["session"] for r in receipts] != sorted({str(r.get("session")) for r in receipts}):
-        return None, out + ["no receipt was given, or one without its id, its digest or its place in the order of the days"]
+    if not receipts or any(not r.get("parts") or not all(_SHA.fullmatch(str(x.get("sha256"))) and x.get("receipt_id") == R.receipt_id(str(r.get("session")), x["sha256"]) for x in r["parts"].values()) for r in receipts):
+        return None, out + ["no receipt was given, or one that has not the name of its own session and body"]
+    late = [x for x in (session_fault(str(r["session"]), now) for r in receipts) if x]
+    if late or [r["session"] for r in receipts] != sorted({r["session"] for r in receipts}):
+        return None, out + (late or ["the receipts are not in the order of their days, one for each"])
     left_out = sorted({x for r in receipts for x in r.get("left_out") or []} - {r["session"] for r in receipts})
     if left_out:
         out.append("the store holds rehearsals that count and were not handed in: %s" % ", ".join(left_out))
-    ran = receipts[-1].get("files") or {}
-    # a rehearsal of what is frozen has to have decided: the same code, the same settings, every list that is on. The last one may have been a
-    # technical day - its settings and its code are the ones that are frozen all the same
-    day_of = lambda r, x: (r.get("days") or {}).get(x)  # noqa: E731
-    same = [r for r in receipts if r.get("settings") == receipts[-1].get("settings") and all((r.get("files") or {}).get(f) == ran.get(f) for f in every)]
-    if not any(all(day_of(r, x) in (*R.WHOLE_DAYS, "OFF") for x in R.SOURCES) and any(day_of(r, x) in R.WHOLE_DAYS for x in R.SOURCES) for r in same):
-        out.append("no rehearsal of this code with these settings decided every list that is on (%s)" % "; ".join("%s: %s" % (r["session"], ", ".join("%s %s" % (x, day_of(r, x) or "no day") for x in R.SOURCES)) for r in same))
+    last = receipts[-1]
+    ran = last.get("files") or {}
+    for producer, files in sorted((last.get("short") or {}).items()):
+        out.append("in the rehearsal of %s %s does not name every file of its own: %s" % (last["session"], producer, ", ".join(files)))
     other = sorted(f for f in every if ran.get(f) != parents.get(f))
     if other:
-        out.append("the rehearsal of %s did not run the code that would be frozen: %s" % (receipts[-1]["session"], ", ".join(other)))
-    out += settings_fault(receipts, public_defaults(root))
+        out.append("the rehearsal of %s did not run the code that would be frozen: %s" % (last["session"], ", ".join(other)))
+    # each rehearsal that the registry designates decided every list that is on, by this code and with these settings. The last receipt may be of a
+    # technical day beside it: its code and its settings are the ones that are frozen all the same
+    day_of = lambda r, x: (r.get("days") or {}).get(x)  # noqa: E731
+    named, bound = [str(x) for x in starts.get("rehearsals") or []], {last["session"]: last}
+    if not named:
+        out.append("the registry designates no rehearsal")
+    for day in named:
+        r = next((x for x in receipts if x["session"] == day), None)
+        if r is None:
+            out.append("the rehearsal of %s, which the registry designates, is not among the receipts" % day)
+            continue
+        bound[day] = r
+        if r.get("settings") != last.get("settings") or r.get("short") or any((r.get("files") or {}).get(f) != ran.get(f) for f in every):
+            out.append("the rehearsal of %s, which the registry designates, did not run this code with these settings" % day)
+        if not all(day_of(r, x) in (*R.WHOLE_DAYS, "OFF") for x in R.SOURCES) or not any(day_of(r, x) in R.WHOLE_DAYS for x in R.SOURCES):
+            out.append("the rehearsal of %s, which the registry designates, did not decide every list that is on: %s" % (day, ", ".join("%s %s" % (x, day_of(r, x) if day_of(r, x) in ("OFF", "technical", *R.WHOLE_DAYS) else "no day") for x in R.SOURCES)))
+    for day, r in sorted(bound.items()):
+        then = (was or (lambda commit, files: at_commit(root, commit, files)))(str(r.get("commit")), sorted(parents))
+        moved = sorted(f for f, sha in parents.items() if sha is not None and then.get(f) != sha)
+        if moved:
+            out.append("the commit that the rehearsal of %s ran on is not one of this checkout's history" % day if not then else
+                       "parent(s) that are not what the checkout of the rehearsal of %s held: %s" % (day, ", ".join(moved)))
+    out += settings_fault(receipts, root)
     if out:
         return None, out
     new = copy.deepcopy(reg)
     new.update(status="frozen", version=VERSION, frozen_on=now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), parents=parents,
-               settings={p: dict(sorted(receipts[-1]["settings"][p].items())) for p in R.PRODUCERS},
-               frozen_from={"receipts": [{k: r.get(k) for k in ("session", "receipt_id", "sha256", "days")} for r in receipts], "commit": receipts[-1].get("commit"),
-                            "prerequisites": dict(zip(asked, [str(x).strip() for x in passed])), "by": "scripts/freeze_registry.py %s" % __version__})
+               settings={p: dict(sorted(last["settings"][p].items())) for p in R.PRODUCERS},
+               frozen_from={"receipts": [{k: r.get(k) for k in ("session", "days", "parts")} for r in receipts], "commit": last.get("commit"),
+                            "prerequisites": dict(zip(asked, lines)), "by": "scripts/freeze_registry.py %s" % __version__})
     stamp = {"read": True, "status": new["status"], "first_session": starts["first_session"], "parents": new["parents"], "settings": new["settings"]}
-    wrong = R.registry_fault(stamp, root, first)
-    return (new, []) if not wrong else (None, ["the receipt's own check does not take it: %s" % x for x in wrong])
+    wrong = ["the receipt's own check does not take it: %s" % x for x in R.registry_fault(stamp, root, first)] + public_fault(reg, new, root)
+    return (new, []) if not wrong else (None, wrong)
 
 
 def text_of(draft: str, new: Dict[str, Any]) -> str:
@@ -250,27 +409,29 @@ def text_of(draft: str, new: Dict[str, Any]) -> str:
 def main(argv: Optional[Sequence[str]] = None, *, root: Path = ROOT, now: Optional[_dt.datetime] = None) -> int:
     ap = argparse.ArgumentParser(description="Freeze the operating registry from the receipts of its rehearsals")
     ap.add_argument("--basis", help="the JSON file of the receipts (see the head of this file)")
-    ap.add_argument("--passed", action="append", default=[], help="the evidence of one prerequisite, in the registry's order; once for each")
+    ap.add_argument("--passed", action="append", default=[], help="the evidence of one prerequisite, run:<number>, in the registry's order; once for each")
     ap.add_argument("--write", action="store_true", help="write the registry; without it the result is only said")
-    ap.add_argument("--sql", nargs="+", metavar="SESSION", help="print the read-only query for these sessions and stop")
+    ap.add_argument("--sql", nargs="+", metavar="SESSION", help="print the read-only queries for these sessions and for the selection arms' weeks that the registry names, and stop")
     a = ap.parse_args(list(argv) if argv is not None else None)
     say = lambda m: print("[freeze-registry] %s" % m, flush=True)  # noqa: E731
+    path = root / R.REGISTRY
+    draft = path.read_text(encoding="utf-8")
     if a.sql:
-        print(basis_sql("PROJECT", "DATASET", a.sql))
+        weeks = sorted({m[1] for x in (json.loads(draft).get("starts") or {}).get("proved_by") or [] for m in [re.fullmatch(r"selection_arms (\d{4}-\d{2}-\d{2}) \w+", x)] if m})
+        print(";\n\n".join([basis_sql("PROJECT", "DATASET", a.sql), *(arms_sql("PROJECT", "DATASET", f) for f in weeks)]))
         return 0
     try:
-        read = [receipt_of(x) for x in list(json.loads(Path(a.basis or "").read_text(encoding="utf-8"))["receipts"])]
-    except (OSError, ValueError, KeyError, TypeError) as e:
+        basis = json.loads(Path(a.basis or "").read_text(encoding="utf-8"))
+        read, arms = [receipt_of(x) for x in list(basis["receipts"])], [arms_of(x) for x in list(basis.get("arms") or [])]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         say("the basis could not be read (%s)" % type(e).__name__)
         return 2
-    if any(why for _r, why in read):
-        for why in sorted({why for _r, why in read if why}):
+    if any(why for _x, why in (*read, *arms)):
+        for why in sorted({why for _x, why in (*read, *arms) if why}):
             say("NOT FROZEN: %s" % why)
         return 1
     receipts = [r for r, _why in read if r is not None]
-    path = root / R.REGISTRY
-    draft = path.read_text(encoding="utf-8")
-    new, why = freeze(json.loads(draft), receipts, root, now or _dt.datetime.now(_dt.timezone.utc), a.passed)
+    new, why = freeze(json.loads(draft), receipts, root, now or _dt.datetime.now(_dt.timezone.utc), a.passed, {k: v for x, _why in arms for k, v in x.items()})
     if new is None:
         for w in why:
             say("NOT FROZEN: %s" % w)

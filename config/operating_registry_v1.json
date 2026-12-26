@@ -1,7 +1,7 @@
 {
   "registry": "tfb-operating",
   "id": "O1",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "status": "draft",
   "frozen_on": null,
   "note": "Specification only. Nothing here runs, sizes an order or changes the live plan while it is a draft. It is frozen only after the reviewer's ruling and before the first decision it covers. It never places, changes or cancels an order: orders and account money are the owner's. Version 0.8.0 takes in the review of the paper ledger of 24 Dec 2026: the market's states and the price sources that the ledger is bound to, what stops it for good and what an amendment has to say, the sealed entry of a name that waits, three risks told apart, and the earnings calendar's run among the producers.",
@@ -31,6 +31,14 @@
       "the selection arms' rehearsal of the week of 24 Dec 2026 is recorded whole",
       "the reconciliation of 28 Dec 2026 passes"
     ],
+    "proved_by": [
+      "selection_arms 2026-12-24 recorded",
+      "selection_arms 2026-12-24 kept"
+    ],
+    "rehearsals": [
+      "2026-12-28"
+    ],
+    "rehearsals_note": "The receipt of each of these sessions counts by the receipt's own rule and decided every list that is on, by the code and with the settings that are frozen. Where one does not, another session takes its place by a reviewed change of this line, and by nothing else.",
     "if_a_prerequisite_fails": "paper mode, whatever mode the owner has named, until it passes and he names the mode again",
     "not_a_reason": "The date is no reason to buy. A day without a pick that passes every rule in force is a day of NO BUY, and that is a valid decision.",
     "freeze_what": [
@@ -578,5 +586,14 @@
     "a single dividend sent without its list is an entry of a malformed answer: its own whole day is known, without an amount",
     "a source for a name that no source can measure yet is a diagnosis only: it stays unbound and cannot prevent a later decision that can be measured",
     "a setting that names another first rehearsal than the ledger was begun with stops that class, also when that session is still to come"
+  ]
+,
+  "ruled_by_the_reviewer_on_0_11_0": [
+    "what is measured of a name is one word, for the choice of its price source and for its tie: a purchase, or an order that had no fill, by any way of a portfolio that the ledger can publish; the source does not depend on the evenings on which the ledger ran, and a search that ended at its limit is told apart from evidence that is not there",
+    "the freeze rests on the complete rehearsal decision of every session that the registry designates, by the store's own rules of a receipt: its sources, proofs, body identities and digests; a conflict that is not resolved, or a session that is missing, is no basis",
+    "a rehearsal is a session of the calendar that is over, with the receipt of its own name and the digest of the body that is stored",
+    "every producer names every file of its own by itself; a parent that no producer runs is bound to the reviewed checkout that the rehearsal ran on",
+    "one verified reference for each prerequisite that is named, no more and no fewer",
+    "a setting is written by its declared name and in a permitted form, a reference as a public identifier; the whole of what becomes public is held to its forms before it is written, and what is refused is never printed"
   ]
 }

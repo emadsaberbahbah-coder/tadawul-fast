@@ -8,6 +8,7 @@ what a day leaves to the next one - a mark, a record, a proved decision, a place
 import copy
 import datetime as dt
 import json
+import os
 import random
 import shutil
 from pathlib import Path
@@ -45,6 +46,14 @@ DAY = dt.date(2026, 11, 10)                                                   # 
 LOOK, SEAL = dt.datetime(2026, 11, 10, 12, 55, tzinfo=UTC), dt.datetime(2026, 11, 10, 13, 0, tzinfo=UTC)
 EXIT = [["EXIT PLAN"], ["Symbol", "Qty"], ["QQH.US", "10"]]
 REB = [["REBOUND WATCH"], ["Funnel | on the list 0"], list(pp.REBOUND_COLUMNS)]
+EXIT_SET, REB_SET = {"TFB_EXIT_MAX_PCT": "12"}, {"TFB_REBOUND_LIST": "20"}      # settings that their workflows declare
+
+
+@pytest.fixture(autouse=True)
+def _as_a_workflow(monkeypatch, _env):  # noqa: F811
+    """No setting but those that a workflow declares: the ones that the tests' own process has are nobody's."""
+    for name in [n for n in os.environ if n.startswith("TFB_") and n not in F.declared(ROOT)["daily_plan"]]:
+        monkeypatch.delenv(name)
 
 
 def the_day(monkeypatch, tmp_path, by, root=None):
@@ -60,28 +69,36 @@ def the_day(monkeypatch, tmp_path, by, root=None):
             stamp = R.registry_stamp
             m.setattr(R, "registry_stamp", lambda _root=None: stamp(root))    # the plan and the receipt read one registry
         m.setenv("TFB_PLAN_PICKS", "2")
-        m.setenv("GITHUB_SHA", "c0ffee")
+        m.setenv("GITHUB_SHA", Z.COMMIT)
         b = S.tabs(forecast=False, cal=page, run_of=run_of, Dividend_Events=Sheet([list(r) for r in tab]))
         assert S.run(b, monkeypatch=m) == 0 and S.run(b, now=LOOK, monkeypatch=m) == 0
         rows = S.ledger(b)
         picks = [r["Symbol"] for r in rows if r["Kind"] == "PICK"]
         run = {"at": SEAL.isoformat(), "ledger_grid": b.tabs["_Daily_Plan"].values, "publication": b.tabs[pp.TAB].values, "exit_page_sha256": pp.page_sha(EXIT, "exit_plan"),
-               "producers": {"exit_plan": pp.producer_record("exit_plan", {"TFB_EXIT_A": "1"}, ROOT, SEAL - dt.timedelta(minutes=20), EXIT),
-                             "rebound_watch": pp.producer_record("rebound_watch", {"TFB_REBOUND_A": "1"}, ROOT, SEAL - dt.timedelta(hours=9), REB)},
+               "producers": {"exit_plan": pp.producer_record("exit_plan", EXIT_SET, ROOT, SEAL - dt.timedelta(minutes=20), EXIT),
+                             "rebound_watch": pp.producer_record("rebound_watch", REB_SET, ROOT, SEAL - dt.timedelta(hours=9), REB)},
                "capture": {"ok": True, "as_of": "2026-11-10T12:30:00+00:00", "positions": {}, "stops": {}, "limits": {}, "buys": {}, "stops_unsure": {}, "unread": [], "sha256": "ab" * 32},
                "d": {"missing": [], "ages": {"Daily_Plan": 0.2, "Exit_Plan": 0.4}, "broker": {"used": True, "at": "2026-11-10 15:00", "unread": []}, "holdings": [], "paper": True,
                      "picks": [{"symbol": s, "placed": []} for s in picks], "final": [{"symbol": s, "decision": "WATCH", "do": "PAPER BUY"} for s in picks],
                      "agree": [{"symbol": s, "reading": "AGREE"} for s in picks], "news": {"read": True, "verdict": "GO"}}}
-        env = {"RECEIPT_SETTINGS": "TFB_TAP_A", "TFB_TAP_A": "1", "GITHUB_SHA": "c0ffee"}
+        env = {"RECEIPT_SETTINGS": "TFB_TAP_STALE_H", "TFB_TAP_STALE_H": "3", "GITHUB_SHA": Z.COMMIT}
         proved = {"tab": None, "ledger": R.ledger_facts([], [])}
         got = R.build(run, DAY, SEAL, env, root or ROOT, proved)
     return json.loads(R.canonical(got)), b
 
 
+def drafted(*days):
+    """The draft, with the days of these tests in the place of the rehearsals that it designates (test_c9 leaves it as it is)."""
+    draft = registry_draft.data()
+    return dict(draft, starts=dict(draft["starts"], rehearsals=list(days)))
+
+
+REG_OF_THE_DAY = drafted(DAY.isoformat())
+
+
 def frozen(tmp_path, receipt):
     """The checkout of the day of record: the registry frozen by its own tool from that receipt, for a first session that is this very day."""
-    root = tmp_path / "tree"
-    draft = registry_draft.data()
+    root, draft = tmp_path / "tree", REG_OF_THE_DAY
     for f in {*draft["parents"], R.REGISTRY}:
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / f, root / f)
@@ -89,7 +106,7 @@ def frozen(tmp_path, receipt):
     assert R.record(store, receipt, "1") == "sealed"
     said, why = F.receipt_of(Z.asked(S.stored(store), DAY.isoformat())[0])    # what the store holds of the rehearsal, by the freeze's own query
     assert why == ""
-    new, why = F.freeze(draft, [said], root, dt.datetime(2026, 12, 31, 18, 0, tzinfo=UTC), ("a", "b"))
+    new, why = F.freeze(draft, [said], ROOT, Z.NOW, Z.PASSED, Z.ARMS, Z.was)
     assert why == []
     new["starts"] = dict(new["starts"], first_session=DAY.isoformat())
     (root / R.REGISTRY).write_text(json.dumps(new), encoding="utf-8")
@@ -260,11 +277,11 @@ def test_c6_the_first_day_of_record_from_the_freeze_to_the_ledger(monkeypatch, t
 
 # ---------------------------------------------------------------- C7, C8: days that follow each other
 SESSIONS = (0, 1, 2, 3, 6, 7)                                                 # 10 to 13, 16 and 17 November
-TAP_ENV = {"TFB_RECEIPT_WRITE": "on", "GITHUB_SHA": "c0ffee", "RECEIPT_SETTINGS": "TFB_TAP_A", "TFB_TAP_A": "1"}
+TAP_ENV = {"TFB_RECEIPT_WRITE": "on", "GITHUB_SHA": Z.COMMIT, "RECEIPT_SETTINGS": "TFB_TAP_STALE_H", "TFB_TAP_STALE_H": "3"}
 
 
 def on(n):
-    return dt.date(2026, 11, 10 + n).isoformat()
+    return (DAY + dt.timedelta(days=n)).isoformat()
 
 
 class Week:
@@ -273,9 +290,9 @@ class Week:
     evening. rnd: what goes wrong (None: nothing does). second: the rebound list is on, in a falling market, and the two lists share two seats.
     `told` is the witness: what the provider has said to a run that read its answer."""
 
-    def __init__(self, monkeypatch, tmp_path, capsys, rnd=None, seed=0, second=False):
+    def __init__(self, monkeypatch, tmp_path, capsys, rnd=None, seed=0, second=False, begins=0, reports=("2026-12-24", "2026-12-28", "2026-12-20", "2027-01-15")):
         self.mp, self.path, self.capsys, self.wrong, self.rnd = monkeypatch, tmp_path, capsys, rnd is not None, rnd or random.Random(seed)
-        self.reports, self.pays, self.told = {"QQA.US": "2026-12-24", "QQB.US": "2026-12-28"}, {}, {"reports": {}, "pays": {}}
+        self.reports, self.pays, self.told, self.begins, self.ahead = dict(zip(("QQA.US", "QQB.US"), reports)), {}, {"reports": {}, "pays": {}}, begins, reports[2:]
         S.one_seat(monkeypatch)
         self.second, self.seats, self.script = second, 2 if second else 1, {}      # script: {(day, minute): (prices, the write that fails, after it)}
         if second:
@@ -286,7 +303,7 @@ class Week:
         monkeypatch.setenv("TFB_PLAN_PUBLICATION", "on")
         self.b = S.tabs(qual=S.both(80, 60), cal=[list(sync.HEADERS)], run_of=False, My_Portfolio=Sheet([["Symbol"], ["QQH.US"]]))
         self.store, self.runs, self.ledger, self.days, self.left_well, self.first = S.T.Store(), 0, None, [], True, "2027-01-04"
-        self.calendar(-1)
+        self.calendar(begins - 1)
 
     def calendar(self, n):
         """One run of the calendar with the step that writes its record. how: what goes wrong with it."""
@@ -346,16 +363,17 @@ class Week:
         when, real = S.utc("%02d:%02d" % divmod(minute, 60), n), S.T.Store.add
 
         def add(store, r, job):
-            if r["row_kind"] == fails and not after:
+            this = fails in (r["row_kind"], (r["row_kind"], r["kind"]))
+            if this and not after:
                 raise RuntimeError("503")
             done = real(store, r, job)
-            if r["row_kind"] == fails:
+            if this:
                 raise RuntimeError("no answer")
             return done
         grid, made = self.b.tabs["_Daily_Plan"].values, when - dt.timedelta(minutes=20)
         run = dict(S.T.run(), at=(when - dt.timedelta(minutes=1)).isoformat(), publication=self.b.tabs[pp.TAB].values, ledger_grid=[list(r) for i, r in enumerate(grid) if i == 0 or str(r[0])[:10] == on(n)],
                    exit_page_sha256=pp.page_sha(EXIT, "exit_plan"), capture=dict(S.T.CAPTURE, as_of=(when - dt.timedelta(minutes=30)).isoformat()),
-                   producers={"exit_plan": pp.producer_record("exit_plan", {"TFB_EXIT_A": "1"}, ROOT, made, EXIT), "rebound_watch": pp.producer_record("rebound_watch", {"TFB_REBOUND_A": "1"}, ROOT, made, REB)})
+                   producers={"exit_plan": pp.producer_record("exit_plan", EXIT_SET, ROOT, made, EXIT), "rebound_watch": pp.producer_record("rebound_watch", REB_SET, ROOT, made, REB)})
         (self.path / "run.json").write_text(json.dumps(run))
         self.store.now = when
         with self.mp.context() as m:
@@ -372,9 +390,9 @@ class Week:
         self.b.tabs["Forecast_Record"] = Sheet(S.page(S.view(through=on(n - 1)), stamp=day + " 03:10"))
         self.quotes(n, "06:30", {})
         if self.second:
-            page = V31.page(cut=day, rows=[V31.prow(1, "FALA.US", "Technology", 30, 50, 45, "HOLD", "2026-12-20"), V31.prow(2, "FALC.US", "Health Care", 40, 60, 60, "HOLD", "2027-01-15")])
+            page = V31.page(cut=day, rows=[V31.prow(1, "FALA.US", "Technology", 30, 50, 45, "HOLD", self.ahead[0]), V31.prow(2, "FALC.US", "Health Care", 40, 60, 60, "HOLD", self.ahead[1])])
             self.b.tabs["Rebound_Watch"] = Sheet(page)
-            self.b.tabs[pp.producer_tab("rebound_watch")] = Sheet(pp.producer_record("rebound_watch", {"TFB_REBOUND_A": "1"}, ROOT, S.utc("04:20", n), page))
+            self.b.tabs[pp.producer_tab("rebound_watch")] = Sheet(pp.producer_record("rebound_watch", REB_SET, ROOT, S.utc("04:20", n), page))
         self.plan(n, 7 * 60)
         cut, first, crossed, must = S.record(self.b)["cut"], {}, {}, set()    # first: the provider's words when the decision of each list was first proved
         for minute in (11 * 60, 12 * 60 + 30, 13 * 60 + 30):
@@ -412,7 +430,7 @@ class Week:
         bars = [{"source": "deep", "symbol": s_, "date": d.isoformat(), "open": 50.0, "high": 50.5, "low": 49.5, "close": 50.0, "adj_close": 50.0, "volume": 1e6}
                 for s_ in ("QQA.US", "QQB.US", "FALA.US", "FALC.US", L.SPY) for d in Q.DAYS if d.isoformat() <= on(n)]
         t = W.Tables([{"row_json": json.dumps(r, default=lambda d: int(d.timestamp() * 1e6))} for r in self.store.data], bars, copy.deepcopy(ledger))
-        rc, said = W._run(self.mp, self.capsys, t, S.utc("23:50", n), TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM=on(0), TFB_PAPER_LEDGER_FROM=self.first)
+        rc, said = W._run(self.mp, self.capsys, t, S.utc("23:50", n), TFB_PAPER_LEDGER_WRITE="on", TFB_PAPER_REHEARSAL_FROM=on(self.begins), TFB_PAPER_LEDGER_FROM=self.first)
         assert rc == 0, said
         return t.ledger or []
 
@@ -491,10 +509,10 @@ def test_c8_two_rehearsals_a_freeze_and_the_days_of_record(monkeypatch, tmp_path
     w = Week(monkeypatch, tmp_path, capsys, seed=seed, second=True)
     for n in SESSIONS[:2]:
         w.day(n)
-    draft = registry_draft.data()
+    draft = drafted(*(on(n) for n in SESSIONS[:2]))
     basis = [F.receipt_of(q) for q in Z.asked(w.store.data, *(on(n) for n in SESSIONS[:2]))]
     assert [why for _r, why in basis] == ["", ""]
-    new, why = F.freeze(draft, [r for r, _why in basis], ROOT, dt.datetime(2026, 12, 31, 18, 0, tzinfo=UTC), ("a", "b"))
+    new, why = F.freeze(draft, [r for r, _why in basis], ROOT, Z.NOW, Z.PASSED, Z.ARMS, Z.was)
     assert why == [], why
     new["starts"] = dict(new["starts"], first_session=on(2))
     (tmp_path / "registry.json").write_text(json.dumps(new), encoding="utf-8")
@@ -504,3 +522,66 @@ def test_c8_two_rehearsals_a_freeze_and_the_days_of_record(monkeypatch, tmp_path
         w.day(n)
     says = w.judged()
     assert w.days[2]["cut"]["evidence"]["retention"]["names"] == {} and (wrong or all(d in R.WHOLE_DAYS for days in says.values() for d in days))
+
+
+# ---------------------------------------------------------------- C9: the road itself, on its own days
+ROAD, FEBRUARY = 48, ("2027-02-10", "2027-02-16", "2027-02-12", "2027-02-18")      # on(48) is Monday 28 December; no report of these companies is near
+WRITES = ("body", *(("seal", R.REHEARSAL + x) for x in R.SOURCES), *(("proof", R.REHEARSAL + x) for x in R.SOURCES))      # what the receipt's step writes of a day with both lists
+
+
+def proved(w, *days):
+    """What the freeze reads of these sessions in the store, by its own query."""
+    return [F.receipt_of(q) for q in Z.asked(w.store.data, *days)]
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_c9_from_the_rehearsal_of_28_december_to_the_first_days_of_record(monkeypatch, tmp_path, capsys, seed):
+    """One line of time (ChatGPT's review of 15a0899f: "the receipt step's actual stored rows, a genuine proved basis, the unchanged first session of the
+    frozen registry and the first day of record"): the calendar's run of the 27th; Monday, Tuesday and Wednesday as rehearsals, each by the receipt's
+    own step; the registry of this very checkout, not a word of it changed, frozen on Wednesday after the close from what the store proves;
+    Thursday, still a rehearsal, under it; the closed Friday and the weekend; and 4 and 5 January, of record."""
+    w = Week(monkeypatch, tmp_path, capsys, seed=seed, second=True, begins=ROAD, reports=FEBRUARY)
+    for n in (ROAD, ROAD + 1, ROAD + 2):
+        w.day(n)
+    draft, days = registry_draft.data(), [on(ROAD + k) for k in range(3)]
+    assert days == ["2026-12-28", "2026-12-29", "2026-12-30"] and draft["starts"]["rehearsals"] == days[:1]
+    basis = proved(w, *days)
+    assert [why for _r, why in basis] == ["", "", ""] and F.receipt_of(Z.asked(w.store.data, *days[:2])[0])[0]["left_out"] == days[2:]
+    after = lambda h, m: dt.datetime(2026, 12, 30, h, m, tzinfo=UTC)  # noqa: E731
+    asked = lambda now, rows=basis: F.freeze(draft, [r for r, _why in rows], ROOT, now, Z.PASSED, Z.ARMS, Z.was)  # noqa: E731
+    assert asked(after(20, 59)) == (None, ["the session of 2026-12-30 is not over"]) and asked(after(21, 5), basis[:0] + basis[1:])[0] is None      # not before the close, and not without Monday
+    new, why = asked(after(21, 5))
+    assert why == [] and new["starts"] == draft["starts"] and new["starts"]["first_session"] == "2027-01-04"
+    for r in new["frozen_from"]["receipts"]:                                  # every receipt that it names stands in the store: its body, whole, and a seal and a proof of each list
+        for source, part in r["parts"].items():
+            mine = [x for x in w.store.data if (x["session"], x["receipt_id"], x["sha256"]) == (r["session"], part["receipt_id"], part["sha256"])]
+            assert {x["row_kind"] for x in mine if x["kind"] == R.REHEARSAL + source} >= {"seal", "proof"} and [R.digest(x["body"]) for x in mine if x["row_kind"] == "body"] == [part["sha256"]]
+    (tmp_path / "registry.json").write_text(F.text_of(registry_draft.text(), new), encoding="utf-8")
+    monkeypatch.setattr(R, "REGISTRY", str(tmp_path / "registry.json"))
+    for n in (ROAD + 3, ROAD + 7, ROAD + 8):
+        w.day(n)
+    says = w.judged()
+    assert [on(x["n"]) for x in w.days[3:]] == ["2026-12-31", "2027-01-04", "2027-01-05"] and [x["class"] for x in w.days] == ["rehearsal"] * 4 + ["of record"] * 2
+    assert all(d in R.WHOLE_DAYS for days_ in says.values() for d in days_) and w.days[4]["cut"]["evidence"]["retention"]["names"] == {}      # it inherits nothing from a rehearsal
+    first = [r for r in w.store.data if r["session"] == "2027-01-04" and r["row_kind"] == "body"]
+    assert first and all((b["class"], b["registry"]["status"], b["rehearsal_because"]) == ("of record", "frozen", []) for b in (json.loads(r["body"]) for r in first))
+    assert {r["class"] for r in w.ledger if r["decision_session"] == "2027-01-04" and r["symbol"]} == {"of record"}      # the rehearsal's own portfolio goes on beside it, and decides nothing more
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["refused", "written without an answer"])
+@pytest.mark.parametrize("write", range(len(WRITES)))
+def test_c9_a_write_that_failed_leaves_the_freeze_without_its_rehearsal(monkeypatch, tmp_path, capsys, write, after):
+    """"A failure at any earlier store write must leave that freeze without its prerequisite." On 28 December each step before the open fails at the same write. The
+    registry is frozen in the evening where the store proves a decision of both lists, and nowhere else; without it 4 January is a rehearsal."""
+    w = Week(monkeypatch, tmp_path, capsys, seed=1, second=True, begins=ROAD, reports=FEBRUARY)
+    w.script = {(ROAD, minute): ({}, WRITES[write], after) for minute in (11 * 60, 12 * 60 + 30, 13 * 60 + 30)}
+    w.day(ROAD)
+    truth = R.decision_of(S.stored(w.store, on(ROAD)), on(ROAD), True)
+    whole = truth is not None and all(truth["sources"][x]["day"] in R.WHOLE_DAYS for x in R.SOURCES)
+    assert whole is (after and write > 0)                                     # a seal or a proof that is there counts, once a later step has read it back; a body alone never does
+    (got, why), = proved(w, on(ROAD))
+    new, no = F.freeze(registry_draft.data(), [got] if got else [], ROOT, dt.datetime(2026, 12, 28, 21, 5, tzinfo=UTC), Z.PASSED, Z.ARMS, Z.was)
+    assert (new is not None) is whole, (why, no)
+    if not whole:
+        assert "no rehearsal of 2026-12-28 counts" in why or "the rehearsal of 2026-12-28, which the registry designates, did not decide every list that is on" in " | ".join(no)
+        assert R.klass_of(R.registry_stamp(ROOT), ROOT, dt.date(2027, 1, 4)) == "rehearsal"
