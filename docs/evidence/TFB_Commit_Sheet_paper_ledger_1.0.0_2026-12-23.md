@@ -133,3 +133,31 @@ Found on the way:
 - The choice asks nothing of what the ledger has written. The same decisions and bars give the same sources, whenever it ran.
 
 The reviewer's suite stands byte for byte in `tests/test_paper_review_0e770cce.py`: all 9 pass. Own cases L19: seventy random ledgers, each run on the evening of every decision, on one of them and once at the end, with the same source, date and index each time; and fifty-seven single cases. Thirty deliberate breaks of the new lines: twenty-seven are each caught. The other three change no end in any case, nor in 3,000 random ledgers outside the repository: whether a look that moves a name to a table on which nothing of it is measured is left out before the looks are ranked, whether of two equal looks the first or the last is taken, and whether the session of the evening itself counts among what a portfolio has told. They stay as they are written: the first says a rule, the second makes the end definite, and the third is the plain reading of "up to that evening".
+
+## After the review of c7b6b3be (26 December; HOLD: 4 of the reviewer's 8 cases failed)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | The names that are looked at together were those that any portfolio had bought by the day of the run. A purchase of a later day was counted on an earlier evening: nine names that were bought one a day stood together on the first evening, 512 combinations, and a late run stopped at the limit where a daily one went on. | An evening knows the decisions, the windows and the purchases up to it, and no later one (`choose_sources()`: `buys.get(s) <= evening`, `standing(evening)`). The limit of 256, its plain failure and the other class's independence are as they were. |
+| P1-2 | The sources were chosen with every price that there was, and then the prices of a name that was waited for ended the run's window earlier. A decision beyond that window had given a name, or the index, its table. | `follow()` chooses again on the window that is actually told, until the choice and the window agree. What is told and what it is told on are of the same days. |
+| P1-3 | The index was bound by the order of the decisions, with every return that there was by the day of the run. A return that came later, of an older decision, moved the tie in a ledger that was begun late. | The index is bound by the first return of it that a run could have told (`_index()`): from the session of the return, from the evening on which the share beside it stands so, and from the first decision that has the table. Of one day the decision's own table goes first, then the first table of all, then the older decision; another table binds nothing. A tie of a share is dated by the first decision that was measured by the evening of the choice. |
+
+Found by myself on the same day, before the ruling, by comparing whole ledgers: the code of c7b6b3be told another ledger when it was begun late in 6 of 250 random worlds in which the index stands between two tables with days without trading. It is the fault of P1-3.
+
+`compute()` keeps what it has worked out of a name for the length of a run, by everything that moves it (`memo`), so that looking at every evening with every choice costs one telling and not many. It no longer takes a list of names.
+
+## Evidence for it
+
+The reviewer's suite stands byte for byte in `tests/test_paper_review_c7b6b3be.py`: its 8 cases pass.
+
+Own cases:
+
+- L20: sixty random ledgers in which the index, or the shares as well, stand between two tables with gaps, days that are gone and days without trading. Each is run on the evening of every decision and on the one after it, on three days at random, and once at the end: the sources, their dates and every row that stands are the same. Three single cases.
+- L21: sixteen random ledgers in which one name's prices stop, so that decisions lie beyond the told window. The sources and every row that stands are those of a ledger that never had those decisions, run once or on every evening. Five of the sixteen are the worlds, of 240, that the code of c7b6b3be fails. Two cases in which the market's states end before the prices.
+- L22: `_index()` is pure, and four cases hold its rule clause by clause.
+
+Outside the repository: 720 more random worlds of the same kind, in which the index or the shares stand between two tables, give the same ledger however it is run.
+
+Seeded faults of this correction: 22, of which 18 are caught. The other four are of three guards, which change no end in any case of the suites and stand because they are the ruling's own words: `standing()` takes a source only from a decision up to the evening (two of the four; nor in 100 random worlds outside the repository); `asked` holds the windows up to the told session; the choice is called with the told window and not with the day to which the prices are whole. What they keep out can be measured by nothing: a decision of after the evening, or of after the told session, has no price or state that the telling reads.
+
+Two things of the first draft of this correction were taken out again, because no case and none of 520 random worlds showed a difference without them: a second look at an evening after a tie, and holding a choice back for a single name's figure as for a portfolio's. Both are as c7b6b3be had them.

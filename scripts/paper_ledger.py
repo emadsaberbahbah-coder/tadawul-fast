@@ -328,7 +328,8 @@ class Unsettled(RuntimeError):
 
 
 def choose_sources(receipts: Sequence[Dict[str, Any]], windows: Dict[str, List[Tuple[Optional[str], str]]], name_of: Callable[[str, str], Optional[pf.Name]], market: pf.Market, capital: float,
-                   through: _dt.date, untold: Optional[Dict[str, Dict[str, float]]] = None, held: Collection[Tuple[str, ...]] = ()) -> Tuple[Dict[str, Tuple[Optional[str], str]], set]:
+                   through: _dt.date, untold: Optional[Dict[str, Dict[str, float]]] = None, held: Collection[Tuple[str, ...]] = (),
+                   memo: Optional[Dict[Any, Any]] = None) -> Tuple[Dict[str, Tuple[Optional[str], str]], set]:
     """({name: (its source, a session)} of the names that are bound to none yet, those that are measured on it): in the order of its decisions, the
     source of the first one that is MEASURED on it, and the session of the first one that this source measures. Measured is what the ledger's own
     telling measures (decided(compute())): by every way of every portfolio, less the streams that are not told today (`held`) - the same word
@@ -337,78 +338,117 @@ def choose_sources(receipts: Sequence[Dict[str, Any]], windows: Dict[str, List[T
     say that anything can be measured of it (P1-1 of its review of 92256f6e). Where nothing is measured the first source that has a bar around
     any of them, for what the ledger says of the name; it is bound to none.
     windows: source_of() for each name, its decisions in order. market: with the names that are bound; name_of(name, source). untold: as
-    compute() takes it. What the ledger has written of the names is not asked: the same decisions and bars give the same sources, whenever it ran.
-    THE DECISIONS ARE READ IN THEIR ORDER, as if the ledger had run on every evening: what an evening binds stays. A purchase moves the equity that
-    sizes later names, and one that cannot be told ends its portfolio, so the names of an evening that stand between two sources and that a
-    portfolio buys are looked at together, in every combination (P1-2 of 0e770cce: two purchases that needed two different sources held each
-    other back, and neither was bound). Taken is the one in which the most of them are on the source of their own first measured decision; of
-    several the one that measures the most names, and then the one with the deep history for the first name. None is moved to a source on which
-    nothing of it is measured. More than COMBINATIONS are not looked through: Unsettled.
-    NO CHOICE TAKES AWAY WHAT A PORTFOLIO TELLS up to that evening by the choices of the evenings before, when another one leaves it: that comes
-    before all of the above. A name that was passed over in another list weeks later was bound to the table on which its older order could not
-    be told, and the portfolio of that order, whole until then, was withdrawn for good."""
-    asked = {s: [(source, day) for source, day in ws if source and day <= through.isoformat()] for s, ws in windows.items()}
-    first = {s: next((w for w in ws if w[0]), ws[0]) for s, ws in windows.items()}
-    over = [r for r in receipts if r["session"] <= through.isoformat()]      # a decision whose session has not come this far is measured by nothing yet
-    bought = {o["symbol"] for o in _trade(over)[0]}
-    made = functools.lru_cache(maxsize=None)(name_of)
+    compute() takes it. memo: compute()'s.
+    THE SAME DECISIONS AND BARS GIVE THE SAME SOURCES, WHENEVER THE LEDGER RAN: the decisions are read in their order, each evening with what was
+    there that evening, as if the ledger had run on every one of them, and what an evening binds stays. A decision, a purchase or a window that
+    comes later moves nothing of an earlier evening. Every run looks at every evening again, the first one first: what the ledger wrote before
+    is no part of the choice, only what it is bound to (market.names).
+    THE NAMES OF AN EVENING that stand between two sources and that a portfolio has bought are looked at together, in every combination: a
+    purchase moves the equity that sizes later names, and one that cannot be told ends its portfolio (P1-2 of 0e770cce: two purchases that needed
+    two different sources held each other back, and neither was bound). Taken is the one in which the most of them are on the source of their own
+    first measured decision; of several the one that measures the most names, and then the one with the deep history for the first name. None is
+    moved to a source on which nothing of it is measured. More than COMBINATIONS are not looked through: Unsettled.
+    NO CHOICE TAKES AWAY WHAT A PORTFOLIO TELLS up to that evening by the choices before it, when another one leaves it: that
+    comes before all of the above. A name that was passed over in another list weeks later was bound to the table on which its older order could
+    not be told, and the portfolio of that order, whole until then, was withdrawn for good.
+    THE INDEX has no evening: a return of it comes sessions after its decision, or never. It is bound by the first return that a run could have
+    told, and that return names the source, its own one before the first one of all (_index()). By the order of the decisions a day without trading
+    right after the first one gave it another table in a ledger that was begun late than in one that ran every evening."""
+    asked = {s: [w for w in ws if w[1] <= through.isoformat()] for s, ws in windows.items()}      # a decision whose session has not come this far is measured by nothing yet
+    first = {s: next((w for w in asked[s] if w[0]), (None, ws[0][1])) for s, ws in windows.items()}
+    over = [r for r in receipts if r["session"] <= through.isoformat()]
+    buys: Dict[str, str] = {}
+    for o in _trade(over)[0]:
+        buys[o["symbol"]] = min(buys.get(o["symbol"], str(o["session"])), str(o["session"]))
+    memo = {} if memo is None else memo
 
     @functools.lru_cache(maxsize=None)
     def told(on: Tuple[Tuple[str, Optional[str]], ...]) -> Tuple[Dict[str, set], Dict[Tuple[str, ...], List[Dict[str, Any]]]]:
-        names = dict(market.names, **{s: n for s, source in on if source for n in [made(s, source)] if n})
-        got = compute(over, market._replace(names=names), capital, through, untold, None if SPY in windows else set(windows))["rows"]      # the index is measured beside any name
-        rows = [r for r in got if stream_of(r) not in held]
-        return decided(rows), _portfolios(rows)
+        names = dict(market.names, **{s: n for s, source in on if source for n in [name_of(s, source)] if n})
+        rows = [r for r in compute(over, market._replace(names=names), capital, through, untold, memo)["rows"] if stream_of(r) not in held]
+        return decided(rows), _streams(rows)
+
+    def on_it(on: Dict[str, Optional[str]]) -> Tuple[Dict[str, set], Dict[Tuple[str, ...], List[Dict[str, Any]]]]:
+        return told(tuple(sorted(on.items())))
 
     chosen: Dict[str, Tuple[str, str]] = {}
-    for evening in sorted({day for ws in asked.values() for _source, day in ws}):
-        live = {s: [w for w in ws if w[1] <= evening] for s, ws in asked.items() if s not in chosen and ws and ws[0][1] <= evening}
+    shares = {s: ws for s, ws in asked.items() if s != SPY and any(source for source, _day in ws)}
+
+    def standing(evening: str) -> Dict[str, Optional[str]]:
+        """The source of each share after the choices so far, as that evening knows it: the one it is bound to, else the first that a decision has by then."""
+        return {s: chosen[s][0] if s in chosen else next((source for source, day in ws if source and day <= evening), None) for s, ws in shares.items()}
+
+    stages: List[Tuple[str, Dict[str, Optional[str]]]] = [("", standing(""))]
+    evenings = sorted({day for ws in shares.values() for _source, day in ws})
+    for evening in evenings:
+        plain = standing(evening)                                         # the evening before, and what this one has added
+        live = {s: [w for w in ws if w[1] <= evening] for s, ws in shares.items() if s not in chosen and plain[s]}
         between = {s: [x for x in xr.SOURCES if x in {source for source, _day in ws}] for s, ws in live.items()}
-        together = sorted(s for s in live if len(between[s]) > 1 and s in bought)
-        alone = sorted((s for s in live if len(between[s]) > 1 and s not in bought), key=lambda s: (s == SPY, s))      # what no portfolio buys moves none of the others
+        together = sorted(s for s in live if len(between[s]) > 1 and buys.get(s, "9999") <= evening)
+        alone = sorted(s for s in live if len(between[s]) > 1 and s not in together)      # what no portfolio has bought moves none of the others
         if math.prod(len(between[s]) for s in together) > COMBINATIONS:
             raise Unsettled("the price sources of %d purchases are not settled by the session %s: more than %d combinations" % (len(together), evening, COMBINATIONS))
-        plain = {**{s: w[0] for s, w in first.items()}, **{s: v[0] for s, v in chosen.items()}}      # the evening before, and what this one adds as it comes
-
-        def on_it(on: Dict[str, Optional[str]]) -> Tuple[Dict[str, set], Dict[Tuple[str, ...], List[Dict[str, Any]]]]:
-            return told(tuple(sorted(on.items())))
 
         def seen(on: Dict[str, Optional[str]], s: str) -> set:
             return {day for day in on_it(on)[0].get(s, ()) if day <= evening}
 
         def right(on: Dict[str, Optional[str]], s: str) -> Optional[Tuple[str, str]]:
             """The first of its decisions that is measured on its own source, with every other name as it is."""
-            return next(((source, day) for source, day in live[s] if day in seen(dict(on, **{s: source}), s)), None)
+            return next(((source, day) for source, day in live[s] if source and day in seen(dict(on, **{s: source}), s)), None)
 
-        stands = {k: [r for r in rows if str(r["session"]) <= evening] for k, rows in on_it(plain)[1].items()}      # what each portfolio tells up to this evening
+        stands = {k: old for k, rows in on_it(plain)[1].items() if k[0] == "portfolio" for old in [[r for r in rows if str(r["session"]) <= evening]] if old}      # what is told up to this evening
 
         def taken(on: Dict[str, Optional[str]]) -> int:
-            """How many portfolios would lose something of it."""
+            """How many portfolios would lose something of what they tell."""
             now = on_it(on)[1]
-            return sum(1 for k, rows in stands.items() if _lost(rows, now.get(k, [])))
+            return sum(1 for k, rows in stands.items() if not {(r["ref"], r["body"]) for r in rows} <= {(r["ref"], r["body"]) for r in now.get(k, ())} and _lost(rows, now.get(k, [])))
 
         looks = []
         for pick in itertools.product(*(between[s] for s in together)):
             on = dict(plain, **dict(zip(together, pick)))
-            for s in alone:                                                  # the index last: it is measured beside the others as they are
+            for s in alone:
                 on[s] = (right(on, s) or (on[s], ""))[0]
             if any(on[s] != plain[s] and not seen(on, s) for s in together):      # a source that measures nothing of the name binds it to nothing: the ledger would not follow it there
                 continue
             own = {s: right(on, s) for s in together}
             looks.append(((-taken(on), sum((v[0] if v else plain[s]) == on[s] for s, v in own.items()), sum(1 for s in live if seen(on, s))), on))
-        on = max(looks, key=lambda x: x[0])[1]                                # the first of the best ones; the evening before is one of them
-        for s in live:
-            days = seen(on, s)
-            if days:
-                chosen[s] = (str(on[s]), min(days))
+        on = max(looks, key=lambda x: x[0])[1]                            # the first of the best ones; the evening before is one of them
+        found = {s: (str(on[s]), min(days)) for s in live for days in [seen(on, s)] if days}
+        chosen.update(found)
+        stages.append((evening, standing(evening)))
+    if SPY in windows:
+        chosen.update(_index(asked[SPY], stages, lambda on, source: [r for rows in on_it(dict(on, **{SPY: source}))[1].values() for r in rows if _benchmark(r)]))
     return dict(first, **chosen), set(chosen)
 
 
+def _index(window: Sequence[Tuple[Optional[str], str]], stages: Sequence[Tuple[str, Dict[str, Optional[str]]]], returns: Callable[[Dict[str, Optional[str]], str], List[Dict[str, Any]]]
+           ) -> Dict[str, Tuple[str, str]]:
+    """{SPY: (its source, a session)}, or {}: by the first return of the index that a run could have told. window: source_of() of the index, up to the
+    last session. stages: the shares' sources from each evening on, the first ones from "". returns(sources, source of the index): the rows with
+    a return of it. A return could be told from its own session, from the evening on which the share beside it is told so, and from the first
+    decision that has the table. Of one day: the table that is the decision's own, then the first one of all (another one binds nothing, as for
+    a share), then the older decision. The session is that of the first decision of which a return on this table could be told by then."""
+    own, since = {day: source for source, day in window}, {}
+    for source, day in window:
+        if source:
+            since.setdefault(source, day)
+    ends = [*(evening for evening, _on in stages[1:]), "9999"]
+    for (begin, on), end in zip(stages, ends):
+        looks = sorted((at, own.get(day) != source, day, source) for source in since for r in returns(on, source) for day in [str(r["decision_session"])]
+                       for at in [max(begin, str(r["session"]), since[source])] if at < end)
+        at, _other, _day, best = next((x for x in looks if not x[1] or x[3] == next(iter(since))), (None, None, None, None))
+        if best:
+            return {SPY: (best, min(day for when, _o, day, source in looks if source == best and when <= at))}
+    return {}
+
+
 def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: float, through: _dt.date, untold: Optional[Dict[str, Dict[str, float]]] = None,
-            only: Optional[Collection[str]] = None) -> Dict[str, Any]:
+            memo: Optional[Dict[Any, Any]] = None) -> Dict[str, Any]:
     """{"rows": what can be told by `through`, "books": {(source, way): the portfolio}, "class"}. When there is a decision of record, only
     those trade; else the rehearsals do. untold: {source: the closes that stand} of each source whose own portfolio is not told today
-    (equity_before). only: the names to follow one by one, beside the portfolios; None: every name of every receipt."""
+    (equity_before). memo: what an earlier call of the same run has worked out of each name, by everything that moves it: the evidence of the
+    name and of the index, the equity before the session, and how far the prices and the states go."""
+    given = market.names
     market, plain = _until(market, through)
     trade, said = _trade(receipts)
     rows, books = [], {}
@@ -426,10 +466,13 @@ def compute(receipts: Sequence[Dict[str, Any]], market: pf.Market, capital: floa
     for receipt in receipts:
         last = max((d.isoformat() for d in market.sessions if d.isoformat() < receipt["session"]), default="")
         for name in names_of(receipt):
-            if only is not None and name["symbol"] not in only:
-                continue
             worth = equity_before(books[(name["source"], "primary")], receipt["session"], capital, (untold or {}).get(name["source"]), last)
-            for event, session, body in outcomes(name, plain, worth, through, pf.RULES):
+            key = (receipt["session"], name["source"], name["symbol"], worth, through, id(given.get(name["symbol"])), id(given.get(SPY)))
+            had = (memo or {}).get(key)
+            told = had[0] if had else outcomes(name, plain, worth, through, pf.RULES)
+            if memo is not None and not had:
+                memo[key] = (told, given.get(name["symbol"]), given.get(SPY))       # with the evidence itself: its id stays its own as long as the memo lives
+            for event, session, body in told:
                 row("name", name["session"], session, name["source"], "one convention", name["symbol"], event, name["class"] or "rehearsal", body)
     return {"rows": rows, "books": books, "class": said}
 
@@ -448,12 +491,11 @@ def _lacks(r: Dict[str, Any]) -> frozenset:
     return frozenset(({"all"} if r["event"] in ("unresolved", "not_measurable") else set()) | {k for k in ("net", "spy") if k in body and body[k] is None})
 
 
-def _portfolios(rows: Iterable[Dict[str, Any]]) -> Dict[Tuple[str, ...], List[Dict[str, Any]]]:
-    """{stream: its rows} of the portfolios in one telling."""
+def _streams(rows: Iterable[Dict[str, Any]]) -> Dict[Tuple[str, ...], List[Dict[str, Any]]]:
+    """{stream: its rows} of one telling."""
     by: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
     for r in rows:
-        if r["row_kind"] == "portfolio":
-            by.setdefault(stream_of(r), []).append(r)
+        by.setdefault(stream_of(r), []).append(r)
     return by
 
 
@@ -1193,7 +1235,7 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
         decided.setdefault(n["symbol"], []).append(n["session"])
     halts = {s: [_dt.date.fromisoformat(d) for d in dead.get(s) or []] for s in names}
     was = {r["symbol"]: json.loads(r["body"])["source"] for r in written if r["row_kind"] == "bound" and r["event"] == "source"}
-    name_of = lambda s, of: one_source(raw.get(s) or {}, halts[s], events.get(s), bound=of) if of else None  # noqa: E731
+    name_of = functools.lru_cache(maxsize=None)(lambda s, of: one_source(raw.get(s) or {}, halts[s], events.get(s), bound=of) if of else None)
     bound = pf.Market(days, {s: n for s, of in was.items() if s in halts for n in [name_of(s, of)] if n}, {}, dict(reg["rule"]["settings"], state_from=_dt.date.min))
     windows = {s: source_of(raw.get(s) or {}, halts[s], days, sorted(set(decided[s]))) for s in names if s not in was}      # once bound, a name stays on its source
     begin, read, read_at = _dt.date.fromisoformat(receipts[0]["session"]), read_states(), now.astimezone(UTC).isoformat()
@@ -1203,22 +1245,30 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     stands, every = closes_of(written), receipts
     untold: set = set()
     aside: set = set()
+    memo: Dict[Any, Any] = {}
     while True:
         closes = {s: stands.get(s) or {} for s in untold}
-        # the names that are bound to none are looked at with every price and state that there is, before anything is waited for
-        states, stated, _state_ties, _other = states_to(last := _dt.date.fromisoformat(last_day))
-        chosen, seen_on = choose_sources(every, windows, name_of, bound._replace(states=states), capital, min(stated, last), closes, aside)
-        source, begins = dict(was, **{s: v[0] for s, v in chosen.items()}), {s: v[1] for s, v in chosen.items()}
-        market = bound._replace(names={s: n for s in names for n in [name_of(s, source[s])] if n})
-        # waited for: what the ledger was measured on, or is with this run, and a new name that can be measured once its last prices are in. One with
-        # too few days before its decision cannot, whatever comes, and holds nothing back
-        ready = {s for s, n in market.names.items() if s in was or s in seen_on or sum(1 for r in n.rows if r[0].isoformat() < begins[s] and r[3] is not None) > xr.LOOKBACK}
-        whole = settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), last, set(was), _dt.date.fromisoformat(told_to) if told_to else None)
-        states, stated, state_ties, other = states_to(whole)
-        market, through = market._replace(states=states), min(stated, whole)
+        window = whole = last = _dt.date.fromisoformat(last_day)
+        while True:
+            # the names that are bound to none are looked at with every price and state that there is, before anything is waited for. What is waited for ends the window
+            # of the run, and then they are looked at again as that window knows them: what is told and what it is told on are of the same days (P1-2 of ChatGPT's
+            # review of c7b6b3be: "A decision outside it cannot supply a source for anything being written")
+            states, _stated, _state_ties, _other = states_to(window)
+            chosen, seen_on = choose_sources(every, windows, name_of, bound._replace(states=states), capital, window, closes, aside, memo)
+            source, begins = dict(was, **{s: v[0] for s, v in chosen.items()}), {s: v[1] for s, v in chosen.items()}
+            market = bound._replace(names={s: n for s in names for n in [name_of(s, source[s])] if n})
+            # waited for: what the ledger was measured on, or is with this run, and a new name that can be measured once its last prices are in. One with
+            # too few days before its decision cannot, whatever comes, and holds nothing back
+            ready = {s for s, n in market.names.items() if s in was or s in seen_on or sum(1 for r in n.rows if r[0].isoformat() < begins[s] and r[3] is not None) > xr.LOOKBACK}
+            whole = min(whole, settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), last, set(was), _dt.date.fromisoformat(told_to) if told_to else None))
+            states, through, state_ties, other = states_to(min(whole, window))      # the states reach no further than they were asked for (state_rows())
+            if through == window:
+                break
+            window = through
+        market = market._replace(states=states)
         receipts = [r for r in every if r["session"] <= through.isoformat()]
         held: List[Tuple[Any, str]] = []
-        got = compute(receipts, market, capital, through, closes)
+        got = compute(receipts, market, capital, through, closes, memo)
         told = to_append(written, got["rows"], through.isoformat(), held, shut_streams(written, last_day, through.isoformat()))
         # what is not told, a name's own figures or a portfolio by one of its ways, chose no source: the names are looked at again without it
         more = {k for k, _why in held} - aside if windows else set()
@@ -1237,7 +1287,8 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
         _out("%s: no decision's session has its prices yet" % cls)
     # a name, and the index, is bound to its source with the first thing that is measured of it, and not before: until then the source may still be filled in (P1-6 of 81057265).
     # Measured is what the ledger takes (`told`): a stream that is held back today binds nothing (P1-2 of 4892dde7: the index stayed on a source of which no figure was ever written)
-    began = measured(told)
+    # It is dated as the choice dates it, by the first decision that was measured by then: one that is measured later, beside another name, moves no date.
+    began = {s: begins[s] if s in seen_on else day for s, day in measured(told).items()}
     ties = bind_sources(written, {s: v for s, v in source.items() if s in began}, began, cls) + state_ties
     marks = evidence_rows(written, held, last_day, through.isoformat())
     for line in summary(got, receipts, conflicts, missing, held) if receipts else ():      # no figure before the ties were held
