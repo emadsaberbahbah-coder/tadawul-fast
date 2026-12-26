@@ -228,6 +228,23 @@ def test_r4_a_pick_from_the_list_goes_through_the_plans_rules(monkeypatch):
 
 
 # ----------------------------------------------------------------------------- R5
+def test_r4_the_forecast_cap_is_the_main_lists_rule_alone(monkeypatch):
+    """1.40.3 [CAP-BLANK]: a name of the rebound list has no figure of the main page, and its source row now says one; its cap stays off."""
+    on(monkeypatch)
+    k = K(roi_cap="on")
+    k["state"] = dp.state_rule(FALLING, "enforce", ["USD"])
+    head = SRC[0] + ["Forecast Price 12M"]
+    grid = [head] + [r + [""] * (len(SRC[0]) - len(r)) + [str(float(r[4]) * 1.4)] for r in SRC[1:]]
+    sources = dp.read_sources([grid])
+    assert dp.cap_reading({}, sources["FALA.US"], 34)["roi12"] == 40.0
+    main = [dict(q, roi12=None, roi12_cell="") for q in dp.read_qualified(board(qual=QUAL3))]
+    plan = dp.decide(main, sources, {}, lots(), 33125.0, 1, k)
+    waits = {c["symbol"]: c["waiting"] for c in plan["pipeline"]}
+    assert plan["picks"] == [] and waits["LOW1.US"].startswith("12-month forecast 40.0% is at the cap (34%+)")       # the others fail another rule first
+    out = add(plan, sources, k)
+    assert out["picked"] and syms(plan) == ["FALA.US"] and not any("at the cap" in x for x in plan["picks"][0]["labels"])
+
+
 def test_r5_beside_the_engines_own_picks(monkeypatch):
     on(monkeypatch)
     plan, sources, k = setup(RISING)                                            # a rising shock: the usual count
@@ -329,6 +346,6 @@ def test_r7_knobs_workflow_and_pins(monkeypatch):
     assert env["TFB_PLAN_REBOUND"] == "${{ vars.TFB_PLAN_REBOUND || 'on' }}"
     assert env["TFB_PLAN_REBOUND_NEED_EARN"] == "${{ vars.TFB_PLAN_REBOUND_NEED_EARN || 'on' }}"
     assert "# VERSION 1.28.0 (2026-12-07)" in raw
-    assert dp.__version__ in ("1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0", "1.38.0", "1.39.0", "1.40.0", "1.40.1", "1.40.2") and "1.31.0 (2026-12-07): A SECOND SOURCE OF NAMES" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0", "1.38.0", "1.39.0", "1.40.0", "1.40.1", "1.40.2", "1.40.3") and "1.31.0 (2026-12-07): A SECOND SOURCE OF NAMES" in (dp.__doc__ or "")
     assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1310_rebound.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

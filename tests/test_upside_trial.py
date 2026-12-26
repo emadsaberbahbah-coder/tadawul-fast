@@ -302,7 +302,7 @@ def test_u9_page_archive_constants_workflows_pins_lane():
     assert "# VERSION 1.32.0 (2026-12-08)" in plan_wf and "# VERSION 1.31.0 (2026-12-08)" in plan_wf
     book_wf = (ROOT / ".github/workflows/paper_book.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.8.0 (2026-12-08)" in book_wf and "# VERSION 1.7.0 (2026-12-08)" in book_wf
-    assert dp.__version__ in ("1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0", "1.38.0", "1.39.0", "1.40.0", "1.40.1", "1.40.2") and "1.35.0 (2026-12-08): THE UPSIDE TRIAL" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.35.0", "1.35.1", "1.35.2", "1.36.0", "1.36.1", "1.37.0", "1.38.0", "1.39.0", "1.40.0", "1.40.1", "1.40.2", "1.40.3") and "1.35.0 (2026-12-08): THE UPSIDE TRIAL" in (dp.__doc__ or "")
     src = (ROOT / "scripts/paper_book.py").read_text(encoding="utf-8")
     assert src.isascii() and pb.__version__ in ("1.8.0", "1.9.0", "1.9.1") and "v1.8.0 (2026-12-08) - [TRIAL]" in src
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """What one publication of the Daily Plan was made of: one record beside the page and the ledger. PURE but for the caller's cells.
 
+v1.1.3 (2026-12-25) - ONE MORE COLUMN OF THE SOURCE PAGES: daily_plan 1.40.3 [CAP-BLANK] reads "Forecast Price 12M" where the main page gives
+no 12-month figure, so the record of a cut holds the source pages to that column as to the others.
+
 v1.1.2 (2026-12-24) - A RUN OF THE CALENDAR THAT ASKED AND PUBLISHED NOTHING (ChatGPT's ruling before the freeze: "a known failed
 publication must prevent fresh economic authorization"). The run leaves a mark before it asks the provider (ATTEMPT_TAB, attempt_cells)
 under a name of its own; its record carries the same name, and the cut keeps both. one_run_fault() holds the calendar to them: a page, a
@@ -134,7 +137,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 
 from scripts import us_sessions  # noqa: E402
 
-__version__ = "1.1.2"
+__version__ = "1.1.3"
 TAB = "_Plan_Publication"
 FORMAT = "1"
 COLUMNS = 28                                                              # the plan's columns; "Filled" is a later note for people
@@ -150,7 +153,8 @@ PRODUCERS = {"exit_plan": ("scripts/exit_plan.py", "scripts/daily_plan.py", "scr
 PAGES = {"exit_plan": ("Exit_Plan", "A1:Q80"), "rebound_watch": ("Rebound_Watch", "A1:P60"),      # what a reader of the plan takes of each
          "calendar_sync": ("Calendar_Events", "A1:J")}                          # 1.1.0: the calendar to its last row, as the Daily Plan's own cut reads it
 BOARD_COLUMNS = ("Rank", "Symbol", "Name", "Market", "Sector", "Engine ROI % (12M)", "Rel", "Risk", "Score", "Selected", "Why Not Selected")      # daily_plan.read_qualified
-_PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High")
+_PRICED = ("Symbol", "Current Price", "Currency", "Sector", "Name", "Industry", "Warnings", "Risk Score", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Last Updated (UTC)", "Recommendation", "52W High",
+           "Forecast Price 12M")                                                 # 1.1.3: daily_plan 1.40.3 [CAP-BLANK]
 TABLES = {"Global_Markets": _PRICED, "Market_Leaders": _PRICED,               # every table that a cut reads beside its lists, and the columns it takes
           "Calendar_Events": ("Symbol", "Next Earnings Date", "Days To Earnings", "Next Ex-Div Date", "Days To ExDiv", "Updated At (Riyadh)", "Source"),      # 1.1.0: when a date was seen, and how the request went
           "Dividend_Events": ("Symbol", "Ex-Div Date", "Days To ExDiv", "Amount", "Currency"),
