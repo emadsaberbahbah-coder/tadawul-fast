@@ -1990,3 +1990,264 @@ def test_l22_a_table_that_is_not_the_decisions_own_binds_only_when_it_is_the_fir
     binds, as of the first decision of which a return on it could be told by then. Where it is not, it binds nothing, and the decision's own table does, with its later return."""
     table = {(0, "deep"): [(_D(2), _D(4)), (_D(1), _D(7))], (0, "research"): [(_D(2), _D(6))]}
     assert L._index(window, [("", {"stage": 0})], _returns(table)) == {L.SPY: want}
+
+
+# ---------------------------------------------------------------- L23: after ChatGPT's review of 80c66a4c (the reviewer's own cases: tests/test_paper_review_80c66a4c.py)
+END = lambda t: max(r["session"] for r in t.ledger if r["event"] == "state")  # noqa: E731
+
+
+def test_l23_a_name_that_was_not_measured_holds_back_from_its_decision_on():
+    """P1-1, settled() by itself: the session before the decision is the furthest that such a name takes back."""
+    upto = lambda n: name([r for r in flat() if r[0] <= DAYS[n]])  # noqa: E731
+    m = market(names(**{"KD1.US": upto(50), "KD2.US": upto(44)}), sessions=DAYS[:51])
+    for decided_, want in ((48, 47), (46, 45), (45, 44), (44, 44), (30, 44), (0, 44)):      # its own last bar counts where that is later
+        assert L.settled(m, DAYS[50], set(), None, {"KD2.US": DAYS[decided_]}) == DAYS[want], decided_
+    assert L.settled(m, DAYS[50]) == L.settled(m, DAYS[50], set(), None, {}) == L.settled(m, DAYS[50], set(), None, {"KD1.US": DAYS[49]}) == DAYS[44]
+    assert L.settled(m, DAYS[50], {"KD2.US"}, None, {"KD2.US": DAYS[48]}) == DAYS[44]                # what the ledger was measured on is waited for as before
+    assert L.settled(m, DAYS[50], {"KD2.US"}, DAYS[49], {"KD2.US": DAYS[48]}) == DAYS[44]
+    assert L.settled(m, DAYS[50], {"KD1.US"}, DAYS[46], {"KD2.US": DAYS[48]}) == DAYS[47]            # of what was reached and what its decision leaves, the later one
+    assert L.settled(m, DAYS[50], {"KD1.US"}, DAYS[49], {"KD2.US": DAYS[48]}) == DAYS[49]
+    old = market(names(**{"KD1.US": upto(50), "KD2.US": upto(40)}), sessions=DAYS[:51])
+    assert L.settled(old, DAYS[50], set(), None, {"KD2.US": DAYS[48]}) == DAYS[50]                   # stopped long ago: not waited for, with a decision or without
+    two = market(names(**{"KD1.US": upto(46), "KD2.US": upto(44), "KD3.US": upto(43)}), sessions=DAYS[:51])
+    assert L.settled(two, DAYS[50], set(), None, {"KD2.US": DAYS[49], "KD3.US": DAYS[46]}) == DAYS[45]      # each by its own decision; the earliest of them all ends the window
+    assert L.settled(two, DAYS[50], set(), None, {"KD2.US": DAYS[49], "KD3.US": DAYS[49]}) == DAYS[46]
+
+
+@pytest.mark.parametrize("order", ["buy", "pass"])
+@pytest.mark.parametrize("d,last,run", [(33, 24, 33), (33, 30, 33), (33, 32, 33), (33, 33, 33), (33, 30, 35), (33, 30, 39), (33, 30, 40), (33, 23, 33), (40, 36, 41), (30, 28, 30)])
+def test_l23_a_ledger_that_begins_with_a_new_names_decision_keeps_the_sessions_before_it(monkeypatch, capsys, order, d, last, run):
+    """The table of KD2 ends on `last`, and its first decision is of `d`. Begun on any evening from then on, the ledger is told to the session before that decision while the
+    name is waited for, and to the last session afterwards: as the one that ran on the evening before the decision, and as the one that ran on every evening."""
+    plans = {25: BOUGHT(25, "KD1.US"), d: (BOUGHT if order == "buy" else PASSED)(d, "KD2.US")}
+    bars = _cut("KD1.US", deep={}) + _cut(L.SPY, deep={}) + _cut("KD2.US", deep=GONE(*range(last + 1, 60)))
+    ends = [_follow(monkeypatch, capsys, plans, bars, runs) for runs in ([run], [d - 1, run], [25, d - 1, d, run], range(25, run + 1))]
+    waited = last >= run - L.WAIT + 1
+    assert {END(t) for t in ends} == {DAYS[max(d - 1, last) if waited else run].isoformat()}, [END(t) for t in ends]
+    assert all(SOURCES(t) == SOURCES(ends[0]) and _standing(t) == _standing(ends[0]) for t in ends)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_l23_a_name_that_comes_later_takes_no_session_from_a_ledger_however_it_ran(monkeypatch, capsys, seed):
+    """Worlds at random: names of the first evening on two tables with their gaps, and one or two names whose first decision comes later and whose only table stops
+    around it, and comes back or does not. Once at the end, on the evening before each later decision, on every evening: the same end, sources and rows."""
+    rnd = random.Random(2300 + seed)
+    first, later = ["KD1.US", "KD2.US"][:rnd.choice([1, 2])], ["KD7.US", "KD8.US"][:rnd.choice([1, 1, 2])]
+    said, bars, comes = {25: {"primary": [(s, "BUY", {"Rank": i + 1}) for i, s in enumerate(first)], "rebound": []}}, [], {s: rnd.randrange(28, 42) for s in later}
+    for s, d in comes.items():
+        stop = rnd.randrange(d - 7, d + 3)
+        bars += _cut(s, deep=GONE(*range(stop, rnd.choice([60, 60, stop + rnd.randrange(1, 6)]))))
+        for at in sorted({d, *([d + rnd.randrange(1, 5)] if rnd.random() < 0.4 else [])}):
+            of = rnd.choice(["primary", "primary", "rebound"])
+            said.setdefault(at, {"primary": [], "rebound": []})[of].append((s, "BUY", {"Rank": len(said[at][of]) + 1}) if rnd.random() < 0.6 else (s, "NO BUY"))
+    plans = {at: receipt(DAYS[at], prices=dict.fromkeys(later, 100.0), **lists) for at, lists in said.items()}
+    for s in (*first, L.SPY):
+        bars += _tables(rnd, s, () if s == L.SPY else [25], 0.5) if rnd.random() < 0.5 else _cut(s, deep={})
+    last = max(comes.values()) + rnd.randrange(0, 7)
+    _one(monkeypatch, capsys, plans, bars, [last], [*(d - 1 for d in comes.values()), last], range(25, last + 1), [*(k for d in plans for k in (d, d + 1) if k <= last), last])
+
+
+# ---------------------------------------------------------------- L24: an evening that the run cannot reach stops nothing (P1-2 of the same review)
+def _beyond(n, last=48, **tables):
+    """The reviewer's day: KDO is bought on the 25th; `n` names are bought one a day from the 26th, each between two tables, and passed over together on the 47th -
+    one evening, 2**n looks. `tables`: KDO's own, by default one that is whole."""
+    names_ = ["KD%d.US" % i for i in range(1, n + 1)]
+    plans = {25: BOUGHT(25, "KDO.US"), 47: PASSED(47, *names_)}
+    bars = _cut(L.SPY, deep={}) + _cut("KDO.US", **(tables or {"deep": {}}))
+    for i, s in enumerate(names_, 26):
+        plans[i] = BOUGHT(i, s)
+        bars += _cut(s, deep={i: NO_OPEN, i + 1: None}, research={i: NO_OPEN})
+    return plans, [b for b in bars if b["date"] <= DAYS[last].isoformat()]
+
+
+def _told(monkeypatch, capsys, plans, bars, runs, limit, states=None):
+    """(the exit code of the last run, what it said, the ledger) with at most `limit` looks an evening."""
+    monkeypatch.setattr(L, "COMBINATIONS", limit)
+    t = Tables([], [], None)
+    t.states = states
+    for k in runs:
+        t.sealed, t.bars = [x for d, r in plans.items() if d <= k for x in _sealed(DAYS[d], r)], [b for b in bars if b["date"] <= DAYS[k].isoformat()]
+        rc, said = _on(monkeypatch, capsys, t, k)
+    return rc, said, t
+
+
+@pytest.mark.parametrize("gone,want", [(46, 45), (47, 46), (48, None), (60, None)])
+def test_l24_a_price_that_no_choice_moves_ends_the_run_before_the_evening_or_the_evening_stays_red(monkeypatch, capsys, gone, want):
+    """KDO has one table, which ends before the evening of the 47th or does not. Where it ends before, the names are chosen within what is left, and the ledger is the
+    one that an unlimited search tells. Where the evening is one that the run can tell - its last session, or the session itself - it stays what it was: not settled."""
+    plans, bars = _beyond(3, deep=GONE(*range(gone, 60)))
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [48], 4)
+    if want is None:
+        assert rc == 1 and "not settled: Unsettled: the price sources of 3 purchases are not settled by the session %s: more than 4 combinations; nothing is told" % DAYS[47].isoformat() in said, said
+        return
+    assert rc == 0 and END(t) == DAYS[want].isoformat(), said
+    rc, _said, free = _told(monkeypatch, capsys, plans, bars, [48], 10 ** 6)
+    assert rc == 0 and END(free) == END(t) and SOURCES(free) == SOURCES(t) and _standing(free) == _standing(t)
+
+
+def test_l24_a_name_that_the_ledger_is_bound_to_ends_the_run_the_same_way(monkeypatch, capsys):
+    """The ledger ran on the 26th and is bound to KDO's table, and to none of the three names yet. That table then ends on the 45th: the evening of the 47th is beyond
+    what the run of the 48th can tell."""
+    plans, bars = _beyond(3, deep=GONE(*range(46, 60)))
+    _rc, _said, early = _told(monkeypatch, capsys, plans, bars, [26], 4)
+    assert set(SOURCES(early)) == {"KDO.US", L.SPY}
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [26, 48], 4)
+    assert rc == 0 and END(t) == DAYS[45].isoformat() and SOURCES(t)["KDO.US"] == SOURCES(early)["KDO.US"], said
+    rc, _said, free = _told(monkeypatch, capsys, plans, bars, [26, 48], 10 ** 6)
+    assert rc == 0 and END(free) == END(t) and SOURCES(free) == SOURCES(t) and _standing(free) == _standing(t)
+
+
+TWO = {"deep": GONE(27, *range(46, 60)), "research": GONE(5, *range(46, 60))}      # the 25th's own table is the deep one, the 35th's the other: KDO stands between the two
+
+
+@pytest.mark.parametrize("why", ["one of its two tables goes on", "too few days before its decision", "stopped long ago", "nothing stops"])
+def test_l24_what_a_choice_could_move_ends_no_run_before_its_evening(monkeypatch, capsys, why):
+    """Only a price that stands whatever is chosen may set the evening aside. A name of whose two tables one goes on; one with too few days before its decision, which
+    is not waited for; one that stopped more than ten sessions ago: the limit is the limit, and the run is red."""
+    tables = {"one of its two tables goes on": dict(TWO, research=GONE(5)), "too few days before its decision": {"deep": GONE(*range(0, 10), *range(46, 60))},
+              "stopped long ago": {"deep": GONE(*range(38, 60))}, "nothing stops": {"deep": {}}}[why]
+    plans, bars = _beyond(3, **tables)
+    if "two" in why:
+        plans[35] = PASSED(35, "KDO.US")
+    rc, said, _t = _told(monkeypatch, capsys, plans, bars, [48], 4)
+    assert rc == 1 and "not settled" in said and DAYS[47].isoformat() in said, said
+
+
+def test_l24_a_name_between_two_tables_that_both_end_sets_the_evening_aside_too(monkeypatch, capsys):
+    """Whichever of the two is chosen for KDO, its prices end on the 45th."""
+    plans, bars = _beyond(3, **TWO)
+    plans[35] = PASSED(35, "KDO.US")
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [48], 4)
+    assert rc == 0 and END(t) == DAYS[45].isoformat(), said
+    rc, _said, free = _told(monkeypatch, capsys, plans, bars, [48], 10 ** 6)
+    assert rc == 0 and END(free) == END(t) and SOURCES(free) == SOURCES(t) and _standing(free) == _standing(t)
+
+
+@pytest.mark.parametrize("stops,red", [(45, True), (44, True), (40, True), (46, True)])
+def test_l24_a_new_name_whose_table_ended_before_its_decision_sets_no_earlier_evening_aside(monkeypatch, capsys, stops, red):
+    """KDF's one table ends days before its first decision, of the 47th. It holds back from that decision on (L23): the ledger is told to the 46th, the evening on which
+    the three names stand together. That evening is one that the run can tell, so the limit is the limit - the table's own last day is not what ends the run."""
+    plans, bars = _beyond(3)
+    plans[46], plans[47] = PASSED(46, "KD1.US", "KD2.US", "KD3.US"), PASSED(47, "KDF.US")
+    bars = bars + [b for b in _cut("KDF.US", deep=GONE(*range(stops, 60))) if b["date"] <= DAYS[48].isoformat()]
+    rc, said, _t = _told(monkeypatch, capsys, plans, bars, [48], 4)
+    assert (rc == 1) is red and DAYS[46].isoformat() in said and "not settled" in said, said
+    rc, _said, free = _told(monkeypatch, capsys, plans, bars, [48], 10 ** 6)
+    assert rc == 0 and END(free) == DAYS[46].isoformat()                      # and a search without a limit tells it to there
+
+
+@pytest.mark.parametrize("again", [(), (47,), (45, 47)])
+def test_l24_a_new_name_holds_back_from_its_first_decision_however_often_it_comes_again(monkeypatch, capsys, again):
+    """KDF's one table ends on the 39th, and its decisions begin on the 44th: the run is told to the 43rd, and the evening of the 46th is beyond it, also when
+    KDF is decided again after that evening."""
+    plans, bars = _beyond(3)
+    del plans[47]
+    plans[46] = PASSED(46, "KD1.US", "KD2.US", "KD3.US")
+    plans.update({k: PASSED(k, "KDF.US") for k in (44, *again)})
+    bars = bars + [b for b in _cut("KDF.US", deep=GONE(*range(40, 60))) if b["date"] <= DAYS[48].isoformat()]
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [48], 4)
+    assert rc == 0 and END(t) == DAYS[43].isoformat(), said
+    rc, _said, free = _told(monkeypatch, capsys, plans, bars, [48], 10 ** 6)
+    assert rc == 0 and END(free) == END(t) and SOURCES(free) == SOURCES(t) and _standing(free) == _standing(t)
+
+
+def test_l24_a_bound_name_ends_the_run_also_where_no_new_name_is_waited_for(monkeypatch, capsys):
+    """The three names have too few days before their decisions to be waited for by themselves; KDO, which the ledger is bound to, ends on the 45th."""
+    plans, bars = _beyond(3, deep=GONE(*range(46, 60)))
+    late = DAYS[12].isoformat()
+    bars = [b for b in bars if b["symbol"] in ("KDO.US", L.SPY) or b["date"] >= late]
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [26, 48], 4)
+    assert rc == 0 and END(t) == DAYS[45].isoformat(), said
+
+
+def test_l24_a_table_of_a_decision_beyond_the_states_counts_for_nothing(monkeypatch, capsys):
+    """KDO's table ends on the 40th. Its other one goes on, but it is the own table of the 47th's decision alone, and the states are read to the 46th: the evening of the
+    46th is beyond KDO's prices all the same."""
+    plans, bars = _beyond(3, deep=GONE(*range(41, 60)), research=GONE(5))
+    plans[46], plans[47] = PASSED(46, "KD1.US", "KD2.US", "KD3.US"), PASSED(47, "KDO.US")
+    read = {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:47]}}
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [48], 4, read)
+    assert rc == 0 and END(t) == DAYS[40].isoformat(), said
+    rc, _said, free = _told(monkeypatch, capsys, plans, bars, [48], 10 ** 6, read)
+    assert rc == 0 and END(free) == END(t) and SOURCES(free) == SOURCES(t) and _standing(free) == _standing(t)
+
+
+def test_l24_the_states_reach_is_the_choices_own(monkeypatch, capsys):
+    """The market's states are read to the 45th: the names are chosen to there from the first look on, and the evening of the 47th is not looked at."""
+    plans, bars = _beyond(3)
+    looked = []
+    real = L.choose_sources
+    monkeypatch.setattr(L, "choose_sources", lambda *a, **k: looked.append(a[5]) or real(*a, **k))
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, [48], 4, {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:46]}})
+    assert rc == 0 and END(t) == DAYS[45].isoformat() and set(looked) == {DAYS[45]}, (said, looked)
+
+
+def test_l24_the_stop_names_its_evening():
+    stop = L.Unsettled("said", "2026-12-07")
+    assert (str(stop), stop.evening, L.Unsettled("said").evening) == ("said", "2026-12-07", "")
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_l24_within_the_limit_or_beyond_it_a_ledger_that_is_told_is_the_unlimited_ones(monkeypatch, capsys, seed):
+    """Days at random: two to four names between two tables, passed over together on an evening near the end; KDO with one table that stops somewhere, or two, or none
+    that stops; the states read to the end or not. With three looks an evening the run is red, or it tells exactly what a search without a limit tells."""
+    rnd = random.Random(2400 + seed)
+    n, evening, last = rnd.choice([2, 2, 3, 4]), rnd.randrange(40, 48), 48
+    names_ = ["KD%d.US" % i for i in range(1, n + 1)]
+    plans = {25: BOUGHT(25, "KDO.US"), evening: PASSED(evening, *names_)}
+    stop = rnd.choice([60, 60, *range(evening - 4, evening + 2)])
+    kdo = {"deep": GONE(*range(stop, 60))}
+    if rnd.random() < 0.4:                                                    # KDO between two tables, which end together or not
+        kdo = {"deep": GONE(27, *range(stop, 60)), "research": GONE(5, *range(rnd.choice([stop, stop, 60]), 60))}
+        plans[35] = PASSED(35, "KDO.US")
+    bars = _cut(L.SPY, deep={}) + _cut("KDO.US", **kdo)
+    for i, s in enumerate(names_, 26):
+        plans[i] = BOUGHT(i, s)
+        bars += _cut(s, deep={i: NO_OPEN, i + 1: None}, research={i: NO_OPEN})
+    read = rnd.choice([None, None, {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:rnd.randrange(evening - 2, evening + 3)]}}])
+    runs = rnd.choice([[last], [30, last], [evening - 1, last]])
+    rc, said, t = _told(monkeypatch, capsys, plans, bars, runs, 3, read)
+    free_rc, _said, free = _told(monkeypatch, capsys, plans, bars, runs, 10 ** 6, read)
+    assert free_rc == 0
+    if rc:
+        assert "not settled" in said and END(free) >= DAYS[min(evening, last) - 1].isoformat(), (seed, said)      # never red for an evening far beyond what is told
+    else:
+        assert END(t) == END(free) and SOURCES(t) == SOURCES(free) and _standing(t) == _standing(free), seed
+
+
+# ---------------------------------------------------------------- L25: a state is waited for by the sessions that are over, not by what is told (P1-3 of the same review)
+def _read(missing=(), upto=60):
+    return {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:upto]}, "vix_days": [d for d in DAYS if d not in missing]}
+
+
+def test_l25_the_wait_of_a_state_is_counted_to_the_last_session_that_is_over():
+    days = DAYS[19:34]                                                        # the last finished session is the 33rd
+    for hole, bound in ((20, True), (23, True), (24, False), (30, False)):    # ten sessions with the last one: still waited for
+        for through in (33, 31, 26, hole):
+            states, reach, new, _other = L.state_rows([], _read([DAYS[hole]]), days, DAYS[through], "of record", "t")
+            if bound:
+                assert reach == DAYS[through] and DAYS[hole] not in states and len(new) == through - 18, (hole, through)
+                assert [body(r)["state"] is None for r in new] == [d == DAYS[hole] for d in days[:through - 18]]
+            else:
+                end = min(through, hole - 1)                                  # what was asked for, and no further than the state that is waited for
+                assert reach == DAYS[end] and len(new) == end - 18 and set(states) == set(days[:end - 18]), (hole, through)
+    # a second state that lacks takes the first one's time back no more than a price does
+    states, reach, new, _other = L.state_rows([], _read([DAYS[20], DAYS[28]]), days, DAYS[33], "of record", "t")
+    assert reach == DAYS[27] and [body(r)["state"] is None for r in new] == [False, True, *[False] * 7]
+    assert L.state_rows([], _read([DAYS[20]]), days, DAYS[18], "of record", "t")[1:3] == (DAYS[18], [])      # nothing asked for, nothing bound
+
+
+@pytest.mark.parametrize("stops", [None, 31, 33])
+@pytest.mark.parametrize("second", [None, 30, 33])
+@pytest.mark.parametrize("last", [34, 35, 38])
+def test_l25_a_state_that_never_comes_is_bound_as_not_read_on_the_same_evening_however_the_ledger_ran(monkeypatch, capsys, stops, second, last):
+    """The VIX of the first session never comes. KD1's prices stop, or another session's state lacks as well, or neither. From the tenth session after it the state is bound
+    as not read - by the ledger that began that evening, and by the one that ran on every evening before - and until then it is waited for."""
+    bars = [b for b in _cut(L.SPY, deep={}) + _cut("KD1.US", deep=GONE(*range(stops + 1, 60)) if stops else {})]
+    plans, read = {25: BOUGHT(25, "KD1.US")}, _read([DAYS[25], *([DAYS[second]] if second else [])])
+    ends = []
+    for runs in ([last], range(25, last + 1), [30, last]):
+        _rc, _said, t = _told(monkeypatch, capsys, plans, bars, runs, L.COMBINATIONS, read)
+        ends.append({r["session"]: body(r)["state"] is None for r in t.ledger if r["event"] == "state"})
+    assert ends[0] == ends[1] == ends[2], ends
+    assert ends[0].get(DAYS[25].isoformat()) == (True if last >= 35 else None)
