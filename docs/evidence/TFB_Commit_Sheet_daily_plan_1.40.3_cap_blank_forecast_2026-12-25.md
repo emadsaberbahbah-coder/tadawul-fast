@@ -16,9 +16,23 @@ It matters because the order of the list follows the analyst upside. A name at t
 
 ## The change
 
-- `read_sources()` also reads "Forecast Price 12M" and works out the row's own 12-month figure at the page's price (`page_roi12()`), before any live price replaces it.
-- `cap_forecast()`: the cap rule reads the main page's figure where it has one, and the row's own figure where the cell is empty. The words on the page say which one was read.
+- `read_sources()` also keeps the cells "Current Price" and "Forecast Price 12M" of the row as they stand on the page, before any live price replaces the price.
+- `cap_reading()`: the cap rule reads the main page's figure where it has one, and the row's own forecast price against its own price where the cell is empty. The words on the page say which one was read.
 - `plan_publication` 1.1.3: the record of a cut holds the source pages to the new column, as to every column that a reader takes.
+
+## After the review of b4d509f9 (26 December; HOLD: 3 of the reviewer's 8 cases failed)
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| P1-1 | `num()` takes the first ordinary number of a cell. A forecast price of 70 that the sheet shows as 7.00E+01 was 7, and a name 40 % above its price was picked. | `whole_cell()` reads the number that is the whole cell, exactly as it is written: plain, with thousands, with an exponent, with a currency or a percent beside it, in brackets for a negative one. An empty cell is no forecast, as before. A cell that holds something else, or a price that is nought or less, cannot be read: the name waits, and the page says "12-month forecast cannot be read, so it counts as at the cap". |
+| P1-2 | The figure was rounded to four places before it was compared: 33.9999 % was held at 34. | The comparison is exact, forecast * 100 >= price * (100 + cap), on the numbers as they are written. Only what is shown is rounded. |
+| P2 | The record of a cut was the same for a name without a forecast and for one whose forecast was misread. | The candidate's evidence in the record (`considered`) holds `cap` for each name that the rule judged from its source row: the main page's cell, the price and the forecast price as they stood, the figure, the cap and the verdict (at the cap, under the cap, no forecast, cannot be read). |
+
+The main page's own figure is read by the same reader. On the archived pages of 30 November to 24 December the main page's cell is a plain number 146 times and empty 78 times, and all 1,262 prices and forecast prices of the source pages are plain numbers. No decision of those days changes.
+
+A choice of mine, for the reviewer to confirm: a forecast that cannot be read holds that one name. It does not make the day technical.
+
+It now stands directly on #1365, before the paper ledger and the freeze tool, which it does not need.
 
 ## What does not change
 
@@ -27,10 +41,13 @@ The table, the ranks, the evidence rule, the honest forecast, the sizes, the sto
 ## Tests
 
 - New: the blank cell through the live reader, at, above and under the line; the main page's figure goes first; observe and off; the second list is not capped.
-- Eight seeded faults, all caught.
+- After the review: 38 numbers and 32 cells that are none; the same forecast in eleven formats against six formats of the price; thirteen pairs on either side of the line; eleven cells that cannot be read; the record of ten cuts.
+- The reviewer's suite stands byte for byte in `tests/test_cap_review_b4d509f9.py` (sha256 62189aca...): all 8 pass.
+- 26 seeded faults of the correction, all caught.
+- Replay of the 19 sessions from 30 November to 24 December on the archived pages, with the settings of the receipt of 24 December: the output is the same as before, byte for byte.
 - The plan's suites, the record, the receipt, the freeze registry: all pass.
 - Replay of the 19 sessions from 30 November to 24 December on the archived pages: every line of the output is the same as before.
 
 ## Merge and rollback
 
-It stands on the stack (#1362, #1364, #1365, #1363, #1366). A cut whose record was written by the older code does not hold the new column, so it belongs before the complete rehearsal or after the freeze, not between. Rollback: git revert.
+It stands on #1362, #1364 and #1365. A cut whose record was written by the older code does not hold the new column, so it belongs before the complete rehearsal or after the freeze, not between. Rollback: git revert.

@@ -947,25 +947,96 @@ def test_c5_a_blank_cell_is_read_from_the_source_row_and_a_name_without_a_foreca
             ["BLANKLOW.US", "", "USD", "S3", "10", "13.39", "x"], ["NOFORECAST.US", "", "USD", "S4", "10", "", "x"],
             ["SAID.US", "", "USD", "S5", "10", "20", "x"], ["ZERO.US", "", "USD", "S6", "10", "0", "x"]]
     src = dp.read_sources([dp.read_source_page(Book({"Global_Markets": Sheet([head] + rows)}), "Global_Markets")])   # through the live reader
-    assert {s: v["page_roi12"] for s, v in src.items()} == {"BLANKHI.US": 40.5, "BLANKEDGE.US": 34.0, "BLANKLOW.US": 33.9,
-                                                            "NOFORECAST.US": None, "SAID.US": 100.0, "ZERO.US": None}
+    assert {s: v["cap_cells"] for s, v in src.items()} == {r[0]: (r[4], r[5]) for r in rows}
     q = [dict(_cand(r[0], i + 1, 75.0, r[3]), roi12=12.0 if r[0] == "SAID.US" else None) for i, r in enumerate(rows)]
     run = lambda mode, picks=6: dp.decide([dict(c) for c in q], dict(src), {}, {"held": {}, "recent": {}, "mv_sar": 0.0}, 100000.0, 5,
                                           K(picks=picks, roi_cap=mode))
     on = run("on")
-    assert [p["symbol"] for p in on["picks"]] == ["BLANKLOW.US", "NOFORECAST.US", "SAID.US", "ZERO.US"]      # the main page's own figure goes first
+    assert [p["symbol"] for p in on["picks"]] == ["BLANKLOW.US", "NOFORECAST.US", "SAID.US"]      # the main page's own figure goes first
     waits = {c["symbol"]: c["waiting"] for c in on["pipeline"]}
     said = " (from the source page's forecast price: the main page gives no figure)"
     assert waits == {"BLANKHI.US": "12-month forecast 40.5% is at the cap (34%+): no new money" + said,
-                     "BLANKEDGE.US": "12-month forecast 34.0% is at the cap (34%+): no new money" + said}
+                     "BLANKEDGE.US": "12-month forecast 34.0% is at the cap (34%+): no new money" + said,
+                     "ZERO.US": "12-month forecast cannot be read, so it counts as at the cap (34%+): no new money"}      # no price is nought
     seen, off = run("observe"), run("off")
     assert [p["symbol"] for p in seen["picks"]] == [p["symbol"] for p in off["picks"]] == [r[0] for r in rows]
     assert "[observe] " + waits["BLANKHI.US"] in seen["picks"][0]["labels"]
     assert not any("cap" in x for p in off["picks"] for x in p["labels"])
     assert all(p["roi12"] is None for p in on["picks"] if p["symbol"] != "SAID.US")                         # the page's cell stays empty
-    assert dp.cap_forecast({"roi12": 0.0}, {"page_roi12": 50.0}) == (0.0, False) and dp.cap_forecast({}, {}) == (None, False)
-    for fp, px in (("", "10"), ("14", ""), ("14", "0"), ("-1", "10"), ("x", "10"), (None, None)):
-        assert dp.page_roi12(fp, px) is None, (fp, px)
+    kept = lambda plan: {c["symbol"]: c["cap_read"] for c in [*plan["picks"], *plan["pipeline"]]}  # noqa: E731
+    assert kept(on) == kept(seen) and set(kept(off).values()) == {None} == {kept(on)["SAID.US"]}
+    assert kept(on)["BLANKHI.US"] == {"main_page": "", "price": "10", "forecast": "14.05", "roi12": 40.5, "cap": 34.0, "verdict": "at the cap"}
+    assert {s: v["verdict"] for s, v in kept(on).items() if v} == {"BLANKHI.US": "at the cap", "BLANKEDGE.US": "at the cap", "BLANKLOW.US": "under the cap", "NOFORECAST.US": "no forecast", "ZERO.US": "cannot be read"}
+
+
+NUMBERS = [(141, "141"), (141.0, "141.0"), ("141", "141"), ("141.00", "141.00"), (" 141 ", "141"), ("$141", "141"), ("$ 141.50", "141.50"), ("141 USD", "141"), ("USD 141", "141"), ("1.41E+02", "141"), ("1.41e2", "141"), ("$1.41E+02", "141"),
+           ("1.41E+02 GBP", "141"), ("1,410.25", "1410.25"), ("1,234,567", "1234567"), ("41%", "41"), ("41.0 %", "41.0"), ("4.10E+01%", "41.0"), ("-5.0", "-5.0"), ("\u22125.0%", "-5.0"), ("(5.0)", "-5.0"), ("($5.00)", "-5.00"), ("-$5", "-5"), ("$-5", "-5"),
+           (".5", "0.5"), ("5.", "5"), ("141\u00a0USD", "141"), ("\u20ac141", "141"), ("\u00a3141.5", "141.5"), ("US$141", "141"), ("0", "0"), ("0.0", "0"), ("1.00E-02", "0.01"), ("50.0003", "50.0003"), (0.1, "0.1"), ("\u00a0141\u00a0", "141"), ("1E+12", "1E+12"), ("1E-9", "1E-9")]
+NO_NUMBER = ["n/a", "\u2014", "-", "#N/A", "#ERROR!", "see note", "141 (est.)", "141*", "1.41E+", "E+02", "1.41E+02E", "1,41", "1.410,25", "1 410", "12,34,567", "14.1.0", "141-", "--5", "-(5)", "(-5)", "1.41 x 10", "141 USD USD", "141/2", "1E+13", "1E+999", "1E-10",
+             "nan", "inf", float("nan"), float("inf"), True, "\u0661\u0664\u0661"]
+
+
+def test_c5_a_cell_is_a_whole_number_or_nothing_that_can_be_read():
+    """P1-1 of b4d509f9: "Read complete, finite numeric cells for this calculation ... Distinguish a genuinely absent forecast from a supplied value that cannot be interpreted.\""""
+    assert [(v, dp.whole_cell(v)) for v, _x in NUMBERS] == [(v, (dp.Decimal(x), True)) for v, x in NUMBERS]
+    assert [dp.whole_cell(v) for v in NO_NUMBER] == [(None, True)] * len(NO_NUMBER) and [dp.whole_cell(v) for v in (None, "", "  ", "\u00a0")] == [(None, False)] * 4
+
+
+def _judged(cells, board="", cap=34, mode="on"):
+    """The verdict of one name through the live reader of a source page, the plan's own decision and what the record keeps of it."""
+    head = ["Symbol", "Name", "Currency", "Sector", "Current Price", "Forecast Price 12M", "Other"]
+    src = dp.read_sources([dp.read_source_page(Book({"Global_Markets": Sheet([head, ["QQF.US", "", "USD", "S1", *cells, "x"]])}), "Global_Markets")])
+    src["QQF.US"].update(price=100.0)                                          # what the plan pays: the live price
+    row = qrow(1, "QQF.US", "S1", 0, "")
+    row[QH.index("Engine ROI % (12M)")] = board
+    q = dict(dp.read_qualified(globals()["board"](qual=[row]))[0], score=75.0, why="", selected=True)
+    plan = dp.decide([q], src, {}, {"held": {}, "recent": {}, "mv_sar": 0.0}, 100000.0, 5, K(picks=6, roi_cap=mode, roi_cap_pct=cap))
+    (c,) = [*plan["picks"], *plan["pipeline"]]
+    return "" if plan["picks"] else c["waiting"], c["cap_read"], dp.evidence_of(["QQF.US"], src, {}, {"QQF.US": c}, {})["QQF.US"]["cap"]
+
+
+@pytest.mark.parametrize("price", ["100", "100.00", "$100.00", "1.00E+02", "1.00e+02 USD", "1E2"])
+@pytest.mark.parametrize("forecast,held", [("141", 41), ("141.00", 41), ("1.41E+02", 41), ("1.41E+2 USD", 41), ("1,410.00", 1310), ("134", 34), ("1.34E+02", 34), ("133.9999", 0), ("1.339999E+02", 0), ("9.5E+01", 0), (".5", 0)])
+def test_c5_a_forecast_means_the_same_in_every_number_format(price, forecast, held):
+    """P1-1: 70 against 50 waited and 7.00E+01 was picked."""
+    waits, read, sealed = _judged((price, forecast))
+    assert waits == ("" if not held else "12-month forecast %s%% is at the cap (34%%+): no new money (from the source page's forecast price: the main page gives no figure)" % dp.fmt(held, 1))
+    assert read == sealed and (read["price"], read["forecast"], read["main_page"], read["verdict"]) == (price, forecast, "", "at the cap" if held else "under the cap")
+
+
+@pytest.mark.parametrize("cells,cap,at", [
+    (("50.0003", "67.0004"), 34, False), (("50.0003", "67.0005"), 34, True), (("50", "67"), 34, True), (("50", "66.999999"), 34, False), (("0.07", "0.0938"), 34, True), (("0.07", "0.09379999"), 34, False),
+    (("19.99", "26.7866"), 34, True), (("19.99", "26.7865"), 34, False), (("3", "4.02"), 34, True), (("100", "133.95"), 33.95, True), (("100", "133.94"), 33.95, False), (("1.1", "1.43"), 30, True), (("1.1", "1.4299"), 30, False)])
+def test_c5_the_comparison_is_exact(cells, cap, at):
+    """P1-2 of b4d509f9: "Use exact decimal comparison of the supplied values ... Round only for presentation"."""
+    waits, read, _s = _judged(cells, cap=cap)
+    p, f = (dp.Decimal(x) for x in cells)
+    assert bool(waits) is at is (f * 100 >= p * (100 + dp.Decimal(str(cap)))) and read["roi12"] == round(float((f / p - 1) * 100), 6)
+
+
+@pytest.mark.parametrize("cells", [("100", "n/a"), ("100", "\u2014"), ("100", "141 (est.)"), ("100", "1,41"), ("100", "0"), ("100", "-141"), ("100", "1.41E+"), ("", "141"), ("n/a", "141"), ("0", "141"), ("n/a", "n/a")])
+def test_c5_a_forecast_that_cannot_be_read_holds_the_name(cells):
+    waits, read, sealed = _judged(cells)
+    assert waits == "12-month forecast cannot be read, so it counts as at the cap (34%+): no new money" and read == sealed
+    assert read == {"main_page": "", "price": cells[0], "forecast": cells[1], "roi12": None, "cap": 34.0, "verdict": "cannot be read"}
+    assert _judged(cells, mode="off") == ("", None, None) and _judged(cells, mode="observe")[0] == "" and _judged(cells, board="12.0")[:2] == ("", None)
+
+
+@pytest.mark.parametrize("board,cells,held,verdict", [
+    ("41.0", ("100", "110"), "41.0%", None), ("4.10E+01", ("100", "110"), "41.0%", None), ("41%", ("", ""), "41.0%", None), ("33.9999", ("100", "200"), "", None), ("1.2E+01", ("100", "200"), "", None), ("34", ("", ""), "34.0%", None),
+    ("", ("100", ""), "", "no forecast"), ("", ("", ""), "", "no forecast"), ("  ", ("n/a", ""), "", "no forecast"),
+    ("n/a", ("100", "141"), "41.0%", "at the cap"), ("n/a", ("100", "110"), "", "under the cap"), ("n/a", ("100", ""), "cannot be read", "cannot be read"), ("41 or so", ("", ""), "cannot be read", "cannot be read")])
+def test_c5_the_main_pages_figure_goes_first_and_is_read_whole(board, cells, held, verdict):
+    waits, read, _s = _judged(cells, board=board)
+    assert (held in waits if held else waits == "") and (read or {}).get("verdict") == verdict and (read is None or read["main_page"] == board.strip())
+
+
+@pytest.mark.parametrize("cell,roi", [("41.0", 41.0), ("4.10E+01", 41.0), ("41%", 41.0), (41, 41.0), ("(5.0)", -5.0), ("0.0", 0.0), ("", None), ("n/a", None), ("41.0% *", 41.0), ("1E+999", 1.0)])
+def test_c5_what_the_pages_show_of_the_main_pages_figure(cell, roi):
+    """The whole number; of a cell that holds more than that what was read of it before. The rule does not go by it."""
+    row = qrow(1, "QQF.US", "S1", 0, "")
+    row[QH.index("Engine ROI % (12M)")] = cell
+    assert [(q["roi12"], q["roi12_cell"]) for q in dp.read_qualified(board(qual=[row]))] == [(roi, cell)] and dp.num("4.10E+01") == 4.1      # the reader of every other cell is as it was
 
 
 def test_c4_another_gate_keeps_its_own_reason_and_the_line_is_a_knob():

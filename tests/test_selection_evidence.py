@@ -2112,3 +2112,30 @@ def test_s1_the_table_is_read_and_judged_by_one_header(monkeypatch):
     assert record(b)["cut"]["sources"]["primary"]["whole"] is False and record(b)["cut"]["disposition"]["primary"] == "the main page's table was not whole at the cut"
     assert sync.page_fault(_table(other, a, head, b_), sync.PLAN_PAGE) and not sync.page_fault(_table(head, a), sync.PLAN_PAGE)      # and the calendar does not harvest such a page
 
+
+
+# ----------------------------------------------------------------------------- S10: what the forecast cap read stays in the record (daily_plan 1.40.3)
+@pytest.mark.parametrize("price,forecast,verdict,roi,pick", [
+    ("50", "", "no forecast", None, True), ("50", "70", "at the cap", 40.0, False), ("50", "7.00E+01", "at the cap", 40.0, False), ("5.00E+01", "$70.00", "at the cap", 40.0, False),
+    ("50", "66", "under the cap", 32.0, True), ("50.0003", "67.0004", "under the cap", 33.999996, True), ("50.0003", "67.0005", "at the cap", 34.000196, False),
+    ("50", "n/a", "cannot be read", None, False), ("50", "70 (est.)", "cannot be read", None, False), ("50", "0", "cannot be read", None, False)])
+def test_s10_the_record_keeps_what_the_cap_rule_read(monkeypatch, price, forecast, verdict, roi, pick):
+    """P2 of ChatGPT's review of b4d509f9: "Where the board's cell is blank, keep the original source price, forecast price, calculated figure and cap verdict in the
+    candidate's cut evidence. I reproduced identical publication records with an absent forecast and with the misread 7.00E+01." A name that a cell holds back is a
+    name that waits, and the day's evidence is whole."""
+    one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
+    monkeypatch.setenv("TFB_PLAN_ROI_CAP", "on")
+    qual = both(80, 60)
+    qual[0][QH.index("Engine ROI % (12M)")] = ""
+    b = tabs(qual=qual)
+    row = b.tabs["Global_Markets"].values[1]
+    row[HEAD.index("Current Price")], row[HEAD.index("Forecast Price 12M")] = price, forecast
+    assert run(b, monkeypatch=monkeypatch) == 0 and held(b)["primary"] == []
+    seen = record(b)["cut"]["considered"]["primary"]
+    assert seen["QQA.US"]["cap"] == {"main_page": "", "price": price, "forecast": forecast, "roi12": roi, "cap": 34.0, "verdict": verdict}
+    assert seen["QQB.US"]["cap"] is None and (kinds(b)["QQA.US"] == "PICK") is pick      # the main page's own figure needs no working out
+    monkeypatch.setenv("TFB_PLAN_ROI_CAP", "off")
+    b = tabs(qual=qual)
+    b.tabs["Global_Markets"].values[1][HEAD.index("Forecast Price 12M")] = forecast
+    assert run(b, monkeypatch=monkeypatch) == 0 and record(b)["cut"]["considered"]["primary"]["QQA.US"]["cap"] is None and kinds(b)["QQA.US"] == "PICK"

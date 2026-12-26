@@ -236,8 +236,8 @@ def test_r4_the_forecast_cap_is_the_main_lists_rule_alone(monkeypatch):
     head = SRC[0] + ["Forecast Price 12M"]
     grid = [head] + [r + [""] * (len(SRC[0]) - len(r)) + [str(float(r[4]) * 1.4)] for r in SRC[1:]]
     sources = dp.read_sources([grid])
-    assert sources["FALA.US"]["page_roi12"] == 40.0
-    main = [dict(q, roi12=None) for q in dp.read_qualified(board(qual=QUAL3))]
+    assert dp.cap_reading({}, sources["FALA.US"], 34)["roi12"] == 40.0
+    main = [dict(q, roi12=None, roi12_cell="") for q in dp.read_qualified(board(qual=QUAL3))]
     plan = dp.decide(main, sources, {}, lots(), 33125.0, 1, k)
     waits = {c["symbol"]: c["waiting"] for c in plan["pipeline"]}
     assert plan["picks"] == [] and waits["LOW1.US"].startswith("12-month forecast 40.0% is at the cap (34%+)")       # the others fail another rule first
