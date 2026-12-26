@@ -35,24 +35,6 @@ def sha(f, root=ROOT):
     return hashlib.sha256((root / f).read_bytes()).hexdigest()
 
 
-def rec(session, sha256="ab" * 32, **kw):
-    """One rehearsal as receipt_of() gives it: both lists from one receipt."""
-    return dict({"session": session, "parts": {x: {"receipt_id": R.receipt_id(session, sha256), "sha256": sha256} for x in R.SOURCES}, "commit": COMMIT, "days": {"primary": "BUY", "rebound_list": "NO BUY"},
-                 "files": {f: sha(f) for f in EVERY}, "short": {}, "settings": copy.deepcopy(SETTINGS), "proved": [session]}, **kw)
-
-
-def was(commit, files):
-    """The checkout that the rehearsals ran on: this one."""
-    return {f: sha(f) for f in files if (ROOT / f).is_file()} if commit == COMMIT else {}
-
-
-def go(receipts=None, reg=None, root=ROOT, now=NOW, passed=PASSED, held=ARMS, was=was):
-    return F.freeze(copy.deepcopy(REG if reg is None else reg), copy.deepcopy(TWO if receipts is None else receipts), root, now, passed, held, was)
-
-
-TWO = [rec("2026-12-24"), rec("2026-12-28")]
-
-
 def body_of(one, **kw):
     """A receipt that says what `one` says, in the places where decision_receipt.build() says it."""
     s_, cut_files = one["settings"], {f: one["files"][f] for f in pp.FILES}
@@ -61,6 +43,39 @@ def body_of(one, **kw):
                  "sources": {x: {"day": d, "bought": 0, "decisions": [], "faults": []} for x, d in one["days"].items()}, "settings_now": s_["today_action_plan"],
                  "evidence": {"producers": {"exit_plan": made["exit_plan"], "rebound_watch": made["rebound_watch"]},
                               "publication": {"cut": {"state": "cut", "at": one["session"], "files": cut_files, "settings": s_["daily_plan"], "evidence": {"calendar": {"producer": made["calendar_sync"]}}}}}}, **kw)
+
+
+def evidence_of(one):
+    """What receipt_of() hands on of a receipt that says what `one` says."""
+    try:
+        said = body_of(one)["evidence"]
+    except (AttributeError, KeyError, TypeError):
+        return {}
+    return {x: {"publication": said["publication"], "calendar_now": said.get("calendar_now")} for x in one.get("parts") or {} if x in R.SOURCES}
+
+
+def rec(session, sha256="ab" * 32, **kw):
+    """One rehearsal as receipt_of() gives it: both lists from one receipt."""
+    one = dict({"session": session, "parts": {x: {"receipt_id": R.receipt_id(session, sha256), "sha256": sha256} for x in R.SOURCES}, "commit": COMMIT, "days": {"primary": "BUY", "rebound_list": "NO BUY"},
+                 "files": {f: sha(f) for f in EVERY}, "short": {}, "settings": copy.deepcopy(SETTINGS), "proved": [session]}, **kw)
+    return dict({"evidence": ByHand(evidence_of(one))}, **one)
+
+
+class ByHand(dict):
+    """The evidence of a rehearsal that a case made by hand: what its own code and settings say, also when the case changes them afterwards (go())."""
+
+
+def was(commit, files):
+    """The checkout that the rehearsals ran on: this one."""
+    return {f: sha(f) for f in files if (ROOT / f).is_file()} if commit == COMMIT else {}
+
+
+def go(receipts=None, reg=None, root=ROOT, now=NOW, passed=PASSED, held=ARMS, was=was):
+    receipts = [dict(r, evidence=evidence_of(r)) if isinstance(r.get("evidence", ByHand()), ByHand) else r for r in copy.deepcopy(TWO if receipts is None else receipts)]
+    return F.freeze(copy.deepcopy(REG if reg is None else reg), receipts, root, now, passed, held, was)
+
+
+TWO = [rec("2026-12-24"), rec("2026-12-28")]
 
 
 def store_of(doc, at="12:01", store=None, run_id="1", **kw):
@@ -97,7 +112,7 @@ def asked(rows, *days):
                 j = None
             bodies.append(dict({k: x[k] for k in ("kind", "receipt_id", "sha256")}, written_at=micros(x["written_at"]), text_sha256=hashlib.sha256(x["body"].encode()).hexdigest(),
                                said=dict({k: at(j, k) for k in ("session", "class", "kind", "built_at")}, days={p: at(j, "sources", p, "day") for p in R.SOURCES},
-                                         holds={p: [{k: d.get(k) for k in ("symbol", "decision")} for d in at(j, "sources", p, "decisions") or [] if d.get("decision") in F.DECIDES] for p in R.SOURCES}), commit=at(j, "code", "commit"),
+                                         holds={p: [{k: d.get(k) for k in ("symbol", "decision")} for d in at(j, "sources", p, "decisions") or [] if d.get("decision") in F.DECIDES] for p in R.SOURCES}), publication=at(j, "evidence", "publication"), calendar_now=at(j, "evidence", "calendar_now"), commit=at(j, "code", "commit"),
                                **{name: at(j, *way.split(".")) for name, way in F._PARTS}, settings={name: at(j, *way.split(".")) for name, way in F._SETTINGS}))
         text = json.dumps({"session": day, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None, "proved": proved or None}, separators=(",", ":"))
         out.append({"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()})
@@ -112,6 +127,7 @@ def arms_asked(tables, formation="2026-12-24"):
     """What arms_sql() gives on the rehearsal tables of the selection arms, line by line, in Python."""
     micros = lambda t: int(dt.datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() * 1e6 + 0.5)  # noqa: E731
     weeks, commits, verdicts, passes = ([r for r in tables.get(t, []) if r["formation"] == formation] for t in (*F.ARMS, F.PASSES))
+    done = [r for r in tables.get(F.COMPLETIONS, []) if r["formation"] == formation]
 
     def rests_on(payload):
         """The last moment of what a row rests on; None when one of them is no time."""
@@ -122,10 +138,12 @@ def arms_asked(tables, formation="2026-12-24"):
             return None
     said = {"formation": formation, "weeks": [dict({k: r[k] for k in ("run", "run_id", "code_commit", "entry", "payload_sha256")}, made_at=micros(r["made_at"]), text_sha256=hashlib.sha256(r["payload"].encode()).hexdigest(),
                                                    reading=json.loads(r["payload"])["reading"]["table"], evidence_at=rests_on(r["payload"])) for r in weeks],
-            "commits": [dict({k: r[k] for k in ("run", "payload_sha256")}, made_at=micros(r["made_at"]), ended_at=micros(r["ended_at"]), job=bool(r.get("job_id"))) for r in commits],
+            "commits": [dict({k: r[k] for k in ("run", "payload_sha256")}, made_at=micros(r["made_at"]), ended_at=micros(r["ended_at"]), job=bool(r.get("job_id")), job_id=r.get("job_id")) for r in commits],
             "changed_at": max((micros(r["_loaded"]) for r in weeks if r.get("_loaded")), default=None),      # null when BigQuery lists no such partition
             "verdicts": [dict({k: r[k] for k in ("run", "run_id", "verdict", "reason", "record_run", "payload_sha256")}, made_at=micros(r["made_at"])) for r in verdicts],
-            "passes": [dict({k: r[k] for k in ("run", "weekly_run", "weekly_sha256", "v6_run", "v6_sha256", "repository", "run_id", "run_attempt", "code_commit", "payload_sha256")}, made_at=micros(r["made_at"])) for r in passes]}
+            "passes": [dict({k: r[k] for k in ("run", "weekly_run", "weekly_sha256", "v6_run", "v6_sha256", "repository", "run_id", "run_attempt", "code_commit", "payload_sha256")}, made_at=micros(r["made_at"])) for r in passes],
+            "completions": [dict({k: r[k] for k in ("run", "pass_run", "pass_sha256", "pass_job_id", "run_id", "code_commit", "payload_sha256")}, **{k: micros(r[k]) for k in ("made_at", "pass_ended_at", "pass_read_at")}) for r in done],
+            "completed_at": max((micros(r["_loaded"]) for r in done if r.get("_loaded")), default=None)}
     text = json.dumps(said, separators=(",", ":"))
     return {"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
 
@@ -138,8 +156,17 @@ def pass_row(weekly, own, run="sa-p", made="2026-12-26T13:06:00.000000Z", end="2
     return row, {"run": run, "formation": row["formation"], "payload_sha256": row["payload_sha256"], "made_at": read, "ended_at": end, "job_id": "job9"}
 
 
+def done_row(row, commit, run="sa-d", made=None, loaded=None, **kw):
+    """The completion of that pass as complete() writes it, a second after the read-back."""
+    later = (dt.datetime.fromisoformat(commit["made_at"].replace("Z", "+00:00")) + dt.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    out = dict({"run": run, "formation": row["formation"], "made_at": made or later, "_loaded": loaded or made or later, "pass_run": row["run"], "pass_sha256": commit["payload_sha256"], "pass_job_id": commit["job_id"],
+                "pass_ended_at": commit["ended_at"], "pass_read_at": commit["made_at"], "run_id": row["run_id"], "code_commit": row["code_commit"]}, **kw)
+    out["payload_sha256"] = kw.get("payload_sha256") or hashlib.sha256(selection_arms.completion_text(out).encode()).hexdigest()
+    return out
+
+
 def arms_tables(**verdict):
-    """The tables after ONE rehearsal with both readings, as rehearse() leaves them, and its verdict: the weekly reading's row, score v6's a second later, and their pass."""
+    """The tables after ONE rehearsal with both readings, as rehearse() leaves them, and its verdict: the weekly reading's row, score v6's a second later, their pass and its completion."""
     rests = {"finished_at": "2026-12-26T11:00:00Z"}, {"Global_Markets": {"captured_at": "2026-12-26T02:21:52.547923Z", "completed_at": "2026-12-26T02:35:10.000000Z"}}
     row_ = lambda run, second, reading: {"run": run, "formation": "2026-12-24", "entry": "2026-12-28", "made_at": "2026-12-26T13:05:%02d.000000Z" % second, "_loaded": "2026-12-26T13:05:00.000000Z",  # noqa: E731
                                          "payload": json.dumps({"reading": dict(rests[0], table=reading), "captures": rests[1]}), "run_id": "51300000001", "code_commit": COMMIT}
@@ -149,7 +176,7 @@ def arms_tables(**verdict):
     done, its = pass_row(*weeks)
     return {F.ARMS[0]: weeks, F.ARMS[1]: [*(dict({k: r[k] for k in ("run", "formation", "payload_sha256")}, made_at="2026-12-26T13:05:05.000000Z", ended_at="2026-12-26T13:05:00.000000Z", job_id="job%d" % n) for n, r in enumerate(weeks, 1)), its],
             F.ARMS[2]: [dict({"run": "sa-3", "formation": "2026-12-24", "run_id": "51300000002", "made_at": "2026-12-29T01:11:00.000000Z", "verdict": "kept", "reason": "the same", "record_run": "sa-2",
-                              "payload_sha256": weeks[1]["payload_sha256"]}, **verdict)], F.PASSES: [done]}
+                              "payload_sha256": weeks[1]["payload_sha256"]}, **verdict)], F.PASSES: [done], F.COMPLETIONS: [done_row(done, its)]}
 
 
 def git(root, *a):
@@ -864,6 +891,7 @@ def _week(**change):
         r["_loaded"] = change.get("loaded", r["_loaded"])
     t[F.PASSES][0], commits[2] = pass_row(*weeks, **change.get("pass", {}))
     commits[2].update(change.get("commit_pass") or {})
+    t[F.COMPLETIONS] = [done_row(t[F.PASSES][0], commits[2])]
     t[F.PASSES] += change.get("passes") or []
     weeks += [dict({"code_commit": COMMIT}, **r) for r in change.get("extra") or []]
     return F.arms_of(arms_asked(t), NOW)
@@ -913,7 +941,10 @@ def test_f6_at_the_open_and_at_the_edge_of_what_the_clocks_may_differ():
     minutes exactly between two of the times are within what they may differ."""
     near = {"weekly": {"made_at": "2026-12-28T14:27:59.000000Z"}, "v6": {"made_at": "2026-12-28T14:28:00.000000Z"}, "loaded": "2026-12-28T14:29:00.000000Z", "commit_weekly": {"ended_at": "2026-12-28T14:28:00.000000Z"},
             "pass": {"made": "2026-12-28T14:29:30.000000Z", "end": "2026-12-28T14:29:58.000000Z", "read": "2026-12-28T14:29:59.000000Z"}}
-    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:59.000000Z"}) == (ARMS, "")
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000000Z"}) == ({}, _NOT_DONE + "its completion was not there before the entry opened")      # it is made a second after the read-back: at the open
+    near["pass"]["read"] = "2026-12-28T14:29:58.000000Z"
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000000Z"}) == (ARMS, "")      # the pass's load ends with the last of the two, never before it: one clock
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000001Z"}) == ({}, _NOT_DONE + "its times are out of order")
     assert _NOT_WHOLE in _week(**near, commit_v6={"ended_at": "2026-12-28T14:30:00.000000Z"})[1]
     assert _week(commit_weekly={"ended_at": "2026-12-26T13:00:00.000000Z"}) == (ARMS, "") and _week(loaded="2026-12-26T13:00:00.000000Z") == (ARMS, "")
 
@@ -955,6 +986,7 @@ def test_f7_a_rehearsal_is_whole_when_its_own_pass_says_so(change, why):
         weeks[0].update(change.get("weekly") or {})
         t[F.PASSES][0], commits[2] = pass_row(*weeks, **change.get("pass", {}))
         commits[2].update(change.get("commit_pass") or {})
+        t[F.COMPLETIONS] = [done_row(t[F.PASSES][0], commits[2])]
         got = F.arms_of(arms_asked(t), NOW, F.REPOSITORY)
     assert F.arms_of(arms_asked(arms_tables()), NOW, F.REPOSITORY) == (ARMS, "")
     assert got == ({}, _NOT_DONE + why)
@@ -973,6 +1005,8 @@ def test_f7_a_newer_rehearsal_that_was_not_completed_takes_the_earlier_ones_plac
     done, its = pass_row(*newer, run="sa-q", made="2026-12-27T13:06:00.000000Z", end="2026-12-27T13:06:10.000000Z", read="2026-12-27T13:06:20.000000Z")
     t[F.PASSES].append(done)
     t[F.ARMS[1]].append(its)
+    assert F.arms_of(arms_asked(t), NOW) == ({}, _NOT_DONE + "no single row says that it held every check of it")
+    t[F.COMPLETIONS].append(done_row(done, its, run="sa-e"))
     assert F.arms_of(arms_asked(t), NOW) == (dict(ARMS, **{"selection_arms 2026-12-24 recorded": "run:51300000005"}), "")
 
 
@@ -1102,3 +1136,216 @@ def test_f6_a_receipt_of_before_the_designated_rehearsal_may_be_older():
     old = rec("2026-12-24")
     old["settings"]["exit_plan"] = {}
     assert go([old, *(rec(d) for d in THREE)])[1] == []
+
+
+# ---------------------------------------------------------------- F9: the rehearsal rests on what the frozen registry takes (P1-1 of the review of ebb87771)
+FROZEN = lambda: {"status": "frozen", "parents": {f: sha(f) for f in EVERY}, "settings": SETTINGS}  # noqa: E731
+_MADE = lambda p, **kw: dict({"files": {f: sha(f) for f in pp.PRODUCERS[p]}, "settings": dict(SETTINGS[p]), "at": "2026-12-28T06:30:00+00:00", "page_sha256": "e" * 64}, **kw)  # noqa: E731
+
+
+def _rested(change=None, on="both"):
+    """A decided rehearsal of 28 December whose record names everything that decided it; change(record, calendar_now) makes one thing of it otherwise."""
+    files, said = {f: sha(f) for f in pp.FILES}, SETTINGS["daily_plan"]
+    looks = [{"at": "2026-12-28T07:0%d:00+00:00" % n, "made": n == 0, "settings_sha256": pp._sha(said), "files_sha256": pp._sha(files), "tables_fault": ""} for n in range(3)]
+    record = {"cut": {"state": "cut", "at": "2026-12-28T07:00:00+00:00", "commit": COMMIT, "files": files, "settings": dict(said), "evidence": {"calendar": {"producer": _MADE("calendar_sync")}},
+                      "sources": {"primary": {}, "rebound_list": {"page_sha256": "e" * 64, "read": 3, "producer": _MADE("rebound_watch")}}}, "looks": looks}
+    since = {"fault": "", "producer": _MADE("calendar_sync"), "names": {}}
+    if change:
+        change(record, since)
+    parts = {x: {} for x in R.SOURCES if on in ("both", x)}
+    return F.rests_on({"session": "2026-12-28", "parts": parts, "evidence": {x: {"publication": copy.deepcopy(record), "calendar_now": copy.deepcopy(since)} for x in parts}}, FROZEN())
+
+
+def _put(*way):
+    """change(): puts the last word of `way` where the others lead, in the record ("r") or the calendar ("s")."""
+    def change(record, since):
+        x = {"r": record, "s": since}[way[0]]
+        for k in way[1:-2]:
+            x = x[k]
+        x[way[-2]] = way[-1]
+    return change
+
+
+@pytest.mark.parametrize("change,primary,rebound", [
+    (_put("r", "cut", "settings", "TFB_PLAN_PICKS", "4"), True, True), (_put("r", "cut", "files", "scripts/daily_plan.py", "b" * 64), True, True),
+    (_put("r", "looks", 0, "files_sha256", "b" * 64), True, True), (_put("r", "looks", 1, "files_sha256", "b" * 64), True, True), (_put("r", "looks", 2, "files_sha256", "b" * 64), True, True),
+    (_put("r", "cut", "sources", "rebound_list", "producer", "settings", "TFB_REBOUND_LIST", "10"), False, True),
+    (_put("r", "cut", "sources", "rebound_list", "producer", "files", pp.PRODUCERS["rebound_watch"][0], "b" * 64), False, True),
+    (_put("r", "cut", "sources", "rebound_list", "producer", None), False, True),
+    (_put("r", "cut", "evidence", "calendar", "producer", "settings", "TFB_CAL_DIVIDENDS", "off"), True, True),
+    (_put("r", "cut", "evidence", "calendar", "producer", "files", pp.PRODUCERS["calendar_sync"][0], "b" * 64), True, True),
+    (_put("r", "cut", "evidence", "calendar", "producer", None), True, True),
+    (_put("s", "producer", "settings", "TFB_CAL_DIVIDENDS", "off"), True, False), (_put("s", "producer", "files", pp.PRODUCERS["calendar_sync"][0], "b" * 64), True, False),
+    (_put("s", "producer", None), True, False)])
+def test_f9_whatever_decided_a_list_is_of_the_frozen_code_and_settings(change, primary, rebound):
+    """Each producer that the decision rests on, at the moment at which it did; and only for the list that it decides."""
+    assert _rested() == [] and _rested(change) and bool(_rested(change, "primary")) is primary and bool(_rested(change, "rebound_list")) is rebound
+    assert all(w.startswith(x + ": ") for x in R.SOURCES for w in _rested(change, x))
+
+
+def test_f9_the_seats_that_the_main_list_left_are_of_its_own_evidence():
+    """The rebound list buys with the seats that the main list leaves. Where nothing was read of the rebound list, the calendar says nothing of it."""
+    odd = _put("r", "cut", "evidence", "calendar", "producer", "settings", "TFB_CAL_DIVIDENDS", "off")
+    assert any("seats that the primary list left" in w for w in _rested(odd, "rebound_list"))
+
+    def none(record, since):
+        odd(record, since)
+        record["cut"]["sources"]["rebound_list"]["read"] = 0
+    assert _rested(none, "rebound_list") == []
+
+
+def test_f9_a_list_whose_page_was_not_read_and_a_receipt_without_a_calendar_have_nothing_more_to_say():
+    def unread(record, since):
+        record["cut"]["sources"]["rebound_list"] = {"read": 0}
+    assert _rested(unread, "rebound_list") == []
+    one = {"session": "2026-12-28", "parts": {"primary": {}, "technical": {}}, "evidence": {"primary": {"publication": {"cut": _cut_of()}, "calendar_now": None}}}
+    assert F.rests_on(one, FROZEN()) == []                                     # a technical receipt decides no list; without a calendar of its own the cut's is the last word
+
+
+def _cut_of():
+    files = {f: sha(f) for f in pp.FILES}
+    return {"state": "cut", "at": "2026-12-28T07:00:00+00:00", "commit": COMMIT, "files": files, "settings": dict(SETTINGS["daily_plan"]), "evidence": {"calendar": {"producer": _MADE("calendar_sync")}}}
+
+
+@pytest.mark.parametrize("evidence", [None, {}, {"primary": None}, {"primary": {"publication": None}}, {"primary": {"publication": {}}}, {"primary": {"publication": {"cut": None}}}, {"primary": {"publication": "x"}}])
+def test_f9_a_rehearsal_whose_record_is_not_there_is_no_evidence(evidence):
+    assert F.rests_on({"session": "2026-12-28", "parts": {"primary": {}}, "evidence": evidence}, FROZEN()) == ["primary: the plan's record is not in the basis"]
+    new, why = go([TWO[0], dict(TWO[1], evidence=evidence)])
+    assert new is None and any("the plan's record is not in the basis" in w for w in why)
+
+
+@pytest.mark.parametrize("which", ["earlier", "stood"])
+@pytest.mark.parametrize("wrong", ["", "settings", "files", "a look", "calendar", "rebound"])
+def test_f9_an_empty_cut_that_settled_a_list_is_held_to_the_registry_too(which, wrong):
+    """The reviewer's fourth case, for every producer of the empty cut, whether it is of the same morning or stood from the evening before. The later cut is as the registry says."""
+    rows = [T.row(), T.row("QQR.US", labels="SECOND SOURCE - the rebound list", Rank=901)]
+    reb = dict(T.listed(env=SETTINGS["rebound_watch"]))
+    old_reb = T.listed(env=dict(SETTINGS["rebound_watch"], TFB_REBOUND_LIST="10")) if wrong == "rebound" else reb
+    old = T.stood(cut={"settings": dict(SETTINGS["daily_plan"], **({"TFB_PLAN_PICKS": "4"} if wrong == "settings" else {})), "sources": {"primary": dict(T.WHOLE, declared=0, read=0), "rebound_list": old_reb}})
+    record = T.publication(rows, earlier=[old], cut={"settings": dict(SETTINGS["daily_plan"]), "sources": {"primary": dict(T.WHOLE), "rebound_list": reb}})
+    record = T.pp.read(record)
+    e = record["earlier"][0]
+    for c, bad in ((record["cut"], False), (e["cut"], wrong == "calendar")):
+        by = c["evidence"]["calendar"]["producer"]
+        c["evidence"]["calendar"]["producer"] = dict(by, settings=dict(SETTINGS["calendar_sync"], **({"TFB_CAL_DIVIDENDS": "off"} if bad else {})))
+    if wrong == "files":
+        e["cut"]["files"] = dict(e["cut"]["files"], **{"scripts/daily_plan.py": "b" * 64})
+    n = len(e["looks"])
+    if wrong in ("a look", "files"):
+        for x in (*e["looks"], *record["looks"][:n]):
+            x["files_sha256"] = "b" * 64 if wrong == "a look" else pp._sha(e["cut"]["files"])
+    if which == "stood":
+        record["stood"], record["earlier"] = e, []
+    day = T.DAY1.isoformat()
+    was_ = R.settled(record, T.DAY1, {"status": "draft"})
+    assert set(was_) == set(R.SOURCES), "the empty cut settles both lists in the rehearsal"
+    got = F.rests_on({"session": day, "parts": {x: {} for x in R.SOURCES}, "evidence": {x: {"publication": record, "calendar_now": None} for x in R.SOURCES}}, FROZEN())
+    said = {x for x in R.SOURCES if "%s: an earlier cut that settled it was made with other settings or other code" % x in got}
+    assert said == {"": set(), "rebound": {"rebound_list"}}.get(wrong, set(R.SOURCES)) and len(got) == len(said), got
+
+
+def test_f9_a_later_cut_says_nothing_of_a_list_that_was_settled_before_it():
+    """Both lists were settled by an empty cut of the frozen settings; the page of the rebound list that the later cut read was made with others. It decided nothing."""
+    rows = [T.row(), T.row("QQR.US", labels="SECOND SOURCE - the rebound list", Rank=901)]
+    good, odd = T.listed(env=SETTINGS["rebound_watch"]), T.listed(env=dict(SETTINGS["rebound_watch"], TFB_REBOUND_LIST="10"))
+    old = T.stood(cut={"settings": dict(SETTINGS["daily_plan"]), "sources": {"primary": dict(T.WHOLE, declared=0, read=0), "rebound_list": good}})
+    record = T.pp.read(T.publication(rows, earlier=[old], cut={"settings": dict(SETTINGS["daily_plan"]), "sources": {"primary": dict(T.WHOLE), "rebound_list": odd}}))
+    for c in (record["cut"], record["earlier"][0]["cut"]):
+        c["evidence"]["calendar"]["producer"]["settings"] = dict(SETTINGS["calendar_sync"])
+    one = lambda rec_: {"session": T.DAY1.isoformat(), "parts": {"rebound_list": {}}, "evidence": {"rebound_list": {"publication": rec_, "calendar_now": None}}}  # noqa: E731
+    assert F.rests_on(one(record), FROZEN()) == []
+    assert F.rests_on(one(dict(record, earlier=[])), FROZEN()) != []           # where nothing settled it before, that page is what decided
+
+
+def test_f9_only_rehearsals_from_the_designated_one_on_are_held_to_it():
+    """24 December ran older code, and is no designated rehearsal: what it rested on does not decide. That of the 28th does."""
+    odd = evidence_of(TWO[0])
+    odd["primary"]["publication"]["cut"]["evidence"]["calendar"]["producer"]["settings"] = {"TFB_CAL_DIVIDENDS": "off"}
+    assert go([dict(TWO[0], evidence=odd), TWO[1]])[1] == []
+    new, why = go([TWO[0], dict(TWO[1], evidence=odd)])
+    assert new is None and why == ["the rehearsal of 2026-12-28 was decided on what the frozen registry would not take: primary: calendar_sync ran with other settings or code than the registry's"]
+
+
+def test_f9_nothing_of_the_evidence_becomes_public():
+    new, why = go()
+    text = json.dumps(new)
+    assert why == [] and not any('"%s"' % k in text for k in ("evidence", "publication", "calendar_now", "looks", "settings_sha256", "page_sha256"))
+
+
+# ---------------------------------------------------------------- F10: the rehearsal's own last word on its pass (P1-2 and P1-3 of the same review)
+@pytest.mark.parametrize("change,why", [
+    ({"gone": 1}, "no single row says that it held every check of it"), ({"again": {}}, "no single row says that it held every check of it"),
+    ({"again": {"run": "sa-e"}}, "no single row says that it held every check of it"),       # a second one of the same pass
+    ({"again": {"pass_run": "sa-other"}}, "no single row says that it held every check of it"),      # its own id, once more, for another pass
+    ({"pass_run": "sa-other"}, "no single row says that it held every check of it"),
+    ({"payload_sha256": "a" * 64}, "the digest of its completion is not that of what it says"),
+    ({"pass_sha256": "a" * 64}, "its completion speaks of another pass, or of another commit row"), ({"pass_job_id": "another"}, "its completion speaks of another pass, or of another commit row"),
+    ({"pass_ended_at": "2026-12-26T13:06:09.000000Z"}, "its completion speaks of another pass, or of another commit row"),
+    ({"pass_read_at": "2026-12-26T13:06:19.000000Z"}, "its completion speaks of another pass, or of another commit row"),
+    ({"run_id": "51300000009"}, "its completion speaks of another pass, or of another commit row"), ({"code_commit": "b" * 40}, "its completion speaks of another pass, or of another commit row"),
+    ({"made": "2026-12-28T14:30:00.000000Z", "loaded": "2026-12-28T14:29:59.000000Z"}, "its completion was not there before the entry opened"),
+    ({"made": "2026-12-28T14:29:59.000000Z", "loaded": "2026-12-28T14:30:00.000000Z"}, "its completion was not there before the entry opened"),
+    ({"_loaded": None}, "its completion was not there before the entry opened"),
+    ({"made": "2026-12-26T13:06:19.999999Z"}, "the times of its completion are out of order"),
+    ({"loaded": "2026-12-26T13:01:20.999999Z"}, "the times of its completion are out of order")])
+def test_f10_a_pass_counts_when_the_rehearsal_said_last_that_it_held(change, why):
+    t = arms_tables()
+    done, its = t[F.PASSES][0], t[F.ARMS[1]][2]
+    if "gone" in change:
+        t[F.COMPLETIONS] = []
+    elif "again" in change:
+        t[F.COMPLETIONS].append(dict(t[F.COMPLETIONS][0], **change["again"]))
+    else:
+        t[F.COMPLETIONS] = [done_row(done, its, **change)]
+    assert F.arms_of(arms_asked(t), NOW, F.REPOSITORY) == ({}, _NOT_DONE + why)
+
+
+def test_f10_at_the_edges_a_completion_counts():
+    """Made at the moment of the read-back; loaded five minutes before that clock, or a second before the open. And one that is later than the freeze is no evidence yet."""
+    for change in ({"made": "2026-12-26T13:06:20.000000Z"}, {"loaded": "2026-12-26T13:01:21.000000Z"}, {"loaded": "2026-12-28T14:29:59.999999Z"}):
+        t = arms_tables()
+        t[F.COMPLETIONS] = [done_row(t[F.PASSES][0], t[F.ARMS[1]][2], **change)]
+        assert F.arms_of(arms_asked(t), NOW, F.REPOSITORY) == (ARMS, ""), change
+    for change in ({"made": "2026-12-31T09:00:01.000000Z", "loaded": "2026-12-26T13:07:00.000000Z"}, {"loaded": "2026-12-31T09:00:01.000000Z"}):
+        t[F.COMPLETIONS] = [done_row(t[F.PASSES][0], t[F.ARMS[1]][2], **change)]
+        assert "later than the freeze" in F.arms_of(arms_asked(t), NOW)[1]
+
+
+@pytest.mark.parametrize("change,why", [
+    ("the weekly row twice", "is not recorded whole"), ("score v6's row twice", "is there more than once"), ("the pass's id for another pair", "no pass, or more than one, names a record of it"),
+    ("no commit of the weekly row", "is not recorded whole"), ("a second commit of the weekly row", "a record of it has no commit row, or more than one"),
+    ("a second commit of score v6's row", "a record of it has no commit row, or more than one"), ("the pass ended before score v6's load", "its times are out of order"),
+    ("the pass ended before the weekly load", "its times are out of order"), ("the pass ended six minutes after it was read", "its times are out of order"), ("within the five minutes", ""), ("the runner's clock five minutes ahead", ""), ("the runner's clock further ahead", "its times are out of order")])
+def test_f10_one_row_for_each_and_one_clock_for_each(change, why):
+    """P1-3: "Require the pass load to follow both underlying loads on BigQuery's own clock. Bound its completion against the read-back clock with the permitted skew. Require
+    exactly one row for each selected record ID and exactly one row for the pass ID"."""
+    t = arms_tables()
+    weeks, commits, passes = t[F.ARMS[0]], t[F.ARMS[1]], t[F.PASSES]
+    if "row twice" in change:
+        weeks.append(dict(weeks["v6" in change]))
+    elif "pass's id" in change:
+        passes.append(dict(passes[0], weekly_run="old1", v6_run="old2"))
+    elif change.startswith("no commit"):
+        del commits[0]
+    elif "second commit" in change:
+        commits.append(dict(commits["v6" in change], ended_at="2026-12-26T13:05:01.000000Z"))
+    elif "runner's clock" in change:                                          # BigQuery says that the pass was loaded before the runner says that it was made
+        passes[0], commits[2] = pass_row(*weeks, made="2026-12-26T13:11:10.000000Z", read="2026-12-26T13:11:20.000000Z", end="2026-12-26T13:06:%s" % ("10.000000Z" if "five" in change else "09.999999Z"))
+    elif "before" in change:
+        commits["v6" in change]["ended_at"] = "2026-12-26T13:06:10.000001Z"
+    else:
+        commits[2]["ended_at"] = "2026-12-26T13:12:20.000000Z" if "six" in change else "2026-12-26T13:11:20.000000Z"
+    t[F.COMPLETIONS] = [done_row(passes[0], commits[1 if change.startswith("no commit") else 2])]
+    got = F.arms_of(arms_asked(t), NOW, F.REPOSITORY)
+    assert got == (ARMS, "") if not why else got[0] == {} and why in got[1], got
+
+
+def test_f9_the_query_hands_over_the_record_and_the_calendar_whole():
+    sql = F.basis_sql("p", "d", ["2026-12-28"])
+    assert "j.evidence.publication AS publication, j.evidence.calendar_now AS calendar_now, " in sql
+
+
+def test_f10_the_names_are_the_producers():
+    assert (F.PASSES, F.COMPLETIONS, F.SKEW) == (selection_arms.PASSES, selection_arms.COMPLETIONS, selection_arms.SKEW)
+    sql = F.arms_sql("p", "d", "2026-12-24")
+    assert "`p.d.%s` WHERE formation = DATE '2026-12-24'" % F.COMPLETIONS in sql and "table_name = '%s' AND partition_id = '20261224'" % F.COMPLETIONS in sql
