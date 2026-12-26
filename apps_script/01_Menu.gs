@@ -1940,7 +1940,10 @@ function buildConfigDispatchMenu_() {
     .addItem('🛑 Remove Sync Dispatch Triggers', 'menuRemoveSyncDispatchTriggers_')
     .addItem('⚡ Install S-1 Dispatch Triggers', 'menuInstallS1DispatchTriggers_')
     .addItem('🛑 Remove S-1 Dispatch Triggers', 'menuRemoveS1DispatchTriggers_')
-    .addItem('🔎 Dispatch Probe (no dispatch)', 'menuSyncDispatchProbe_');
+    .addItem('🔎 Dispatch Probe (no dispatch)', 'menuSyncDispatchProbe_')
+    .addSeparator()
+    .addItem('🔑 GitHub key: check the one in use', 'tfbGitHubKeyCheck')
+    .addItem('🔑 GitHub key: store a new one', 'tfbGitHubKeyNew');
 }
 
 /* ---------------------------------------------------------------- wrappers */
