@@ -234,7 +234,9 @@ report, another dividend inside the days of the two rules, a dividend tab that t
 rule for the cut and for this). The receipt asks it (decision_receipt 1.0.5). The cut, its later looks and the status of a pick are as they
 were: a near report withdraws a pick by the plan's own rule. After its review of eaf15b1a: the later reading looks the dividend tab up by
 security, as the cut does, and stop_crossed() is the plan's own stop rule on a price, its time and the ticket alone, for the receipt.
-Pure: calendar_since, dividend_tab_fault, stop_crossed. Rollback: git revert.
+After its review of 3b824b62: a damaged money column of the lots does not stand in the way of that rule; a look whose lots name a pick and do
+not say whether it was bought takes nothing back (unsaid_lots).
+Pure: calendar_since, dividend_tab_fault, stop_crossed, unsaid_lots. Rollback: git revert.
 
 1.40.0 (2026-12-24): A DIVIDEND REQUEST THAT FAILED IS NOT "NO DIVIDEND" [DIVIDEND-EVIDENCE] (the pre-freeze follow-up that ChatGPT's
 reviews of #1359 kept apart). The calendar's run asks the provider for each name's next declared dividend. A request that timed out left
@@ -4115,6 +4117,20 @@ def stop_crossed(ticket: Dict[str, Any], price: Any, quote_at: Optional[_dt.date
     return pick_status(row, round(px - amt, 4) if amt and px > amt else px, {}, day, None, 0, "VERIFIED", quote_at, used_at, 96.0 if limit is None else limit, True)[0] == "INVALIDATED"
 
 
+def unsaid_lots(values: Sequence[Sequence[Any]], names: Sequence[str]) -> List[str]:
+    """1.40.1 PURE: those of `names` that the cost table names while it does not say whether they were bought: it has no header that read_ledger_lots()
+    knows, or one of the three columns that say it stands there twice, or the name's own lot has a status that is none. EXECUTED comes before a
+    stop, so a look that cannot tell it takes no purchase back (P1-2 of ChatGPT's review of 3b824b62); any other fault of the table, a money
+    column that is gone, stands in the way of nothing."""
+    need = ("Symbol", "Status", "Buy Date")
+    h, col = table_index(values, need)
+    if h is None or any([text(c) for c in values[h]].count(c) != 1 for c in need):
+        there = {text(c).upper() for r in values for c in r}                  # wherever the table names it
+    else:
+        there = {text(cell(r, col["Symbol"])).upper() for r in list(values)[h + 1:] if text(cell(r, col["Status"])).lower() not in ("active", "inactive")}
+    return sorted(set(names) & there)
+
+
 def fmt(v: Any, nd: int = 2) -> str:
     x = num(v)
     return "" if x is None else ("{:,.%df}" % nd).format(x)
@@ -5038,7 +5054,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     _out("wrote %d ledger row(s) and the %s page" % (len(all_rows), PAGE_TAB))
     if k.get("publication"):
         write_publication(book, day, clock(), cut_kind, state, today_rows, sources, cal, at_cut, plan_publication.day_rows(ledger_grid, day),
-                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables)
+                          plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in read_qualified(board)]), used_at, tables, lot_grid)
     return 0, bool(today_rows)
 
 
@@ -5136,7 +5152,8 @@ def cash_evidence(cash: float, source: str, panel: Optional[float], snap: Option
 
 def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Dict[str, Any], today_rows: Sequence[Dict[str, Any]],
                       sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], at_cut: Dict[str, Any], before: Sequence[Sequence[str]],
-                      board_now: Dict[str, Any], used_at: Optional[_dt.datetime] = None, tables: Optional[Dict[str, Any]] = None) -> bool:
+                      board_now: Dict[str, Any], used_at: Optional[_dt.datetime] = None, tables: Optional[Dict[str, Any]] = None,
+                      lots: Sequence[Sequence[Any]] = ()) -> bool:
     """1.37.0 [PUBLICATION]: the record of this publication (scripts/plan_publication.py), written last and made from the day's record before
     it. A fault is said and changes nothing: the page and the ledger are written."""
     from scripts import sheets_quota  # noqa: PLC0415
@@ -5146,6 +5163,7 @@ def write_publication(book, day: str, at: _dt.datetime, cut_kind: str, state: Di
         board_now["whole"] and state["verified"] and state["finished"] and state["today"])))
     look["crossed"] = [text(d["Symbol"]).upper() for d in today_rows if stop_crossed(d, (sources.get(text(d["Symbol"]).upper()) or {}).get("price"),
                        (sources.get(text(d["Symbol"]).upper()) or {}).get("quote_at"), used_at or at, knobs()["quote_max_h"])]      # 1.40.1: also of a pick that has another reason already
+    look["unsaid"] = unsaid_lots(lots, [text(d["Symbol"]).upper() for d in today_rows])      # 1.40.1: bought or not? EXECUTED comes before a stop
     try:
         cut: Optional[Dict[str, Any]] = None
         if cut_kind:

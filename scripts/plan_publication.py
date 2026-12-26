@@ -9,7 +9,8 @@ report, perhaps. The list that the calendar serves then decides nothing, whateve
 (technical; P1-4 of ChatGPT's review of b30e26fd for a mark that is missing and for a page of another run). The calendar's record is
 written for every run that wrote its page, also when the page reads as before, and by no run that a newer one has overtaken (main).
 The record keeps the first look on whole prices that shows a pick at or under its stop ("crossings"), also of a pick that another reason had
-turned away before (P1-3 of its review of ef43203f).
+turned away before (P1-3 of its review of ef43203f). What is damaged in the lots says nothing of a price; a look whose lots name a pick and do
+not say whether it was bought names it ("unsaid"), for that comes before its stop (P1-2 of its review of 3b824b62).
 v1.1.1 (2026-12-24) - names_fault() holds a list to the dividend answers that its names needed as it holds it to the earnings answers: a
 name that had to be judged on a request without an answer, or on an answer that is not shown to stand at the cut's own time, makes the
 list's day technical (daily_plan 1.40.0 [DIVIDEND-EVIDENCE]). A cut that says nothing of its dividends is the receipt's to judge.
@@ -299,9 +300,10 @@ def table_state(name: str, grid: Sequence[Sequence[Any]], raw: Optional[Sequence
 
 
 def price_tables_fault(said: Any) -> str:
-    """1.1.2 PURE: what tables_fault() said of a look (its "tables_fault"), without what it said of the calendar and of the dividend tab: neither says
-    anything of a price under its stop (P1-2 of ChatGPT's review of b30e26fd)."""
-    return "" if set(str(said).rsplit(": ", 1)[-1].split(", ")) <= {"Calendar_Events", "Dividend_Events"} else str(said)
+    """1.1.2 PURE: what tables_fault() said of a look (its "tables_fault"), without what it said of the tables that hold no price: the calendar and
+    the dividend tab (P1-2 of ChatGPT's review of b30e26fd), and the lots (P1-2 of its review of 3b824b62) - a gain that cannot be read says nothing
+    of a price under its stop. What the lots do say, that a pick was bought, comes before a stop: see daily_plan.unsaid_lots()."""
+    return "" if set(str(said).rsplit(": ", 1)[-1].split(", ")) <= {t for t, columns in TABLES.items() if columns is not _PRICED} else str(said)
 
 
 def tables_fault(tables: Optional[Dict[str, Any]]) -> str:
@@ -1057,15 +1059,17 @@ def follow(grid_before: Sequence[Sequence[Any]], day: str, cut: Optional[Dict[st
                 moves.append({"row": n, "symbol": x[at["Symbol"]], "from": was, "to": x[at["Status"]], "at": look["at"], "used_at": look.get("used_at") or look["at"], "price": said.get("price"), "quote_at": said.get("quote_at"), "row_at": said.get("row_at"),
                               "why": x[at["Status Reason"]] if "Status Reason" in at else ""})
     # 1.1.2 (P1-3 of eaf15b1a): a pick that is INVALIDATED keeps its word and is looked at no more; that its price crossed its stop is kept beside, from the
-    # first look on whole prices that shows it: the price may have come back at the next one
+    # first look on whole prices that shows it: the price may have come back at the next one. Not of a pick that the lots name without a word on whether
+    # it was bought (unsaid): that comes before a stop, and a later look may read it (P1-2 of 3b824b62)
     torn_tables, crossed, stops = tables_fault(look.pop("tables", None)), look.pop("crossed", None) or [], list((old or {}).get("crossings") or [])
+    unsaid = look.pop("unsaid", None) or []
     for n, x in enumerate(after) if not price_tables_fault(torn_tables) else ():
         sym = x[at["Symbol"]].upper() if "Symbol" in at else ""
-        if sym in crossed and n not in {c["row"] for c in stops}:
+        if sym in crossed and sym not in unsaid and n not in {c["row"] for c in stops}:
             said = (look.get("names") or {}).get(sym) or {}
             stops.append({"row": n, "symbol": x[at["Symbol"]], "at": look["at"], "used_at": look.get("used_at") or look["at"], "price": said.get("price"), "quote_at": said.get("quote_at")})
     look = dict(look, made=bool(cut) and cut is not first)                    # did this look make the cut that stands?
-    mine = {"at": look["at"], "tables_fault": torn_tables, "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root))}
+    mine = {"at": look["at"], "tables_fault": torn_tables, "used_at": look.get("used_at") or look["at"], "made": look["made"], "run_id": look.get("run_id"), "commit": env.get("GITHUB_SHA") or None, "settings_sha256": _sha(settings(env)), "files_sha256": _sha(files(root)), **({"unsaid": unsaid} if unsaid else {})}
     return {"format": FORMAT, "plan_date": day, "cut": cut, "earlier": earlier, "stood": stood, "broken": broken, "status": dict(look, rows=len(after), rows_sha256=digest(after)),
             "looks": [*((old or {}).get("looks") or []), mine], "transitions": moves, **({"crossings": stops} if stops else {})}
 

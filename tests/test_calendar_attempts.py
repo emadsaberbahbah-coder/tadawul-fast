@@ -1048,3 +1048,75 @@ def test_pins_and_ci():
     pins, ci, wf = ((ROOT / f).read_text(encoding="utf-8") for f in ("scripts/verify_deployment.py", ".github/workflows/ci.yml", ".github/workflows/calendar_sync.yml"))
     assert '("run_calendar_sync", "%s", ' % sync.__version__ in pins and '("plan_publication", "%s", ' % pp.__version__ in pins and "tests/test_calendar_attempts.py" in ci
     assert wf.index("python scripts/run_calendar_sync.py $MODE") < wf.index("--producer calendar_sync; fi")      # the record is written after the run, and only when it ended well
+
+
+# ----------------------------------------------------------------------------- A9: a crossed stop rests on prices, and a purchase that was made comes before it
+LOTS = list(pp.TABLES["_Portfolio_CostBasis"])
+MONEY = [c for c in LOTS if c not in ("Symbol", "Status", "Buy Date")]
+
+
+def lot(sym="QQA.US", status="Active", day="2026-11-10"):
+    return [{"Symbol": sym, "Ccy": "USD", "Status": status, "Buy Date": day, "Buy Price": "49", "Shares": "10", "Sell Date": "" if status == "Active" else "2026-10-20", "Market Value SAR": "1,837", "FX\u2192SAR": "3.75"}.get(c, "") for c in LOTS]
+
+
+@pytest.fixture
+def fills(monkeypatch):
+    """As the live plan runs (daily_plan.yml), from the cut on."""
+    monkeypatch.setenv("TFB_PLAN_FILL_WINS", "on")
+
+
+def table(*rows, gone=None, twice=None, bare=False):
+    """The lots' tab with these lots: without the header cell `gone`, with the header cell `twice` in one more column, or without any header."""
+    head = ["" if c == gone or bare else c for c in LOTS] + ([twice] if twice else [])
+    return Sheet([head, *[[*r, *([r[LOTS.index(twice)]] if twice else [])] for r in rows]])
+
+
+@pytest.mark.parametrize("name,grid", [
+    *[("no column of " + c, table(lot("QQZ.US"), gone=c)) for c in MONEY], *[(c + " twice", table(lot("QQZ.US"), twice=c)) for c in MONEY], ("no header, and the pick is not there", table(lot("QQZ.US"), bare=True)),
+    ("a lot of money without a name", table(lot(""))), ("another name's lot without a status", table(lot("QQZ.US", ""))), *[("no column of %s, and the pick is not there" % c, table(lot("QQZ.US"), gone=c)) for c in ("Symbol", "Status", "Buy Date")],
+    ("the pick was sold in October, and no column of Realized G/L SAR", table(lot(status="Inactive", day="2026-10-01"), gone="Realized G/L SAR"))])
+@pytest.mark.parametrize("price,torn,stands", [("40", False, False), ("50", False, True), ("40", True, True)])
+def test_a9_a_lot_that_cannot_be_read_keeps_no_crossing_back(bench, monkeypatch, tmp_path, name, grid, price, torn, stands):
+    """P1-2 of 3b824b62: "The stop rule must depend on the actual price evidence of that look, the original ticket, and its timestamps"."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    assert standing(store)
+    prices(bench, price, "11:55", torn)
+    bench.tabs["_Portfolio_CostBasis"] = grid
+    sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")
+    last = S.record(bench)["looks"][-1]
+    assert standing(store) is stands and "_Portfolio_CostBasis" in last["tables_fault"] and "unsaid" not in last, (name, last)
+
+
+@pytest.mark.parametrize("name,grid,end", [
+    *[("bought, and no column of " + c, table(lot(), gone=c), "bought") for c in ("Symbol", "Status", "Buy Date")], *[("bought, and %s twice" % c, table(lot(), twice=c), "bought") for c in ("Symbol", "Status", "Buy Date")],
+    ("bought, and no header", table(lot(), bare=True), "bought"), ("a lot of it that says neither held nor sold", table(lot(status="held?")), "bought"), ("an old lot of it, and no column of Status", table(lot(status="Inactive", day="2026-10-01"), gone="Status"), "sold in October")])
+@pytest.mark.parametrize("price", ["40", "50"])
+def test_a9_a_look_that_cannot_tell_a_purchase_takes_nothing_back(fills, bench, monkeypatch, tmp_path, name, grid, end, price):
+    """"Keep the precedence for execution": the lots name the pick, and whether it was bought cannot be read. The next look that reads them decides."""
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    prices(bench, "40", "11:55")
+    bench.tabs["_Portfolio_CostBasis"] = grid
+    sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")
+    assert standing(store) and S.record(bench)["looks"][-1]["unsaid"] == ["QQA.US"] and not S.record(bench).get("crossings"), name
+    prices(bench, price, "12:15")
+    bench.tabs["_Portfolio_CostBasis"] = table(lot() if end == "bought" else lot(status="Inactive", day="2026-10-01"))
+    sealed(bench, monkeypatch, tmp_path, store, "12:20", "12:25")
+    assert "unsaid" not in S.record(bench)["looks"][-1] and S.ledger(bench, DAY6)[0]["Status"] == ("EXECUTED" if end == "bought" else "INVALIDATED")
+    assert standing(store) is (end == "bought" or price == "50"), (name, price)
+
+
+@pytest.mark.parametrize("gone", [None, *MONEY])
+def test_a9_a_purchase_that_the_lots_show_is_not_taken_back(bench, monkeypatch, tmp_path, gone):
+    _d, store = sealed(bench, monkeypatch, tmp_path)
+    prices(bench, "40", "11:55")
+    bench.tabs["_Portfolio_CostBasis"] = table(lot(), gone=gone)
+    sealed(bench, monkeypatch, tmp_path, store, "12:00", "12:05")
+    assert S.ledger(bench, DAY6)[0]["Status"] == "EXECUTED" and standing(store) and "unsaid" not in S.record(bench)["looks"][-1]
+
+
+def test_a9_the_lots_are_read_where_the_plan_reads_them():
+    rows = [["_Portfolio_CostBasis"], ["Status:"], [], LOTS]
+    said = lambda *more, names=("QQA.US", "QQB.US"), head=rows: dp.unsaid_lots([*head, *more], names)  # noqa: E731
+    assert said() == said(lot(), lot("QQB.US", "INACTIVE")) == dp.unsaid_lots([], ("QQA.US",)) == said(lot("QQC.US", "?"), []) == []
+    assert said(lot(status="?")) == ["QQA.US"] == said(lot("qqa.us ", ""), lot("QQB.US")) and said(lot(status=""), lot("QQB.US", "x")) == ["QQA.US", "QQB.US"]
+    assert said(lot(), head=[[]] * 8 + [LOTS]) == ["QQA.US"] and said(lot("QQC.US"), head=[]) == []      # the plan looks for the header in the first eight rows

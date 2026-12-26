@@ -11,9 +11,10 @@ seal (record): what has changed since is sealed by the next run of the step, not
 what it read ("calendar_now"); a decision that is sealed already follows the plan's withdrawals, as before, whatever the calendar says since. A
 seal without its proof has authorized nothing: it is proved by a run whose own receipt speaks for that list and stands by the same picks with
 the same tickets (as_before). And what allowed a purchase is not asked of what withdraws it (faults(stops=True), withdrawn_since): a price
-that has crossed its stop needs the plan's record and whole price tables - and the price, its time and the stop say that it has, not the
+that has crossed its stop needs the plan's record and whole tables of prices - and the price, its time and the stop say that it has, not the
 words of the status (crossings, daily_plan.stop_crossed), nor what else a later look says: a call's time, a pick beside it without a verdict,
-the prices of another look. The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
+the prices of another look, a money column of the lots. That the pick was bought comes before its stop: a look whose lots name it and cannot say
+so withdraws nothing (P1-2 of its review of 3b824b62; daily_plan.unsaid_lots). The first look on whole prices that shows a crossing is kept on the plan's record until the withdrawal is proved,
 and a withdrawal that was written is proved by any later run (unproved). (P1-1 to P1-3 of ChatGPT's reviews of b30e26fd and of eaf15b1a.) What
 is proved is what the last reading holds, seal and whole body, and what this run stands by - also a seal that landed while it was at work
 (P1-1 and P1-2 of its review of ef43203f). And a run stands by a seal only from the same record of the plan's day, or from one that goes on from it
@@ -1300,9 +1301,11 @@ def crossings(record: Dict[str, Any], ticket: Dict[str, Any], last: Dict[str, An
     next receipt. What the change says as its reason is for a reader (P1-3 of ChatGPT's review of eaf15b1a)."""
     from scripts import daily_plan as dp  # noqa: PLC0415 - one rule
     status, limit = record.get("status") or {}, (((record.get("cut") or {}).get("sizing")) or {}).get("quote_max_h")
-    now = (status.get("names") or {}).get(str(ticket.get("Symbol") or "").upper()) or {}
+    sym = str(ticket.get("Symbol") or "").upper()
+    now = (status.get("names") or {}).get(sym) or {}
     kept = [c for c in record.get("crossings") or [] if c.get("row") == last.get("row") and c.get("symbol") == last.get("symbol")]
-    whole = {(x.get("at"), x.get("used_at") or x.get("at")) for x in record.get("looks") or [] if not plan_publication.price_tables_fault(x.get("tables_fault", "not said"))}
+    whole = {(x.get("at"), x.get("used_at") or x.get("at")) for x in record.get("looks") or []      # unsaid: a look that could not tell whether it was bought, which comes before a stop
+             if not plan_publication.price_tables_fault(x.get("tables_fault", "not said")) and sym not in (x.get("unsaid") or [])}
     said = [dict({k: x.get(k) for k in ("at", "price", "quote_at")}, used_at=x.get("used_at") or x.get("at")) for x in (last, *kept, dict(now, at=status.get("at"), used_at=status.get("used_at")))]
     return [dict(x, stop=ticket.get("Stop")) for n, x in enumerate(said) if x not in said[:n] and (x["at"], x["used_at"]) in whole
             and dp.stop_crossed(ticket, x["price"], _when_iso(x["quote_at"]), _when_iso(x["used_at"]), limit)]
