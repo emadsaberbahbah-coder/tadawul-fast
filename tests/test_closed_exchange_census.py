@@ -23,24 +23,25 @@ AGE = 30 * 3600
 SAT = datetime(2026, 12, 26, 3, 40, tzinfo=timezone.utc)          # the sync of 26 December
 MON = datetime(2026, 12, 28, 3, 40, tzinfo=timezone.utc)          # the one before the plan of the 28th
 JAN4 = datetime(2027, 1, 4, 3, 40, tzinfo=timezone.utc)           # the one before the first day of record
-VENUES = {  # zone, end of a session, closed weekdays, short days
-    "XETR": ("Europe/Berlin", (17, 30), "12-24 12-25 12-31 01-01", {"12-30": (14, 0)}),
-    "XLON": ("Europe/London", (16, 30), "12-25 12-28 01-01", {"12-24": (12, 30), "12-31": (12, 30)}),
-    "XNYS": ("America/New_York", (16, 0), "12-25 01-01", {"12-24": (13, 0)}),
+VENUES = {  # zone, opening, end of a session, closed weekdays, short days
+    "XETR": ("Europe/Berlin", (9, 0), (17, 30), "12-24 12-25 12-31 01-01", {"12-30": (14, 0)}),
+    "XLON": ("Europe/London", (8, 0), (16, 30), "12-25 12-28 01-01", {"12-24": (12, 30), "12-31": (12, 30)}),
+    "XNYS": ("America/New_York", (9, 30), (16, 0), "12-25 01-01", {"12-24": (13, 0)}),
 }
 FIRST, LAST = date(2026, 12, 14), date(2027, 1, 8)
 
 
 def calendar(venue):
-    zone, end, closed, short = VENUES[venue]                      # a venue that is not listed here has no calendar
+    zone, begin, end, closed, short = VENUES[venue]               # a venue that is not listed here has no calendar
     tz, days = ZoneInfo(zone), []
     day = FIRST
     while day <= LAST:
         if day.weekday() < 5 and day.strftime("%m-%d") not in closed.split():
             days.append(day)
         day += timedelta(days=1)
+    opens = [datetime(d.year, d.month, d.day, *begin, tzinfo=tz).astimezone(timezone.utc) for d in days]
     ends = [datetime(d.year, d.month, d.day, *short.get(d.strftime("%m-%d"), end), tzinfo=tz).astimezone(timezone.utc) for d in days]
-    return tz, tuple(days), tuple(ends)
+    return tz, tuple(days), tuple(opens), tuple(ends)
 
 
 @pytest.fixture(autouse=True)
@@ -148,6 +149,9 @@ def test_the_hour_of_the_retrieval_decides():
     assert census([row], evening).successful == {"QQA.DE"}
     assert not census([quote("QQA.DE", xetra(23), evening)], evening).successful              # asked for after the session: too old
     late = census([row], MON + timedelta(hours=31))                                           # and 30 hours are 30 hours
+    for hour, counted in ((12, True), (16, True), (17, False)):                               # while the session runs none has been held; it ends at 16:30
+        asked = datetime(2026, 12, 28, hour, 0, tzinfo=timezone.utc)
+        assert bool(census([quote("QQA.DE", xetra(23), asked)], asked).successful) is counted, hour
     assert not late.successful and not late.exchange_closed and not late.quote_asof_known
 
 
@@ -209,9 +213,135 @@ def test_the_exchange_of_a_name(symbol, venue):
     assert xs.venue_of(symbol) == venue
 
 
+# ---------------------------------------------------------------- after ChatGPT's review of 7c802854 (HOLD: 9 of its 23 cases failed)
+@pytest.mark.parametrize("bar,counted", [
+    (xetra(22), False), (xetra(22, 23, 30), False), (xetra(23, 4, 30), False), (xetra(23, 7, 59), False), (xetra(23, 8, 0), True), (xetra(23, 16, 29), True), (xetra(23), True)])
+def test_a_price_from_before_the_opening_is_older_than_that_session(bar, counted):
+    """P1-1. Xetra held 08:00 to 16:30 UTC on the 23rd: a price of 04:30 that morning is older than all of it, and took 18 of 20 names over the 95 %."""
+    rows = [quote("QQA.DE", bar), *page(0, 18, 1)]
+    assert "price_bar_stale" in rows[0][HEADERS.index("Warnings")]
+    seen = census(rows)
+    assert len(seen.successful) == 18 + counted and coverage_validity(20, len(seen.successful)).valid is counted
+    day = xs.market_day("QQA.DE", bar, SAT)
+    assert (day.session, day.opened and day.held == 0) == (True, counted)
+
+
+@pytest.mark.parametrize("hour,counted", [(7, False), (9, True)])
+def test_a_price_belongs_to_a_session_that_has_opened(hour, counted):
+    """The session of Monday is not over at 09:30, and a price of 07:00 is of no session at all (a tag of the engine is never that young: it is set by hand)."""
+    row = quote("QQA.DE", datetime(2026, 12, 28, hour, 0, tzinfo=timezone.utc), datetime(2026, 12, 28, 9, 30, tzinfo=timezone.utc), tag="price_bar_stale:2026-12-28:2s")
+    assert bool(census([row], datetime(2026, 12, 28, 9, 40, tzinfo=timezone.utc)).successful) is counted
+
+
+def without(row, *tokens, sheet=None):
+    """The row less these tokens of its receipt; sheet: the hour that the older stamps of the sheet say."""
+    row, w = list(row), HEADERS.index("Warnings")
+    row[w] = "; ".join(part for part in row[w].split("; ") if part.partition(":")[0] not in tokens)
+    if sheet:
+        row[HEADERS.index("Last Updated (UTC)")] = sheet.isoformat()
+        row[HEADERS.index("Last Updated (Riyadh)")] = sheet.astimezone(timezone(timedelta(hours=3))).isoformat()
+    return row
+
+
+@pytest.mark.parametrize("evening", [False, True])
+@pytest.mark.parametrize("gone", ["", "acquisition_status", "acquisition_acquired_at", "acquisition_quote_asof", "acquisition_provider"])
+def test_only_a_whole_receipt_says_when_a_price_was_asked_for(gone, evening):
+    """P1-2. Asked for on Monday evening, after Xetra's session, in a row whose sheet stamp says 03:40 that morning: without the word "success" the older
+    stamp took the place of the receipt's own hour, and the price of the 23rd was counted."""
+    asked = datetime(2026, 12, 28, 18, 40, tzinfo=timezone.utc) if evening else MON
+    row = without(quote("QQA.DE", xetra(23), asked), gone, sheet=MON)
+    assert ("price_bar_stale" in row[HEADERS.index("Warnings")]) and (gone or "acquisition_status:success" in row[HEADERS.index("Warnings")])
+    assert census([row], asked).successful == ({"QQA.DE"} if not gone and not evening else set())
+    # An ordinary row, without the tag, is judged as ever: by the sheet's stamp where it carries no receipt.
+    plain = without(quote("QQB.DE", MON - timedelta(minutes=5), asked), "acquisition_status", "acquisition_acquired_at", "acquisition_provider", sheet=MON)
+    assert "price_bar_stale" not in plain[HEADERS.index("Warnings")] and census([plain], asked).successful == {"QQB.DE"}
+
+
+@pytest.mark.parametrize("change,counted", [({}, True), ({"acquisition_status": "preserved"}, False), ({"acquisition_status": "Success"}, True), ({"acquisition_provider": "eodhd"}, False), ({"acquisition_provider": ""}, False), ({"acquisition_acquired_at": "2026-12-26"}, False)])
+def test_the_receipt_may_stand_in_fields_of_its_own(change, counted):
+    row = quote("QQA.DE", xetra(23))
+    said = {part.partition(":")[0]: part.partition(":")[2] for part in row[HEADERS.index("Warnings")].split("; ") if part.startswith("acquisition_")}
+    heads, cells = [*HEADERS, *said], [*without(row, *said), *{**said, **change}.values()]
+    assert (acquisition_census(heads, [cells], now=SAT, max_age_seconds=AGE).successful == {"QQA.DE"}) is counted
+
+
+def test_every_spelling_is_of_the_same_exchange_and_of_no_other():
+    """P1-3: "Use explicit known venue aliases for this check. Avoid mapping every exchange in a country to a single calendar"."""
+    from core.analysis import opportunity_builder as builder
+    from core.symbols import normalize
+    known, table = normalize.EXCHANGE_SUFFIXES, {**builder._VENUE_CAL_EXT_MAP, **builder._VENUE_CAL_MAP}
+    for other, suffix in xs._SPELLINGS.items():
+        assert "." + other in known and other not in table and suffix in table, other      # the project's mappings know it, and it has no calendar of its own
+        assert xs.venue_of("QQA." + other) == xs.venue_of("QQA." + suffix) == table[suffix]
+        assert "." + suffix not in known or known["." + suffix] == known["." + other], other
+    for yahoo, eodhd in normalize._YAHOO_TO_EODHD_SUFFIX.items():
+        assert xs.venue_of("QQA." + yahoo) == xs.venue_of("QQA." + eodhd)      # (the NSE: none under either)
+    for alone in ("BE", "DU", "HM", "SZ", "SHE", "NS", "NSE", "VN", "HOSE", "AE", "DFM", "ADX", "QA", "KW", "EG", "PS"):
+        assert "." + alone in known and xs.venue_of("QQA." + alone) is None, alone
+
+
+LONDON = (datetime(2026, 12, 24, 12, 35, tzinfo=timezone.utc), datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc), datetime(2026, 12, 29, 3, 40, tzinfo=timezone.utc))
+XETRA = (xetra(23), xetra(24, 12), SAT)
+
+
+@pytest.mark.parametrize("name,witness,when", [("QQA.DE", "QQT.DE", XETRA), ("QQA.DE", "QQT.XETRA", XETRA), ("QQA.XETRA", "QQT.DE", XETRA), ("QQA.L", "QQT.L", LONDON), ("QQA.L", "QQT.LSE", LONDON), ("QQA.L", "QQT.LN", LONDON)])
+def test_a_calendar_is_proved_wrong_under_any_spelling_of_its_exchange(name, witness, when):
+    bar, off_day, seen = when
+    assert census([quote(name, bar, seen)], seen).successful == {name}
+    rows = [quote(name, bar, seen), quote(witness, off_day, seen)]
+    for order in (rows, rows[::-1]):
+        assert census(order, seen).successful == {witness}
+
+
+@pytest.mark.parametrize("state,also", [("success", ""), ("preserved", ""), ("success", "fetch_failed:HTTP 402"), ("success", "xprovider_price_conflict:a=1:b=2:9%"), ("preserved", "kept_last_good:price")])
+def test_a_price_that_is_not_counted_itself_still_speaks_of_its_exchange(state, also):
+    """P1-3: "Keep the evidence that contradicts a calendar separate from eligibility for a successful acquisition"."""
+    witness, w = quote("QQB.DE", xetra(24, 12)), HEADERS.index("Warnings")
+    witness[w] += "; " + also if also else ""                              # said of the row after its receipt was written
+    if state == "preserved":
+        assert sync._mark_preserved_acquisitions(HEADERS, [witness], {"QQB.DE"}) == 1
+    seen = census([quote("QQA.DE", xetra(23)), witness])
+    assert seen.successful == ({"QQB.DE"} if (state, also) == ("success", "") else set()) and not seen.exchange_closed
+    for silent in (without(witness, "acquisition_quote_asof"), quote("QQB.DE", xetra(23, 12)), quote("QQB.OL", xetra(24, 12)), quote("QQB.DE", xetra(24, 12), also="fetch_failed:HTTP 402")):
+        assert "QQA.DE" in census([quote("QQA.DE", xetra(23)), silent]).successful      # no time of a price, a day with a session, another exchange, the engine's own word for a failed request
+    later = without(witness, "acquisition_quote_asof")
+    later[w] += "; acquisition_quote_asof:2026-12-27T12:00:00+00:00"                     # a time that has not come yet shows nothing
+    assert "QQA.DE" in census([quote("QQA.DE", xetra(23)), later]).successful
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_the_refresh_and_the_audit_count_alike_beside_a_kept_witness(kept):
+    """P1-3: the kept price lost its word between the two, and the audit reached the 95 % that the refresh had missed."""
+    rows = [quote("QQA.DE", xetra(23)), quote("QQB.DE", xetra(24, 12)), *page(0, 18, 0)]
+    names = [row[HEADERS.index("Symbol")] for row in rows]
+    task = sync.TaskResult(key="GLOBAL_MARKETS", sheet_name="Global_Markets", status="success", start_utc=SAT.isoformat())
+    task._stamp_meta = {}
+    first = sync._record_acquisition_census(task, HEADERS, rows, names, now=SAT)
+    held = {"QQB.DE"} if kept else set()
+    assert "QQA.DE" not in first and sync._mark_preserved_acquisitions(HEADERS, rows, held) == kept
+    last = sync._record_acquisition_census(task, HEADERS, rows, names, origins=first, noncurrent=held, now=SAT)
+    audit = audit_grid([HEADERS, *rows], Rule("Global_Markets", 20, 30, 95, 99, 95), HEADERS, SAT)
+    assert audit.fresh == len(last) == 19 - kept and "exchange_closed_counted" not in task._stamp_meta["acquisition_reasons"]
+    asked = sync._record_acquisition_census(task, HEADERS, rows, [name for name in names if name != "QQB.DE"], now=SAT)      # a row that nobody asked for speaks too
+    assert "QQA.DE" not in asked and len(asked) == 18
+
+
+@pytest.mark.parametrize("origins,noncurrent,counted", [({"QQA.DE", "QQB.DE"}, (), 2), ({"QQA.DE"}, (), 1), ({"QQA.DE", "QQB.DE"}, {"QQB.DE"}, 1), (set(), (), 0), ({"QQC"}, (), 0)])
+def test_the_number_told_is_that_of_the_final_count(origins, noncurrent, counted):
+    """P2: none was counted in the end, and one was told."""
+    rows = [quote("QQA.DE", xetra(23)), quote("QQB.DE", xetra(23)), quote("QQC", datetime(2026, 12, 24, 18, 0, tzinfo=timezone.utc))]
+    task = sync.TaskResult(key="GLOBAL_MARKETS", sheet_name="Global_Markets", status="success", start_utc=SAT.isoformat())
+    task._stamp_meta = {}
+    last = sync._record_acquisition_census(task, HEADERS, rows, ["QQA.DE", "QQB.DE", "QQC"], origins=origins, noncurrent=noncurrent, now=SAT)
+    assert last == origins - set(noncurrent)
+    told = task._stamp_meta["acquisition_reasons"]
+    assert told.get("exchange_closed_counted", 0) == counted == len(last - {"QQC"}) and (counted or "exchange_closed_counted" not in told)
+
+
 def test_market_day_answers_only_what_it_knows():
     day = xs.market_day("QQA.DE", xetra(23), SAT)
-    assert day == xs.MarketDay("XETR", date(2026, 12, 23), True, 0)
+    assert day == xs.MarketDay("XETR", date(2026, 12, 23), True, True, 0)
+    assert xs.market_day("QQA.DE", xetra(23, 7, 59), SAT) == xs.MarketDay("XETR", date(2026, 12, 23), True, False, 1)
     assert xs.market_day("QQL.L", datetime(2026, 12, 23, 16, 35, tzinfo=timezone.utc), SAT).held == 1
     assert xs.market_day("QQA.DE", xetra(25), SAT).session is False
     assert xs.market_day("QQA.DE", xetra(23, 23, 30), SAT).day == date(2026, 12, 24)          # Berlin's own midnight has passed
@@ -226,11 +356,11 @@ def test_the_pinned_package_knows_these_days(monkeypatch):
     pytest.importorskip("exchange_calendars")
     monkeypatch.undo()
     for venue in VENUES:
-        zone, days, ends = calendar(venue)
-        real_zone, real_days, real_ends = xs._calendar(venue)
+        zone, days, opens, ends = calendar(venue)
+        real_zone, real_days, real_opens, real_ends = xs._calendar(venue)
         assert str(real_zone) == str(zone)
-        kept = [(d, e) for d, e in zip(real_days, real_ends) if FIRST <= d <= LAST]
-        assert kept == list(zip(days, ends)), venue
+        kept = [one for one in zip(real_days, real_opens, real_ends) if FIRST <= one[0] <= LAST]
+        assert kept == list(zip(days, opens, ends)), venue
     # Seen in the prices of 26 December: these exchanges had no session on the 24th and 25th, and the others had one on the 24th.
     for suffix in ("DE", "ST", "SW", "MI", "OL", "CO", "HE", "AT", "WA", "VI"):
         assert xs.market_day("QQ." + suffix, xetra(23, 15, 0), SAT).held == 0, suffix

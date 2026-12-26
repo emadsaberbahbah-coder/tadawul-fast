@@ -597,7 +597,7 @@ def fresh(tmp_path_factory):
     src = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")
     mod = _load_copy("rds_fresh_v6_71_0", src, tmp_path_factory)
     # 6.72.0 (2026-11-10): STAMP-REPAIR (default off); FW2-STALE-PE unchanged.
-    assert mod.SCRIPT_VERSION == "6.76.1"                    # 6.75.0 READINESS-RESULT (9 Dec); 6.76.0 HOLDINGS-MASK + PF-TAIL (11 Dec)
+    assert mod.SCRIPT_VERSION == "6.76.2"                    # 6.75.0 READINESS-RESULT (9 Dec); 6.76.0 HOLDINGS-MASK + PF-TAIL (11 Dec)
     return mod
 
 
@@ -897,9 +897,9 @@ def test_w1c_ci_runs_this_file_in_the_lean_lane():
 # ---------------------------------------------------------------- V1 -------
 def test_v1_version_pins():
     # 6.72.0 (2026-11-10): STAMP-REPAIR moved the pins; the 6.71.0 section stays in the head.
-    assert sync.SCRIPT_VERSION == "6.76.1"
+    assert sync.SCRIPT_VERSION == "6.76.2"
     src = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.76.1", "dashboard sync")' in src
+    assert '("run_dashboard_sync", "6.76.2", "dashboard sync")' in src
     # 6.74.0 and 6.75.0 (2026-12-09), 6.76.0 (2026-12-11): three more sections stand above it in the head.
     head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:8200]
     assert "v6.71.0 - FW-2 keeps a witnessed row whose P/E is only stale (2026-10-29)" in head

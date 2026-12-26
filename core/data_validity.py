@@ -22,12 +22,15 @@ DATA_VALIDITY_VERSION = "1.0.3"
 #   every name of an exchange price_bar_stale. On 26 December that alone put
 #   Global_Markets at 93.8 % (limit 95 %): main page withheld, no daily plan.
 #   The CENSUS now counts such a row when that tag is all that speaks against
-#   it, the receipt carries the price's own time on the tag's day, and the
-#   calendar of the name's own exchange (core/exchange_sessions.py) has no
-#   session that was over between that price and its retrieval. One price of
-#   the same exchange on a later day that the calendar calls closed proves the
-#   calendar wrong, and then nobody of that exchange is counted. No calendar,
-#   no answer: as before. row_acquisition(), the tag in the row, the limit and
+#   it, its receipt is a whole one of a successful acquisition (status, time,
+#   provider and the price's own time, on the tag's day), the price was made
+#   once that day's session of its own exchange had opened, and no session of
+#   that exchange (core/exchange_sessions.py) opened after it and was over by
+#   its retrieval. One price of the same exchange, under any of its spellings
+#   and also in a row that is not acquired itself, on a later day that the
+#   calendar calls closed proves the calendar wrong, and then nobody of that
+#   exchange is counted (ChatGPT's review of 7c802854). No calendar, no
+#   answer: as before. row_acquisition(), the tag in the row, the limit and
 #   every rule that keeps a tagged name out of a ranking are unchanged. The
 #   number is disclosed among the reasons as exchange_closed_counted.
 #   Rollback: revert this block and _closed_exchange_rows.
@@ -65,6 +68,7 @@ _PROVIDER_KEYS = frozenset({"dataprovider", "provider", "datasource", "source", 
 _QUOTE_TIME_KEYS = frozenset({"pricebarts", "quotetimestamp", "regularmarkettime"})
 _WARNING_KEYS = frozenset({"warnings", "warning", "flags", "rowwarnings", "error", "errors", "errormessage"})
 _STALE_BAR = re.compile(r"(?<![a-z0-9_])price_bar_stale:(\d{4}-\d{2}-\d{2}):\d+s(?![a-z0-9_])", re.I)
+_QUOTE_SAID = re.compile(r"(?<![a-z0-9_])acquisition_quote_asof:([^;]+)", re.I)
 _SYMBOL_DOMAIN_RE = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^&/]{0,23}$")
 
 
@@ -343,8 +347,16 @@ def row_acquisition(row: Mapping[str, Any], now: datetime, max_age_seconds: floa
     return AcquisitionValidity("SUCCESS", "", acquired, quote)
 
 
+def _receipt(row: Mapping[str, Any]) -> dict[str, str]:
+    """The acquisition receipt of a row: the tokens of its warning cells and the direct fields, as row_acquisition() reads them."""
+    said = acquisition_tokens("; ".join(_warning_text(value) for name, value in row.items() if _key(name) in _WARNING_KEYS))
+    said.update({token: _text(value) for token in _TOKEN_KEYS for name, value in row.items() if _key(name) == _key(token)})
+    return said
+
+
 def _but_for_bar_age(row: Mapping[str, Any], now: datetime, max_age_seconds: float) -> AcquisitionValidity | None:
-    """The row's verdict without its one price_bar_stale:<day>:<N>s tag; None unless that is SUCCESS for a price of that day."""
+    """The row's verdict without its one price_bar_stale:<day>:<N>s tag; None unless that is SUCCESS for a price of that day,
+    by a whole receipt: the older stamp of the sheet, which an ordinary row may be judged by, says no hour of retrieval here."""
     days: list[str] = []
     rest = dict(row)
     for name, value in row.items():
@@ -352,31 +364,45 @@ def _but_for_bar_age(row: Mapping[str, Any], now: datetime, max_age_seconds: flo
             text = _warning_text(value)
             days += _STALE_BAR.findall(text)
             rest[name] = _STALE_BAR.sub("", text)
-    if len(days) != 1:
+    said = _receipt(row)
+    if len(days) != 1 or not all(said.get(token) for token in _TOKEN_KEYS):      # (a status that is not "success" fails below)
         return None
     verdict = row_acquisition(rest, now, max_age_seconds)
     quote = verdict.quote_asof
     return verdict if verdict.successful and quote is not None and quote.date().isoformat() == days[0] else None
 
 
+def _quote_times(row: Mapping[str, Any], now: datetime) -> list[datetime]:
+    """Every time of a price that the row states, whatever became of the row since: a price that is kept from an earlier run, or
+    beside a fault, was made at its hour all the same. It speaks of the exchange and not of the row's own acquisition."""
+    text = "; ".join(_warning_text(value) for name, value in row.items() if _key(name) in _WARNING_KEYS)
+    times = [precise_utc(said) for said in _QUOTE_SAID.findall(text)]
+    times += [precise_utc(value) for name, value in row.items() if _key(name) == "acquisitionquoteasof"]
+    times += [source_quote_instant(value) for name, value in row.items() if _key(name) in _QUOTE_TIME_KEYS]
+    return [at for at in times if at is not None and at <= now + timedelta(seconds=MAX_CLOCK_SKEW_SECONDS)]
+
+
 def _closed_exchange_rows(behind: Sequence[tuple[str, int, AcquisitionValidity]],
-                          priced: Iterable[tuple[str, AcquisitionValidity]]) -> list[tuple[str, int, AcquisitionValidity]]:
-    """The rows of `behind` that carry the newest price of an exchange that has held no session since (1.0.3)."""
+                          prices: Iterable[tuple[str, Sequence[datetime]]]) -> list[tuple[str, int, AcquisitionValidity]]:
+    """The rows of `behind` that carry the newest price of an exchange that has held no session since (1.0.3). prices: the times
+    of every row's prices (_quote_times), the evidence against a calendar."""
     if not behind:
         return []
-    from core.exchange_sessions import market_day
+    from core.exchange_sessions import market_day, venue_of
     kept = []
     for symbol, place, verdict in behind:
         at = market_day(symbol, verdict.quote_asof, verdict.acquired_at)
-        if at is not None and at.held == 0:
+        if at is not None and at.opened and at.held == 0:
             kept.append((symbol, place, verdict, at))
-    if not kept:
-        return []
+    venues = {at.venue for *_row, at in kept}
     off: dict[str, Any] = {}                         # the newest price made on a day that its calendar calls closed
-    for symbol, verdict in (*priced, *((symbol, verdict) for symbol, _place, verdict in behind)):
-        at = market_day(symbol, verdict.quote_asof, verdict.acquired_at)
-        if at is not None and not at.session:
-            off[at.venue] = max(at.day, off.get(at.venue, at.day))
+    for symbol, times in prices if venues else ():
+        if venue_of(symbol) not in venues:
+            continue
+        for quote in times:
+            at = market_day(symbol, quote, quote)
+            if at is not None and not at.session:
+                off[at.venue] = max(at.day, off.get(at.venue, at.day))
     return [(symbol, place, verdict) for symbol, place, verdict, at in kept if at.venue not in off or off[at.venue] < at.day]
 
 
@@ -416,7 +442,7 @@ def acquisition_census(
         return out
     evidence: dict[str, list[AcquisitionValidity]] = {}
     behind: list[tuple[str, int, AcquisitionValidity]] = []
-    priced: list[tuple[str, AcquisitionValidity]] = []
+    prices: list[tuple[str, list[datetime]]] = []
     for row in rows:
         if si >= len(row) or not _text(row[si]):
             continue
@@ -427,9 +453,6 @@ def acquisition_census(
             matching = sorted(identities & out.requested)
             if matching:
                 symbol = matching[0]
-        if requested is not None and symbol not in out.requested:
-            continue
-        out.returned.add(symbol)
         mapped: dict[str, Any] = {}
         # Preserve even identical duplicate headers for conservative alias
         # checking; an ordinary dict would hide the earlier cell.
@@ -438,12 +461,15 @@ def acquisition_census(
             while label in mapped:
                 label += " "
             mapped[label]=row[i] if i<len(row) else None
+        if not identity_conflict:                    # 1.0.3: every row on the page speaks of its exchange, asked for or not
+            prices.append((symbol, _quote_times(mapped, now)))
+        if requested is not None and symbol not in out.requested:
+            continue
+        out.returned.add(symbol)
         verdict = (AcquisitionValidity("INVALID","symbol_alias_conflict") if identity_conflict
                    else row_acquisition(mapped, now, max_age_seconds))
         evidence.setdefault(symbol, []).append(verdict)
-        if verdict.quote_asof is not None:
-            priced.append((symbol, verdict))
-        elif verdict.status == "INVALID":
+        if verdict.status == "INVALID" and not identity_conflict:
             other = _but_for_bar_age(mapped, now, max_age_seconds)
             if other is not None:
                 behind.append((symbol, len(evidence[symbol]) - 1, other))
@@ -452,7 +478,7 @@ def acquisition_census(
             out.timestamp_fresh.add(symbol)
         if verdict.quote_asof is not None:
             out.quote_asof_known.add(symbol)
-    for symbol, place, verdict in _closed_exchange_rows(behind, priced):
+    for symbol, place, verdict in _closed_exchange_rows(behind, prices):
         evidence[symbol][place] = verdict
         out.exchange_closed.add(symbol)
         out.quote_asof_known.add(symbol)

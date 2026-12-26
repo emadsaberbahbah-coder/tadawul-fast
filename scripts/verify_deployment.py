@@ -379,7 +379,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-09 (pin only): 6.74.0 -> 6.75.0 (the report's summary carries readiness_committed; observability only).
     # 2026-12-11 (pin only): 6.75.0 -> 6.76.0 (the portfolio leg prints "[holding]" for what the page holds
     # and can clear the rows left under a shorter block; the market pages are untouched).
-    ("run_dashboard_sync", "6.76.1", "dashboard sync"),
+    ("run_dashboard_sync", "6.76.2", "dashboard sync"),
     ("refresh_shariah_authority", "1.2.0", "shariah refresh"),
     ("backup_workbook", "1.5.1", "workbook backup"),
     ("pit_snapshot", "1.1.1", "pit snapshot"),
