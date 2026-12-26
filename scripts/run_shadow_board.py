@@ -198,7 +198,10 @@ from core.analysis import portfolio_actions as pa     # noqa: E402
 # Functions added: 4 (_t10_read_retries, _t10_read_wait_s, top10_rendering,
 #   read_top10_settled). Removed: 0. Rollback: env 0 (or git revert).
 # ---------------------------------------------------------------------------
-SCRIPT_VERSION = "1.6.0"
+# v1.6.1 (2026-12-25) [QUOTA-OPEN]: the workbook is opened by the client that waits out the Sheets quota (scripts/sheets_backoff.py, as 28
+#   page jobs do). The run of 24 Dec 12:20 UTC ended red on HTTP 429 at the open; the one of 14:13 passed. A write is sent again on a true
+#   HTTP 429 alone. No gate, verdict, ranking or cell changes. Rollback: TFB_SHEETS_BACKOFF=off (or git revert).
+SCRIPT_VERSION = "1.6.1"
 # -----------------------------------------------------------------------------
 # v1.3.0 (2026-08-30) - BLOCKED NAMES GET NO COST MODEL (source-level D-1 fix)
 # -----------------------------------------------------------------------------
@@ -811,7 +814,14 @@ def _open_sheet(cli: Optional[str]):
         raise SystemExit("::error::Google credentials missing.")
     creds = Credentials.from_service_account_file(
         path, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-    return gspread.authorize(creds).open_by_key(sid)
+    kw: Dict[str, Any] = {}
+    try:                                                                     # 1.6.1
+        from scripts import sheets_backoff
+        if sheets_backoff.backoff_on():
+            kw["http_client"] = sheets_backoff.quota_http_client(strict_writes=True)
+    except Exception as e:  # noqa: BLE001 - the plain client, exactly as in 1.6.0
+        print("[SHADOW-BOARD v%s] the client that waits out the Sheets quota is not available (%s)" % (SCRIPT_VERSION, type(e).__name__))
+    return gspread.authorize(creds, **kw).open_by_key(sid)
 
 
 def _sb_atomic_write() -> bool:

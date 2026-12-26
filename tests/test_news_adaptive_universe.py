@@ -349,7 +349,7 @@ def test_read_only_source_store_does_not_create_or_format_archive(monkeypatch):
             calls.append(sheet_id)
             return SimpleNamespace(worksheet=lambda _name: pytest.fail("read-only source init touched archive"))
     monkeypatch.setattr(archive, "GSPREAD_AVAILABLE", True)
-    monkeypatch.setattr(archive, "gspread", SimpleNamespace(service_account=lambda: Client()))
+    monkeypatch.setattr(archive, "gspread", SimpleNamespace(service_account=lambda **_kw: Client()))
     monkeypatch.setattr(archive.NewsArchiveStore, "_load_creds", lambda _self: None)
     store = archive.NewsArchiveStore("exact-id", read_only=True)
     assert store.sheet is not None and store.ws is None
@@ -583,7 +583,7 @@ def initialize_real_store(monkeypatch, worksheet, *, lookup_error=None):
             assert sheet_id == "exact-id"
             return Book()
     monkeypatch.setattr(archive, "GSPREAD_AVAILABLE", True)
-    monkeypatch.setattr(archive, "gspread", SimpleNamespace(service_account=lambda: Client()))
+    monkeypatch.setattr(archive, "gspread", SimpleNamespace(service_account=lambda **_kw: Client()))
     monkeypatch.setattr(archive.NewsArchiveStore, "_load_creds", lambda _self: None)
     monkeypatch.setattr(archive, "_Backoff", lambda: SimpleNamespace(run=lambda call: call()))
     return archive.NewsArchiveStore("exact-id"), created
