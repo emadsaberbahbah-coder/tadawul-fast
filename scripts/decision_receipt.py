@@ -24,7 +24,8 @@ in every letter (goes_on): the same tickets on a tab that was put back to an ear
 The first economic proof of a session and class has ONE job name, which BigQuery takes once (record, _put): a proof whose load was under way when
 the other list was proved took the decision over when it ended, by its earlier reading. While a job of that name runs, or its end is not known,
 no list is proved; a list that comes when the other one is proved is held to it, as before (P1-1 of ChatGPT's review of ad15fd36).
-What the plan has withdrawn is written before anything is granted, each purchase by itself (record, withdraw; its review of 365e9dfd).
+What the plan has withdrawn is written before anything more is granted, at every reading of the store, each purchase by itself (record,
+withdraw; its reviews of 365e9dfd and bdfc33ba).
 A write that grants and does not end takes no withdrawal with it: the store is read again, and before the open the purchases that the plan has
 withdrawn of what is proved by then are written; the run then stops as it did (record; the P1 of its review of 8cec5573).
 v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
@@ -1230,9 +1231,10 @@ EXHAUSTED = "every job of this name has failed"
 def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Callable[[], List[str]]] = None) -> str:
     """The purchases that the plan has withdrawn since, and then the day's receipt, sealed and proved (_record()).
     WHAT IS WITHDRAWN COMES BEFORE WHAT IS GRANTED (P1-1 of ChatGPT's review of 365e9dfd: "service withdrawals that are already established
-    before beginning unrelated grants"): a grant that loses its answer, or that takes the last minute before the open, leaves no proved
-    purchase standing that the first reading and this receipt take back. The store is then read again, with its clock. A withdrawal that could
-    not be written ends the run, and nothing is granted by it.
+    before beginning unrelated grants"), AT EVERY READING OF THE STORE (look()): a proof that was under way may show in any of them, and the grant
+    that comes next can lose its answer or take the last minute. What a reading and this receipt take back is written there and then, before the
+    open, and the store is read again, with its clock, before anything else. A withdrawal that could not be written ends the run, and
+    nothing is granted by it.
     A WRITE THAT GRANTS AND DOES NOT END TAKES NO WITHDRAWAL WITH IT (P1 of its review of 8cec5573: "A pending grant can prevent an
     already justified withdrawal from being recorded"). A body, a seal or a proof whose job runs, whose end is not known, whose name another
     job took since the last reading, or whose every job failed, stops what this run grants, as before. A proof may have ended since: the store is
@@ -1249,31 +1251,47 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
     moments = [said.get("run_at"), receipt.get("built_at"), ((said.get("publication") or {}).get("status") or {}).get("at"), (said.get("broker_capture") or {}).get("as_of")]
     if any(m and (_when_iso(m) or opens) > now for m in moments):             # the plan's look, the capture, the run and the receipt all came before the store's own clock
         return "nothing written: a moment of the day's evidence is of a later time than the store's clock"
-    first = withdraw(store, receipt, rows, now, run_id)
-    if first != NOTHING:
-        rows, now, job = store.rows(day)
-        if now >= opens:
-            return first if first.startswith("too late") else "too late: nothing granted; %s" % first
-    try:
-        word, rows, now = _record(store, receipt, run_id, still, (rows, now, job))
-    except RuntimeError as stop:
-        if not (isinstance(stop, Pending) or stop.args[:1] == (EXHAUSTED,)):
-            raise
-        rows, now, _job = store.rows(day)
-        if now < opens:
-            since = withdraw(store, receipt, rows, now, run_id)
-            if since != NOTHING:
-                _out("%s, while a write of this run did not end" % since)
-        raise
-    for what in (first, withdraw(store, receipt, rows, now, run_id) if now < opens else NOTHING):      # and what this run's last reading proves
-        if what != NOTHING:
+    told: List[str] = []
+    own: List[Exception] = []                                                 # a stop of the withdrawal work itself
+
+    def look(read: Optional[Tuple[List[Dict[str, Any]], _dt.datetime, str]] = None) -> Tuple[List[Dict[str, Any]], _dt.datetime, str]:
+        rows_, now_, job_ = read or store.rows(day)
+        while now_ < opens:
+            try:
+                what = withdraw(store, receipt, rows_, now_, run_id)
+            except Exception as stop:
+                own.append(stop)
+                raise
+            if what == NOTHING:
+                break
+            told.append(what)
+            rows_, now_, job_ = store.rows(day)                                # and this one may show another proof
+        return rows_, now_, job_
+
+    def word_of(word: str) -> str:
+        for what in told:
             word = word[: -len(NOTHING)] + what if word.endswith(NOTHING) else "%s; %s" % (word, what)
-    return word
+        return word
+    first = look((rows, now, job))
+    if first[1] >= opens:
+        return told[0] if told[0].startswith("too late") else word_of("too late: nothing granted")
+    try:
+        return word_of(_record(store, receipt, run_id, still, first, look, told))
+    except RuntimeError as stop:
+        if any(stop is x for x in own) or not (isinstance(stop, Pending) or stop.args[:1] == (EXHAUSTED,)):
+            raise
+        n = len(told)
+        look()
+        for what in told[n:]:
+            _out("%s, while a write of this run did not end" % what)
+        raise
 
 
 def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Callable[[], List[str]]],
-            read: Tuple[List[Dict[str, Any]], _dt.datetime, str]) -> Tuple[str, List[Dict[str, Any]], _dt.datetime]:
-    """What record() grants: (the word of it, its last reading of the store). read: the reading that it goes on from, in the window.
+            read: Tuple[List[Dict[str, Any]], _dt.datetime, str], look: Callable[[], Tuple[List[Dict[str, Any]], _dt.datetime, str]],
+            told: List[str]) -> str:
+    """What record() grants: the word of it. read: the reading that it goes on from, in the window; look(): each later one, and
+    told: what was withdrawn at them (record()).
     still (1.0.5): what the calendar has against the main list's purchases NOW, read just before that list's first economic seal, and again
     before its first proof, whoever wrote the seal: only a proof makes it one that authorizes, and "no first economic authority is granted
     against a known outstanding calendar attempt" (P1-1 of ChatGPT's review of eaf15b1a). Anything but nothing leaves the list for the
@@ -1312,7 +1330,7 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
         want.append(ns + "technical")
     left = [k for k in (ns + "technical",) if k not in got and k not in want and seal_of(rows, k) is not None]      # a list's own seal that an earlier run left is proved by a run that speaks for that list
     if not want and not left:
-        return "%s: %s" % ("not proved" if moved else "refused: the other list holds the security" if second else "already sealed", NOTHING), rows, now
+        return "%s: %s" % ("not proved" if moved else "refused: the other list holds the security" if second else "already sealed", NOTHING)
     body = canonical(receipt)
     sha = digest(body)
     row = {"session": day, "run_id": run_id or None, "script_version": __version__}
@@ -1320,32 +1338,35 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
     if new:
         mine = dict(row, receipt_id=receipt_id(day, sha), sha256=sha)
         _put(store, dict(mine, kind=row_kind_of(receipt), row_kind="body", written_at=_stamp(now), body=body), base % "body" + "_%s_%s" % (row_kind_of(receipt), sha[:32]))
-        rows, now, _job = store.rows(day)
+        rows, now, _job = look()
         if canonical((_bodies(rows, day).get((mine["receipt_id"], sha)) or ({},))[0]) != body:
             raise RuntimeError("the receipt was not read back whole; it is not sealed")
         if now >= opens:
-            return "too late: the body has no seal and does not count", rows, now
+            return "too late: the body has no seal and does not count"
     if still is not None and ns + "primary" in new and still():
         want, new = ([k for k in x if k != ns + "primary"] for x in (want, new))
         _out("the main list is not sealed: the earnings calendar has changed since; the next run of the step reads it anew")
         if not want and not left:
-            return "not sealed: the body does not count; %s" % NOTHING, rows, now
+            return "not sealed: the body does not count; %s" % NOTHING
     if new:
         for k in new:
             _put(store, dict(mine, kind=k, row_kind="seal", written_at=_stamp(now), body=None), base % "seal" + "_" + k)
-        rows, now, _job = store.rows(day)
+        rows, now, _job = look()
         if any(seal_of(rows, k) is None for k in new):
             raise RuntimeError("a seal was not read back")
     if now >= opens:
-        return "too late: the seal was not read back before the open and does not count", rows, now
+        return "too late: the seal was not read back before the open and does not count"
     seals = {k: seal_of(rows, k) for k in want + left}
-    if still is not None and ns + "primary" in seals:
+    while still is not None and ns + "primary" in seals:
         if still():                                                           # a run of the calendar that began after the seal was written is an outstanding attempt all the same
             del seals[ns + "primary"]
             _out("the main list's seal is not proved: the earnings calendar has changed since; the next run of the step reads it anew")
-        rows, now, _job = store.rows(day)                                     # the proof is of a reading after that look, before the open
+        n = len(told)
+        rows, now, _job = look()                                              # the proof is of a reading after that look, before the open
         if now >= opens:
-            return "too late: the seal was not read back before the open and does not count", rows, now
+            return "too late: the seal was not read back before the open and does not count"
+        if len(told) == n:                                                    # else a withdrawal was written meanwhile: the calendar is asked once more
+            break
     # what is proved is what THE LAST reading holds, seal and whole body, for its job is the one that the proof names (P1-2 of ChatGPT's review of ef43203f)
     if any(s is None or seal_of(rows, k) is None or (seal_of(rows, k)["receipt_id"], seal_of(rows, k)["sha256"]) != (s["receipt_id"], s["sha256"]) or (s["receipt_id"], s["sha256"]) not in _bodies(rows, day) for k, s in seals.items()):
         raise RuntimeError("the last reading does not hold a seal, or not its whole body: it proves nothing")
@@ -1357,7 +1378,7 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
     proved = sealed(rows, day)
     seals = {k: s for k, s in seals.items() if k not in barred(list(seals), proved)}      # the other list may have been proved since: by the last reading
     if not seals:
-        return "not proved: the seal does not count; %s" % NOTHING, rows, now
+        return "not proved: the seal does not count; %s" % NOTHING
     # THE FIRST ECONOMIC PROOF OF A SESSION AND CLASS IS WRITTEN UNDER ONE JOB NAME, WHICH BIGQUERY TAKES ONCE (P1-1 of ChatGPT's review of
     # ad15fd36: "make the grant of economic authority durable across interrupted proof writes. A competing proof must wait while the earlier
     # conflicting grant remains outstanding"). The last reading is no judge of a proof whose load has not ended: a list whose proof was under
@@ -1373,10 +1394,10 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
             _put(store, proof, base % "proof" + "_%s_%s" % (k, digest(_stamp(now) + (run_id or ""))[:12]))
         elif not _put(store, proof, base % "first" + "_" + ns + "authority"):
             raise Pending("the first proof of the session was written by another job since the last reading: the next run of the step reads it")
-    rows, now, _job = store.rows(day)
+    rows, now, _job = look()
     if not set(seals) <= set(sealed(rows, day)):
         raise RuntimeError("a proof was not read back")
-    return ("sealed" if all(s["sha256"] == sha for s in seals.values()) else "sealed: a receipt of an earlier run is the decision"), rows, now
+    return "sealed" if all(s["sha256"] == sha for s in seals.values()) else "sealed: a receipt of an earlier run is the decision"
 
 
 def _stamp(t: _dt.datetime) -> str:
@@ -1518,9 +1539,14 @@ def withdraw(store: Any, receipt: Dict[str, Any], rows: List[Dict[str, Any]], no
             raise failed
         return late
     if n:
-        rows, now, _job = store.rows(day)
-        if not done <= set(withdrawals_of(rows, day, bool(ns))):
-            raise failed or RuntimeError("a withdrawal's proof was not read back")
+        try:
+            rows, now, _job = store.rows(day)
+            if not done <= set(withdrawals_of(rows, day, bool(ns))):
+                raise RuntimeError("a withdrawal's proof was not read back")
+        except Exception as exc:
+            if failed is not None:                                            # the first failure is the one that is raised, this one behind it
+                raise failed from exc
+            raise
     if failed is not None:
         if n:
             _out("%d purchase(s) withdrawn since; another one could not be written" % n)

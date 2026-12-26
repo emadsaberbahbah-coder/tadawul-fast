@@ -1880,7 +1880,7 @@ def test_a14_a_run_whose_proofs_are_read_back_at_the_open_takes_back_nothing(mon
     begun, real = [], R.withdraw
     monkeypatch.setattr(R, "withdraw", lambda store, receipt, rows, now, run_id: begun.append(now) or real(store, receipt, rows, now, run_id))
     assert R.record(s, late, "2") == "sealed; 1 purchase(s) withdrawn since" and s.now == R.window_of(DAY_)[1]
-    assert len(begun) == 1 and begun[0] < R.window_of(DAY_)[1]                # the work before the grant, and none after the read-back
+    assert begun and all(at < R.window_of(DAY_)[1] for at in begun)           # work at each reading before the open, and none at the read-back
     assert _taken(s) == [(LIST2, "QQB.US")] and set(R.sealed(s.data, DAY_)) == {R.REHEARSAL + MAIN, R.REHEARSAL + LIST2}
 
 
@@ -1940,11 +1940,9 @@ def test_a14_another_failure_is_no_occasion_to_write(monkeypatch):
     assert _taken(s) == [] and "withdrawal" not in s.kinds()                  # the store did not answer the first reading: nothing is established
     b = Blind(now=s.now)
     b.data, b.names = s.data, s.names
-    begun, real = [], R.withdraw
-    monkeypatch.setattr(R, "withdraw", lambda *a: begun.append(1) or real(*a))
     with pytest.raises(RuntimeError, match="a seal was not read back"):
         R.record(b, late, "3")
-    assert len(begun) == 1 and _taken(b) == [(LIST2, "QQB.US")]               # written before the grant, and no work after the failure
+    assert b.kinds().count("withdrawal") == 1 and _taken(b) == [(LIST2, "QQB.US")] and b.kinds()[-1] == "seal"      # written before the grant, and nothing after the failure
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -2163,3 +2161,91 @@ def test_a15_a_withdrawal_that_is_read_back_at_the_open_has_no_proof(monkeypatch
     word = R.record(s, gone(1), "2")
     assert ("withdrawal_proof" in s.kinds()) is (second < 0) and (_taken(s) == []) is (second == 0)
     assert word == ("too late: a withdrawal was not read back before the open and does not count" if second == 0 else "already sealed: 1 purchase(s) withdrawn since")
+
+
+@pytest.mark.parametrize("of_record", [False, True])
+@pytest.mark.parametrize("fails", ["seal", "proof", "open", "withdrawal", None])
+@pytest.mark.parametrize("shows", ["body", "seal"])
+def test_a15_a_proof_that_shows_in_a_later_reading_is_taken_back_before_the_next_grant(monkeypatch, of_record, shows, fails):
+    """The other list's proof ends while the main list's body, or its seal, is written, and shows in the reading after that. The grant that comes next loses its answer, or
+    takes the last minute; the withdrawal is there all the same. And where the withdrawal is the write that fails, no later grant is begun."""
+    class Late(Landing):
+        def add(self, r, job_id):
+            if fails == "open" and r["row_kind"] == "proof" and r["kind"].endswith(MAIN):
+                self.now = R.window_of(DAY_)[1]
+            return super().add(r, job_id)
+    s = Late(now=S.T.NOW + dt.timedelta(minutes=80))
+    _p, opened, gone = _both(monkeypatch, s, of_record)
+    s.hold = 1
+    with pytest.raises(ConnectionError):
+        R.record(s, opened, "1", lambda: ["calendar"])
+    late, s.lands, rows_ = gone(1), shows, len(s.data)
+    if fails in ("seal", "proof"):
+        s.stuck = (fails, MAIN)
+    if fails == "withdrawal":
+        s.stuck = (fails, LIST2)
+    try:
+        R.record(s, late, "2")
+    except (ConnectionError, RuntimeError):
+        pass
+    kinds, ns = s.kinds()[rows_:], "" if of_record else R.REHEARSAL
+    if (fails, shows) == ("seal", "seal"):                                    # that seal's own answer was lost: no reading showed the proof, and nothing is written for it
+        assert _taken(s, of_record) == [] and R.record(s, late, "3", lambda: ["calendar"]).endswith("1 purchase(s) withdrawn since")
+        return
+    if fails == "withdrawal":
+        assert _taken(s, of_record) == [] and ns + MAIN not in R.sealed(s.data, DAY_) and kinds.count("seal") == (1 if shows == "seal" else 0)
+        return
+    assert _taken(s, of_record) == [(LIST2, "QQB.US")] and kinds.index("withdrawal_proof") == kinds.index("withdrawal") + 1
+    assert ns + MAIN not in R.sealed(s.data, DAY_) or [i for i, r in enumerate(s.data) if r["row_kind"] == "proof" and r["kind"].endswith(MAIN)][0] > s.kinds().index("withdrawal_proof")
+
+
+def test_a15_a_reading_after_a_withdrawal_may_show_another_one_that_is_due(monkeypatch):
+    """The main list's proof ends while the other list's withdrawal is written: the reading after that shows it, and its purchase is taken back before anything is granted."""
+    class Late(Landing):
+        def rows(self, day):
+            got = super().rows(day)
+            hide = self.hides and "withdrawal_proof" not in self.kinds()
+            return [r for r in got[0] if not (hide and r["row_kind"] == "proof" and r["kind"].endswith(MAIN))], got[1], got[2]
+    s = Late()
+    s.hides = False
+    pair, opened, _gone = _both(monkeypatch, s)
+    R.record(s, opened, "1")
+    late, s.hides = _all_gone(monkeypatch, s, pair), True
+    n = len(s.data)
+    word = R.record(s, late, "2")
+    assert word == "already sealed: 1 purchase(s) withdrawn since; 1 purchase(s) withdrawn since" and set(_taken(s)) == {(MAIN, "QQA.US"), (LIST2, "QQB.US")}
+    assert s.kinds()[n:] == ["withdrawal", "withdrawal_proof"] * 2
+
+
+@pytest.mark.parametrize("changes", [True, False])
+def test_a15_a_withdrawal_after_the_calendars_look_has_the_calendar_asked_once_more(monkeypatch, changes):
+    """The other list's proof ends at the last look at the calendar. The withdrawal that is due then takes its time; a calendar run that began meanwhile is an
+    outstanding attempt, and the main list has no first authority against it."""
+    s = Landing(hold=1)
+    _p, opened, gone = _both(monkeypatch, s)
+    with pytest.raises(ConnectionError):
+        R.record(s, opened, "1", lambda: ["calendar"])
+    late, asked = gone(1), []
+
+    def still():
+        asked.append(s.kinds()[-1])
+        if s.pending and "seal" in s.kinds() and any(r["row_kind"] == "seal" and r["kind"].endswith(MAIN) for r in s.data):
+            s.land()
+        return ["calendar"] if changes and "withdrawal_proof" in s.kinds() else []
+    R.record(s, late, "2", still)
+    assert _taken(s) == [(LIST2, "QQB.US")] and len(asked) == 3 and asked[-1] == "withdrawal_proof"
+    assert (R.REHEARSAL + MAIN in R.sealed(s.data, DAY_)) is not changes
+
+
+def test_a15_a_stop_of_the_withdrawal_work_during_a_grant_is_not_answered_as_a_pending_grant(monkeypatch):
+    """"Keep withdrawal failures outside the grant's Pending handler": every job of the withdrawal's name has failed, at the reading after the body. It is tried once in this run."""
+    s = Landing()
+    _p, opened, gone = _both(monkeypatch, s)
+    s.hold = 1
+    with pytest.raises(ConnectionError):
+        R.record(s, opened, "1", lambda: ["calendar"])
+    late, s.lands, s.dead = gone(1), "body", ("withdrawal", LIST2)
+    s.tried.clear()
+    with pytest.raises(RuntimeError, match="^every job of this name has failed$"):
+        R.record(s, late, "2")
+    assert s.tried.count("withdrawal") == R.SEAL_TRIES and "seal" not in s.tried and _taken(s) == []

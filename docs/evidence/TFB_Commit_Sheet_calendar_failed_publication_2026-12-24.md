@@ -87,7 +87,14 @@ P1-1, "an already due withdrawal must precede a new grant". The first reading pr
 
 P1-2, "one pending withdrawal suppresses another". `withdraw()` lists what is due first and tries each once. After one that could not be written the store is read again, and the next one goes on from there while the store answers and the window is open; the first failure is raised at the end.
 
-The reviewer's suite stands byte for byte in `tests/test_attempt_review_365e9dfd.py` (sha256 46aaa51c...): 12 passed. Five expectations of A14 changed with the ruling: an established withdrawal no longer waits behind a grant. A15 has 29 own cases. 23 deliberate faults, all caught.
+The reviewer's suite stands byte for byte in `tests/test_attempt_review_365e9dfd.py` (sha256 46aaa51c...): 12 passed. Five expectations of A14 changed with the ruling: an established withdrawal no longer waits behind a grant. A15 has 53 own cases. 23 deliberate faults, all caught.
+
+## After the review of bdfc33ba (HOLD: 19 of the reviewer's 33 cases failed)
+P1, "a withdrawal established during a grant still comes second". A proof that was under way could show in one of the three readings that the grant itself takes, and the withdrawal then waited for the grant's end. Every reading of the store that this module grants from is now taken by one function, `look()` in `record()`: before the open it writes what that reading and the run's own receipt take back, and reads the store again until nothing is due. A withdrawal that could not be written ends the run, at each of them, and its stop is not the one that the answer to a pending grant is for. Where a withdrawal was written after the last look at the calendar, the calendar is asked once more before the first proof.
+
+P2, the first failure. When the last check of the withdrawals fails after one of them has failed already, the first failure is the one that is raised, with the later one behind it.
+
+The reviewer's suite stands byte for byte in `tests/test_attempt_review_bdfc33ba.py` (sha256 78e10523...): 33 passed.
 
 ## What leaves no mark
 A dry run; a run with `TFB_PLAN_PUBLICATION` off; a run that stops before it asks (a decision page that is not whole). Those know nothing new, and the last whole page stands for its 36 hours.
@@ -97,7 +104,7 @@ A run that fails after it asked makes the next day's main list technical unless 
 The first run after the merge gives the mark and the record their names. Until it has published, the main list's day is technical.
 
 ## Tests
-`tests/test_calendar_attempts.py`: 941 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py`, `_4c22b9b2.py`, `_ecee1f95.py`, `_f24b1f11.py`, `_ad15fd36.py`, `_8cec5573.py` and `_365e9dfd.py`: the reviewer's 10, 24, 19, 17, 10, 21, 22, 23, 20, 26, 8 and 12, byte for byte. For the last round: sixty random orders of runs, loads under way, loads that failed and loads that ended, after each of which the two readers say the same, a list keeps what it had, and two lists that hold one security never have theirs together; 18 of the sixty fail on ad15fd36. 271 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
+`tests/test_calendar_attempts.py`: 965 cases, with three runs on one workbook (published, refused, published), what a run says between the cut, the last look, the seal and its proof, and 54 days at random (price, damaged prices, calendar run, receipts that are skipped, a store that fails at any write). `tests/test_attempt_review_0ee57970.py`, `_b30e26fd.py`, `_eaf15b1a.py`, `_ef43203f.py`, `_3b824b62.py`, `_27a64105.py`, `_4c22b9b2.py`, `_ecee1f95.py`, `_f24b1f11.py`, `_ad15fd36.py`, `_8cec5573.py`, `_365e9dfd.py` and `_bdfc33ba.py`: the reviewer's 10, 24, 19, 17, 10, 21, 22, 23, 20, 26, 8, 12 and 33, byte for byte. For the last round: sixty random orders of runs, loads under way, loads that failed and loads that ended, after each of which the two readers say the same, a list keeps what it had, and two lists that hold one security never have theirs together; 18 of the sixty fail on ad15fd36. 283 deliberate faults, all caught. In `tests/test_decision_receipt.py` six expectations changed with the ruling: an older seal without a proof is no longer proved by the run that withdraws its purchase, and a price at or under the stop withdraws whatever the call's time is.
 
 ## Rollback
 Revert the commit. The tab may stay; nothing else reads it.
