@@ -63,6 +63,15 @@ P1-2 and P1-3, whose an entry is. `names_asked` gave the name in an answer to th
 
 Another 3,000 random edits, now also with short rows, lost no dividend.
 
+## After the review of b989a776 (HOLD: 13 of the reviewer's 30 cases failed)
+P1-1, an amount as a person writes it. "$8.13" and "8.13 USD" were 8.13 to the plan, which held the purchase back, and no amount to the next run, which kept the 0.05 of an older record. Both paths, a row with its date and a row with a count alone, now read a cell of the tab by the plan's own `num` (`_sheet_amount`); the numbers of the provider's answers keep their strict reading. A row that says more than the record leaves the amount of its day open, so the name waits. This holds now also where the cell says another currency than the record, or none. Before, the record stood in every such case; it still stands where the cell says no more than the record.
+
+P1-2, a regression of b989a776: a name that says what kind of thing it is was taken for the class of a share, QQA.INDX for QQA-INDX.US, EURUSD.FOREX for EURUSD-FOREX.US. A last part that is one of the normalizer's own words for an index, a currency pair, a future, a coin or a fund stands in the exchange's place now and is compared as one. So is a pair with a dash (EUR-USD, BTC-USD). A case holds the list of words to the normalizer's own patterns. Class C of a share, answered as QQA.C, is refused with them, as it was before b989a776: the normalizer uses the letter for coins. The request's own word is always its own.
+
+P1-3, QQA.B.L was another security than QQA-B.L, and the dividend of the one was not known under the other. `venue_code` looked for its exchange in a code of exactly two or three parts. The exchange is now read from the end, however many parts the ticker has; what the page itself writes as .US stays a share of the United States.
+
+A further 3,000 random edits, with amounts and currencies written in these ways, lost no dividend and made no amount smaller.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -71,7 +80,7 @@ Another 3,000 random edits, now also with short rows, lost no dividend.
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 595 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py` and `_47d06934.py`: the reviewer's 23, 19, 17, 16, 12 and 31, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15 and 32 of the six corrections.
+`tests/test_dividend_evidence.py`: 846 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py`, `_47d06934.py` and `_b989a776.py`: the reviewer's 23, 19, 17, 16, 12, 31 and 30, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088..., 8ac0d184...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15, 32 and 21 of the seven corrections.
 
 ## Rollback
 Revert the commit: the five scripts and the new module go together.

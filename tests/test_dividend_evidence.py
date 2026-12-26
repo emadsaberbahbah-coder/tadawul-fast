@@ -10,6 +10,7 @@ import copy
 import datetime as dt
 import json
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ import pytest
 httpx = pytest.importorskip("httpx")
 
 from core.providers import calendar_provider as cp  # noqa: E402
+from core.symbols import normalize as N  # noqa: E402
 from core.symbols import security  # noqa: E402
 from scripts import daily_plan as dp  # noqa: E402
 from scripts import decision_receipt as R  # noqa: E402
@@ -843,11 +845,15 @@ def edited(monkeypatch, tmp_path, first, then, edit, lane="on", main=("QQA.US", 
     page, tab = [list(r) for r in page], [list(r) for r in tab]
     edit(page, tab)
     saw, real_run = {s: SEES(page, tab, s) for s in ("QQA.US", "QQB.US")}, C.synced
+    pays = [(key, d.isoformat(), abs(a)) for key, rows in dp.dividend_rows(tab).items() for d, a, _c in rows if d is not None and d >= DAY and a]
     with monkeypatch.context() as m:
         m.setattr(C, "synced", lambda *a, **kw: real_run(*a, run_of=saved, **kw))
         code, page, tab, said, book_, _a, writes = ran(m, tmp_path, then, calendar=page, whole=tab, lane=lane, main=main)
     if code == 0 and record is None:                                           # and no dividend that the record of the first run knew is gone
         assert all({x[0] for x in v} <= {x[0] for x in said["known"].get(s, [])} for s, v in was["known"].items()), (was["known"], said["known"])
+        for key, d, amount in pays:                                            # nor is an amount that the plan reads on the tab made smaller: it stands, or the day's amount is open
+            now_ = [x[1] for s, v in said["known"].items() if pp.security_key(s) == key for x in v if x[0] == d]
+            assert now_ and all(a is None or a >= amount for a in now_), (key, d, amount, said)
     return code, saw, said, page, tab, writes + book_.tabs["Dividend_Events"].writes
 
 
@@ -940,6 +946,26 @@ def test_d9_what_the_plan_goes_by_in_a_row_of_the_tab_is_asked_first(monkeypatch
     assert got or saw["QQB.US"] - ({("days", 0)} if str(day).endswith("08") else set()) <= kept_of(said, "QQB.US")      # a nought of the last run's own day: that dividend has gone ex
 
 
+@pytest.mark.parametrize("amount", [8.13, "8.13", "$8.13", "8.13 USD", "USD 8.13", "8.13 usd a share", "(8.13)", -8.13, "\u20ac 8.13", "8.13\u00a0USD", "8.13*", "8.13 + 0.05"])
+@pytest.mark.parametrize("money", ["USD", " usd ", "", "TWD"])
+@pytest.mark.parametrize("day,then", [("2026-11-12", {}), ("2026-11-12", {"QQB.US": [paying("2026-11-12", 0.05)]}), ("11/12/2026", {}), ("", {})])
+def test_d9_an_amount_on_the_tab_is_read_as_the_plan_reads_it(monkeypatch, tmp_path, amount, money, day, then):
+    """P1-1 of b989a776: "Use the plan's worksheet amount interpretation in both paths. Preserve the adverse evidence or refuse publication when the amount cannot be reconciled". The last
+    record says 0.05 dollars of the day; a hand wrote 8.13 in one of the ways of a person, and in another currency or none."""
+    code, _saw, said, _p, tab, writes = edited(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 0.05)]}, then, lambda page, tab: tab[1].__setitem__(slice(1, 5), [day, 3, amount, money]))
+    if not day:                                                               # a count that the record's day answers and its amount does not
+        assert code == 2 and writes == 0 and said is None
+        return
+    assert code == 0 and said["known"]["QQB.US"] == [["2026-11-12", None, ""]] and tab[1][3] == ""      # the day stands, and what is paid is open
+    assert said["least"]["QQB.US"] == [["2026-11-12", 8.13, money.strip().upper()]]
+
+
+@pytest.mark.parametrize("amount,money", [(0.05, "USD"), ("$0.05", "usd"), (0.03, "USD"), ("", "USD"), (0.05, "TWD"), (0.05, ""), ("see note", "")])
+def test_d9_what_says_no_more_than_the_record_leaves_it(monkeypatch, tmp_path, amount, money):
+    code, _saw, said, _p, tab, _w = edited(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 0.05)]}, {}, lambda page, tab: tab[1].__setitem__(slice(3, 5), [amount, money]))
+    assert code == 0 and said["known"]["QQB.US"] == [["2026-11-12", 0.05, "USD"]] and tab[1][1:5] == ["2026-11-12", 3, 0.05, "USD"]
+
+
 def random_edit(rnd, page, tab):
     """What a hand can do to the two pages: rows and columns moved, headers renamed, days and counts changed, erased or written another way."""
     day = lambda: rnd.choice(["2026-11-%02d" % rnd.randint(8, 25), "11/%d/2026" % rnd.randint(8, 25), "2026-11-%02d 00:00:00" % rnd.randint(8, 25), "soon", ""])  # noqa: E731
@@ -948,7 +974,8 @@ def random_edit(rnd, page, tab):
         grid = rnd.choice([page, tab])
         h = next((i for i, r in enumerate(grid) if "Symbol" in r), 0)
         if what == 0 and tab is grid:
-            one = drow(rnd.choice(["QQB.US", "QQB", "QQA.US"]), day(), rnd.choice([8.13, "", 0.3]))
+            one = drow(rnd.choice(["QQB.US", "QQB", "QQA.US"]), day(), rnd.choice([8.13, "", 0.3, "$8.13", "8.13 USD", "(8.13)", "about 0.3", "0.3 usd"]))
+            one[4] = rnd.choice([one[4], one[4], "usd ", "", "TWD"])
             tab.append([*one[:2], rnd.choice([one[2], 0, 1, 2, 3]), *one[3:]][:rnd.choice([3, 10])])
         elif what == 1:
             grid.insert(0, rnd.choice([[""], ["a note"], ["Symbol", "of what"]]))
@@ -998,7 +1025,8 @@ def test_d9_whatever_a_hand_does_the_plan_loses_no_dividend(monkeypatch, tmp_pat
 @pytest.mark.parametrize("named,code", [
     ("QQA.L", "QQA.LSE"), ("QQA.LSE", "QQA.LSE"), ("QQA", "QQA.LSE"), ("qqa.kl ", "QQA.KLSE"), ("QQA.NS", "QQA.NSE"), ("QQA.BO", "QQA.BSE"), ("QQA.DE", "QQA.XETRA"), ("QQA.KS", "QQA.KO"), ("QQA.TO", "QQA.TO"), ("QQA", "QQA.TO"), ("QQA.IS", "QQA.IS"), ("QQA", "QQA.IS"),
     ("QQA.IS.US", "QQA-IS.US"), ("QQA-IS", "QQA-IS.US"), ("QQA-L", "QQA-L.US"), ("QQA.L.US", "QQA-L.US"), ("QQA.B", "QQA-B.US"), ("QQA-B", "QQA-B.US"), ("QQA.B.US", "QQA-B.US"), ("QQA.B", "QQA-B.TO"), ("QQA-B.TO", "QQA-B.TO"), ("QQA", "QQA.US"), ("0700", "0700.HK"), (123, "123.US"), ("QQA.KO", "QQA.KO"), ("QQA.L", "QQA.L"), ("QQA.LSE", "QQA.L"), ("QQA.LS", "QQA.LS"),
-    *[(t, t + v) for t in ("NG", "PL", "GC", "CL", "LINK", "BTC", "DJI", "SPX", "EURUSD", "USD", "F", "T", "L", "IS", "US") for v in (".US", ".TO")], *[(t + ".US", t + ".US") for t in ("NG", "LINK", "DJI", "EURUSD", "US")], ("^QQA", "^QQA"), ("QQA-USD", "QQA-USD"), ("US", "US")])
+    *[(t, t + v) for t in ("NG", "PL", "GC", "CL", "LINK", "BTC", "DJI", "SPX", "EURUSD", "USD", "F", "T", "L", "IS", "US") for v in (".US", ".TO")], *[(t + ".US", t + ".US") for t in ("NG", "LINK", "DJI", "EURUSD", "US")], ("^QQA", "^QQA"), ("QQA-USD", "QQA-USD"), ("US", "US"),
+    ("QQA-C", "QQA-C.US"), ("QQA.C.US", "QQA-C.US"), ("QQA-INDX", "QQA-INDX.US"), ("LINK-WS", "LINK-WS.US"), ("LINK-B", "LINK-B.US"), ("BTC-USD", "BTC-USD"), ("BTC-USD.CC", "BTC-USD.CC"), ("QQA.INDX", "QQA.INDX"), ("EURUSD.FOREX", "EURUSD.FOREX"), ("EURUSD", "EURUSD.FOREX")])
 def test_d10_a_name_of_the_asked_security_in_any_spelling_is_its_own(named, code):
     """P1-2 of 4872a6e5: London's own QQA.L, in the answer to QQA.LSE, was another security, and its dividend nobody's."""
     days, outcome, why = cp._div_read([paying("2026-11-12", 8.13, code=named)], DAY, code)
@@ -1011,12 +1039,33 @@ def test_d10_a_name_of_the_asked_security_in_any_spelling_is_its_own(named, code
     ("QQAB", "QQA-B.US"), ("QQA", "QQA-B.US"), ("QQA", "QQA-B.TO"), ("QQA.B", "QQA.US"), ("QQB", "QQA.US"), ("QQB.LSE", "QQA.LSE"), ("700", "0700.HK"),
     *[(n % "QQA", "QQA.US") for n in ("LSE:%s", "TSX:%s", "US:%s", "NASDAQ:%s", "INDEX:%s", "FX:%s", "%s:US", "%s.TADAWUL", "%s.INDEX", "%s.STOCK", "%s.NASDAQ", "%s.SR", "%s.US?", "%s.US.", "%s..US", ".%s.US", "-%s", "%s-", "%s+", "%s*", "$%s", "^%s", "%s=F", "%s=X", "%s/US", "%s US", "%s (LSE)", "%s-US",
                                    "%s-USD", "%s,US", "%s\u200b", "%s.US.US")], ("\uff31QA", "QQA.US"), ("QQ_A.US", "QQA.US"), ("QQ@A.US", "QQA.US"), ("QQ A.US", "QQA.US"), ("QQ.A.US", "QQA.US"), ("qq\u0131.us", "QQI.US"), ("NG=F", "NG.US"), ("NG.TO", "NG.US"), ("^DJI", "DJI.US"), ("LINK-USD", "LINK.US"), ("EURUSD=X", "EURUSD.US"),
-    ("LSE:QQA", "QQA.LSE"), ("QQA.TADAWUL", "QQA.SR"), ("QQA=F", "QQA")])
+    ("LSE:QQA", "QQA.LSE"), ("QQA.TADAWUL", "QQA.SR"), ("QQA=F", "QQA"), *[("QQA." + k, "QQA-%s.US" % k) for k in security._KINDS], *[("NG." + k, "NG.US") for k in security._KINDS], ("BTC-USD", "BTC-USD.US"), ("EUR-USD", "EUR-USD.US"), ("BTC-USDT", "BTC-USDT.US"),
+    ("BTC-USD.CC", "BTC-USD.US"), ("QQA.CC", "QQA.CRYPTO"), ("QQA.B.L", "QQA-B-L.US"), ("QQA.B.IS", "QQA-B-IS.US")])
 def test_d10_a_name_of_another_listing_is_not(named, code):
     """P1-3 of 4872a6e5: "A fully identified separate listing must take precedence over the bare-ticker interpretation"."""
     for entry in (paying("2026-11-12", 8.13, code=named), paying("2026-11-12", 8.13, code=code, symbol=named)):      # one name of another security is enough
         days, outcome, why = cp._div_read([entry, paying("2026-12-12", 0.3, code=code)], DAY, code)
         assert outcome == "malformed" and why == "1 of 2 entries names another security" and [d["ex_date"] for d in days] == ["2026-12-12"]
+
+
+def test_d10_every_kind_that_the_normalizer_knows_is_one():
+    """P1-2 of b989a776: "Recognize the explicit instrument suffix families before applying the bare-ticker rule". The words are the ones of the normalizer's own forms."""
+    forms = (N.INDEX_SUFFIX_RE, N.FX_SUFFIX_RE, N.FUTURE_SUFFIX_RE, N.CRYPTO_SUFFIX_RE, N.ETF_SUFFIX_RE)
+    words = [w for form in forms for w in re.search(r"\\\.\(?([A-Z|]+)\)?\$$", form.pattern).group(1).split("|")] + [x[1:] for x in N.COMMON_SUFFIXES if x not in N.EXCHANGE_SUFFIXES]
+    assert sorted(words) == sorted(security._KINDS) and all(any(form.match("QQA." + w) for form in forms) for w in words[:-3])
+
+
+@pytest.mark.parametrize("suffix,code", [("L", "LSE"), ("KL", "KLSE"), ("IS", "IS"), ("LS", "LS"), ("TO", "TO"), ("DE", "XETRA"), ("NS", "NSE")])
+def test_d10_the_venue_stands_at_the_end_of_any_ticker(suffix, code):
+    """P1-3 of b989a776: "Resolve the venue from the end of the identifier, irrespective of the number of parts in the ticker. Preserve the explicit .US exception"."""
+    for ticker in ("QQA", "QQA.B", "QQA-B", "QQA.B.C", "QQA-B-C", "QQA.PR.A", "IS", "L", "QQA.IS"):
+        assert security.request_code(ticker + "." + suffix) == ticker + "." + code
+        assert security.security_key(ticker + "." + suffix) == security.security_key(ticker.replace(".", "-") + "." + code) == ticker.replace("-", ".") + "." + code
+        assert security.request_code(ticker + "." + suffix + ".US").endswith("." + suffix + ".US")      # a class share of the United States by its own word
+
+
+def test_d10_a_ticker_that_is_a_venues_word_stays_one():
+    assert [security.request_code(t) for t in ("IS", "LS", "L", "KL")] == ["IS.US", "LS.US", "L.US", "KL.US"] == [security.request_code(t + ".US") for t in ("IS", "LS", "L", "KL")]
 
 
 def test_d10_only_the_letters_of_a_name_are_read(monkeypatch):

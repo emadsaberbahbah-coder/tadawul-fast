@@ -40,8 +40,10 @@ the US class share, and the listing's dividend was nobody's.
 AFTER ITS REVIEW OF 4872a6e5: what an answer calls its security is read by the
 same rule (core/symbols/security.py, names_asked) and no longer by its letters:
 QQA.L is QQA.LSE's own, and QQA.IS is not the US class share QQA.IS.US.
-AFTER ITS REVIEW OF 47d06934: and never by what the pages' normalizer makes of
-it - a share's bare NG was natural gas, and LSE:QQA was QQA.US.
+AFTER ITS REVIEWS OF 47d06934 AND b989a776: and never by what the pages'
+normalizer makes of it - a share's bare NG was natural gas, and LSE:QQA was
+QQA.US - while a name that says it is an index, a pair, a coin or a future is
+one: QQA.INDX is no class of QQA.
 Added: 7 (_div_requests, _div_read, _div_foreign, _div_error, _div_details_of,
 _div_detail_on, fetch_next_exdiv_report). Removed: 0.
 

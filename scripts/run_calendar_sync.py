@@ -632,6 +632,8 @@ from zoneinfo import ZoneInfo
 # then what this run can read there. A count beside a day that has passed
 # under another header, and a count of nought that is a number and stands
 # alone in its row, were dropped while the plan held a purchase back by them.
+# After its review of b989a776: an amount on the tab is read as the plan reads
+# it too (_sheet_amount): "$8.13" and "8.13 USD" were none.
 # Without the record of the cut the lane is 1.3.0's, request for request.
 # Added: 10 (dividend_record, known_dividends, prior_div_rows, dividend_read,
 # dividend_publish, also_ahead, also_said, _div_table, page_exdivs, counted).
@@ -1208,10 +1210,10 @@ def known_dividends(symbols: List[str], paid: Dict[str, Dict[str, Any]], others:
                 for d in mine_:
                     note(least if word == "least" else hold, class_key(sym), d[0], _to_num(d[1]), d[2])
     for key, shown in tab.items():
-        for d in shown:                                          # a cell that says another currency than the record was changed: the record stands
-            there, money = (hold.get(key) or {}).get(str(d.get("ex_date"))) or {}, str(d.get("currency") or "")
-            if last is None or d.get("said") or not there or set(there) == {money}:
-                note(least, key, d.get("ex_date"), _to_num(d.get("amount")), money)
+        for d in shown:                                          # a cell that says another currency than the record was changed: the record stands, unless the cell says more
+            there, money, amount = (hold.get(key) or {}).get(str(d.get("ex_date"))) or {}, str(d.get("currency") or ""), _to_num(d.get("amount"))
+            if last is None or d.get("said") or not there or set(there) == {money} or amount is not None and amount > max(there.values()):
+                note(least, key, d.get("ex_date"), amount, money)
     whole = lambda s: said is None or (said.get(s) or {}).get("outcome") == "answered"  # noqa: E731
     answer = lambda s: [d for d in ((paid or {}).get(s) or {}).get("every") or ([paid[s]] if (paid or {}).get(s) else []) if _future_date(d.get("ex_date"))]  # noqa: E731
     for s in dict.fromkeys(str(x).strip().upper() for x in symbols if str(x or "").strip()):
@@ -1605,6 +1607,17 @@ def _sheet_day(value: Any) -> Optional[str]:
     while the plan went on blocking on it. PURE but for the run's day."""
     day = _plan().parse_date(value)
     return day.isoformat() if (day is not None and day >= _run_day()) else None
+
+
+def _sheet_amount(value: Any) -> Optional[float]:
+    """An amount that a CELL OF THE DIVIDEND TAB holds, read AS THE DAILY PLAN
+    READS IT (daily_plan.num), or None. P1-1 of ChatGPT's review of b989a776:
+    "$8.13" and "8.13 USD" held a purchase back at the plan and were no
+    amount to this run, so the 0.05 of an older record was all that was left
+    of the day. Without a sign: a dividend in brackets is one. The numbers of
+    the supplier's answers keep their own reading (_to_num). PURE."""
+    n = _plan().num(value)
+    return None if n is None else abs(n)
 
 
 def harvest_names(values: List[List[Any]], record: Optional[Dict[str, Any]]) -> List[str]:
@@ -2158,8 +2171,8 @@ def parse_prior_div(values: List[List[Any]], guard: bool = True) -> Dict[str, Di
         if ex is None:
             continue
         text = lambda name: str(cell(row, name) or "").strip() or None  # noqa: E731
-        out[sym] = {"ex_date": ex, "amount": _to_num(cell(row, "Amount")),
-                    "currency": text("Currency"), "pay_date": text("Pay Date"),
+        out[sym] = {"ex_date": ex, "amount": _sheet_amount(cell(row, "Amount")),
+                    "currency": (text("Currency") or "").upper() or None, "pay_date": text("Pay Date"),
                     "record_date": text("Record Date"), "period": text("Period"),
                     "asof": _prior_asof(cell(row, "Updated At (Riyadh)")),
                     "source": str(cell(row, "Source") or "").strip()}
@@ -2280,11 +2293,12 @@ def prior_div_rows(values: List[List[Any]]) -> Tuple[Dict[str, List[Dict[str, An
         beside = [*read(_DIV_ALSO), *(dict(d, said=True) for d in read(_DIV_SAID))]
         cell = str(get(row, "Ex-Div Date") or "").strip()
         day, own, count = _sheet_day(cell), _plan().parse_date(cell), _plan().num(get(row, "Days To ExDiv"))
+        amount, money = _sheet_amount(get(row, "Amount")), str(get(row, "Currency") or "").strip().upper()
         # what the plan goes by here: the date where it reads one, else the count, whatever this run can read under another name and whether or not that day
         # has passed (P1-1 of ChatGPT's review of 47d06934). A count of nought is one, as a number too
         if own is None and any(str("" if c is None else c).strip() for j, c in enumerate(row) if j != i_s) or own is not None and unnamed and count is not None and count >= 0:
             odd[class_key(sym)] = (chr(ord("A") + i_d) if i_d >= 0 else "row ") + str(n)
-            prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], count, _to_num(get(row, "Amount")), str(get(row, "Currency") or "").strip().upper(), own.isoformat() if own is not None else None))
+            prior_div_rows.odd.append((class_key(sym), odd[class_key(sym)], count, amount, money, own.isoformat() if own is not None else None))
         if day is not None:
             fixed = [day if name == "Ex-Div Date" else get(row, name) for name in DIV_HEADERS]
             one = parse_prior_div([list(DIV_HEADERS), fixed], guard=False).get(sym)
