@@ -224,8 +224,9 @@ def test_s7_market_regime_states():
 
 
 def test_s7_read_carries_the_state_and_read_states_reads_once(monkeypatch):
-    days = [dt.date(2026, 8, 1) + dt.timedelta(days=i) for i in range(80)]
-    closes = [100.0 + 0.1 * i for i in range(80)]
+    from scripts import exit_plan as ep  # noqa: PLC0415
+    days = ep.sessions_to(dt.date(2026, 10, 19), 260)                    # market_regime 1.1.3: read() needs every one of the 250 sessions that a state reads
+    closes = [100.0 + 0.1 * i for i in range(260)]
     bars = {"SPY": [(d, c, c, c, c, 1.0) for d, c in zip(days, closes)],
             "%5EVIX": [(d, 15.0, 15.0, 15.0, 15.0, 1.0) for d in days]}
     seen = []
@@ -294,7 +295,8 @@ def test_s9_the_cut_acts_only_on_the_names_in_the_state_rules_currencies():
 
 
 def test_s9_read_states_refuses_a_stale_history(monkeypatch):
-    days = [dt.date(2026, 8, 1) + dt.timedelta(days=i) for i in range(80)]
+    from scripts import exit_plan as ep  # noqa: PLC0415
+    days = ep.sessions_to(dt.date(2026, 10, 19), 260)                    # market_regime 1.1.3: the whole window, as read() asks for it
     bars = {"SPY": [(d, 100.0, 100.0, 100.0, 100.0, 1.0) for d in days],
             "%5EVIX": [(d, 15.0, 15.0, 15.0, 15.0, 1.0) for d in days]}
     monkeypatch.setattr(mr, "_bars", lambda ysym, opener, now_ts, timeout=20.0, **kw: list(bars.get(ysym, [])))
