@@ -28,7 +28,10 @@ leaves the price on that session (daily_plan 1.39.0, planned_entry). A name whos
 
 TOLD ONLY WHEN IT CAN BE: the stored prices of a session come a day or more later, and not all together. A run tells what happened
 up to the last session that every followed name is stored for (settled()); a name whose prices stopped is waited for WAIT sessions
-and is then what it is, unresolved. So a price that is only late is never written as one that is missing.
+and is then what it is, unresolved. So a price that is only late is never written as one that is missing. A name that the ledger was
+not measured on holds back from its decision on, and takes no session before it; a state of the market is waited for by the sessions
+that are over, whatever is told; and an evening that the run cannot reach, by the states or by a price that no choice moves, is not
+looked at (ChatGPT's review of 80c66a4c).
 
 APPENDED ONCE, IN STREAMS: one portfolio by one way is a stream, and so is one name of one decision. A later run adds to a stream
 what it does not hold. When a row that stands has other figures now, or no longer comes, nothing is added to that telling: the
@@ -324,7 +327,12 @@ COMBINATIONS = 256                                                           # o
 
 
 class Unsettled(RuntimeError):
-    """The search for the sources of a class's names ended at its limit: that is no finding, and nothing of the class is told today."""
+    """The search for the sources of a class's names ended at its limit: that is no finding, and nothing of the class is told today.
+    `evening`: the session at which it ended."""
+
+    def __init__(self, said: str, evening: str = "") -> None:
+        super().__init__(said)
+        self.evening = evening
 
 
 def choose_sources(receipts: Sequence[Dict[str, Any]], windows: Dict[str, List[Tuple[Optional[str], str]]], name_of: Callable[[str, str], Optional[pf.Name]], market: pf.Market, capital: float,
@@ -387,7 +395,7 @@ def choose_sources(receipts: Sequence[Dict[str, Any]], windows: Dict[str, List[T
         together = sorted(s for s in live if len(between[s]) > 1 and buys.get(s, "9999") <= evening)
         alone = sorted(s for s in live if len(between[s]) > 1 and s not in together)      # what no portfolio has bought moves none of the others
         if math.prod(len(between[s]) for s in together) > COMBINATIONS:
-            raise Unsettled("the price sources of %d purchases are not settled by the session %s: more than %d combinations" % (len(together), evening, COMBINATIONS))
+            raise Unsettled("the price sources of %d purchases are not settled by the session %s: more than %d combinations" % (len(together), evening, COMBINATIONS), evening)
 
         def seen(on: Dict[str, Optional[str]], s: str) -> set:
             return {day for day in on_it(on)[0].get(s, ()) if day <= evening}
@@ -652,7 +660,10 @@ def read_market(now: _dt.datetime, opener: Callable[..., Any]) -> Dict[str, Any]
 def state_rows(written: Sequence[Dict[str, Any]], read: Dict[str, Any], sessions: Sequence[_dt.date], through: _dt.date, cls: str, read_at: str
                ) -> Tuple[Dict[_dt.date, Dict[str, Any]], _dt.date, List[Dict[str, Any]], int]:
     """(the state of each session, how far they reach, the rows that bind those not bound yet, how many bound ones read otherwise today).
-    `sessions`: from the one before the first decision. A session's state is bound once, with the figures and the reading that it was made
+    `sessions`: from the one before the first decision to the last finished one. `through`: how far the run tells; it says which states are
+    bound and returned, and nothing of how long one was waited for: the WAIT sessions are counted to the last finished session (P1-3 of ChatGPT's
+    review of 80c66a4c: counted to `through`, a price that stopped or a second state that lacked brought the first one back into its wait, and
+    it was never bound as not read). A session's state is bound once, with the figures and the reading that it was made
     of, and used as it was bound: an answer that comes without the VIX, or with other closes, moves no stop of a day that was told
     (P1-10 of 81057265: with the VIX missing the states still read as whole, and a stop stood at 90 in place of 92). A state whose inputs
     are not whole - the live rule's own test, exit_plan.state_inputs_gap() - is none: the ledger waits for it, as it waits for a price; one
@@ -670,7 +681,7 @@ def state_rows(written: Sequence[Dict[str, Any]], read: Dict[str, Any], sessions
             other += bool(said is not None and not gap and said != today)
         elif not gap:
             said = dict(today)
-        elif len(days) - n <= WAIT:
+        elif len(sessions) - n <= WAIT:                                       # counted to the last finished session, whatever `through` is
             return states, days[n - 1] if n else sessions[0] - _dt.timedelta(days=1), rows, other
         else:
             said = None
@@ -1039,18 +1050,24 @@ def _benchmark(r: Dict[str, Any]) -> bool:
     return r["row_kind"] == "name" and "spy" in r["body"] and json.loads(r["body"]).get("spy") is not None
 
 
-def settled(market: pf.Market, last_day: _dt.date, bound: Optional[Collection[str]] = None, reached: Optional[_dt.date] = None) -> _dt.date:
+def settled(market: pf.Market, last_day: _dt.date, bound: Optional[Collection[str]] = None, reached: Optional[_dt.date] = None,
+            since: Optional[Dict[str, _dt.date]] = None) -> _dt.date:
     """The last session that every name is stored for: a day with a bar or a verified day without trading. A name that has had
     neither for WAIT sessions is not waited for any longer, and neither is one with no prices at all. `reached`: the last session that the
     ledger tells already. Only what it was measured on - the names in `bound` - can take that back: "A new candidate with insufficient
-    history must not move the completion date backwards for previously measured streams" (P1-3 of 7293e9cf)."""
+    history must not move the completion date backwards for previously measured streams" (P1-3 of 7293e9cf).
+    `since`: of a name that is not in `bound`, the session of its decision (follow()). It holds back from that session on and no
+    further: the sessions before its decision are not its own to take, whether the ledger ran on them or not (P1-1 of ChatGPT's review of
+    80c66a4c: a ledger that was begun on the evening of a new name's decision lost the sessions since that name's last bar, and one that
+    had run the evening before kept them)."""
     if reached is not None:
         old = market._replace(names={s: v for s, v in market.names.items() if s in (bound or ())})
-        return min(settled(old, last_day), max(reached, settled(market, last_day)))
+        return min(settled(old, last_day), max(reached, settled(market, last_day, bound, None, since)))
     sessions = [d for d in market.sessions if d <= last_day]
     oldest = sessions[-min(WAIT, len(sessions))]
-    ends = [max([n.rows[-1][0] if n.rows else _dt.date.min, *(d for d in n.halts if d <= last_day)]) for n in market.names.values()]
-    return min([last_day, *(d for d in ends if d >= oldest)])
+    ends = {s: max([n.rows[-1][0] if n.rows else _dt.date.min, *(d for d in n.halts if d <= last_day)]) for s, n in market.names.items()}
+    floor = {s: max((d for d in sessions if d < day), default=_dt.date.min) for s, day in (since or {}).items() if s not in (bound or ())}
+    return min([last_day, *(max(d, floor.get(s, d)) for s, d in ends.items() if d >= oldest)])
 
 
 def sql_sealed(p: str, d: str, first: str) -> str:
@@ -1241,26 +1258,54 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
     begin, read, read_at = _dt.date.fromisoformat(receipts[0]["session"]), read_states(), now.astimezone(UTC).isoformat()
     states_to = lambda day: state_rows(written, read, [*[d for d in days if d < begin][-1:], *(d for d in days if d >= begin)], day, cls, read_at)  # noqa: E731
     told_to = max((str(r["session"]) for r in written if r["row_kind"] in ("portfolio", "name")), default="")
+    reached = _dt.date.fromisoformat(told_to) if told_to else None
+
+    def sure_to(day: _dt.date) -> _dt.date:
+        """No choice of sources lets the prices be whole beyond this session. By the names that the ledger is bound to; and by each new name that is
+        waited for whatever is chosen - days enough before its first decision on that decision's own table - taken on the table of its decisions
+        up to `day` that reaches furthest, and holding back from its first decision that has a table, as in the run itself: a later one that is
+        measured on a table has that table's prices to its own day at least, and then those say how far it goes."""
+        ends = [settled(bound, last_of, set(was), reached)]
+        for s, ws in windows.items():
+            mine = [w for w in ws if w[1] <= day.isoformat()]
+            tables = [of for of in dict.fromkeys(w[0] for w in mine) if of]
+            names_ = [name_of(s, of) for of in tables]
+            if not tables or None in names_ or sum(1 for r in names_[0].rows if r[0].isoformat() < next(w[1] for w in mine if w[0]) and r[3] is not None) <= xr.LOOKBACK:
+                continue                                                  # on one choice at least it is in no market, or not waited for
+            begins_ = {s: _dt.date.fromisoformat(next(w[1] for w in mine if w[0]))}
+            ends.append(max(settled(bound._replace(names=dict(bound.names, **{s: n})), last_of, set(was), reached, begins_) for n in names_))
+        return min(ends)
+
     own = lambda keys: {k[2] for k in keys if k[0] == "portfolio" and k[3] == "primary"}  # noqa: E731
-    stands, every = closes_of(written), receipts
+    stands, every, last_of = closes_of(written), receipts, _dt.date.fromisoformat(last_day)
     untold: set = set()
     aside: set = set()
     memo: Dict[Any, Any] = {}
     while True:
         closes = {s: stands.get(s) or {} for s in untold}
-        window = whole = last = _dt.date.fromisoformat(last_day)
+        window = whole = last = last_of
         while True:
             # the names that are bound to none are looked at with every price and state that there is, before anything is waited for. What is waited for ends the window
             # of the run, and then they are looked at again as that window knows them: what is told and what it is told on are of the same days (P1-2 of ChatGPT's
             # review of c7b6b3be: "A decision outside it cannot supply a source for anything being written")
-            states, _stated, _state_ties, _other = states_to(window)
-            chosen, seen_on = choose_sources(every, windows, name_of, bound._replace(states=states), capital, window, closes, aside, memo)
+            states, stated, _state_ties, _other = states_to(window)
+            try:                                                          # no further than the states reach: a decision beyond them is measured by nothing in this run
+                chosen, seen_on = choose_sources(every, windows, name_of, bound._replace(states=states), capital, stated, closes, aside, memo)
+            except Unsettled as stop:
+                # P1-2 of 80c66a4c: an evening that this run cannot reach stopped it. The prices that no choice moves say how far it can: where they
+                # end before that evening, the names are chosen again within what is left. An evening that the run can tell stays what it is, not settled
+                reach = min(stated, sure_to(stated))
+                if not stop.evening or reach.isoformat() >= stop.evening:
+                    raise
+                window = reach
+                continue
             source, begins = dict(was, **{s: v[0] for s, v in chosen.items()}), {s: v[1] for s, v in chosen.items()}
             market = bound._replace(names={s: n for s in names for n in [name_of(s, source[s])] if n})
             # waited for: what the ledger was measured on, or is with this run, and a new name that can be measured once its last prices are in. One with
-            # too few days before its decision cannot, whatever comes, and holds nothing back
+            # too few days before its decision cannot, whatever comes, and holds nothing back. A new name holds back from its decision on (settled())
             ready = {s for s, n in market.names.items() if s in was or s in seen_on or sum(1 for r in n.rows if r[0].isoformat() < begins[s] and r[3] is not None) > xr.LOOKBACK}
-            whole = min(whole, settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), last, set(was), _dt.date.fromisoformat(told_to) if told_to else None))
+            whole = min(whole, settled(market._replace(names={s: n for s, n in market.names.items() if s in ready}), last, set(was), reached,
+                                       {s: _dt.date.fromisoformat(begins[s]) for s in ready if s not in was}))
             states, through, state_ties, other = states_to(min(whole, window))      # the states reach no further than they were asked for (state_rows())
             if through == window:
                 break
