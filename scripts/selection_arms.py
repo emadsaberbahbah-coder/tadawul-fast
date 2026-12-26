@@ -2,7 +2,7 @@
 """scripts/selection_arms.py - does the system choose better stocks when quality is measured among peers, and when no
 sector takes more than two places?
 
-VERSION 1.1.1 (2026-12-26)
+VERSION 1.1.2 (2026-12-27)
 
 WHY
 Owner, 22 Dec 2026 10:20 Riyadh: focus more on selecting the right opportunity. Counted on eight weekly captures, without
@@ -65,6 +65,11 @@ HOW IT IS READ
   read-back must all lie before the entry open. The two records are those that the second passes confirmed, by id and digest, and
   the last reading must hold each of them once and unchanged. Only then does the rehearsal say that it passed. A run that does not know its own repository, run, attempt
   and commit records no pass, and has not passed. The record of a week, its verdict and the real tables are as they were.
+1.1.2 - AND THAT ITS PASS HELD, IN ANOTHER (ChatGPT's review of ebb87771, P1-2: the pass and its commit are there before the last check of
+  them, so a rehearsal that stopped at that check had left both). When everything that keep_pass() asks has held, and as the last thing
+  that a rehearsal writes, one row goes to selection_arms_rehearsal_completions: the pass by id and digest, and its commit row
+  word for word - the job, that job's end, the clock of the read-back. It is read back whole, and it too must be there before the entry open.
+  Without it the rehearsal has not passed.
 
 GATE
   TFB_SELECTION_ARMS=off stops it. --counts reads the lists and no return. The log and the file hold counts, sector names
@@ -87,7 +92,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -116,6 +121,7 @@ REHEARSAL = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits
 SOURCES = (("v6_capture_attempts", "v6_capture_names"), ("selection_arms_captures", "selection_arms_capture_names"))      # whose reading of the inputs
 LIMITED = ("selection_arms_rehearsal_captures", "selection_arms_rehearsal_capture_names")        # a rehearsal's weekly reading: few names, never a record's
 PASSES = "selection_arms_rehearsal_passes"        # 1.1.1: one row for a rehearsal whose two second passes both found their first one's record
+COMPLETIONS = "selection_arms_rehearsal_completions"      # 1.1.2: one row for a pass that held every check of it
 RUN_OF = (("repository", "GITHUB_REPOSITORY"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"), ("code_commit", "GITHUB_SHA"))
 MODES = {"dry_run": "dry_run", "seal_result": "seal", "weekly": "weekly"}                          # the row's word for a reading, and its manifest's
 AWAITED = "a page was loaded minutes ago and its completion row is not there yet"
@@ -652,6 +658,18 @@ SCHEMA_PASSES = _AS([
     ("payload_sha256", _S, "REQUIRED", "the SHA-256 of pass_text() of all the above but run and made_at, with run_id and code_commit"), *_RAN])
 SPEC_PASSES = (SCHEMA_PASSES, "formation", [], "Selection arms: a rehearsal in which both readings were recorded and found again by their second pass "
                "(--rehearse); append-only; nothing of a real week")
+SCHEMA_COMPLETIONS = _AS([
+    ("run", _S, "REQUIRED", "sa-<UTC time>-<random>: the row's own id"),
+    ("formation", "DATE", "REQUIRED", "the rehearsed week; the table's partition"),
+    ("made_at", _T, "REQUIRED", "the runner's clock, read anew after the last check of the pass"),
+    ("pass_run", _S, "REQUIRED", "the row of selection_arms_rehearsal_passes that held"),
+    ("pass_sha256", _S, "REQUIRED", "that row's payload_sha256"),
+    ("pass_job_id", _S, "REQUIRED", "BigQuery's load job of the pass, as its own answer and the commit row name it"),
+    ("pass_ended_at", _T, "REQUIRED", "when that job ended, likewise"),
+    ("pass_read_at", _T, "REQUIRED", "the runner's clock after the pass was read back: the commit row's made_at"),
+    ("payload_sha256", _S, "REQUIRED", "the SHA-256 of completion_text() of the above but run and made_at, with run_id and code_commit"), *_RAN])
+SPEC_COMPLETIONS = (SCHEMA_COMPLETIONS, "formation", [], "Selection arms: a rehearsal's pass that held every check of it, with its commit row's words "
+                    "(--rehearse); append-only; nothing of a real week")
 SPECS = ((SCHEMA_WEEKS, "formation", [], "Selection arms: each week's lists as they stood before its entry open (selection_arms.py --record); "
           "append-only; the payload is private"),
          (SCHEMA_COMMITS, "formation", [], "Selection arms: the load job of each recorded week and when it ended; append-only"),
@@ -722,7 +740,7 @@ class Weeks(pr.Tables):
     def append(self, table: str, row: Dict[str, Any]) -> Dict[str, Any]:
         """One row, by one load job; that job's id and end are handed back."""
         import archive_symbol_deep as asd
-        spec, receipt = SPEC_PASSES if table == PASSES else SPECS[self.tables.index(table)], {}
+        spec, receipt = {PASSES: SPEC_PASSES, COMPLETIONS: SPEC_COMPLETIONS}.get(table) or SPECS[self.tables.index(table)], {}
         asd.ensure_table(self.session, self.project, self.dataset, table, spec=spec)
         if asd.load(self.session, self.project, self.dataset, self.location, table, None, [row], row["run_id"] or "", schema=spec[0],
                     disposition="WRITE_APPEND", receipt=receipt) != 1:
@@ -1056,13 +1074,38 @@ def keep_pass(io: Weeks, reg: Dict[str, Any], pair: Sequence[Tuple[str, Optional
         raise Stop("the commit of the rehearsal's pass does not say what its load's answer said")
     if ended >= deadline or ended < made - SKEW:
         raise Stop("BigQuery does not say that the rehearsal's pass was there before the entry open")
+    complete(io, f, said[0], deadline, now_fn)
     return f"the pass of both readings is a row of {PASSES}, read back, there by BigQuery's own word {(deadline - ended).total_seconds() / 3600:.1f} hours before the open"
+
+
+def completion_text(row: Dict[str, Any]) -> str:
+    """What a completion binds, as one canonical text: the week, whose run it was, the pass, and the words of the pass's commit row."""
+    return v6.canonical({"formation": str(row["formation"])[:10], **{k: row[k] for k in ("run_id", "code_commit", "pass_run", "pass_sha256", "pass_job_id")},
+                         **{k: pr._iso(pr._ts(row[k])) for k in ("pass_ended_at", "pass_read_at")}}).decode("ascii")
+
+
+def complete(io: Weeks, f: str, commit: Dict[str, Any], deadline: _dt.datetime, now_fn: Callable[[], _dt.datetime]) -> None:
+    """1.1.2: the last row of a rehearsal. commit: the pass's commit row, as it was read back and held against the load's own answer. The row is written
+    after the last check of the pass, so whoever reads it knows that they all held; the pass and its commit alone do not say that. Stops unless it is
+    loaded and read back whole before the entry open."""
+    made = now_fn()
+    if made >= deadline:
+        raise Stop("the entry has opened: the rehearsal's completion is not recorded")
+    row = _row(made, f, pass_run=commit["run"], pass_sha256=commit["payload_sha256"], pass_job_id=commit["job_id"],
+               pass_ended_at=pr._iso(pr._ts(commit["ended_at"])), pass_read_at=pr._iso(pr._ts(commit["made_at"])))
+    row["payload_sha256"] = hashlib.sha256(completion_text(row).encode("ascii")).hexdigest()
+    receipt = io.append(COMPLETIONS, row)
+    back = [r for r in io.rows(COMPLETIONS, f) if r["run"] == row["run"] or r["pass_run"] == row["pass_run"]]
+    if len(back) != 1 or completion_text(back[0]) != completion_text(row) or any(back[0].get(k) != row[k] for k in ("run", "payload_sha256", "script_version")) or pr._ts(back[0]["made_at"]) != pr._ts(row["made_at"]):
+        raise Stop("the rehearsal's completion was not read back whole")
+    if not receipt.get("ended_at") or pr._ts(receipt["ended_at"]) >= deadline:
+        raise Stop("BigQuery does not say that the rehearsal's completion was there before the entry open")
 
 
 def rehearse(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now_fn: Callable[[], _dt.datetime]) -> bool:
     """The whole path twice at one moment, for the weekly reading's few names and then for score v6's reading: the first pass
     must write a new row, the second must find that very row and write nothing. When both have done so, that is recorded
-    (keep_pass()), and only a recorded pass is said to have passed."""
+    (keep_pass()), then that the pass held (complete()), and only then is the rehearsal said to have passed."""
     began, passed, pair = now_fn(), [], []
     for i, (title, source) in enumerate((("the weekly reading", LIMITED), ("score v6's reading", SOURCES[0]))):
         now = began + _dt.timedelta(seconds=i)                     # one moment for both passes, and another for the other source
