@@ -181,4 +181,15 @@ Where `sure_to()` finds no earlier end, the names are now chosen through the ses
 
 The reviewer's suite stands byte for byte in `tests/test_paper_review_c7c524e8.py` (sha256 4fdfb02c...): its 6 cases pass. The case of L24 in which one of two tables goes on is now the two cases that it was: the table that measures the name goes on (red), or the other one does (told to the first one's end). L26: thirty worlds at random, each red exactly where a search without a limit tells that evening, once and in two runs. Outside the repository 500 more worlds, none different; the code of c7c524e8 fails in two of the first 250.
 
-12 deliberate faults, 7 caught. Three change no result: a measured name has its prices to its decision, so the decision's date holds nothing back further; the bound names were asked by `sure_to()` already; and with them the session that the ledger had reached. Two leave out the held-back streams and the closes that stand of them. These are empty in a run's first pass, and no case here meets the limit only in a later one; they stand because the choice has to be the run's own.
+12 deliberate faults, 7 caught. Three change no result: a measured name has its prices to its decision, so the decision's date holds nothing back further; the bound names were asked by `sure_to()` already; and with them the session that the ledger had reached. Two left out the held-back streams and the closes that stand of them; the reviewer's next suite catches both.
+
+## After the review of 2d8dfb61 (26 December; HOLD: 3 of the reviewer's 6 cases failed)
+Both findings stopped a run that could go on; neither gave a wrong purchase.
+
+P1-1, a portfolio that was withdrawn for good still took part in the first choice. The run found out after that choice, and the limit could stop it there. The streams that are withdrawn by the last finished session are now left out from the first choice on, with the closes that stand of a source's own portfolio, and stay out when another stream is held back later.
+
+P1-2, a name that nothing measures. The ordinary path waits for it on the table of its first decision when it has enough days before that; the look at the evenings before the limit counted measured names alone. It now counts such a name too, by the same rule, unless a later decision within the states' reach could move it. It stays unbound.
+
+The reviewer's suite stands byte for byte in `tests/test_paper_review_2d8dfb61.py` (sha256 2e212f73...): its 6 cases pass. L26 has forty more worlds at random: names with holes at their decisions, and ledgers that ran before with a price taken away. Outside the repository 440 more, none different; the code of 2d8dfb61 fails in six of them.
+
+10 deliberate faults, 6 caught. The other four are the rule's own words where no case tells them apart: that the withdrawn closes are kept when another stream is held back later; that the index is left out of the names that nothing measures; exactly as many days before a decision as the average needs; and a decision beyond the states' reach.
