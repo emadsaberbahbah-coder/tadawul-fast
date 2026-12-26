@@ -632,8 +632,9 @@ from zoneinfo import ZoneInfo
 # then what this run can read there. A count beside a day that has passed
 # under another header, and a count of nought that is a number and stands
 # alone in its row, were dropped while the plan held a purchase back by them.
-# After its review of b989a776: an amount on the tab is read as the plan reads
-# it too (_sheet_amount): "$8.13" and "8.13 USD" were none.
+# After its reviews of b989a776 and 334dd86e: an amount on the tab is read as
+# the plan reads it too (_sheet_amount, daily_plan.dividend_amount): "$8.13"
+# and "8.13 USD" were none, and 1.00E+01, which is ten, was one.
 # Without the record of the cut the lane is 1.3.0's, request for request.
 # Added: 10 (dividend_record, known_dividends, prior_div_rows, dividend_read,
 # dividend_publish, also_ahead, also_said, _div_table, page_exdivs, counted).
@@ -1611,12 +1612,13 @@ def _sheet_day(value: Any) -> Optional[str]:
 
 def _sheet_amount(value: Any) -> Optional[float]:
     """An amount that a CELL OF THE DIVIDEND TAB holds, read AS THE DAILY PLAN
-    READS IT (daily_plan.num), or None. P1-1 of ChatGPT's review of b989a776:
-    "$8.13" and "8.13 USD" held a purchase back at the plan and were no
-    amount to this run, so the 0.05 of an older record was all that was left
-    of the day. Without a sign: a dividend in brackets is one. The numbers of
-    the supplier's answers keep their own reading (_to_num). PURE."""
-    n = _plan().num(value)
+    READS IT (daily_plan.dividend_amount), or None. P1-1 of ChatGPT's review
+    of b989a776: "$8.13" and "8.13 USD" held a purchase back at the plan and
+    were no amount to this run, so the 0.05 of an older record was all that
+    was left of the day; P1-1 of its review of 334dd86e: 1.00E+01 is ten.
+    Without a sign: a dividend in brackets is one. The numbers of the
+    supplier's answers keep their own reading (_to_num). PURE."""
+    n = _plan().dividend_amount(value)
     return None if n is None else abs(n)
 
 

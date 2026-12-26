@@ -27,7 +27,7 @@ import pytest
 
 httpx = pytest.importorskip("httpx")
 
-from core.symbols.security import venue_code  # noqa: E402
+from core.symbols.security import explicit_us, venue_code  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -373,7 +373,7 @@ def _calendar(credentials, captured, respond, split="", venue="", suffix="", cod
         "_env_str": lambda name, default="": {"TFB_CALENDAR_SPLIT_404": split,
             "TFB_CALENDAR_VENUE_BATCHES": venue, "TFB_CALENDAR_SUFFIX_MAP": suffix}.get(name, default),
         "_client": lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
-        "_calendar_code": venue_code}                                         # 2026-12-25: the provider takes the rule from core/symbols/security.py
+        "_calendar_code": venue_code, "_explicit_us": explicit_us}            # 2026-12-25: the provider takes the rule from core/symbols/security.py
     # 2026-10-27: v1.3.2 adds the venue-batch / exchange-code helpers (both
     # gates read '' here = off, the v1.3.1 path).
     return _definitions("core/providers/calendar_provider.py",

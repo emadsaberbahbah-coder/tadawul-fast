@@ -1762,6 +1762,22 @@ def num(v: Any) -> Optional[float]:
     return x
 
 
+_AMOUNTS = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+
+def dividend_amount(v: Any) -> Optional[float]:
+    """1.40.0 [DIVIDEND-EVIDENCE] PURE: what a CELL OF THE DIVIDEND TAB says is paid for a share - the one reader of it for the plan (read_calendar,
+    dividend_rows) and for the calendar's next run (run_calendar_sync). As num() reads a formatted cell ('$8.13', '8.13 USD', '(8.13)'), with two
+    things that it does not know. A number has its exponent: the sheet shows ten as 1.00E+01, num() took the 1 of it, and a dividend of ten was
+    less than the 5 of an older record (P1-1 of ChatGPT's review of 334dd86e). And of several numbers in the cell the largest one speaks, not the
+    first: what is adverse stands. None when the cell carries none."""
+    if not isinstance(v, str):
+        return num(v)
+    s = v.replace(",", "").replace("\u2212", "-").strip()
+    x = max((max(-1e12, min(1e12, float(n))) for n in _AMOUNTS.findall(s)), key=abs, default=None)      # a finite number: the record is written with it
+    return x if x is None or not (s.startswith("(") and s.endswith(")")) else -x
+
+
 _WHOLE_NUMBER = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
 
 
@@ -2226,7 +2242,7 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
             if sym:
                 e = out.setdefault(sym, {"earn_days": None, "exdiv_days": None, "div_amount": None})
                 e["exdiv_days"] = _days_until(cell(r, col.get("Ex-Div Date")), cell(r, col.get("Days To ExDiv")), today)
-                e["div_amount"] = num(cell(r, col.get("Amount")))
+                e["div_amount"] = dividend_amount(cell(r, col.get("Amount")))
     return out
 
 
@@ -2647,7 +2663,7 @@ def dividend_rows(div: Sequence[Sequence[Any]]) -> Dict[str, List[Tuple[Optional
     for r in list(div)[h + 1:] if h is not None else ():
         sym = text(cell(r, col.get("Symbol"))).upper()
         if sym:
-            out.setdefault(plan_publication.security_key(sym), []).append((parse_date(cell(r, col.get("Ex-Div Date"))), num(cell(r, col.get("Amount"))), text(cell(r, col.get("Currency"))).upper()))
+            out.setdefault(plan_publication.security_key(sym), []).append((parse_date(cell(r, col.get("Ex-Div Date"))), dividend_amount(cell(r, col.get("Amount"))), text(cell(r, col.get("Currency"))).upper()))
     return out
 
 

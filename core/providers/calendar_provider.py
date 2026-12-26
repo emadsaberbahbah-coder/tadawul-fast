@@ -43,7 +43,10 @@ QQA.L is QQA.LSE's own, and QQA.IS is not the US class share QQA.IS.US.
 AFTER ITS REVIEWS OF 47d06934 AND b989a776: and never by what the pages'
 normalizer makes of it - a share's bare NG was natural gas, and LSE:QQA was
 QQA.US - while a name that says it is an index, a pair, a coin or a future is
-one: QQA.INDX is no class of QQA.
+one: QQA.INDX is no class of QQA. After its review of 334dd86e the REQUEST of a
+page's name has its exchange before anything is made of it as well (page_word):
+NYSE:NG is asked about as NG.US, and LINK-B.DE where LINK.B.DE is. An answer is
+held to its letters as before.
 Added: 7 (_div_requests, _div_read, _div_foreign, _div_error, _div_details_of,
 _div_detail_on, fetch_next_exdiv_report). Removed: 0.
 
@@ -699,10 +702,7 @@ def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
         if _is_ksa(sym):
             ksa.append(sym)
             continue
-        try:
-            code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
-        except Exception:
-            code = ""
+        code = _request_code(sym, False)                                     # v1.6.0: by the one rule for the pages' names; a venue of the calendar's own is _earnings_codes()'s
         if code:
             code_map.setdefault(code, sym)
     return code_map, ksa
@@ -1484,7 +1484,7 @@ def _earnings_codes(code_map: Dict[str, str]
     alias: Dict[str, str] = {}
     counts: Dict[str, int] = {}
     for code, orig in code_map.items():
-        cal = _calendar_code(code, str(orig or "").strip().upper().endswith(".US"))      # (P1-4 of 013bbe3c: _explicit_us, said here)
+        cal = _calendar_code(code, _explicit_us(orig))                       # (P1-4 of 013bbe3c)
         if cal != code:
             alias.setdefault(code, orig)
             rule = code.split(".", 1)[1] + "->" + cal.split(".", 1)[1]

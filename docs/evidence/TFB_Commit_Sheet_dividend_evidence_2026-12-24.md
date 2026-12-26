@@ -72,6 +72,15 @@ P1-3, QQA.B.L was another security than QQA-B.L, and the dividend of the one was
 
 A further 3,000 random edits, with amounts and currencies written in these ways, lost no dividend and made no amount smaller.
 
+## After the review of 334dd86e (HOLD: 18 of the reviewer's 43 cases failed)
+P1-1, a regression of 334dd86e: a dividend of ten that the sheet shows as 1.00E+01 was one. `num` takes the first number that it finds, without its exponent. `daily_plan.dividend_amount` is now the one reader of a dividend's cell, for the plan's two readers of the tab and for the run's. A number has its exponent (1.00E-02 is 0.01), with a currency beside it or without. Of several numbers in one cell the largest speaks, where the first one did. `num`, which reads every other cell of the workbook, and the reading of the provider's answers are unchanged.
+
+P1-2, a name of the workbook that says its exchange. The shared normalizer drops the exchange from NYSE:NG and then reads natural gas, and from NASDAQ:QQA-L, and then reads London; the dividend under that name was another security's, and the share was bought. `page_word` in `core/symbols/security.py` now gives a page's name its exchange before the normalizer makes anything of it: each prefix that the normalizer knows by its own meaning (an exchange, or a kind of instrument) and the other names of the US exchanges, a suffix that says a US exchange (QQA.N, QQA.NASDAQ, QQA US), and a class as brokers write it (QQA B, QQA/B). A ticker with nothing beside it is a share of the United States by the pages' own convention, also where a metal, a coin or an index has the same letters. NG=F, NG.COMM, LINK-USD, ^DJI, CRYPTO:LINK and LSE:QQA stay what they say. A case holds the table to the normalizer's own prefixes. The names in the provider's answers are read by `names_asked` alone, as before: NYSE:QQA in an answer is nobody's.
+
+P1-3, LINK-B.DE and LINK.B.DE were asked about on two exchanges. The normalizer translates the exchange for most tickers and lets one whose letters are also a coin's or a metal's through as it stands. `request_code` now translates the last part itself, for every ticker, and the provider's requests are made by it, for the reports as for the dividends.
+
+On the calendar's page of 26 December every name says its exchange, and none of its 178 requests changes. Another 3,000 random edits, with these names and amounts, lost no dividend and made no amount smaller.
+
 ## What it does not cover
 - The rebound list's names are not on the calendar's pages; the list keeps its own rules.
 - With `TFB_PLAN_PUBLICATION` off nothing of this is read: the lane is version 1.3.0's, request for request.
@@ -80,7 +89,7 @@ A further 3,000 random edits, with amounts and currencies written in these ways,
 The first cut after the merge needs a record of a calendar run on the merged code; until then the main list's day is technical. Merge after a day's receipt and before the calendar's run (05:15 UTC by its schedule, about 12:15 UTC in practice).
 
 ## Tests
-`tests/test_dividend_evidence.py`: 846 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py`, `_47d06934.py` and `_b989a776.py`: the reviewer's 23, 19, 17, 16, 12, 31 and 30, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088..., 8ac0d184...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15, 32 and 21 of the seven corrections.
+`tests/test_dividend_evidence.py`: 1160 cases from the provider's real code to the receipt, 60 of them chains of ten runs at random and 80 a random hand on the two pages between two runs. `tests/test_dividend_review_10c21c5a.py`, `_5bdf9f08.py`, `_577ef970.py`, `_d5b16476.py`, `_4872a6e5.py`, `_47d06934.py`, `_b989a776.py` and `_334dd86e.py`: the reviewer's 23, 19, 17, 16, 12, 31, 30 and 43, byte for byte (sha256 1ab3f859..., 5407c7e0..., 29db8e38..., 95db3ccf..., ac6e29e8..., fa9f6088..., 8ac0d184..., 9086fc1f...). Deliberate faults, all caught: 34 of the first version, 41, 26, 31, 23, 15, 32, 21 and 34 of the eight corrections.
 
 ## Rollback
 Revert the commit: the five scripts and the new module go together.

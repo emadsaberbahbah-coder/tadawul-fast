@@ -946,7 +946,7 @@ def test_d9_what_the_plan_goes_by_in_a_row_of_the_tab_is_asked_first(monkeypatch
     assert got or saw["QQB.US"] - ({("days", 0)} if str(day).endswith("08") else set()) <= kept_of(said, "QQB.US")      # a nought of the last run's own day: that dividend has gone ex
 
 
-@pytest.mark.parametrize("amount", [8.13, "8.13", "$8.13", "8.13 USD", "USD 8.13", "8.13 usd a share", "(8.13)", -8.13, "\u20ac 8.13", "8.13\u00a0USD", "8.13*", "8.13 + 0.05"])
+@pytest.mark.parametrize("amount", [8.13, "8.13", "$8.13", "8.13 USD", "USD 8.13", "8.13 usd a share", "(8.13)", -8.13, "\u20ac 8.13", "8.13\u00a0USD", "8.13*", "8.13 + 0.05", "8.13E+00", "0.05 + 8.13", "813e-2 USD"])
 @pytest.mark.parametrize("money", ["USD", " usd ", "", "TWD"])
 @pytest.mark.parametrize("day,then", [("2026-11-12", {}), ("2026-11-12", {"QQB.US": [paying("2026-11-12", 0.05)]}), ("11/12/2026", {}), ("", {})])
 def test_d9_an_amount_on_the_tab_is_read_as_the_plan_reads_it(monkeypatch, tmp_path, amount, money, day, then):
@@ -960,7 +960,7 @@ def test_d9_an_amount_on_the_tab_is_read_as_the_plan_reads_it(monkeypatch, tmp_p
     assert said["least"]["QQB.US"] == [["2026-11-12", 8.13, money.strip().upper()]]
 
 
-@pytest.mark.parametrize("amount,money", [(0.05, "USD"), ("$0.05", "usd"), (0.03, "USD"), ("", "USD"), (0.05, "TWD"), (0.05, ""), ("see note", "")])
+@pytest.mark.parametrize("amount,money", [(0.05, "USD"), ("$0.05", "usd"), (0.03, "USD"), ("", "USD"), (0.05, "TWD"), (0.05, ""), ("see note", ""), ("5.00E-02", "USD"), ("4E-2", "USD")])
 def test_d9_what_says_no_more_than_the_record_leaves_it(monkeypatch, tmp_path, amount, money):
     code, _saw, said, _p, tab, _w = edited(monkeypatch, tmp_path, {"QQB.US": [paying("2026-11-12", 0.05)]}, {}, lambda page, tab: tab[1].__setitem__(slice(3, 5), [amount, money]))
     assert code == 0 and said["known"]["QQB.US"] == [["2026-11-12", 0.05, "USD"]] and tab[1][1:5] == ["2026-11-12", 3, 0.05, "USD"]
@@ -974,7 +974,7 @@ def random_edit(rnd, page, tab):
         grid = rnd.choice([page, tab])
         h = next((i for i, r in enumerate(grid) if "Symbol" in r), 0)
         if what == 0 and tab is grid:
-            one = drow(rnd.choice(["QQB.US", "QQB", "QQA.US"]), day(), rnd.choice([8.13, "", 0.3, "$8.13", "8.13 USD", "(8.13)", "about 0.3", "0.3 usd"]))
+            one = drow(rnd.choice(["QQB.US", "QQB", "QQA.US", "NYSE:QQB", "QQB.N"]), day(), rnd.choice([8.13, "", 0.3, "$8.13", "8.13 USD", "(8.13)", "about 0.3", "0.3 usd", "8.13E+00", "1.00E+01", "3E-1"]))
             one[4] = rnd.choice([one[4], one[4], "usd ", "", "TWD"])
             tab.append([*one[:2], rnd.choice([one[2], 0, 1, 2, 3]), *one[3:]][:rnd.choice([3, 10])])
         elif what == 1:
@@ -1086,6 +1086,96 @@ def test_d10_a_listing_and_the_share_class_of_its_letters_keep_their_own(monkeyp
     answers_["QQA-%s.US" % suffix] = [paying("2026-11-12", 8.13, code=listing)]
     _c, _g, _t, said, *_r = ran(monkeypatch, tmp_path, answers_, main=(listing, share))
     assert said["answered"] == [listing] and share in said["unread"] and {k: [d[0] for d in v] for k, v in said["known"].items()} == {listing: ["2026-11-20"]}, said
+
+
+# ----------------------------------------------------------------------------- D11: what an amount and a name of the workbook say by themselves
+SAYS = [(8.13, 8.13), ("8.13", 8.13), ("1.00E+01", 10.0), ("1.00e+01 USD", 10.0), ("$1.2E+01", 12.0), ("1.00E+01USD", 10.0), ("1E1", 10.0), ("1.00E-02", 0.01), ("1.00E\u221202", 0.01), ("1,250.50", 1250.5), ("1.2505E+03", 1250.5), ("(8.13)", -8.13),
+        ("-8.13", -8.13), ("(1.00E+01)", -10.0), ("0.05 + 8.13", 8.13), ("-8.13 + 0.05", -8.13), ("Q4 8.13", 8.13), ("8.13 EUR", 8.13), ("8.13E", 8.13), ("1E+400", 1e12), ("0", 0.0), (0, 0.0), ("", None), ("see note", None), (None, None), (True, None)]
+
+
+@pytest.mark.parametrize("cell,amount", SAYS)
+def test_d11_one_reader_of_a_dividends_amount(cell, amount):
+    """P1-1 of 334dd86e: "Recognize a complete valid scientific number before using the existing formatted-cell interpretation. Include a negative exponent control. 1.00E-02 must mean 0.01"."""
+    days = [DIV, ["QQA.US", "2026-11-12", 2, cell, "USD"]]
+    assert dp.dividend_amount(cell) == amount == dp.dividend_rows(days)["QQA.US"][0][1] == dp.read_calendar([], days, DAY)["QQA.US"]["div_amount"]
+    assert sync._sheet_amount(cell) == (None if amount is None else abs(amount)) and dp.num("1.00E+01") == 1.0      # the reader of every other cell is as it was
+
+
+WORDS = sorted(w for w in {*N.COMMODITY_CODES, *N.CRYPTO_COMMON, *N.INDEX_COMMON, *N.FIAT_CODES, "QQA", "F", "IS"} if security._SHARE.fullmatch(w))
+
+
+@pytest.mark.parametrize("word", WORDS)
+def test_d11_a_ticker_with_nothing_beside_it_is_a_share_of_the_united_states(word):
+    """P1-2 of 334dd86e: "Resolve an explicit worksheet venue before asset-class inference" - and P1-1 of ecee1f95, of a lot that a person typed. What says that it is something else, or
+    listed elsewhere, is another security."""
+    own = word + ".US"
+    for name in (word, own, word.lower(), "NYSE:" + word, "nasdaq: " + word, " OTC:%s " % own, "NYSE:%s.N" % word, "NYSEARCA:" + word, word + " US", word + " us equity", "NYSE:%s US" % word, "STOCK:" + word, "TICKER:" + word, "ETF:" + word, *(word + "." + x for x in (*security._SAYS_US, *security._NOISE))):
+        assert security.request_code(name) == own == security.security_key(name) and security.explicit_us(name), name
+    for name in (*(x + ":" + word for x, says in security._BEFORE.items() if says != "US"), *(word + "." + x for x in ("L", "TO", "DE", *security._KINDS) if x not in security._NOISE), word + "=F", word + "=X", "^" + word, word + "-B", word + " B"):
+        assert security.security_key(name) != own, name
+    for c in ("-B", ".B", "/B", " B"):
+        assert {security.security_key(x + word + c + y) for x in ("", "NYSE:", "OTC: ") for y in ("", " US")} == {word + ".B.US"} == {security.security_key(word + "-B.US"), security.security_key(word + ".B.US")}
+    assert security.security_key(word + "-USD") == (word + ".USD" if word in N.CRYPTO_COMMON or word in N.FIAT_CODES else word + ".USD.US")      # a pair is a pair
+
+
+def test_d11_every_prefix_of_the_normalizer_has_its_meaning():
+    others = {x + ":" for x in (*security._BEFORE, *security._NOISE)} - {*N.COMMON_PREFIXES}
+    assert {*N.COMMON_PREFIXES} - {x + ":" for x in (*security._BEFORE, *security._NOISE)} == {"TADAWUL:"} and {security._BEFORE[x[:-1]] for x in others} == {"US"} and set(security._BEFORE.values()) <= {x[1:] for x in N.EXCHANGE_SUFFIXES} | set(security._KINDS)
+    assert set(security._SAYS_US) == {x[1:] for x, land in N.EXCHANGE_SUFFIXES.items() if land == "US"} and security._SAYS_US[0] == "US"
+    same = [("LSE:QQA", "QQA.L", "QQA.LSE", "LSE:QQA.L", "LSE:QQA.LSE"), ("TSX:QQA", "QQA.TO"), ("ASX:QQA", "QQA.AU", "ASX:QQA.AU"), ("HKEX:0700", "0700.HK"), ("SGX:QQA", "QQA.SI"), ("B3:QQA", "QQA.SA"), ("LSE:QQA-B", "LSE:QQA.B", "QQA-B.L"),
+            ("NASDAQ:QQA-L", "QQA-L", "QQA-L.US", "NASDAQ:QQA.L", "QQA.L.US"), ("NASDAQ:QQA-C", "QQA-C.US"), ("NYSE:QQA.IS", "QQA.IS.US", "QQA.IS.N", "QQA.IS.NASDAQ"), ("TADAWUL:2222", "2222", "2222.SR", "2222.TADAWUL"), ("CRYPTO:LINK", "LINK.CC"), ("COMM:NG", "NG.COMM"), ("INDEX:DJI", "DJI.INDX"),
+            ("STOCK:QQA.L", "QQA.L")]
+    keys = [{security.security_key(x) for x in names} for names in same]
+    assert all(len(k) == 1 for k in keys) and len(set.union(*keys)) == len(same) - 1, keys      # the last is the first
+    assert [security.security_key(x) for x in ("", None, " ", "NYSE:", ":", "NYSE: ")] == ["", "", "", "NYSE:", ":", "NYSE:"] and security.request_code("NYSE:") == ""
+
+
+@pytest.mark.parametrize("yahoo,code", sorted(N._YAHOO_TO_EODHD_SUFFIX.items()))
+@pytest.mark.parametrize("ticker", ["QQA", "LINK", "NG", "DJI", "BTC", "F"])
+def test_d11_the_exchange_is_translated_whatever_the_ticker(monkeypatch, ticker, yahoo, code):
+    """P1-3 of 334dd86e: "Apply the shared Yahoo-to-provider venue translation to the final component consistently, including when an earlier normalization stage passed through a
+    special-looking ticker" - in the request that is made, for the reports and for the dividends, as in the identity."""
+    for c in ("", "-B", ".B", "-WS", ".PR.A"):
+        name, want = ticker + c + ".", (ticker + c).replace("-", ".") + "." + code
+        assert security.security_key(name + yahoo) == security.security_key(name.replace("-", ".") + yahoo) == security.security_key(name + code) == want
+        for venues in ("on", "off"):
+            monkeypatch.setenv("TFB_CALENDAR_SUFFIX_MAP", venues)
+            assert list(cp._split_symbols([name + yahoo])[0]) == [name + code] == list(cp._div_requests([name + yahoo], True)[0]) == list(cp._earnings_codes(cp._split_symbols([name + yahoo])[0])[0])
+
+
+def test_d11_the_request_is_the_securitys(monkeypatch):
+    monkeypatch.setenv("TFB_CALENDAR_SUFFIX_MAP", "on")
+    names = ["NYSE:NG", "NG", "NG.US", "NASDAQ:QQA-L", "QQA.L", "NASDAQ:QQA.IS", "QQA.IS", "NG=F"]
+    codes = {"NG.US": names[:3], "QQA-L.US": names[3:4], "QQA.LSE": names[4:5], "QQA-IS.US": names[5:6], "QQA.IS": names[6:7], "NG=F": names[7:]}
+    assert cp._div_requests(names, True)[0] == codes
+    for name in names:
+        assert list(cp._earnings_codes(cp._split_symbols([name])[0])[0]) == [security.request_code(name)]
+    assert [cp._fallback_is_its_own(n) for n in ("NG.US", "DJI.US", "LINK.US", "QQA.US", "QQA-B.US", "QQA.L.US", "QQA.IS.US", "QQA.C.US")] == [True] * 5 + [False] * 3      # Yahoo's NG is the share: gas is NG=F there
+
+
+@pytest.mark.parametrize("named", ["NYSE:%s", "NASDAQ:%s", "STOCK:%s", "%s.NYSE", "%s.N", "%s.OQ", "NYSE:%s.US"])
+@pytest.mark.parametrize("ticker", ["QQA", "NG", "LINK", "QQA-B"])
+def test_d11_an_answer_is_held_to_its_letters_as_before(ticker, named):
+    """The same review: "Keep the supplier's answer contract strict ... It does not authorize accepting prefixed identifiers in supplier answers"."""
+    assert not security.names_asked(named % ticker, ticker + ".US") and security.names_asked(ticker, ticker + ".US")
+
+
+@pytest.mark.parametrize("ticker,named,holds", [
+    *[(t, n % t, True) for t in ("QQA", "NG", "LINK", "DJI") for n in ("%s", "%s.N", "%s.NASDAQ", "STOCK:%s", "nyse: %s", "OTC:%s.US")], *[("QQA-B", n, True) for n in ("QQA B", "QQA/B", "QQA.B", "NYSE:QQA B", "NYSE:QQA.B")],
+    *[(t, n % t, False) for t in ("QQA", "NG", "LINK") for n in ("%s=F", "%s.COMM", "%s.CC", "CRYPTO:%s", "INDEX:%s", "%s.L", "LSE:%s", "TSX:%s", "%s-B", "%sB.US")], ("LINK", "LINK-USD", False), ("DJI", "^DJI", False)])
+def test_d11_a_row_of_the_tab_holds_the_security_that_it_says(monkeypatch, tmp_path, ticker, named, holds):
+    """A hand adds a dividend of tomorrow under a name of its own. The plan of that hour holds the purchase, and so does the one after the next run, whose provider names no dividend; under
+    the name of another security neither does."""
+    from tests.test_dividend_review_5bdf9f08 import turn  # noqa: PLC0415
+    S.one_seat(monkeypatch)
+    sym = ticker + ".US"
+    other = lambda rows: [[sym if x == "QQA.US" else x for x in r] for r in rows]  # noqa: E731
+    monkeypatch.setattr(S, "SOURCES", other(S.SOURCES))
+    old = turn(monkeypatch, tmp_path, {}, names=(sym, "QQB.US"))
+    old[1].append(drow(named, "2026-11-12"))
+    for grid, tab, saved in (old, turn(monkeypatch, tmp_path, {}, old, names=(sym, "QQB.US"))):
+        b = S.tabs(qual=other(S.both(80, 60)), cal=grid, run_of=saved, Dividend_Events=Sheet(tab))
+        assert S.run(b, monkeypatch=monkeypatch) == 0 and (S.kinds(b)[sym] == "PICK") is not holds, S.held(b)
 
 
 def test_d5_from_the_request_to_the_receipt(monkeypatch, tmp_path):
