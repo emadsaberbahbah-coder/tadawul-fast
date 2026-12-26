@@ -52,7 +52,7 @@ from scripts import today_action_plan as tap
 from tests import test_daily_plan_v1310_rebound as RB
 from tests import test_decision_receipt as T
 from tests.test_daily_plan import K, NOW, OK_LINE, QH, ROOT, Sheet, _env, board, book, lots, qrow  # noqa: F401  (_env: autouse)
-from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, record, run
+from tests.test_plan_publication import ANSWERED, CAL_HEAD, LEADERS, NO_DATE, div_said, record, run
 
 TODAY = NOW.astimezone(dp.RIYADH).date()                                  # 2026-11-10; the cut is at 10:00 Riyadh
 HEAD = list(pp.TABLES["Global_Markets"])
@@ -125,7 +125,7 @@ def made(cal, at="2026-11-09T12:17:00Z", pages=("Top_10_Investments", "My_Portfo
     """The record that the calendar's run leaves of the page `cal` (_Run_calendar_sync): written a minute after its notes' time, 9 Nov
     15:16 Riyadh - 18.7 hours before the cut."""
     when = dt.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    said = dict({"harvest": {"at": "2026-11-09 15:16", "pages": {p: 2 for p in pages}, "symbols": 2, "keys": "ab" * 32, "reports": reports}}, **change)
+    said = dict({"harvest": {"at": "2026-11-09 15:16", "pages": {p: 2 for p in pages}, "symbols": 2, "keys": "ab" * 32, "reports": reports, "dividends": div_said([r[0] for r in cal[1:]])}}, **change)
     return pp.producer_record("calendar_sync", {"TFB_CALENDAR_ENABLED": "1"}, ROOT, when, cal, said)
 
 
@@ -769,12 +769,14 @@ def test_s4_the_receipt_measures_the_absence_again(monkeypatch):
         assert pp.technical(cut) == {"primary": word}                         # and QQB waited as "not asked"
     cut = copy.deepcopy(record(b)["cut"])
     for sym in ("QQA.US", "QQB.US"):
-        cut["considered"]["primary"][sym]["earn_needed"] = False               # a name that another rule had turned away rests on nothing of the calendar
+        cut["considered"]["primary"][sym].update(earn_needed=False, dividend=dict(cut["considered"]["primary"][sym]["dividend"], needed=False))               # a name that another rule had turned away rests on nothing of the calendar
     cut["evidence"]["calendar"]["producer"] = None
     assert pp.technical(cut) == {"primary": ""}
     cut = copy.deepcopy(record(b)["cut"])                                     # a block needs no page of anybody's: it is the one word that stands without
     cut["considered"]["primary"]["QQA.US"].update(earn="BLOCK", earn_eligible=False)
     cut["considered"]["primary"]["QQB.US"]["earn_needed"] = False
+    for sym in ("QQA.US", "QQB.US"):
+        cut["considered"]["primary"][sym]["dividend"]["needed"] = False        # ... and where the report blocks, nothing rests on the dividend (daily_plan 1.40.0)
     cut["evidence"]["calendar"]["producer"] = None
     assert pp.technical(cut) == {"primary": ""}
 
@@ -967,7 +969,7 @@ def test_s5_a_cut_that_does_not_say_is_held_as_one_that_needed_it():
 
 
 def test_s5_the_earnings_evidence_of_the_main_list():
-    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
+    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "dividend": T.CLEARED, "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
     seen = lambda **x: {"considered": {"primary": {"QQA.US": ok, "QQZ.US": dict(ok, **x)}, "rebound_list": {"QQF.US": {"price": 30.0, "quote_at": "2027-01-04T07:55:00Z"}}}}  # noqa: E731
     assert day(seen())[0] == day(seen(earn="UNKNOWN"))[0] == day(seen(earn="BLOCK"))[0] == {"primary": "BUY", "rebound_list": "NO BUY"}
     assert day(seen(earn="UNKNOWN", earn_failed=True, earn_needed=False))[0] == {"primary": "BUY", "rebound_list": "NO BUY"}      # another rule had turned the name away
@@ -1939,7 +1941,7 @@ def test_t4_a_reading_without_an_index_is_an_answer_and_one_that_contradicts_its
 
 
 def test_t4_a_fault_of_the_test_itself_is_a_fault_of_the_day_only_when_the_test_decides():
-    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
+    ok = {"price": 50.0, "quote_at": "2027-01-04T07:55:00Z", "row_at": "2027-01-04T07:55:00Z", "dividend": T.CLEARED, "earn": "CLEAR", "earn_failed": False, "earn_needed": True, "earn_seen": "2027-01-03 15:16", "earn_asked": "2027-01-03 15:16"}
     test = {"verdict": "FAIL", "rose": None, "beat": 52.0, "calls": 120, "fault": "the record's row of calls like it has no share that rose", "decides": True}
     seen = lambda t, list_=None: {"considered": {"primary": {"QQA.US": dict(ok, retest=t)}, "rebound_list": list_ or {}}}  # noqa: E731
     word = "a name back after a loss was to be judged by a profit test whose numbers were not there"
@@ -2025,19 +2027,21 @@ def test_t5_the_receipt_measures_every_clearance_again_at_the_cuts_own_time(monk
     assert pp.technical(late) == {"primary": date_word}
     edge = copy.deepcopy(record(b)["cut"])
     edge["at"] = "2026-11-11T00:16:00Z"                                        # 36 hours to the minute: the last of them is inside
+    for x in edge["considered"]["primary"].values():
+        x["dividend"]["on"] = "2026-11-11"                                    # the day that its dividends are counted from is the cut's own (daily_plan 1.40.0)
     assert pp.technical(edge) == {"primary": ""}
 
 
 # ----------------------------------------------------------------------------- S6
 def test_s6_pins_and_ci():
-    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__, fr.__version__) == ("1.39.0", "1.1.0", "1.0.3", "1.3.5", "1.0.2")
-    assert '__version__ = "1.5.0"' in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8")      # read, not imported: this suite runs without an HTTP library
+    assert (dp.__version__, pp.__version__, R.__version__, sync.__version__, fr.__version__) == ("1.40.0", "1.1.1", "1.0.4", "1.3.6", "1.0.2")
+    assert '__version__ = "1.6.0"' in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8")      # read, not imported: this suite runs without an HTTP library
     assert "[SELECTION-EVIDENCE]" in dp.__doc__ and "fa11e129" in dp.__doc__ and "fa11e129" in pp.__doc__ and "fa11e129" in R.__doc__
     assert all("5b57d31b" in (m.__doc__ or "") for m in (dp, pp, R, fr, paper_book)) and "5b57d31b" in (ROOT / "scripts/run_calendar_sync.py").read_text(encoding="utf-8")
     assert "5b57d31b" in (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8") and paper_book.__version__ == "1.9.1"
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert all(p in pins for p in ('("daily_plan", "1.39.0", ', '("plan_publication", "1.1.0", ', '("decision_receipt", "1.0.3", ', '("run_calendar_sync", "1.3.5", ',
-                                   '("forecast_record", "1.0.2", ', '("core.providers.calendar_provider", "__version__", "1.5.0",', '("paper_book", "1.9.1", '))
+    assert all(p in pins for p in ('("daily_plan", "1.40.0", ', '("plan_publication", "1.1.1", ', '("decision_receipt", "1.0.4", ', '("run_calendar_sync", "1.3.6", ',
+                                   '("forecast_record", "1.0.2", ', '("core.providers.calendar_provider", "__version__", "1.6.0",', '("paper_book", "1.9.1", '))
     cal_wf = (ROOT / ".github/workflows/calendar_sync.yml").read_text(encoding="utf-8")      # the calendar's run leaves its record: one command, after a run that wrote
     assert 'if [[ "$MODE" == "--write" ]]; then python scripts/plan_publication.py --producer calendar_sync; fi' in cal_wf and cal_wf.index("python scripts/run_calendar_sync.py $MODE") < cal_wf.index("--producer calendar_sync; fi")
     assert "scripts/decision_receipt.py" in pp.FILES and set(pp.PRODUCERS) == {"exit_plan", "rebound_watch", "calendar_sync"} and R.PRODUCERS == ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan", "calendar_sync")

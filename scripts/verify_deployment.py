@@ -256,7 +256,7 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # codes for the calendar, both gated).
     # 2026-11-03 (same rule): 1.3.2 -> 1.4.0 (fetch_next_exdiv_detail, additive;
     # its only caller is run_calendar_sync 1.3.0 behind TFB_CAL_DIVIDENDS).
-    ("core.providers.calendar_provider", "__version__", "1.5.0",
+    ("core.providers.calendar_provider", "__version__", "1.6.0",
      "calendar provider"),
     # v1.0.16: was ("ENGINE_VERSION", "") -> always INFO, never enforced. The
     # attribute does not exist in that module (only __version__), so the read
@@ -397,7 +397,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-06 (pin only): 1.3.1 -> 1.3.2 (no holding in the public job log: yfinance's own error lines off,
     # the calendar provider's rejected codes printed as a count; the tab is unchanged).
     # 2026-12-23 (pin only): 1.3.2 -> 1.3.3 (a run whose provider gave nothing says so on the rows it carries; daily_plan 1.38.0 reads it).
-    ("run_calendar_sync", "1.3.5", "calendar sync"),
+    ("run_calendar_sync", "1.3.6", "calendar sync"),
     # 2026-10-27 (C8 Phase 1; pin only): the read-only BigQuery archive.
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the _News_LLM tab, the language
     # model's reading of the news gate's headlines).
@@ -749,7 +749,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-18 (pin only): 1.35.2 distinguishes pending from completed comparisons.
     # 2026-12-23 (pin only): 1.37.0 -> 1.38.0 [SELECTION-EVIDENCE] (a forecast record that is not whole, a score that is no number and an earnings
     # calendar that failed are no pass).
-    ("daily_plan", "1.39.0", "daily plan"),   # 2026-12-08: 1.35.0 [TRIAL] the registered upside trial - the plan decided at 15 % and at 30 %, labelled at each cut (observe); 1.34.0 [FILL-WINS][REVOKE-REPORT][MONEY-LINE][EXEMPT] a bought pick reads EXECUTED though withdrawn, a rebound pick is withdrawn on a fresh report drop, a withdrawn pick leaves the money line (CG-22..24, CG-48); 1.33.0 [US-LISTING] a USD name is bought only as a .US listing (CG-11);   # 2026-12-08: 1.32.0 [REBOUND-SAFE][REVOKE][NAV-SCOPE] no STRONG_SELL / AVOID or risk 70+ name from the second source, a frozen pick withdrawn after the cut, the broker account's own value;   # 2026-12-07: 1.31.0 [REBOUND] a second source of names in a weak or shocked market (TFB_PLAN_REBOUND); 1.30.0 [SECTOR-DAY] one name a sector a day (TFB_PLAN_SECTOR_DAY_MAX); 1.29.0 [DEEP-RISE][STATE-UNREAD] half the size on a first rise from a deep fall and on a state not read; 1.28.0 [STOP-MATCH] sized and ticketed on the Exit Plan's stop   # 2026-12-06: 1.27.0 [STATE] the buy rule and the risk limit follow the market's state; 2026-12-03: 1.25.0 [COST] a ticket whose round-trip commission is over the limit waits (observe); 1.24.0 [PROFIT-TEST] the re-entry test reads the chance of profit (observe); 2026-12-02: 1.23.0 [SEAT-WAIT] a seat the main page has not sized waits (observe); 1.22.0 [RE-ENTRY-TEST] a name back after a loss is tested (observe); 1.21.0 [CHOICE][RE-ENTRY] two labels (observe); 1.20.0 [LOT-AT-COST] a holding not priced yet counts at its cost (observe); 2026-12-01: 1.19.0 [LOSS-LIMIT] the account's own loss limit (observe); 1.18.0 [CONFIRM][GROUP-CAP][READY] off in the code, observe in the workflow; 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
+    ("daily_plan", "1.40.0", "daily plan"),   # 2026-12-08: 1.35.0 [TRIAL] the registered upside trial - the plan decided at 15 % and at 30 %, labelled at each cut (observe); 1.34.0 [FILL-WINS][REVOKE-REPORT][MONEY-LINE][EXEMPT] a bought pick reads EXECUTED though withdrawn, a rebound pick is withdrawn on a fresh report drop, a withdrawn pick leaves the money line (CG-22..24, CG-48); 1.33.0 [US-LISTING] a USD name is bought only as a .US listing (CG-11);   # 2026-12-08: 1.32.0 [REBOUND-SAFE][REVOKE][NAV-SCOPE] no STRONG_SELL / AVOID or risk 70+ name from the second source, a frozen pick withdrawn after the cut, the broker account's own value;   # 2026-12-07: 1.31.0 [REBOUND] a second source of names in a weak or shocked market (TFB_PLAN_REBOUND); 1.30.0 [SECTOR-DAY] one name a sector a day (TFB_PLAN_SECTOR_DAY_MAX); 1.29.0 [DEEP-RISE][STATE-UNREAD] half the size on a first rise from a deep fall and on a state not read; 1.28.0 [STOP-MATCH] sized and ticketed on the Exit Plan's stop   # 2026-12-06: 1.27.0 [STATE] the buy rule and the risk limit follow the market's state; 2026-12-03: 1.25.0 [COST] a ticket whose round-trip commission is over the limit waits (observe); 1.24.0 [PROFIT-TEST] the re-entry test reads the chance of profit (observe); 2026-12-02: 1.23.0 [SEAT-WAIT] a seat the main page has not sized waits (observe); 1.22.0 [RE-ENTRY-TEST] a name back after a loss is tested (observe); 1.21.0 [CHOICE][RE-ENTRY] two labels (observe); 1.20.0 [LOT-AT-COST] a holding not priced yet counts at its cost (observe); 2026-12-01: 1.19.0 [LOSS-LIMIT] the account's own loss limit (observe); 1.18.0 [CONFIRM][GROUP-CAP][READY] off in the code, observe in the workflow; 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
     # 2026-11-18 (new module, pinned on arrival): the US market regime for the live plan (daily_plan 1.10.0).
     ("market_regime", "1.1.2", "market regime"),   # 2026-12-06: 1.1.0 [STATE] calm / weak / shock, rising, deep
     # 2026-11-26 (pin only): 1.6.3 -> 1.7.0 ([OFFER] a holding under a standing cash offer is read on the offer's own
@@ -784,8 +784,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
     ("today_action_plan", "1.20.1", "today action plan"),
-    ("plan_publication", "1.1.0", "the plan's publication record"),   # 2026-12-23: 1.1.0 the forecast record and the calendar's health are part of a cut
-    ("decision_receipt", "1.0.3", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
+    ("plan_publication", "1.1.1", "the plan's publication record"),   # 2026-12-23: 1.1.0 the forecast record and the calendar's health are part of a cut
+    ("decision_receipt", "1.0.4", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).

@@ -2,9 +2,53 @@
 # core/providers/calendar_provider.py
 """
 ================================================================================
-Calendar Provider — v1.5.0 (HOW EACH EARNINGS REQUEST WENT)
+Calendar Provider — v1.6.0 (HOW EACH DIVIDEND REQUEST WENT)
 ================================================================================
 NEW module (owner greenlight 2026-07-05; Forward-Looking Layer plan, Phase F1).
+
+v1.6.0 (2026-12-24) — a dividend request that failed is not "no dividend".
+WHY: the pre-freeze follow-up that ChatGPT's reviews of #1359 kept apart. The
+two dividend readers leave a symbol out for a timeout, an HTTP error and an
+honest empty list alike; the plan then bought a name as one without a
+dividend. The house has paid for that once: a special dividend of 22 % of the
+price that was on no page.
+WHAT: fetch_next_exdiv_report(symbols, days_ahead, today) -> (details, asked):
+the declared dividend with its amount, and for EVERY symbol how its request
+went, in the words of the earnings report. An answer is read whole
+(_div_read): an entry without a whole ex-date makes it malformed. A lost
+answer (timeout, 429, 5xx) is asked for up to three times. It is counted from
+the caller's own day. fetch_event_context_report uses it for its one dividend
+request a name and hands both on ("dividends", "paid").
+EVERY SYMBOL OF ONE REQUEST HAS ITS ANSWER (_div_requests), in the two older
+readers too: QQA.NS and QQA.NSE are one request, the second had no dividend
+of its own, the fallback was asked about it alone, and the order of the list
+decided whose earnings date it moved.
+AFTER CHATGPT'S REVIEW OF 10c21c5a: an answer's every dividend ahead is kept
+("every", the earliest first; _div_details_of) and not its next one alone -
+0.05 on one day hid 8.00 on the day after it. An entry that names another
+security or carries the provider's error is not the asked security's own
+(_div_foreign, _div_error): the answer is malformed. The fallback's ex-date is
+given also where the primary names another ("others"): the caller keeps both.
+AFTER ITS REVIEW OF 577ef970: whose an entry is and whether it can be relied
+on are two questions. A whole day beside an error of the provider is known,
+without an amount; an entry of another security gives no day. The rule that
+says which spellings are one security stands in core/symbols/security.py, for
+the plan and the receipt too, under its old names here. AFTER ITS REVIEW OF
+d5b16476: the dividend requests go by it too - the venue first, the class
+spelling of the endpoint after it. QQA.IS and QQA.IS.US were one request, for
+the US class share, and the listing's dividend was nobody's.
+AFTER ITS REVIEW OF 4872a6e5: what an answer calls its security is read by the
+same rule (core/symbols/security.py, names_asked) and no longer by its letters:
+QQA.L is QQA.LSE's own, and QQA.IS is not the US class share QQA.IS.US.
+AFTER ITS REVIEWS OF 47d06934 AND b989a776: and never by what the pages'
+normalizer makes of it - a share's bare NG was natural gas, and LSE:QQA was
+QQA.US - while a name that says it is an index, a pair, a coin or a future is
+one: QQA.INDX is no class of QQA. After its review of 334dd86e the REQUEST of a
+page's name has its exchange before anything is made of it as well (page_word):
+NYSE:NG is asked about as NG.US, and LINK-B.DE where LINK.B.DE is. An answer is
+held to its letters as before.
+Added: 7 (_div_requests, _div_read, _div_foreign, _div_error, _div_details_of,
+_div_detail_on, fetch_next_exdiv_report). Removed: 0.
 
 v1.5.0 (2026-12-23) — a request that failed is not an empty answer.
 WHY: ChatGPT's review of PR #1359 at fa11e129 (P1-2). fetch_earnings_map
@@ -514,7 +558,7 @@ try:  # v1.1.0 (Fix F2): optional — fallback no-ops when absent
 except Exception:  # pragma: no cover - environment dependent
     _yf = None  # type: ignore
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 PROVIDER_NAME = "calendar"
 
 logger = logging.getLogger("core.providers.calendar_provider")
@@ -536,6 +580,7 @@ __all__ = [
     "fetch_event_context_report_sync",
     "fetch_next_exdiv_detail",
     "fetch_next_exdiv_detail_sync",
+    "fetch_next_exdiv_report",
 ]
 
 # ----------------------------------------------------------------------------- #
@@ -544,6 +589,8 @@ __all__ = [
 try:  # pragma: no cover - environment dependent
     from core.symbols.normalize import is_ksa as _is_ksa  # type: ignore
     from core.symbols.normalize import to_eodhd_symbol as _to_eodhd  # type: ignore
+    from core.symbols.security import explicit_us as _explicit_us, names_asked as _names_asked, request_code as _request_code  # type: ignore
+    from core.symbols.security import us_class as _us_class, venue_code as _calendar_code  # type: ignore
 except Exception:  # standalone fallback (mirrors eodhd_provider's guard style)
     _KSA_RE = re.compile(r"^\d{4}(\.SR)?$", re.IGNORECASE)
 
@@ -556,6 +603,22 @@ except Exception:  # standalone fallback (mirrors eodhd_provider's guard style)
         if not s or any(ch in s for ch in "=^/"):
             return s
         return s if "." in s else f"{s}.US"
+
+    def _us_class(symbol: str) -> str:  # type: ignore
+        return symbol
+
+    def _explicit_us(symbol: Any) -> bool:  # type: ignore
+        return str(symbol or "").strip().upper().endswith(".US")
+
+    def _calendar_code(code: str, says_us: bool = False) -> str:  # type: ignore
+        return code
+
+    def _request_code(symbol: Any, venues: bool = True) -> str:  # type: ignore
+        return _to_eodhd(symbol)
+
+    def _names_asked(named: Any, code: Any) -> bool:  # type: ignore
+        said, asked = (str(x or "").strip().upper().replace("-", ".") for x in (named, code))
+        return said in (asked, asked.rpartition(".")[0])
 
 
 # ----------------------------------------------------------------------------- #
@@ -627,23 +690,6 @@ def _parse_date(raw: Any) -> Optional[_dt.date]:
         return None
 
 
-def _us_class(symbol: str) -> str:
-    """P1-5 of ChatGPT's review of d8e850a2: a share class written with a dash
-    and NO venue - QQA-C, QQA-L - is a US class share by the pages' own
-    convention (a venue stands after a dot), and is asked as that spelling
-    with its venue: QQA-C.US, the code of the page's QQA-C.US itself. The
-    shared normalizer turns a one-letter class into a dot first and then
-    reads QQA.L as a London listing and QQA.C as no US listing at all: QQA-C
-    and QQA-C.US were two securities under one Yahoo ticker, and QQA-L was
-    asked about in London. A class of several letters already gets .US there;
-    a symbol with a dot is the page's own word for its venue and is left as
-    it is. PURE."""
-    head, dash, cls = symbol.partition("-")
-    if dash and "." not in symbol and head.isalnum() and len(cls) == 1 and cls.isalpha():
-        return symbol + ".US"
-    return symbol
-
-
 def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
     """Return (eodhd_code -> ORIGINAL upper symbol) for non-KSA symbols, plus
     the KSA list (skipped from EODHD by policy — no Saudi coverage)."""
@@ -656,10 +702,7 @@ def _split_symbols(symbols: List[str]) -> Tuple[Dict[str, str], List[str]]:
         if _is_ksa(sym):
             ksa.append(sym)
             continue
-        try:
-            code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
-        except Exception:
-            code = ""
+        code = _request_code(sym, False)                                     # v1.6.0: by the one rule for the pages' names; a venue of the calendar's own is _earnings_codes()'s
         if code:
             code_map.setdefault(code, sym)
     return code_map, ksa
@@ -673,7 +716,9 @@ async def _get_json(client: httpx.AsyncClient, path: str,
     p.setdefault("fmt", "json")
     r = await client.get(f"{_base_url()}{path}", params=p)
     r.raise_for_status()
-    if path != "/calendar/earnings":
+    read = ("earnings", "symbols", "code", "symbol", "ticker", "report_date") if path == "/calendar/earnings" else \
+        ("date", "value", "currency") if path.startswith("/div/") else None      # v1.6.0: the fields that the dividend reader reads, by the same rule
+    if read is None:
         return r.json()
 
     # After ChatGPT's review of 49f8b279 (additional hardening): an object of an earnings answer that gives ONE field twice with
@@ -689,7 +734,7 @@ async def _get_json(client: httpx.AsyncClient, path: str,
             # And a field that the reader reads, written in another case ("Earnings", "Report_Date"), is neither taken for the
             # field nor passed over beside it: it stands in the field's place as a marker too - {"earnings": [], "EARNINGS":
             # [an entry]} is no whole, empty answer.
-            if k != k.lower() and k.lower() in ("earnings", "symbols", "code", "symbol", "ticker", "report_date"):
+            if k != k.lower() and k.lower() in read:
                 k, v = k.lower(), ("named otherwise", v)
             out[k] = ("given twice", out[k], v) if (k in out and out[k] != v) else v
         return out
@@ -1427,35 +1472,6 @@ def _suffix_map_enabled() -> bool:
     return _env_str("TFB_CALENDAR_SUFFIX_MAP").lower() in ("on", "1", "true", "yes")
 
 
-def _explicit_us(symbol: Any) -> bool:
-    """Whether a symbol of the pages says ".US" itself (P1-4 of ChatGPT's
-    review of 013bbe3c): QQA.IS.US is a US class share by the page's own
-    word, QQA.IS a listing in Istanbul to which the shared normalizer appends
-    its default ".US". PURE."""
-    return str(symbol or "").strip().upper().endswith(".US")
-
-
-def _calendar_code(code: str, explicit_us: bool = False) -> str:
-    """The code EODHD's earnings calendar knows for a to_eodhd_symbol code.
-    Evidence (calendar_sync run 40498374271, 27 Oct): EODHD rejected every
-    '.L' and '.KL' code and the 'X.IS.US' / 'X.LS.US' codes the shared
-    normalizer builds for Istanbul and Lisbon (it does not list those
-    suffixes, so it appends the default '.US'). EODHD's exchange codes for
-    those venues: LSE (exchanges API), KLSE, IS, LS. Anything else comes back
-    unchanged - '.T', '.SI' and 'IG.MI' were rejected too, but their EODHD
-    codes are not established here. PURE.
-    explicit_us (P1-4 of 013bbe3c): the page itself wrote ".US" - the code is
-    a US class share's and is not repaired into the foreign listing; the
-    repair is for a ".US" that the normalizer introduced."""
-    venue_code = {"L": "LSE", "KL": "KLSE"}
-    parts = code.split(".")
-    if len(parts) == 3 and parts[0] and parts[1] in ("IS", "LS") and parts[2] == "US" and not explicit_us:
-        return parts[0] + "." + parts[1]
-    if len(parts) == 2 and parts[0] and parts[1] in venue_code:
-        return parts[0] + "." + venue_code[parts[1]]
-    return code
-
-
 def _earnings_codes(code_map: Dict[str, str]
                     ) -> Tuple[Dict[str, str], Dict[str, str], str]:
     """(code to request -> ORIGINAL symbol, untranslated code -> ORIGINAL
@@ -1468,7 +1484,7 @@ def _earnings_codes(code_map: Dict[str, str]
     alias: Dict[str, str] = {}
     counts: Dict[str, int] = {}
     for code, orig in code_map.items():
-        cal = _calendar_code(code, str(orig or "").strip().upper().endswith(".US"))      # (P1-4 of 013bbe3c: _explicit_us, said here)
+        cal = _calendar_code(code, _explicit_us(orig))                       # (P1-4 of 013bbe3c)
         if cal != code:
             alias.setdefault(code, orig)
             rule = code.split(".", 1)[1] + "->" + cal.split(".", 1)[1]
@@ -1635,16 +1651,7 @@ def request_code(symbol: str) -> str:
     review of b3b9da28): the calendar's run holds what it knows by this code,
     so that the order of the harvest decides nothing. PURE but for the
     suffix map's switch."""
-    sym = str(symbol or "").strip().upper()
-    if not sym:
-        return ""
-    try:
-        code = (_to_eodhd(_us_class(sym)) or "").strip().upper()
-    except Exception:
-        code = ""
-    if not code:
-        return ""
-    return _calendar_code(code, _explicit_us(sym)) if (_suffix_map_enabled() and not _is_ksa(sym)) else code
+    return _request_code(symbol, _suffix_map_enabled())
 
 
 async def fetch_earnings_map(symbols: List[str],
@@ -1748,6 +1755,31 @@ async def fetch_last_earnings_map(symbols: List[str],
 # ----------------------------------------------------------------------------- #
 # Next ex-dividend date (per-symbol endpoint; bounded concurrency)
 # ----------------------------------------------------------------------------- #
+def _div_requests(symbols: List[str], class_as_dash: bool = False) -> Tuple[Dict[str, List[str]], List[str]]:
+    """v1.6.0: (request code -> EVERY symbol that the request is made for, the
+    Saudi names). QQA.NS and QQA.NSE - and QQA and QQA.US - are one request;
+    the map of one original for a code left the second without its dividend,
+    and the Yahoo fallback was then asked about that one alone: which of the
+    two it was, and so whose EARNINGS date the fallback moved, was the order
+    of the list (ChatGPT's review of 5b57d31b, the ex-dividend follow-up).
+    class_as_dash: a US share class is asked as the provider writes it
+    (QQA-B.US), by whichever sign the page has. PURE."""
+    shares: Dict[str, List[str]] = {}
+    _codes, ksa = _split_symbols(symbols)
+    for raw in symbols or []:
+        sym = str(raw or "").strip().upper()
+        if not sym:
+            continue
+        for code in _split_symbols([sym])[0]:
+            if class_as_dash:                                                # P1-2 of d5b16476: the venue first, by the one rule - QQA.IS is a listing in Istanbul, QQA.IS.US a US class share
+                code = request_code(sym) or code
+                head, dot, venue = code.rpartition(".")
+                code = head.replace(".", "-") + ".US" if dot and venue == "US" else code
+            if sym not in shares.setdefault(code, []):
+                shares[code].append(sym)
+    return shares, ksa
+
+
 async def fetch_next_exdiv_map(symbols: List[str],
                                days_ahead: Optional[int] = None) -> Dict[str, str]:
     """{ORIGINAL_SYMBOL: 'YYYY-MM-DD' next ex-dividend date}. Only DECLARED
@@ -1756,7 +1788,7 @@ async def fetch_next_exdiv_map(symbols: List[str],
     if not is_enabled():
         return {}
     try:
-        code_map, ksa = _split_symbols(symbols)
+        code_map, ksa = _div_requests(symbols)      # v1.6.0: every symbol of a request
         if ksa:
             logger.debug("[calendar_provider v%s] KSA symbols skipped "
                          "(EODHD has no Saudi coverage): %s",
@@ -1769,7 +1801,7 @@ async def fetch_next_exdiv_map(symbols: List[str],
         sem = asyncio.Semaphore(_env_int("TFB_CALENDAR_CONCURRENCY", 4, lo=1, hi=16))
         out: Dict[str, str] = {}
 
-        async def _one(client: httpx.AsyncClient, code: str, orig: str) -> None:
+        async def _one(client: httpx.AsyncClient, code: str, origs: List[str]) -> None:
             async with sem:
                 try:
                     payload = await _get_json(client, f"/div/{code}", {
@@ -1787,7 +1819,7 @@ async def fetch_next_exdiv_map(symbols: List[str],
                     if d is not None and d >= today and (best is None or d < best):
                         best = d
                 if best is not None:
-                    out[orig] = _iso(best)
+                    out.update({s: _iso(best) for s in origs})
 
         async with _client() as client:
             await asyncio.gather(*[_one(client, c, o) for c, o in code_map.items()])
@@ -1811,17 +1843,25 @@ def _div_amount(item: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def _div_detail_of(payload: Any, today: _dt.date) -> Optional[Dict[str, Any]]:
-    """PURE (v1.4.0). The EARLIEST future ex-date's detail from one /div/
-    payload, or None when no item has a usable ex-date >= today."""
+def _div_details_of(payload: Any, today: _dt.date) -> List[Dict[str, Any]]:
+    """PURE (v1.6.0): EVERY ex-date ahead that one /div/ payload names, the
+    earliest first, each with its detail. (ChatGPT's review of 10c21c5a: 0.05
+    on the 11th stood before 8.00 on the 12th, and the second was not known.)"""
     items = [it for it in (payload if isinstance(payload, list) else [])
              if isinstance(it, dict)]
     dated = [(d, it) for it, d in ((it, _parse_date(it.get("date"))) for it in items)
              if d is not None and d >= today]
-    if not dated:
-        return None
-    best = min(d for d, _it in dated)
-    same = [it for d, it in dated if d == best]
+    return [_div_detail_on([it for d, it in dated if d == best], best) for best in sorted({d for d, _it in dated})]
+
+
+def _div_detail_of(payload: Any, today: _dt.date) -> Optional[Dict[str, Any]]:
+    """PURE (v1.4.0). The EARLIEST future ex-date's detail from one /div/
+    payload, or None when no item has a usable ex-date >= today."""
+    return next(iter(_div_details_of(payload, today)), None)
+
+
+def _div_detail_on(same: List[Dict[str, Any]], best: _dt.date) -> Dict[str, Any]:
+    """PURE: the detail of one ex-date from every entry that names it."""
     labels = [str(it.get("currency") or "").strip().upper() for it in same]
     currencies = sorted({c for c in labels if c})
     amounts = [_div_amount(it) for it in same]
@@ -1833,6 +1873,10 @@ def _div_detail_of(payload: Any, today: _dt.date) -> Optional[Dict[str, Any]]:
     else:
         amount = None if any(a is None for a in amounts) else round(sum(amounts), 6)
         currency = currencies[0] if currencies else None
+    parts: Dict[str, float] = {}
+    for c, a in zip(labels, amounts):
+        if a is not None:
+            parts[c] = parts.get(c, 0.0) + a
 
     def _first_date(key: str) -> Optional[str]:
         for it in same:
@@ -1845,7 +1889,8 @@ def _div_detail_of(payload: Any, today: _dt.date) -> Optional[Dict[str, Any]]:
     return {"ex_date": _iso(best), "amount": amount, "currency": currency,
             "pay_date": _first_date("paymentDate"), "record_date": _first_date("recordDate"),
             "declaration_date": _first_date("declarationDate"),
-            "period": "/".join(periods) or None, "items": len(same)}
+            "period": "/".join(periods) or None, "items": len(same),
+            **({"parts": sorted((c, round(a, 6)) for c, a in parts.items())} if amount is None and parts else {})}      # v1.6.0: what IS said of a day whose amount is not known
 
 
 async def fetch_next_exdiv_detail(symbols: List[str],
@@ -1857,7 +1902,7 @@ async def fetch_next_exdiv_detail(symbols: List[str],
     if not is_enabled():
         return {}
     try:
-        code_map, ksa = _split_symbols(symbols)
+        code_map, ksa = _div_requests(symbols)      # v1.6.0: every symbol of a request
         if ksa:
             logger.debug("[calendar_provider v%s] KSA symbols skipped "
                          "(EODHD has no Saudi coverage): %s",
@@ -1870,7 +1915,7 @@ async def fetch_next_exdiv_detail(symbols: List[str],
         sem = asyncio.Semaphore(_env_int("TFB_CALENDAR_CONCURRENCY", 4, lo=1, hi=16))
         out: Dict[str, Dict[str, Any]] = {}
 
-        async def _one(client: httpx.AsyncClient, code: str, orig: str) -> None:
+        async def _one(client: httpx.AsyncClient, code: str, origs: List[str]) -> None:
             async with sem:
                 try:
                     payload = await _get_json(client, f"/div/{code}", {
@@ -1882,7 +1927,7 @@ async def fetch_next_exdiv_detail(symbols: List[str],
                     return
                 detail = _div_detail_of(payload, today)
                 if detail is not None:
-                    out[orig] = detail
+                    out.update({s: dict(detail) for s in origs})
 
         async with _client() as client:
             await asyncio.gather(*[_one(client, c, o) for c, o in code_map.items()])
@@ -1891,6 +1936,131 @@ async def fetch_next_exdiv_detail(symbols: List[str],
         logger.error("[calendar_provider v%s] fetch_next_exdiv_detail failed: %s",
                      __version__, safe_error_text(e, secret_values=(_api_key(),)))
         return {}
+
+
+# ----------------------------------------------------------------------------- #
+# v1.6.0 - the dividend request and how it went
+# ----------------------------------------------------------------------------- #
+_DIV_TRIES = 3                                  # one name, one request: a lost answer is asked for again before it is a failure
+_DIV_WAIT_S = 1.0                               # ... after 1 s, then 3 s
+
+
+def _div_foreign(item: Dict[str, Any], code: str) -> bool:
+    """PURE (v1.6.0): an entry of the answer for `code` that names ANOTHER
+    security (ChatGPT's review of 10c21c5a: a dividend of December under the
+    code QQA was taken as QQB's own answer, and QQB was bought). A field that
+    is there is read by its name in any case of its letters, and what it says
+    by the one rule for the spellings of a security (names_asked): read by its
+    letters, London's own QQA.L was another security than the QQA.LSE that was
+    asked, and Istanbul's QQA.IS the US class share's own (P1-2 and P1-3 of
+    its review of 4872a6e5)."""
+    return any(str(key).strip().lower() in ("code", "symbol", "ticker") and str(v or "").strip() and not _names_asked(v, code) for key, v in item.items())
+
+
+def _div_error(item: Dict[str, Any]) -> bool:
+    """PURE (v1.6.0): an entry that carries the provider's error ("Rate limit
+    exceeded" beside a dividend was taken as an answer)."""
+    return any(str(key).strip().lower() in ("error", "errors", "message") and v not in (None, "", False, 0, [], {}) for key, v in item.items())
+
+
+def _div_read(payload: Any, today: _dt.date, code: str = "") -> Tuple[List[Dict[str, Any]], str, str]:
+    """PURE (v1.6.0): (every dividend ahead, the earliest first, "answered" |
+    "malformed", why). An answer is read WHOLE: a list, of entries that each
+    hold one whole day as their ex-date, are the asked security's own and
+    carry no error. An empty list is an answer - no dividend is declared in
+    the window. Of a malformed one the dividends that could still be read are
+    given (they must block when they are near); the answer clears nothing.
+    After its review of 577ef970 (P1-4: "Separate issuer
+    identification from answer validity"): whose an entry is and whether it
+    can be relied on are two questions. A day that stands beside an error is
+    known, without an amount - a dividend of the 12th went with its error, and
+    the next empty answer cleared the name; one of another security gives no
+    day. One entry that was sent without its list is read as such an entry."""
+    alone = isinstance(payload, dict)
+    if not alone and not isinstance(payload, list):
+        return [], "malformed", "not a list of dividends"
+    items = [payload] if alone else payload
+    mine = [it for it in items if isinstance(it, dict) and not (code and _div_foreign(it, code))]
+    whole = [it for it in mine if _whole_date(it.get("date"))[0] is not None]
+    said = [it for it in mine if code and _div_error(it)]
+    foreign = sum(1 for it in items if isinstance(it, dict)) - len(mine)
+    odd = len(items) - foreign - len(whole) - sum(1 for it in said if it not in whole)
+    why = "; ".join(w for w in ("not a list of dividends" if alone else "",
+                                "%d of %d entries hold no whole ex-date" % (odd, len(items)) if odd and not alone else "",
+                                "%d of %d entries names another security" % (foreign, len(items)) if foreign and not alone else "",
+                                "%d of %d entries carries an error of the provider" % (len(said), len(items)) if said and not alone else "") if w)
+    unsure = {_iso(_whole_date(it.get("date"))[0]) for it in (whole if alone else said) if _whole_date(it.get("date"))[0] is not None}
+    return ([dict(d, amount=None, currency=None) if d["ex_date"] in unsure else d for d in _div_details_of(whole, today)],
+            "malformed" if why else "answered", why)
+
+
+async def fetch_next_exdiv_report(symbols: List[str],
+                                  days_ahead: Optional[int] = None,
+                                  today: Optional[_dt.date] = None
+                                  ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, str]]]:
+    """v1.6.0: (details, asked). details: {ORIGINAL_SYMBOL: the next DECLARED
+    dividend in the window (_div_detail_of), with "every": all of them, the
+    earliest first}. asked: {ORIGINAL_SYMBOL:
+    {"outcome": "answered" | "failed" | "malformed" | "rejected" | "not
+    covered" | "not asked", "why": words}} for every symbol given - an empty
+    entry of the two older readers could be a name without a dividend or a
+    request that failed, and a plan bought before a special dividend that no
+    answer had named. One request a security (every spelling of it shares the
+    answer), on the caller's own day when it hands one in. Never raises."""
+    syms = [str(s or "").strip().upper() for s in (symbols or []) if str(s or "").strip()]
+    asked: Dict[str, Dict[str, str]] = {}
+
+    def rest(outcome: str, why: str) -> None:
+        for s in syms:
+            asked.setdefault(s, {"outcome": outcome, "why": why})
+
+    if not is_enabled():
+        rest("not asked", "the provider is switched off or has no key")
+        return {}, asked
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        shares, ksa = _div_requests(syms, class_as_dash=True)
+        for s in ksa:
+            asked[s] = {"outcome": "not covered", "why": "the provider does not cover the Saudi market"}
+        day = today or _today()
+        horizon = _iso(day + _dt.timedelta(
+            days=days_ahead or _env_int("TFB_CALENDAR_DIV_DAYS_AHEAD", 90, hi=365)))
+        sem = asyncio.Semaphore(_env_int("TFB_CALENDAR_CONCURRENCY", 4, lo=1, hi=16))
+
+        async def _one(client: httpx.AsyncClient, code: str, origs: List[str]) -> None:
+            async with sem:
+                for turn in range(_DIV_TRIES):
+                    try:
+                        payload = await _get_json(client, f"/div/{code}", {"from": _iso(day), "to": horizon})
+                        break
+                    except Exception as e:
+                        status = getattr(getattr(e, "response", None), "status_code", None)
+                        lost = status == 429 or (isinstance(status, int) and status >= 500) or isinstance(e, httpx.TransportError)
+                        if lost and turn + 1 < _DIV_TRIES:
+                            await asyncio.sleep(_DIV_WAIT_S * (1 + 2 * turn))
+                            continue
+                        logger.debug("[calendar_provider] div report %s: %s", code,
+                                     safe_error_text(e, secret_values=(_api_key(),)))
+                        why = _why_failed(e)
+                        said = {"outcome": "rejected", "why": "the provider does not know its code"} if status == 404 else \
+                            {"outcome": "failed", "why": "not a list of dividends" if why == "not an earnings list" else why}
+                        asked.update({s: dict(said) for s in origs})
+                        return
+                every, outcome, why = _div_read(payload, day, code)
+                asked.update({s: {"outcome": outcome, "why": why} for s in origs})
+                if every:
+                    out.update({s: dict(every[0], every=[dict(d) for d in every]) for s in origs})
+
+        if shares:
+            async with _client() as client:
+                await asyncio.gather(*[_one(client, c, o) for c, o in shares.items()])
+        rest("not covered", "it has no code at the provider")
+        return out, asked
+    except Exception as e:
+        logger.error("[calendar_provider v%s] fetch_next_exdiv_report failed: %s",
+                     __version__, safe_error_text(e, secret_values=(_api_key(),)))
+        rest("failed", _why_failed(e))
+        return out, asked
 
 
 # ----------------------------------------------------------------------------- #
@@ -2245,6 +2415,8 @@ async def _yahoo_calendar_fill(base: Dict[str, Dict[str, Optional[str]]],
             days = {s: sorted(set(primary.get(s) or []) | set(f_days.get(s) or []) | ({str(d["next_earnings_date"])} if d.get("next_earnings_date") else set()))
                     for s, d in base.items()}
             report.update(earlier=earlier, not_dates=set(not_dates), days={s: v for s, v in days.items() if v})
+        if report is not None:                     # v1.6.0: every ex-date that the fallback names, whatever the primary named
+            report["exdiv"] = dict(f_exdiv)
         for s, d in f_exdiv.items():
             if base.get(s, {}).get("next_ex_div_date") is None:
                 base[s]["next_ex_div_date"] = d
@@ -2317,8 +2489,11 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
     }
     asked: Dict[str, Dict[str, str]] = {
         s: {"outcome": "not asked", "why": "the calendar is switched off"} for s in syms}
+    divs: Dict[str, Dict[str, str]] = {s: dict(asked[s]) for s in syms}      # v1.6.0: the same, of its dividend request - "dividends"; and the dividend itself, with its amount - "paid"
+    details: Dict[str, Dict[str, Any]] = {}
+    others: Dict[str, List[str]] = {}                                          # v1.6.0: the ex-dates that only the fallback names
     if not syms or not _flag_enabled():
-        return base, {"earnings": asked}
+        return base, {"earnings": asked, "dividends": divs, "paid": details, "others": others}
     if not is_enabled():
         logger.info("[calendar_provider v%s] EODHD key missing — "
                     "Yahoo-only degraded mode", __version__)
@@ -2335,9 +2510,12 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
         # the date after it - another supplier's, or a failed answer's. A caller that hands its day in has every reading of this
         # report - the request's window, both suppliers' days, who answered - counted from that one day.
         day = today or _today()
-        (earn, said), exdiv = await asyncio.gather(
-            fetch_earnings_report(syms, today=day), fetch_next_exdiv_map(syms)
+        (earn, said), (paid, said_div) = await asyncio.gather(
+            fetch_earnings_report(syms, today=day), fetch_next_exdiv_report(syms, today=day)
         )
+        exdiv = {s: d["ex_date"] for s, d in paid.items() if d.get("ex_date")}
+        divs.update({s: dict(said_div[s]) for s in syms if s in said_div})
+        details.update(paid)
         for s in syms:
             if s in said:
                 asked[s] = dict(said[s])
@@ -2351,6 +2529,7 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
         primary_days = {s: [base[s]["next_earnings_date"], *(asked.get(s, {}).get("then") or [])] for s in syms if base[s]["next_earnings_date"]}
         filled: Dict[str, Any] = {"primary": primary_days}
         await _yahoo_calendar_fill(base, day, filled)
+        others.update({s: [d] for s, d in (filled.get("exdiv") or {}).items() if d not in {x.get("ex_date") for x in (details.get(s) or {}).get("every") or []}})
         earlier, not_dates = filled.get("earlier") or {}, filled.get("not_dates") or set()
         for s in syms:
             first = {k: v for k, v in (asked.get(s) or {}).items() if k != "then"}      # v1.5.0 (P1-6 of a66133c9): whose date it is, and how the primary request went
@@ -2383,12 +2562,13 @@ async def fetch_event_context_report(symbols: List[str], today: Optional[_dt.dat
             # happens to name the earliest date of the run (run_calendar_sync._replaces). A name without "own" has none.
             if primary_days.get(s):
                 asked[s]["own"] = list(primary_days[s])
-        return base, {"earnings": asked}
+        return base, {"earnings": asked, "dividends": divs, "paid": details, "others": others}
     except Exception as e:
         logger.error("[calendar_provider v%s] fetch_event_context failed: %s",
                      __version__, safe_error_text(e, secret_values=(_api_key(),)))
         why = _why_failed(e)
-        return base, {"earnings": {s: {"outcome": "failed", "why": why} for s in syms}}
+        return base, {"earnings": {s: {"outcome": "failed", "why": why} for s in syms},
+                      "dividends": {s: d if d.get("outcome") != "not asked" else {"outcome": "failed", "why": why} for s, d in divs.items()}, "paid": details, "others": others}
 
 
 # ----------------------------------------------------------------------------- #

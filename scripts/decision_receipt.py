@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.4 (2026-12-24) - a main list whose cut does not say what the dividend evidence of a candidate was has decided nothing (daily_plan 1.40.0).
 v1.0.3 (2026-12-24) - THE FIRST SESSION OF THE REGISTRY (ChatGPT's requirement before the freeze). A receipt is of record only for a
 session on or after starts.first_session of the frozen registry; before it, and with no such session named, it is a rehearsal. klass_of()
 and registry_fault() take the session: the daily plan asks for its plan day, the step after the open for the session that has begun. The
@@ -120,8 +121,9 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 FORMAT = "1"
+DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")                                              # 1.0.4: daily_plan.dividend_evidence
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")                                          # 1.0.2: daily_plan.earnings_state
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -145,7 +147,7 @@ SEAL_TRIES = 3
 SETTINGS_FROM = ("daily_plan", "exit_plan", "rebound_watch", "today_action_plan")     # workflows; the step's env copies them (a test)
 FILES = ("scripts/daily_plan.py", "scripts/exit_plan.py", "scripts/rebound_watch.py", "scripts/today_action_plan.py",
          "scripts/market_regime.py", "scripts/ibkr_capture.py", "scripts/us_sessions.py", "scripts/decision_receipt.py",
-         "scripts/plan_publication.py",
+         "scripts/plan_publication.py", "core/symbols/security.py", "core/symbols/normalize.py",
          ".github/workflows/daily_plan.yml", ".github/workflows/exit_plan.yml", ".github/workflows/rebound_watch.yml",
          ".github/workflows/today_action_plan.yml")
 REGISTRY = "config/operating_registry_v1.json"
@@ -313,6 +315,8 @@ def names_faults(record: Dict[str, Any], now: _dt.datetime) -> Tuple[Dict[str, L
             first[source].append("a call or a high that the cut was made on is of a later time than the cut")
         if source == "primary" and any(x.get("earn") not in EARN_STATES for x in part.values()):      # 1.0.2: the rebound list has a rule of its own
             first[source].append("the cut does not say what the earnings evidence of a candidate was")
+        elif source == "primary" and any((x.get("dividend") or {}).get("state") not in DIV_STATES for x in part.values()):      # 1.0.4
+            first[source].append("the cut does not say what the dividend evidence of a candidate was")
         elif plan_publication.names_fault(made, source):                       # an answer that a name needed, or a number of its profit test, was not there
             first[source].append(plan_publication.names_fault(made, source))
     return first, last
