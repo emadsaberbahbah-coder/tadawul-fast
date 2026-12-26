@@ -549,7 +549,7 @@ def test_c9_from_the_rehearsal_of_28_december_to_the_first_days_of_record(monkey
     assert [why for _r, why in basis] == ["", "", ""] and F.receipt_of(Z.asked(w.store.data, *days[:2])[0])[0]["proved"] == days
     after = lambda h, m: dt.datetime(2026, 12, 30, h, m, tzinfo=UTC)  # noqa: E731
     asked = lambda now, rows=basis: F.freeze(draft, [r for r, _why in rows], ROOT, now, Z.PASSED, Z.ARMS, Z.was)  # noqa: E731
-    assert asked(after(20, 59)) == (None, ["the session of 2026-12-30 is not over"]) and asked(after(21, 5), basis[:0] + basis[1:])[0] is None      # not before the close, and not without Monday
+    assert asked(after(20, 59))[0] is None and "the session of 2026-12-30 is not over" in asked(after(20, 59))[1] and asked(after(21, 5), basis[:0] + basis[1:])[0] is None      # not before the close, and not without Monday
     new, why = asked(after(21, 5))
     assert why == [] and new["starts"] == draft["starts"] and new["starts"]["first_session"] == "2027-01-04"
     for r in new["frozen_from"]["receipts"]:                                  # every receipt that it names stands in the store: its body, whole, and a seal and a proof of each list
@@ -580,7 +580,9 @@ def test_c9_a_write_that_failed_leaves_the_freeze_without_its_rehearsal(monkeypa
     whole = truth is not None and all(truth["sources"][x]["day"] in R.WHOLE_DAYS for x in R.SOURCES)
     assert whole is (after and write > 0)                                     # a seal or a proof that is there counts, once a later step has read it back; a body alone never does
     (got, why), = proved(w, on(ROAD))
-    new, no = F.freeze(registry_draft.data(), [got] if got else [], ROOT, dt.datetime(2026, 12, 28, 21, 5, tzinfo=UTC), Z.PASSED, Z.ARMS, Z.was)
+    draft = registry_draft.data()
+    draft["starts"]["freeze_window"]["from"] = "2026-12-28T21:00:00Z"          # on the evening of this one day; the registered window begins after the session of the 30th
+    new, no = F.freeze(draft, [got] if got else [], ROOT, dt.datetime(2026, 12, 28, 21, 5, tzinfo=UTC), Z.PASSED, Z.ARMS, Z.was)
     assert (new is not None) is whole, (why, no)
     if not whole:
         assert "no rehearsal of 2026-12-28 counts" in why or "the rehearsal of 2026-12-28, which the registry designates, did not decide every list that is on" in " | ".join(no)
