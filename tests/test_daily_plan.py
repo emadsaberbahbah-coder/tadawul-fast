@@ -1039,6 +1039,30 @@ def test_c5_what_the_pages_show_of_the_main_pages_figure(cell, roi):
     assert [(q["roi12"], q["roi12_cell"]) for q in dp.read_qualified(board(qual=[row]))] == [(roi, cell)] and dp.num("4.10E+01") == 4.1      # the reader of every other cell is as it was
 
 
+PRICES = [("50", 50.0), (50, 50.0), (50.0, 50.0), ("$50.00", 50.0), ("50 USD", 50.0), ("5.00E+01", 50.0), ("500E-1", 50.0), ("5.00E+01 USD", 50.0), ("0.5e2", 50.0),
+          ("1,234.50", 1234.5), (".5", 0.5), ("51.82", 51.82)]
+NO_PRICE = ["", None, " ", "0", 0, 0.0, "-50", "(50)", -50, "50 (delayed)", "about 50", "50/51", "50 51", "n/a", "5E", "E5", True, "1e400", float("nan"), float("inf")]
+
+
+@pytest.mark.parametrize("cell,price", PRICES + [(c, None) for c in NO_PRICE])
+def test_c5_the_source_price_has_one_reading_at_the_cut(cell, price):
+    """P1 of ChatGPT's review of 5a925119: "give the source price one numerical interpretation at the cut". The price that sizes the ticket is the number
+    that the cap rule reads of the same cell, exponent and all; a cell that is no whole positive number is no price; and the cell itself is kept as it stood."""
+    grid = [["Symbol", "Currency", "Current Price", "Forecast Price 12M"], ["QQF.US", "USD", cell, "65"]]
+    got = dp.read_sources([grid])["QQF.US"]
+    assert got["price"] == price and type(got["price"]) in (float, type(None)) and got["cap_cells"][1] == "65"
+    assert got["cap_cells"][0] is cell or got["cap_cells"][0] == cell or cell != cell      # nan is no equal of itself
+    seen = dp.whole_cell(cell)[0]
+    assert (price is None) == (seen is None or seen <= 0) and (price is None or float(seen) == price)
+
+
+def test_c5_the_other_cells_of_a_source_row_are_read_as_before():
+    """ "Leave num() elsewhere unchanged": the target, the forecasts of one and three months and the risk keep their reader."""
+    grid = [["Symbol", "Currency", "Current Price", "Target Price", "Forecast Price 1M", "Forecast Price 3M", "Risk Score"], ["QQF.US", "USD", "5.00E+01", "7.0E+01", "5.1E+01", "52", "2.0E+01"]]
+    got = dp.read_sources([grid])["QQF.US"]
+    assert got["price"] == 50.0 and (got["target"], got["fp1m"], got["fp3m"], got["risk"]) == tuple(dp.num(x) for x in ("7.0E+01", "5.1E+01", "52", "2.0E+01"))
+
+
 def test_c4_another_gate_keeps_its_own_reason_and_the_line_is_a_knob():
     q, src, lots_ = _caps()
     held = dict(lots_, held={"CAP.US": dt.date(2026, 11, 2)})

@@ -2139,3 +2139,33 @@ def test_s10_the_record_keeps_what_the_cap_rule_read(monkeypatch, price, forecas
     b = tabs(qual=qual)
     b.tabs["Global_Markets"].values[1][HEAD.index("Forecast Price 12M")] = forecast
     assert run(b, monkeypatch=monkeypatch) == 0 and record(b)["cut"]["considered"]["primary"]["QQA.US"]["cap"] is None and kinds(b)["QQA.US"] == "PICK"
+
+
+# ---------------------------------------------------------------- S11: one reading of the source price (ChatGPT's review of 5a925119)
+@pytest.mark.parametrize("price", ["50 (delayed)", "about 50", "0", "-50", "", "5E"])
+def test_s11_a_price_cell_that_is_no_whole_positive_number_buys_nothing(monkeypatch, tmp_path, price):
+    """The mantissa of such a cell sized a ticket before. Now the name has no price on its source page, and says so."""
+    one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_ROI_CAP", "on")
+    b = tabs(qual=both(80, 60))
+    row = b.tabs["Global_Markets"].values[1]
+    row[HEAD.index("Current Price")], row[HEAD.index("Forecast Price 12M")] = price, "65"
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0
+    said = {r["Symbol"]: (r["Kind"], r["Waiting For"], r["Entry"]) for r in ledger(b)}
+    assert said["QQA.US"] == ("PIPELINE", "no price on its source page", "")
+
+
+@pytest.mark.parametrize("price,entry", [("5.00E+01", 50.0), ("500E-1", 50.0), ("0.5e2 USD", 50.0), ("$50.00", 50.0)])
+def test_s11_the_ticket_is_written_for_the_price_that_the_cap_rule_read(monkeypatch, tmp_path, price, entry):
+    one_seat(monkeypatch)
+    monkeypatch.setenv("TFB_PLAN_STABLE", "strict")
+    monkeypatch.setenv("TFB_PLAN_ROI_CAP", "on")
+    qual = both(80, 60)
+    qual[0][QH.index("Engine ROI % (12M)")] = ""                              # the main page says nothing: the rule reads the source row
+    b = tabs(qual=qual)
+    row = b.tabs["Global_Markets"].values[1]
+    row[HEAD.index("Current Price")], row[HEAD.index("Forecast Price 12M")] = price, "65"
+    assert run(b, now=utc("11:00"), monkeypatch=monkeypatch) == 0
+    pick = next(r for r in ledger(b) if r["Symbol"] == "QQA.US")
+    seen = record(b)["cut"]["considered"]["primary"]["QQA.US"]
+    assert pick["Kind"] == "PICK" and float(pick["Entry"]) == entry == seen["price"] and seen["cap"]["price"] == price and seen["cap"]["roi12"] == 30.0

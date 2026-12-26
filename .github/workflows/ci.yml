@@ -2574,6 +2574,7 @@ jobs:
             tests/test_plan_publication.py \
             tests/test_selection_evidence.py \
             tests/test_cap_review_b4d509f9.py \
+            tests/test_cap_review_5a925119.py \
             tests/test_entry_seal.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \

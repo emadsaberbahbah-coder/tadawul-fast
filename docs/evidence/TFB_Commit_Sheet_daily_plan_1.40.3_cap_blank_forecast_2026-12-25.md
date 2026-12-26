@@ -34,6 +34,14 @@ A choice of mine, for the reviewer to confirm: a forecast that cannot be read ho
 
 It now stands directly on #1365, before the paper ledger and the freeze tool, which it does not need.
 
+## After the review of 5a925119 (26 December; HOLD: 6 of the reviewer's 10 cases failed)
+
+One finding. The cap rule read the source row's price as a whole number, exponent and all; the ticket was still sized by the older reader, which takes the mantissa of such a figure. A price cell of `5.00E+01` was 50 for the cap and 5 for the ticket: the receipt sealed a purchase of ten times the shares at a tenth of the entry and of the stop, and `500E-1` the other way round. Seen in constructed cases only; on the archived pages every price is a plain number.
+
+The source price has one reading at the cut now (`read_sources()`): the whole positive number that `whole_cell()` reads of the cell. The ticket is written for it, the cap is worked out from the same cells, and the cut's evidence keeps the cells as they stood. A cell that is no whole positive number is no price, and the name waits with "no price on its source page", where a mantissa sized a ticket before. Every other cell of the row keeps its reader, and a later price with its own time is taken as before.
+
+The reviewer agreed the choice on a forecast that stands there and cannot be read: it holds that one name by rule, with its own verdict and reason, and the day may stay economic.
+
 ## What does not change
 
 The table, the ranks, the evidence rule, the honest forecast, the sizes, the stops. A name with neither figure is not at the cap, as before. The second list keeps its cap off. No new setting.
@@ -44,6 +52,7 @@ The table, the ranks, the evidence rule, the honest forecast, the sizes, the sto
 - After the review: 38 numbers and 32 cells that are none; the same forecast in eleven formats against six formats of the price; thirteen pairs on either side of the line; eleven cells that cannot be read; the record of ten cuts.
 - The reviewer's suite stands byte for byte in `tests/test_cap_review_b4d509f9.py` (sha256 62189aca...): all 8 pass.
 - 26 seeded faults of the correction, all caught.
+- After the review of 5a925119: the reviewer's suite stands byte for byte in `tests/test_cap_review_5a925119.py` (sha256 a08196e4...): all 10 pass. 32 cells of a price, each read once for the ticket and for the cap; six cells that are no price, through the plan; four tickets written for the price that the cap rule read. 7 seeded faults, all caught. The replay of the 19 archived sessions gives the same output again, byte for byte.
 - Replay of the 19 sessions from 30 November to 24 December on the archived pages, with the settings of the receipt of 24 December: the output is the same as before, byte for byte.
 - The plan's suites, the record, the receipt, the freeze registry: all pass.
 - Replay of the 19 sessions from 30 November to 24 December on the archived pages: every line of the output is the same as before.

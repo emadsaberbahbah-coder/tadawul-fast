@@ -232,7 +232,8 @@ them). Now an empty cell is worked out from the source page's own row, Forecast 
 cap_reading(). The numbers are read whole, in every format of the sheet, and compared exactly; what stands there and is no complete number
 holds the name, and says so. A name with no forecast price either stays as it was: not at the cap, and labelled. The cut's record keeps the two
 cells, the figure and the verdict of each name that was judged that way. The table, the ranks, the evidence rule, the honest forecast and
-the second list (its cap is off) are unchanged. Rollback: git revert.
+the second list (its cap is off) are unchanged. The source price itself has that one reading too: the ticket is sized by the number that
+the cap rule read, and a cell that is no whole positive number is no price (ChatGPT's review of 5a925119). Rollback: git revert.
 
 1.40.2 (2026-12-24): A SESSION WITHOUT A ROW BREAKS THE CONFIRMATION [CONFIRM-SESSIONS] (ChatGPT's P2-1 of a66133c9: "Preserve empty sessions
 explicitly throughout the confirmation window"). confirm_read() counted the last sessions that the ledger holds; a session on which no plan
@@ -2090,7 +2091,11 @@ def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str
             if not sym or sym in out:
                 continue
             shown = cell(r, col.get("Current Price"))
-            out[sym] = {"price": num(shown),
+            # 1.40.3: ONE reading of the source price at the cut - the ticket is sized by the number that the cap rule reads (whole_cell). num()
+            # takes the mantissa of a figure with an exponent: the cap read 50 where the ticket was written for 5 or for 500 (P1 of ChatGPT's
+            # review of 5a925119). A cell that is no whole positive number is no price
+            value = whole_cell(shown)[0]
+            out[sym] = {"price": float(value) if value is not None and value > 0 else None,
                         "ccy": text(cell(r, col.get("Currency"))).upper(),
                         "sector": text(cell(r, col.get("Sector"))),
                         "name": text(cell(r, col.get("Name"))),                         # 1.18.0 [GROUP-CAP]
