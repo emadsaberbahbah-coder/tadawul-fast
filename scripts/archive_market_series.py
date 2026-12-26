@@ -2,8 +2,25 @@
 # scripts/archive_market_series.py
 """
 ================================================================================
-TFB Market Series - v1.6.1 (program register C8, Phase 2b: global markets page)
+TFB Market Series - v1.6.2 (program register C8, Phase 2b: global markets page)
 ================================================================================
+v1.6.2 (25 Dec 2026) [OWN-DAY]: a bar gets the date of its own day. Every bar
+of an answer was dated with the venue's UTC offset of TODAY (meta.gmtoffset).
+The bars of the futures and of the dollar index are stamped at midnight in New
+York, so from the clock change of 1 Nov 2026 every bar of the summer months
+stood one day early: read on 25 Dec, the eight series (BZ=F, CL=F, GC=F, ES=F,
+NQ=F, YM=F, RTY=F, DX-Y.NYB) held 96 Sundays each (the dollar 97) and lost as
+many Fridays, in March to October of 2024, 2025 and 2026. The day's move of the
+S&P 500 future and of the S&P 500 fund had a correlation of 0.97 in the winter
+months and -0.05 in the summer ones; with the bars on their own day it is 0.98.
+Funds, indices and yields are stamped at their opening hour, which one hour
+never moves to another day: their dates were right. The date is now read on the
+venue's own clock of that day (meta.exchangeTimezoneName, with its summer and
+winter hours); an answer without a readable zone name is dated as before. A
+series with bars on six weekdays or more is named in the log and in the run's
+last line, as this fault would have been. Every run replaces a series whole, so the
+first run on this version puts all three years right. No decision, gate or
+count reads this table; the market driver, event and market trial views do.
 v1.6.1 (15 Dec 2026) [LIVE-CLOCK]: the open-session test uses the time of the
 read, not the time the run began. parse_chart leaves out the bars of a regular
 session that is open at now_ts, and every read of a run was given the run's
@@ -154,8 +171,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
-__version__ = "1.6.1"
+__version__ = "1.6.2"
 
 TABLE = "market_series_daily"
 DEFAULT_DAYS = 1100
@@ -345,10 +363,43 @@ def _live_session_start(meta: Dict[str, Any], now_ts: Optional[int]) -> Optional
     return start if start <= int(now_ts) < end else None
 
 
+def day_reader(meta: Dict[str, Any]) -> Callable[[int], str]:
+    """1.6.2: epoch seconds -> the date on the venue's own clock of THAT day
+    (meta.exchangeTimezoneName, summer and winter hours included). Without a
+    readable zone name: timestamp + meta.gmtoffset, the offset of today."""
+    try:
+        zone: Optional[_dt.tzinfo] = ZoneInfo(str(meta.get("exchangeTimezoneName") or "").strip() or "?")
+    except Exception:  # noqa: BLE001 - an unknown or malformed name: the offset below
+        zone = None
+    try:
+        off = int(meta.get("gmtoffset") or 0)
+    except (TypeError, ValueError):
+        off = 0
+
+    def day(t: int) -> str:
+        moment = (_dt.datetime.fromtimestamp(t, tz=zone) if zone is not None
+                  else _dt.datetime.fromtimestamp(t + off, tz=_dt.timezone.utc))
+        return moment.strftime("%Y-%m-%d")
+
+    return day
+
+
+def week_note(bars: Sequence[Dict[str, Any]]) -> str:
+    """1.6.2: "" when the bars fall on five weekdays or fewer (a weekday
+    counts from three bars and one in a hundred, so a rare special session
+    does not), else the weekdays: dates beside their own day look like this."""
+    seen: Dict[int, int] = {}
+    for b in bars:
+        d = _dt.date.fromisoformat(b["date"]).weekday()
+        seen[d] = seen.get(d, 0) + 1
+    full = sorted(d for d, n in seen.items() if n >= 3 and n * 100 >= len(bars))
+    return "" if len(full) <= 5 else " ".join("Mon Tue Wed Thu Fri Sat Sun".split()[d] for d in full)
+
+
 def parse_chart(payload: Any, now_ts: Optional[int] = None) -> List[Dict[str, Any]]:
     """Yahoo v8 chart JSON -> [{date, open, high, low, close, adj_close,
     volume}] sorted by date. The date is the venue-local trading day
-    (timestamp + meta.gmtoffset); a bar without a positive close is skipped;
+    (day_reader, 1.6.2); a bar without a positive close is skipped;
     a repeated date keeps the LAST bar; when now_ts falls inside the regular
     session of meta.currentTradingPeriod, the bars of that open session are
     left out (they are not final yet)."""
@@ -359,10 +410,7 @@ def parse_chart(payload: Any, now_ts: Optional[int] = None) -> List[Dict[str, An
     if not r0:
         return []
     meta = r0.get("meta") or {}
-    try:
-        off = int(meta.get("gmtoffset") or 0)
-    except (TypeError, ValueError):
-        off = 0
+    day_of = day_reader(meta)
     live_from = _live_session_start(meta, now_ts)
     ind = r0.get("indicators") or {}
     try:
@@ -385,7 +433,7 @@ def parse_chart(payload: Any, now_ts: Optional[int] = None) -> List[Dict[str, An
             t = int(t)
             if live_from is not None and t >= live_from:
                 continue
-            day = _dt.datetime.fromtimestamp(t + off, tz=_dt.timezone.utc).strftime("%Y-%m-%d")
+            day = day_of(t)
         except (TypeError, ValueError, OverflowError, OSError):
             continue
         vol = _num(at(q.get("volume") or []))
@@ -414,10 +462,7 @@ def parse_hourly(payload: Any, now_ts: Optional[int] = None) -> List[Dict[str, A
     if not r0:
         return []
     meta = r0.get("meta") or {}
-    try:
-        off = int(meta.get("gmtoffset") or 0)
-    except (TypeError, ValueError):
-        off = 0
+    day_of = day_reader(meta)
     live_from = _live_session_start(meta, now_ts)
     try:
         q = ((r0.get("indicators") or {}).get("quote") or [{}])[0] or {}
@@ -435,7 +480,7 @@ def parse_hourly(payload: Any, now_ts: Optional[int] = None) -> List[Dict[str, A
             t = int(t)
             if live_from is not None and t >= live_from:
                 continue
-            day = _dt.datetime.fromtimestamp(t + off, tz=_dt.timezone.utc).strftime("%Y-%m-%d")
+            day = day_of(t)
         except (TypeError, ValueError, OverflowError, OSError):
             continue
         o, h, lo, v = at("open"), at("high"), at("low"), at("volume")
@@ -667,9 +712,10 @@ def live_ts(now_ts: int, tick: Optional[Callable[[], float]] = None) -> int:
 def _one(session: Any, rec: Dict[str, Any], *, project: str, dataset: str, location: str,
          p1: int, p2: int, now_ts: int, captured_at: str, run_id: str, write: bool,
          fetch: Callable[..., List[Dict[str, Any]]], sleep: Callable[[float], None],
-         tick: Optional[Callable[[], float]] = None) -> int:
+         odd: List[str], tick: Optional[Callable[[], float]] = None) -> int:
     """Read and (with write) load one series; the number of bars. Raises on
-    any failure so the caller can retry it and keep going."""
+    any failure so the caller can retry it and keep going. A series whose
+    bars fall on six weekdays or more is loaded and added to `odd` (1.6.2)."""
     bars = fetch(rec["symbol"], p1, p2, live_ts(now_ts, tick))   # 1.6.1: the clock of this read
     if not bars:
         raise RuntimeError("no bars from Yahoo (series left as it was)")
@@ -680,6 +726,11 @@ def _one(session: Any, rec: Dict[str, Any], *, project: str, dataset: str, locat
     rows = build_rows(rec, bars, captured_at, run_id)
     span = f"{rows[0]['date']}..{rows[-1]['date']}" + (" (rebuilt from hourly bars)"
                                                          if rows[-1]["source"] == "yahoo_chart_v8_1h" else "")
+    week = week_note(bars)
+    if week:
+        if rec["symbol"] not in odd:             # a series read twice is named once
+            odd.append(rec["symbol"])
+        span += f" | WARNING: bars on {week}, dates to check"
     if not write:
         _out(f"{rec['symbol']:10s} {rec['name']}: {len(rows)} bars {span} | dry run")
         return len(rows)
@@ -709,8 +760,9 @@ def run(session: Any, *, project: str, dataset: str, location: str, records: Seq
     p2 = now_ts + 86400
     p1 = int((now - _dt.timedelta(days=days)).timestamp())
     captured_at = now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    odd: List[str] = []
     kw = dict(project=project, dataset=dataset, location=location, p1=p1, p2=p2, now_ts=now_ts,
-              captured_at=captured_at, run_id=run_id, write=write, fetch=fetch, sleep=sleep,
+              captured_at=captured_at, run_id=run_id, write=write, fetch=fetch, sleep=sleep, odd=odd,
               tick=lambda: wall() - t0)
     total = 0
     failed: List[Dict[str, Any]] = []
@@ -734,7 +786,8 @@ def run(session: Any, *, project: str, dataset: str, location: str, records: Seq
     print(f"[market_series v{__version__}] {len(records) - len(still)}/{len(records)} series, {total} bars, "
           f"last {days} days{'' if write else ' (dry run, nothing loaded)'}"
           + (" | table created" if created else "")
-          + (f"; FAILED (left as they were): {', '.join(still)}" if still else ""))
+          + (f"; FAILED (left as they were): {', '.join(still)}" if still else "")
+          + (f"; DATES TO CHECK (bars on more than five weekdays): {', '.join(odd)}" if odd else ""))
     return 1 if still else 0
 
 
