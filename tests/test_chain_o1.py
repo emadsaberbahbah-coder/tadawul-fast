@@ -546,7 +546,7 @@ def test_c9_from_the_rehearsal_of_28_december_to_the_first_days_of_record(monkey
     draft, days = registry_draft.data(), [on(ROAD + k) for k in range(3)]
     assert days == ["2026-12-28", "2026-12-29", "2026-12-30"] and draft["starts"]["rehearsals"] == days[:1]
     basis = proved(w, *days)
-    assert [why for _r, why in basis] == ["", "", ""] and F.receipt_of(Z.asked(w.store.data, *days[:2])[0])[0]["left_out"] == days[2:]
+    assert [why for _r, why in basis] == ["", "", ""] and F.receipt_of(Z.asked(w.store.data, *days[:2])[0])[0]["proved"] == days
     after = lambda h, m: dt.datetime(2026, 12, 30, h, m, tzinfo=UTC)  # noqa: E731
     asked = lambda now, rows=basis: F.freeze(draft, [r for r, _why in rows], ROOT, now, Z.PASSED, Z.ARMS, Z.was)  # noqa: E731
     assert asked(after(20, 59)) == (None, ["the session of 2026-12-30 is not over"]) and asked(after(21, 5), basis[:0] + basis[1:])[0] is None      # not before the close, and not without Monday
