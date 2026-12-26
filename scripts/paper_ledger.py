@@ -1295,6 +1295,12 @@ def follow(cls: str, first: str, capital: float, written: List[Dict[str, Any]], 
                 # P1-2 of 80c66a4c: an evening that this run cannot reach stopped it. The prices that no choice moves say how far it can: where they
                 # end before that evening, the names are chosen again within what is left. An evening that the run can tell stays what it is, not settled
                 reach = min(stated, sure_to(stated))
+                before = max((d for d in days if d.isoformat() < stop.evening), default=None) if stop.evening else None
+                if before is not None and reach > before:                 # the evenings before it are settled, and what they measured is bound from then on: that says how far this run can go
+                    kept, on_it = choose_sources(every, windows, name_of, bound._replace(states=states), capital, before, closes, aside, memo)
+                    found = {s: n for s in on_it for n in [name_of(s, kept[s][0])] if n}
+                    reach = min(reach, settled(bound._replace(names=dict(bound.names, **found)), last_of, set(was), reached,
+                                               {s: _dt.date.fromisoformat(kept[s][1]) for s in found}))
                 if not stop.evening or reach.isoformat() >= stop.evening:
                     raise
                 window = reach
