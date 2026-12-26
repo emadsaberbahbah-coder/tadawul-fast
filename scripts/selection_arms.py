@@ -68,7 +68,7 @@ HOW IT IS READ
 1.1.2 - AND THAT ITS PASS HELD, IN ANOTHER (ChatGPT's review of ebb87771, P1-2: the pass and its commit are there before the last check of
   them, so a rehearsal that stopped at that check had left both). When everything that keep_pass() asks has held, and as the last thing
   that a rehearsal writes, one row goes to selection_arms_rehearsal_completions: the pass by id and digest, and its commit row
-  word for word - the job, that job's end, the clock of the read-back. It is read back whole, and it too must be there before the entry open.
+  word for word - the job, that job's end, the clock of the read-back. It too must be loaded before the entry open, and it is read back whole.
   Without it the rehearsal has not passed.
 
 GATE
@@ -1086,8 +1086,8 @@ def completion_text(row: Dict[str, Any]) -> str:
 
 def complete(io: Weeks, f: str, commit: Dict[str, Any], deadline: _dt.datetime, now_fn: Callable[[], _dt.datetime]) -> None:
     """1.1.2: the last row of a rehearsal. commit: the pass's commit row, as it was read back and held against the load's own answer. The row is written
-    after the last check of the pass, so whoever reads it knows that they all held; the pass and its commit alone do not say that. Stops unless it is
-    loaded and read back whole before the entry open."""
+    after the last check of the pass, so whoever reads it knows that they all held; the pass and its commit alone do not say that. It is made and
+    loaded before the entry open, or the rehearsal stops; it is read back whole, or the rehearsal stops, and that reading may end after the open."""
     made = now_fn()
     if made >= deadline:
         raise Stop("the entry has opened: the rehearsal's completion is not recorded")

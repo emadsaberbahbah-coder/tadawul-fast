@@ -16,7 +16,7 @@ This is the producer's half, on main by itself, as 1.1.1 was, so that the rehear
 | `run_id`, `code_commit`, `script_version` | whose run it was |
 | `payload_sha256` | the SHA-256 of `completion_text()`: the canonical text of all the above but `run`, `made_at` and the version |
 
-It is read back: exactly one row of that id or of that pass, with the same words, digest and clock. Its clock and its load's end, by BigQuery's word, must lie before the entry open. Only then does the step say "REHEARSAL PASSED".
+It is read back: exactly one row of that id or of that pass, with the same words, digest and clock. Its clock and its load's end, by BigQuery's word, must lie before the entry open; the reading that confirms it may end later. Only then does the step say "REHEARSAL PASSED".
 
 A completion that is stored and not read back, because the store does not answer, leaves the step red and the row there. The row is still true: it was written after the pass had held every check.
 
