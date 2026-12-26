@@ -22,13 +22,20 @@ The row is read back whole. Its load job's id and end then go to `selection_arms
 
 It stops, says nothing of having passed and ends red when: the entry has opened; the run does not know its own repository, run, attempt and commit; one of the two rows is not a row of the open week, or carries another run or commit than this one; the pass is not read back whole; or its load is not proved before the open. A rehearsal in part, or one that an error ends, writes no pass, as it wrote none before.
 
+## After the review of 499ec9de (HOLD: 9 of the reviewer's 13 cases failed)
+P1-1, the records that were confirmed. `rehearse()` kept the two ids, and `keep_pass()` took their digests from a later reading: a row that had changed after the second passes was named with its new digest. Each second pass now hands on the reading's table, the id and the digest that it confirmed (`io.sha` beside `io.run`), and the pass names those. The last reading must hold each id exactly once, in the open week, of the expected reading, with this run's id and commit, and with a text whose digest, worked out anew, is the stored one and the confirmed one.
+
+P1-2, the pass's own proof. The clock that is read for the commit row is the end of the read-back, and must lie before the entry open; else there is no commit row. The stored `made_at` must be the instant that was sent. The commit row takes the job and the end from the load's own answer, which must name both, and is read back: exactly one, with that digest, job, end and clock. The load's end is judged from its answer, not from the commit.
+
+The reviewer's suite stands byte for byte in `tests/test_selection_arms_review_499ec9de.py` (sha256 a6b16b79...): 13 passed. 24 deliberate faults, 23 caught; the other one leaves the last look's digest standing when a look ends without a record, which no caller reads.
+
 ## What does not change
 A week's record, its commit rows and its verdict; the real tables, which a rehearsal still cannot name; `--record`, `--reconcile` and the measurement. The registry (`config/selection_arms_v1.json`) is untouched. No switch: `TFB_SELECTION_ARMS_WRITE` is the owner's, as before, and `rehearse` is the only mode in which this code runs.
 
 No row is written for a rehearsal of an earlier run: the pass names rows of its own run only.
 
 ## Tests
-`tests/test_selection_arms_record.py`, section R9: 32 cases. A whole rehearsal leaves one pass bound to its run and to both rows, with a clock read anew and its own commit row; each rehearsal has a pass of its own pair; a rehearsal in part leaves none; one that is interrupted at the weekly reading's second pass, at score v6's first or at its second leaves its rows and no pass, and the next whole rehearsal's pass names its own pair; a second pass that does not find the first one's record; each of the four names of the run missing or blank; the clock at the open, and the pass's load ended at the open or long before its clock; a pass that is gone, doubled or changed in any bound column when it is read back; rows of another run, of another week, one row twice, a table that is not a rehearsal's; the text of a pass; and the step's word and its exit.
+`tests/test_selection_arms_record.py`, section R9: 49 cases. A whole rehearsal leaves one pass bound to its run and to both rows, with a clock read anew and its own commit row; each rehearsal has a pass of its own pair; a rehearsal in part leaves none; one that is interrupted at the weekly reading's second pass, at score v6's first or at its second leaves its rows and no pass, and the next whole rehearsal's pass names its own pair; a second pass that does not find the first one's record; each of the four names of the run missing or blank; the clock at the open, and the pass's load ended at the open or long before its clock; a pass that is gone, doubled or changed in any bound column when it is read back; rows of another run, of another week, one row twice, a table that is not a rehearsal's; the text of a pass; and the step's word and its exit.
 The fixture gives every case a run of its own, as GitHub does.
 
 ## Rollback

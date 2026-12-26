@@ -1206,7 +1206,7 @@ def test_r9_a_pass_whose_load_ended_long_before_its_own_clock_is_none(lake, caps
     assert "PASSED" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("fault", ["gone", "twice", "weekly_run", "v6_sha256", "run_attempt", "repository", "payload_sha256", "code_commit", "run_id"])
+@pytest.mark.parametrize("fault", ["gone", "twice", "weekly_run", "v6_sha256", "run_attempt", "repository", "payload_sha256", "code_commit", "run_id", "made_at"])
 def test_r9_a_pass_that_is_not_read_back_whole_has_not_passed(lake, capsys, monkeypatch, fault):
     _both_readings(lake)
     ask = lake.query
@@ -1215,6 +1215,8 @@ def test_r9_a_pass_that_is_not_read_back_whole_has_not_passed(lake, capsys, monk
         got = ask(_s, _p, _l, sql, *a, **k)
         if "`p.d.%s`" % x.PASSES not in sql:
             return got
+        if fault == "made_at":
+            return [dict(r, made_at=pr._iso(pr._ts(r["made_at"]) + dt.timedelta(microseconds=1))) for r in got]
         return {"gone": [], "twice": got * 2}.get(fault, [dict(r, **{fault: "x" + str(r[fault])[1:]}) for r in got] if fault not in ("gone", "twice") else None)
     monkeypatch.setattr(cs, "query_all", query)
     with pytest.raises(x.Stop, match="the rehearsal's pass was not read back whole"):
@@ -1222,25 +1224,112 @@ def test_r9_a_pass_that_is_not_read_back_whole_has_not_passed(lake, capsys, monk
     assert "PASSED" not in capsys.readouterr().out and [r["run"] for r in lake.weeks(x.REHEARSAL[1])][2:] == []      # no commit row for it either
 
 
+def _pair(lake):
+    """The last rehearsal's records as its second passes confirmed them."""
+    return [(json.loads(r["payload"])["reading"]["table"], r["run"], r["payload_sha256"]) for r in lake.weeks(x.REHEARSAL[0])[-2:]]
+
+
 def test_r9_a_pass_is_made_of_this_runs_two_rows_of_the_open_week_and_of_nothing_else(lake, monkeypatch):
     _both_readings(lake)
     io = shelf(True)
     x.rehearse(io, REG, PROTO, _clock(0, 40, 41))
-    weekly, own = [r["run"] for r in lake.weeks(x.REHEARSAL[0])]
+    weekly, own = pair = _pair(lake)
     now = _clock(100, 101)
-    assert "read back" in x.keep_pass(io, REG, [weekly, own], now)
-    for runs, why in (([weekly], "are not rows of the open week"), ([weekly, weekly], "are not rows of the open week"), ([weekly, "sa-none"], "are not rows of the open week"),
-                      ([weekly, own, own], "are not rows of the open week")):
+    assert "read back" in x.keep_pass(io, REG, pair, now)
+    lacks, gone, other = "has not confirmed one record of each reading", "is not one row of the open week", "is not the one that its second pass confirmed"
+    for bad, why in (([weekly], lacks), ([weekly, weekly], lacks), ([own, weekly], lacks), ([weekly, own, own], lacks), ([weekly, (own[0], own[1], None)], lacks), ([weekly, (own[0], None, own[2])], lacks),
+                     ([weekly, (own[0], weekly[1], own[2])], lacks), ([weekly, (own[0], "sa-none", own[2])], gone), ([weekly, (*own[:2], "e" * 64)], other),
+                     ([(weekly[0], *own[1:]), (own[0], *weekly[1:])], other)):
         with pytest.raises(x.Stop, match=why):
-            x.keep_pass(io, REG, runs, now)
+            x.keep_pass(io, REG, bad, now)
     with pytest.raises(x.Stop, match="a pass is a rehearsal's"):
-        x.keep_pass(shelf(), REG, [weekly, own], now)
+        x.keep_pass(shelf(), REG, pair, now)
     for k in ("GITHUB_RUN_ID", "GITHUB_SHA"):                                                # the same rows, read by a later run: theirs is another run's
         monkeypatch.setenv(k, "9" * 10)
         with pytest.raises(x.Stop, match="a record of the rehearsal is another run's"):
-            x.keep_pass(io, REG, [weekly, own], now)
+            x.keep_pass(io, REG, pair, now)
         monkeypatch.setenv(k, RUN[k])
     assert len(lake.weeks(x.PASSES)) == 2
+
+
+def test_r9_what_the_second_passes_confirmed_is_what_the_pass_names(lake, monkeypatch):
+    """P1-1 of the review of 499ec9de: the digests are those of the second passes, not of a reading after them."""
+    _both_readings(lake)
+    seen, keep = [], x.keep_pass
+    monkeypatch.setattr(x, "keep_pass", lambda io, reg, pair, now_fn: seen.append(list(pair)) or keep(io, reg, pair, now_fn))
+    x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    row, = lake.weeks(x.PASSES)
+    assert seen == [_pair(lake)] and [(row["weekly_run"], row["weekly_sha256"]), (row["v6_run"], row["v6_sha256"])] == [p[1:] for p in seen[0]]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+@pytest.mark.parametrize("fault", ["another week", "digest of the first pass", "reading"])
+def test_r9_a_record_that_the_last_reading_holds_otherwise_makes_no_pass(lake, capsys, monkeypatch, which, fault):
+    _both_readings(lake)
+    io = shelf(True)
+    read = io.rows
+
+    def rows(table, f):
+        out = read(table, f)
+        if table == io.weeks and len(out) == 2 and sys._getframe(1).f_code.co_name == "keep_pass":
+            r = out[which]
+            if fault == "another week":
+                r["formation"] = "2026-12-18"
+            else:
+                r["payload"] = r["payload"].replace(json.loads(r["payload"])["reading"]["table"], "another_table") if fault == "reading" else r["payload"] + " "
+                if fault == "reading":
+                    r["payload_sha256"] = hashlib.sha256(r["payload"].encode()).hexdigest()
+        return out
+    monkeypatch.setattr(io, "rows", rows)
+    with pytest.raises(x.Stop, match="is not one row of the open week|is not the one that its second pass confirmed"):
+        x.rehearse(io, REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out and x.PASSES not in lake.tables
+
+
+@pytest.mark.parametrize("fault", ["gone", "twice", "payload_sha256", "job_id", "ended_at", "made_at"])
+def test_r9_a_commit_that_does_not_say_what_the_load_said_makes_no_pass(lake, capsys, monkeypatch, fault):
+    """P1-2 of the same review: "A contradictory commit cannot establish success." A second row beside the true one is no less a contradiction."""
+    _both_readings(lake)
+    io = shelf(True)
+    read = io.rows
+
+    def rows(table, f):
+        out = read(table, f)
+        if table == io.commits and len(out) == 3:
+            mine = out[2]
+            if fault in ("gone", "twice"):
+                return out[:2] if fault == "gone" else [*out, dict(mine, job_id="another")]
+            mine[fault] = "e" * 64 if fault == "payload_sha256" else "another" if fault == "job_id" else pr._iso(pr._ts(mine[fault]) - dt.timedelta(seconds=1))
+        return out
+    monkeypatch.setattr(io, "rows", rows)
+    with pytest.raises(x.Stop, match="the commit of the rehearsal's pass does not say what its load's answer said"):
+        x.rehearse(io, REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lacks", ["job_id", "ended_at"])
+def test_r9_a_load_whose_answer_names_no_job_or_no_end_makes_no_pass(lake, capsys, monkeypatch, lacks):
+    _both_readings(lake)
+    load = lake.load
+
+    def silent(_s, _p, _d, _l, table, *a, receipt=None, **k):
+        n = load(_s, _p, _d, _l, table, *a, receipt=receipt, **k)
+        if table == x.PASSES:
+            receipt.pop(lacks)
+        return n
+    monkeypatch.setattr(asd, "load", silent)
+    with pytest.raises(x.Stop, match="has no job, or no end, in its own answer"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out and len(lake.weeks(x.REHEARSAL[1])) == 2
+
+
+def test_r9_a_read_back_that_ends_at_the_open_leaves_no_commit(lake, capsys):
+    """The pass is there and its load ended in time, but it was read back at the open: no commit row, and so nothing that proves it to a later reader."""
+    _both_readings(lake)
+    lake.now = MONDAY_OPEN - dt.timedelta(seconds=30)
+    with pytest.raises(x.Stop, match="the rehearsal's pass was not read back before the entry open"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 20, 30, at=lake.now))
+    assert "PASSED" not in capsys.readouterr().out and len(lake.weeks(x.PASSES)) == 1 and len(lake.weeks(x.REHEARSAL[1])) == 2
 
 
 def test_r9_the_text_of_a_pass_is_all_that_it_binds():
