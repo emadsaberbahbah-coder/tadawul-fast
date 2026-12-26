@@ -145,7 +145,7 @@ def test_h6_a_pick_without_such_a_note_reads_as_before(labels):
 # ----------------------------------------------------------------------------- H7
 def test_h7_version_header_pins_and_the_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "v1.17.1 (2026-12-13)" in doc        # 1.17.2 [SKILL-UNPROVEN]
+    assert tap.__version__ in ("1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2") and "v1.17.1 (2026-12-13)" in doc        # 1.17.2 [SKILL-UNPROVEN]
     assert "1.17.1: [PLAN-CAUTION] THE LOSS LIMIT'S NOTE IS A CAUTION TOO" in doc
     assert "v1.17.0 (2026-12-12)" in doc and "1.17.0: [PLAN-CAUTION]" in doc   # the history stays
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (

@@ -783,7 +783,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
-    ("today_action_plan", "1.20.1", "today action plan"),
+    ("today_action_plan", "1.20.2", "today action plan"),
     ("plan_publication", "1.1.0", "the plan's publication record"),   # 2026-12-23: 1.1.0 the forecast record and the calendar's health are part of a cut
     ("decision_receipt", "1.0.3", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
     ("plan_archive", "1.1.1", "plan archive"),

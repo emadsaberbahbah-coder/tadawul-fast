@@ -1066,7 +1066,7 @@ def test_d8_the_step_has_every_setting_of_the_four_workflows_with_its_own_expres
 
 def test_d8_pins_and_ci():
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert R.__version__ == "1.0.3" and '("decision_receipt", "1.0.3", ' in pins and '("today_action_plan", "1.20.1", ' in pins and '("plan_publication", "1.1.0", ' in pins and '("daily_plan", "1.39.0", ' in pins
+    assert R.__version__ == "1.0.3" and '("decision_receipt", "1.0.3", ' in pins and '("today_action_plan", "1.20.2", ' in pins and '("plan_publication", "1.1.0", ' in pins and '("daily_plan", "1.39.0", ' in pins
     assert "tests/test_decision_receipt.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
