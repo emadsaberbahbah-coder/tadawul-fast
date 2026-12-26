@@ -1836,3 +1836,157 @@ def test_l19_a_search_that_ended_at_its_limit_is_no_finding(monkeypatch, capsys,
     monkeypatch.setattr(L, "COMBINATIONS", 4)
     rc, said = _run(monkeypatch, capsys, t, AT(33), **env)
     assert rc == 0 and {r["symbol"]: body(r)["source"] for r in t.ledger if r["class"] == cls and r["event"] == "source"} == {"KD1.US": "deep", "KD2.US": "research", L.SPY: "deep"}, said
+
+
+# ---------------------------------------------------------------- L20: a ledger that was begun late is the one that ran every evening (found by comparing whole ledgers, 26 December)
+def _standing(t):
+    """What the ledger tells in the end: of each stream its last revision."""
+    told, last = [r for r in t.ledger or [] if r["row_kind"] in ("portfolio", "name", "revision")], {}
+    for r in told:
+        last[L.stream_of(r)] = max(last.get(L.stream_of(r), 0), int(r["revision"]))
+    return sorted((r["ref"], r["session"], r["event"], r["body"]) for r in told if r["row_kind"] != "revision" and int(r["revision"]) == last[L.stream_of(r)])
+
+
+def _one(monkeypatch, capsys, plans, bars, *runs):
+    """The sources and the telling, which have to be the same after each of these ways to run it."""
+    ends = [_follow(monkeypatch, capsys, plans, bars, sorted(set(days))) for days in runs]
+    assert all(SOURCES(t) == SOURCES(ends[0]) for t in ends), [SOURCES(t) for t in ends]
+    assert all(_standing(t) == _standing(ends[0]) for t in ends) and not any(_events(t, "evidence") for t in ends)
+    return SOURCES(ends[0])
+
+
+def _tables(rnd, sym, ds, change):
+    """Two tables of one name, each with gaps before the decisions, so that either can be a decision's own; after them days that are gone in one, and days without trading that one of them shows."""
+    base, out = _bars(random.Random(0), sym, False), []
+    dead, shows = {rnd.randrange(24, 44) for _ in range(rnd.choice([0, 1, 1, 2]))}, rnd.choice([("deep",), ("research",), ("deep", "research")])
+    for source in ("deep", "research"):
+        a, b = rnd.choice([0, 0, 0, 4, 5, 6, 8]), rnd.choice([60, 60, 60, 60, rnd.randrange(26, 45)])
+        gone = {rnd.randrange(3, 25) for _ in range(rnd.choice([0, 1, 1, 2, 3]))} | {rnd.randrange(25, 44) for _ in range(rnd.choice([0, 0, 1, 1, 2]))}
+        for i, x in enumerate(base):
+            more = {"volume": 0} if i in dead else rnd.choice([{"open": 102, "high": 103, "low": 101.5}, {"open": 102, "high": 103}, NO_OPEN, NO_OPEN, {"low": None}, {"volume": 9e3}, {"adj_close": None}]) if i in ds and rnd.random() < change else {}
+            if a <= i <= b and (source in shows if i in dead else i not in gone):
+                out.append(dict(x, source=source, **more))
+    return out
+
+
+@pytest.mark.parametrize("who,seed", [("index", n) for n in range(30)] + [("shares", n) for n in range(30)])
+def test_l20_the_whole_telling_is_the_same_whenever_the_ledger_ran(monkeypatch, capsys, who, seed):
+    """On the evening of each decision and the one after it, on three days at random, or once at the end: the same sources, dated alike, and every row that stands the same.
+    The index, or the shares as well, stand between two tables."""
+    rnd = random.Random(seed)
+    names_ = ["KD1.US", "KD2.US", "KD3.US", "KD4.US"][:rnd.choice([1, 1, 2, 3] if who == "index" else [2, 3, 3, 4])]
+    ds, plans, p = sorted({25, *rnd.sample(range(26, 45 if rnd.random() < 0.5 else 34), rnd.choice([1, 2, 3, 4]))}), {}, rnd.choice([0.4, 0.7, 1.0])
+    for d in ds:
+        lists = {of: [(s, "BUY", {"Rank": i + 1}) if rnd.random() < p else (s, "NO BUY") for i, s in enumerate(rnd.sample(names_, rnd.randint(low, len(names_))))] for of, low in (("primary", 1), ("rebound", 0))}
+        plans[d] = receipt(DAYS[d], prices={s: rnd.choice([100.0, 100.0, 100.0, 50.0, 5000.0]) for s in names_ if rnd.random() < 0.95}, **lists)
+    bars = [b for s in (*names_, L.SPY) for b in (_tables(rnd, s, () if s == L.SPY else ds, 0.5) if s == L.SPY or who == "shares" else _bars(rnd, s, False))]
+    _one(monkeypatch, capsys, plans, bars, [55], [*plans, *(d + 1 for d in plans), 55], [*rnd.sample(range(25, 55), 3), 55])
+
+
+@pytest.mark.parametrize("traded", [False, True])
+def test_l20_the_index_is_bound_by_the_first_return_that_a_run_could_tell(monkeypatch, capsys, traded):
+    """The index did not trade on the day after the first decision, so its first return beside that one is the return after five sessions. The second decision, two
+    sessions after the first, has the research tables, and a return on them after one: the run of that day binds the index to them. A run that read both
+    decisions at once took the deep history, by the order of the decisions."""
+    bars = _cut("KD1.US", deep={}) + _cut(L.SPY, deep=GONE(24, *(() if traded else (26,))), research={**GONE(*range(6)), **({} if traded else {26: {"volume": 0}})})
+    got = _one(monkeypatch, capsys, {k: BOUGHT(k, "KD1.US") for k in (25, 27)}, bars, [50], [25, 27, 50], [28, 50], [29, 50], range(25, 51))
+    assert got == {"KD1.US": ("deep", E.isoformat()), L.SPY: ("deep", E.isoformat()) if traded else ("research", DAYS[27].isoformat())}
+
+
+def test_l20_what_is_measured_later_moves_no_date(monkeypatch, capsys):
+    """KD2 was passed over on the 6th, when nobody knew what the first portfolio was worth: the order of KD1 could not be told on its own table. It is measured, and bound, with
+    the other list's word of the 9th. On the 10th KD1 has the other table, and with it the portfolio its worth and KD2 a size on the 6th: the tie stays of the 9th."""
+    plans = {25: BOUGHT(25, "KD1.US"), 26: SEEN("KD2.US", DAYS[26]), 27: PASSED(27, "KD2.US"), 28: BOUGHT(28, "KD1.US")}
+    bars = _cut("KD1.US", deep=GONE(12), research=GONE(*range(5))) + _cut("KD2.US", deep={}) + _cut(L.SPY, deep={})
+    got = _one(monkeypatch, capsys, plans, bars, [52], [25, 26, 27, 28, 52], [27, 52], [28, 52])
+    assert got == {"KD1.US": ("research", E.isoformat()), "KD2.US": ("deep", DAYS[27].isoformat()), L.SPY: ("deep", DAYS[26].isoformat())}      # twenty days of KD1 are too few for a ticket of its own
+
+
+def test_l20_a_purchase_that_comes_later_is_none_of_this_evening(monkeypatch, capsys):
+    """Two names stand between two tables on the evening on which one of them is bought: two looks. The other one is bought the day after; a run that knew it counted four."""
+    bars = [b for s in ("KD1.US", "KD2.US") for b in _cut(s, deep={25: NO_OPEN, 26: None, 27: None}, research={25: NO_OPEN})] + _cut(L.SPY, deep={})
+    plans = {25: PASSED(25, "KD1.US", "KD2.US"), 48: BOUGHT(48, "KD2.US"),
+             47: receipt(DAYS[47], primary=[("KD1.US", "BUY")], rebound=[("KD2.US", "NO BUY")], prices={"KD2.US": 100.0})}
+    monkeypatch.setattr(L, "COMBINATIONS", 2)
+    got = _one(monkeypatch, capsys, plans, bars, [25, 47, 48, 52], [47, 52], [52])
+    assert (got["KD1.US"], got["KD2.US"]) == (AT47, AT47)
+
+
+# ---------------------------------------------------------------- L21: what lies beyond the told window chooses nothing (P1-2 of ChatGPT's review of c7b6b3be)
+@pytest.mark.parametrize("seed", [24, 54, 87, 131, 170, *range(11)])
+def test_l21_a_decision_beyond_the_told_window_is_as_if_it_were_not_there(monkeypatch, capsys, seed):
+    """One name's prices stop, so the ledger is told to the session before, and decisions come after it. The sources, their dates and every row that stands are those
+    of a ledger that never had the later decisions, whether it ran once or on every evening. The first five are the worlds of 240 that the code of c7b6b3be fails."""
+    rnd = random.Random(2100 + seed)
+    names_ = ["KD1.US", "KD2.US", "KD3.US"][:rnd.choice([2, 3])]
+    cut, gone = rnd.choice(names_), rnd.randrange(30, 45)
+    last = gone + rnd.randrange(2, 9)                                         # within the sessions that a name is waited for
+    ds, plans, p = sorted({25, *rnd.sample(range(26, gone), rnd.choice([0, 1, 2])), *rnd.sample(range(gone, last + 1), rnd.choice([1, 2]))}), {}, rnd.choice([0.5, 0.8, 1.0])
+    for d in ds:
+        lists = {of: [(s, "BUY", {"Rank": i + 1}) if rnd.random() < p else (s, "NO BUY") for i, s in enumerate(rnd.sample(names_, len(names_) if d == 25 and of == "primary" else rnd.randint(low, len(names_))))]
+                 for of, low in (("primary", 1), ("rebound", 0))}
+        plans[d] = receipt(DAYS[d], prices={s: rnd.choice([100.0, 100.0, 50.0]) for s in names_}, **lists)
+    bars = [b for s in (*names_, L.SPY) for b in (_tables(rnd, s, () if s == L.SPY else ds, 0.5) if s != cut else _bars(rnd, s, False)) if not (s == cut and b["date"] >= DAYS[gone].isoformat())]
+    end = lambda t: max(r["session"] for r in t.ledger if r["event"] == "state")  # noqa: E731
+    once = _follow(monkeypatch, capsys, plans, bars, [last])
+    assert end(once) < DAYS[gone].isoformat()                                 # another name's table may end earlier still
+    before = {d: r for d, r in plans.items() if DAYS[d].isoformat() <= end(once)}
+    assert 0 < len(before) < len(plans)
+    without = _follow(monkeypatch, capsys, before, bars, [last])
+    daily = _follow(monkeypatch, capsys, plans, bars, sorted(k for k in {*plans, *(d + 1 for d in plans), last} if k <= last))
+    assert end(without) == end(daily) == end(once)
+    assert SOURCES(once) == SOURCES(without) == SOURCES(daily), (SOURCES(once), SOURCES(without), SOURCES(daily))
+    assert _standing(once) == _standing(without) == _standing(daily)
+
+
+@pytest.mark.parametrize("target", ["KD1.US", "SPY"])
+def test_l21_the_states_end_the_told_window_as_the_prices_do(monkeypatch, capsys, target):
+    """The reviewer's case of a choice beyond the prices, with the market's states ending instead: they are read to the 45th session, and every price is there to the 48th.
+    The decision of the 47th lies beyond what is told, and gives nothing a source."""
+    target = L.SPY if target == "SPY" else target
+    gap = {**{i: {"adj_close": 99} for i in range(12)}, 26: None}
+    plans = {25: PASSED(25, "KD1.US", "KD2.US"), 47: PASSED(47, "KD1.US")}
+    bars = _cut("KD2.US", deep={}) + (_cut("KD1.US", deep=gap, research={}) if target == "KD1.US" else _cut("KD1.US", deep={}))
+    bars += _cut(L.SPY, deep=GONE(26), research={}) if target == L.SPY else _cut(L.SPY, deep={})
+    t = Tables([x for d, r in plans.items() for x in _sealed(DAYS[d], r)], [b for b in bars if b["date"] <= DAYS[48].isoformat()])
+    t.states = {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:46]}}
+    rc, said = _on(monkeypatch, capsys, t, 48)
+    assert rc == 0 and max(r["session"] for r in t.ledger if r["event"] == "state") == DAYS[45].isoformat(), said
+    assert target not in SOURCES(t), SOURCES(t)
+
+
+# ---------------------------------------------------------------- L22: the index's own rule, clause by clause (_index() is pure)
+_D = lambda n: "2026-01-%02d" % n  # noqa: E731
+
+
+def _returns(table):
+    """returns() of _index: {(the stage's mark, source): [(decision, session of the return)]}."""
+    return lambda on, source: [{"decision_session": d, "session": s} for d, s in table.get((on["stage"], source), ())]
+
+
+def test_l22_a_return_is_told_from_the_first_decision_that_has_its_table():
+    """The deep history is no decision's table before the 3rd. A return on it that is dated the 2nd could be told by no run before the 3rd, and from the evening of the
+    3rd the shares stand otherwise and the return is gone: the research tables' own one binds."""
+    window = [(None, _D(1)), ("deep", _D(3)), ("research", _D(5))]
+    stages = [("", {"stage": 0}), (_D(3), {"stage": 1})]
+    got = L._index(window, stages, _returns({(0, "deep"): [(_D(1), _D(2))], (1, "research"): [(_D(5), _D(6))]}))
+    assert got == {L.SPY: ("research", _D(5))}
+
+
+def test_l22_a_return_is_told_from_the_evening_on_which_the_share_beside_it_stands_so():
+    """From the evening of the 8th the shares stand on other tables, and with them two returns are there: the research tables' one dated the 3rd, the deep history's the
+    6th. Both could be told on the 8th and not before: one day, both a decision's own table, and so the older decision's. By its date alone the younger one's came first."""
+    window = [("deep", _D(1)), ("research", _D(2))]
+    stages = [("", {"stage": 0}), (_D(8), {"stage": 1})]
+    got = L._index(window, stages, _returns({(1, "research"): [(_D(2), _D(3))], (1, "deep"): [(_D(1), _D(6))]}))
+    assert got == {L.SPY: ("deep", _D(1))}
+
+
+@pytest.mark.parametrize("window,want", [
+    ([("deep", _D(1)), ("research", _D(2))], ("deep", _D(2))),                       # the deep history is the first table of all
+    ([("research", _D(1)), ("research", _D(2)), ("deep", _D(3))], ("research", _D(2)))])
+def test_l22_a_table_that_is_not_the_decisions_own_binds_only_when_it_is_the_first_of_all(window, want):
+    """The earliest return is one of the second decision on the deep history, which is not that decision's own table. Where the deep history is the first table of all it
+    binds, as of the first decision of which a return on it could be told by then. Where it is not, it binds nothing, and the decision's own table does, with its later return."""
+    table = {(0, "deep"): [(_D(2), _D(4)), (_D(1), _D(7))], (0, "research"): [(_D(2), _D(6))]}
+    assert L._index(window, [("", {"stage": 0})], _returns(table)) == {L.SPY: want}

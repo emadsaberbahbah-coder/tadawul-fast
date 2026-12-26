@@ -36,7 +36,7 @@
 #
 # VERSION 1.1.229 (2026-12-23) -- WHAT BECAME OF EVERY DECISION
 #
-# v1.1.229: run tests/test_paper_portfolio.py, tests/test_paper_ledger.py, tests/test_paper_review_1724b16a.py, tests/test_paper_review_7293e9cf.py, tests/test_paper_review_4892dde7.py, tests/test_paper_review_92256f6e.py, tests/test_paper_review_0e770cce.py and tests/test_operating_registry.py (NEW
+# v1.1.229: run tests/test_paper_portfolio.py, tests/test_paper_ledger.py, tests/test_paper_review_1724b16a.py, tests/test_paper_review_7293e9cf.py, tests/test_paper_review_4892dde7.py, tests/test_paper_review_92256f6e.py, tests/test_paper_review_0e770cce.py, tests/test_paper_review_c7b6b3be.py and tests/test_operating_registry.py (NEW
 # scripts/paper_portfolio.py 1.0.0, NEW scripts/paper_ledger.py 1.0.0 with its workflow, off by default, and the draft of
 # config/operating_registry_v1.json). No other step changes.
 #
@@ -2583,7 +2583,7 @@ jobs:
             tests/test_cap_review_5a925119.py \
             tests/test_entry_seal.py \
             tests/test_paper_portfolio.py \
-            tests/test_paper_ledger.py tests/test_paper_review_1724b16a.py tests/test_paper_review_7293e9cf.py tests/test_paper_review_4892dde7.py tests/test_paper_review_92256f6e.py tests/test_paper_review_0e770cce.py \
+            tests/test_paper_ledger.py tests/test_paper_review_1724b16a.py tests/test_paper_review_7293e9cf.py tests/test_paper_review_4892dde7.py tests/test_paper_review_92256f6e.py tests/test_paper_review_0e770cce.py tests/test_paper_review_c7b6b3be.py \
             tests/test_operating_registry.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
