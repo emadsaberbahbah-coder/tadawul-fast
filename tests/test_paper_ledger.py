@@ -2100,14 +2100,14 @@ def test_l24_a_name_that_the_ledger_is_bound_to_ends_the_run_the_same_way(monkey
 TWO = {"deep": GONE(27, *range(46, 60)), "research": GONE(5, *range(46, 60))}      # the 25th's own table is the deep one, the 35th's the other: KDO stands between the two
 
 
-@pytest.mark.parametrize("why", ["one of its two tables goes on", "too few days before its decision", "stopped long ago", "nothing stops"])
+@pytest.mark.parametrize("why", ["the table that measures it goes on", "too few days before its decision", "stopped long ago", "nothing stops"])
 def test_l24_what_a_choice_could_move_ends_no_run_before_its_evening(monkeypatch, capsys, why):
-    """Only a price that stands whatever is chosen may set the evening aside. A name of whose two tables one goes on; one with too few days before its decision, which
+    """Only a price that stands whatever is chosen may set the evening aside. A name that is measured on the one of its two tables that goes on; one with too few days before its decision, which
     is not waited for; one that stopped more than ten sessions ago: the limit is the limit, and the run is red."""
-    tables = {"one of its two tables goes on": dict(TWO, research=GONE(5)), "too few days before its decision": {"deep": GONE(*range(0, 10), *range(46, 60))},
+    tables = {"the table that measures it goes on": dict(TWO, deep=GONE(27)), "too few days before its decision": {"deep": GONE(*range(0, 10), *range(46, 60))},
               "stopped long ago": {"deep": GONE(*range(38, 60))}, "nothing stops": {"deep": {}}}[why]
     plans, bars = _beyond(3, **tables)
-    if "two" in why:
+    if "measures" in why:
         plans[35] = PASSED(35, "KDO.US")
     rc, said, _t = _told(monkeypatch, capsys, plans, bars, [48], 4)
     assert rc == 1 and "not settled" in said and DAYS[47].isoformat() in said, said
@@ -2121,6 +2121,15 @@ def test_l24_a_name_between_two_tables_that_both_end_sets_the_evening_aside_too(
     assert rc == 0 and END(t) == DAYS[45].isoformat(), said
     rc, _said, free = _told(monkeypatch, capsys, plans, bars, [48], 10 ** 6)
     assert rc == 0 and END(free) == END(t) and SOURCES(free) == SOURCES(t) and _standing(free) == _standing(t)
+
+
+def test_l24_the_table_that_an_earlier_evening_chose_says_how_far_the_run_can_go(monkeypatch, capsys):
+    """KDO's second table goes on, but the 25th measured it on the first one, which ends on the 45th: the evening of the 47th is beyond the run, once or in two."""
+    plans, bars = _beyond(3, **dict(TWO, research=GONE(5)))
+    plans[35] = PASSED(35, "KDO.US")
+    ends = [_told(monkeypatch, capsys, plans, bars, runs, limit) for runs, limit in (([48], 4), ([36, 48], 4), ([48], 10 ** 6))]
+    assert [rc for rc, _said, _t in ends] == [0, 0, 0] and {END(t) for _rc, _said, t in ends} == {DAYS[45].isoformat()}
+    assert all(SOURCES(t) == SOURCES(ends[0][2]) and _standing(t) == _standing(ends[0][2]) for _rc, _said, t in ends)
 
 
 @pytest.mark.parametrize("stops,red", [(45, True), (44, True), (40, True), (46, True)])
@@ -2251,3 +2260,34 @@ def test_l25_a_state_that_never_comes_is_bound_as_not_read_on_the_same_evening_h
         ends.append({r["session"]: body(r)["state"] is None for r in t.ledger if r["event"] == "state"})
     assert ends[0] == ends[1] == ends[2], ends
     assert ends[0].get(DAYS[25].isoformat()) == (True if last >= 35 else None)
+
+
+# ---------------------------------------------------------------- L26: what the evenings before the limit measured says how far the run can go (P1-1 of the review of c7c524e8)
+@pytest.mark.parametrize("seed", range(30))
+def test_l26_a_run_is_red_only_for_an_evening_that_the_unlimited_one_tells(monkeypatch, capsys, seed):
+    """Worlds at random: KDO on one or two tables with their holes and ends, bought or passed over once more; another name now and then; the index whole or with holes;
+    the states read to the end or not. Once with the limit: red exactly where a search without one tells that evening, else its ledger. And the same in two runs."""
+    rnd = random.Random(2600 + seed)
+    n, evening, last = rnd.choice([2, 2, 3]), rnd.randrange(38, 48), 48
+    names_, limit, stop = ["KD%d.US" % i for i in range(1, n + 1)], 2 ** n - 1, rnd.choice([*range(evening - 6, evening + 3)])
+
+    def tables(two):
+        hole = lambda: rnd.choice([(), (), tuple(range(rnd.randrange(1, 16))), (rnd.randrange(5, 40),)])  # noqa: E731
+        return {of: GONE(*hole(), *range(rnd.choice([stop, stop, 60, evening - 2]), 60)) for of in ("deep", "research") if of == "deep" or rnd.random() < two}
+    plans = {25: BOUGHT(25, "KDO.US"), evening: PASSED(evening, *names_)}
+    bars = _cut("KDO.US", **tables(0.6)) + (_cut(L.SPY, deep={}) if rnd.random() < 0.6 else _cut(L.SPY, **tables(0.5)))
+    for s, share in (("KDO.US", 0.6), ("KDX.US", 0.5)):
+        k = rnd.randrange(26 + n, evening)
+        if rnd.random() < share and k not in plans:
+            plans[k] = rnd.choice([PASSED, PASSED, BOUGHT])(k, s)
+            bars += _cut(s, **tables(0.4)) if s == "KDX.US" else []
+    for i, s in enumerate(names_, 26):
+        plans[i] = BOUGHT(i, s)
+        bars += _cut(s, deep={i: NO_OPEN, i + 1: None}, research={i: NO_OPEN})
+    read = rnd.choice([None, None, {"ok": True, "by_day": {d: {"state": "weak", "rising": False} for d in DAYS[:rnd.randrange(evening - 3, evening + 3)]}}])
+    free_rc, _said, free = _told(monkeypatch, capsys, plans, bars, [last], 10 ** 6, read)
+    assert free_rc == 0
+    for runs in ([last], [rnd.randrange(27, last), last]):
+        rc, said, t = _told(monkeypatch, capsys, plans, bars, runs, limit, read)
+        assert (rc == 1) is (END(free) >= DAYS[evening].isoformat()), (seed, runs, said)
+        assert "not settled" in said if rc else (END(t), SOURCES(t), _standing(t)) == (END(free), SOURCES(free), _standing(free)), (seed, runs)
