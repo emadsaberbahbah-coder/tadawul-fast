@@ -12,13 +12,17 @@ it cannot be frozen, and then nothing is written:
                  receipt's own rule (decision_receipt.decision_of). A body that an interrupted run left behind is no rehearsal, whatever it
                  holds. Each has the identity of its own session and body, and the session is over. The sessions that the registry designates
                  (starts.rehearsals) are all there, and each decided every list that is on, by the code and with the settings that are frozen;
-                 another one, also the last, may have been a technical day. None that counts is left out: the store names the later ones
+                 another one, also the last, may have been a technical day. None that counts is left out: every row names all that the store
+                 has proved from the first one asked on, and one row that knows of a lost one is enough. Each of them from the first designated
+                 one on ran the code and the settings that are frozen, by a commit of this history
   the code       every producer's receipt names each of its own files - what another one names of them says nothing for it - and they are the
                  files that are frozen. A parent that no producer runs (the paper ledger, a workflow, a protocol) is byte for byte what the
                  commit of the rehearsal held, and that commit is one of this checkout's history
   the settings   of each producer AS THE LAST RECEIPT RECORDED THEM, not as anybody believes them to be. Every receipt that is handed in has to
                  agree: a setting that moved between two rehearsals is named, and has to be looked at
-  the evidence   of each prerequisite: one run of this public repository, and the one that the store itself names for it (arms_of())
+  the evidence   of each prerequisite: one run of this public repository, and the one that the store itself names for it (arms_of()): ONE
+                 rehearsal of the selection arms with both readings, each row proved as the arms prove a row, and every verdict on it kept.
+                 One export for each week that the registry names, and nothing in it later than the freeze
   the public     the registry is public. A setting has a name that its producer's own workflow declares, and a value of a form that may stand
                  there (form_fault()): a switch, a mode, one of its own WORDS, a small number, a day, a code of CURRENCIES in a setting that is for one,
                  or the very value that the workflow gives it by default. So no security, address, account, or amount that was not public before.
@@ -28,7 +32,7 @@ it cannot be frozen, and then nothing is written:
 INPUT: --basis, a JSON file {"receipts": [{"basis", "sha256"}, ...], "arms": [{"basis", "sha256"}]}, the oldest first: the rows of basis_sql() on
 tfb_archive.decision_receipts and of arms_sql() on the rehearsal tables of the selection arms, two read-only queries (--sql), as they came. A row is
 one session: what the store holds of its seals and proofs, and of each sealed body what a freeze needs - the bodies themselves are some 50 KB each,
-and private - and which later sessions have a proof and were not asked for. The digest beside it says that nothing was lost on the way here.
+and private - and every session from the first one asked on that has a proof. The digest beside it says that nothing was lost on the way here.
 Nothing else is taken.
 It sets no Variable, dispatches nothing, places no order. ROLLBACK: git revert of the registry (it is a draft again: rehearsals).
 """
@@ -101,13 +105,15 @@ _NEEDS = {"code_files": ("today_action_plan", R.FILES), "cut_files": ("daily_pla
           "rebound_files": ("rebound_watch", plan_publication.PRODUCERS["rebound_watch"]), "calendar_files": ("calendar_sync", plan_publication.PRODUCERS["calendar_sync"])}      # what each producer has to name by itself
 ARMS = ("selection_arms_rehearsal_weeks", "selection_arms_rehearsal_commits", "selection_arms_rehearsal_verdicts")      # selection_arms.REHEARSAL (a test)
 READINGS = ("v6_capture_names", "selection_arms_rehearsal_capture_names")                                                # a rehearsal is whole with a record of each of the two
+SKEW, BETWEEN = _dt.timedelta(minutes=5), _dt.timedelta(seconds=1)           # selection_arms.SKEW, and what rehearse() puts between its two readings (a test)
 
 
 def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
     """The read-only query that --basis takes: one row a session, {"basis": a JSON text, "sha256": its digest}. The text holds every seal and proof of
     the session as it stands in the store, and of each body that a seal names its own digest, taken anew, who it says it is, which day each
-    list had, and the code and the settings it was made with (receipt_of() reads it). left_out: the sessions after the first of these that have a
-    proof of a rehearsal and are not among them."""
+    list had, and the code and the settings it was made with (receipt_of() reads it). proved: every session from the first of these on that has a
+    proof of a rehearsal in the store, asked or not: each row carries the whole list, so that a row that is lost on the way is missed by the others
+    (P1-3 of ChatGPT's review of 42a34637: "The store must supply the complete set of proved rehearsal sessions independently of which rows reach the tool")."""
     first = min(_dt.date.fromisoformat(s) for s in sessions).isoformat()
     days = ", ".join("DATE '%s'" % _dt.date.fromisoformat(s).isoformat() for s in sessions)
     picked = ", ".join("j.%s AS %s" % (way, name) for name, way in _PARTS)
@@ -122,31 +128,43 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
             "FROM r JOIN n USING (session, receipt_id, sha256) WHERE r.row_kind = 'body'), "
             "b AS (SELECT session, ARRAY_AGG(STRUCT(kind, receipt_id, sha256, written_at, text_sha256, STRUCT(j.session AS session, j.class AS class, j.kind AS kind, j.built_at AS built_at, "
             "STRUCT(%s) AS days) AS said, j.code.commit AS commit, %s, STRUCT(%s) AS settings) ORDER BY written_at, receipt_id) AS bodies FROM p GROUP BY session), "
-            "o AS (SELECT ARRAY_AGG(DISTINCT CAST(session AS STRING)) AS left_out FROM `%s.%s.decision_receipts` WHERE row_kind = 'proof' AND STARTS_WITH(kind, '%s') "
-            "AND session > DATE '%s' AND session NOT IN (%s)), "
-            "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, m.marks AS marks, b.bodies AS bodies, o.left_out AS left_out)) AS basis "
+            "o AS (SELECT ARRAY_AGG(DISTINCT CAST(session AS STRING) ORDER BY CAST(session AS STRING)) AS proved FROM `%s.%s.decision_receipts` WHERE row_kind = 'proof' AND STARTS_WITH(kind, '%s') "
+            "AND session >= DATE '%s'), "
+            "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, m.marks AS marks, b.bodies AS bodies, o.proved AS proved)) AS basis "
             "FROM UNNEST([%s]) AS day CROSS JOIN o LEFT JOIN m ON m.session = day LEFT JOIN b ON b.session = day) "
-            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, picked, given, project, dataset, R.REHEARSAL, first, days, days))
+            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, picked, given, project, dataset, R.REHEARSAL, first, days))
 
 
 def arms_sql(project: str, dataset: str, formation: str) -> str:
     """The read-only query for what proves the selection arms' prerequisites: one row, {"basis", "sha256"} as basis_sql() gives them. Of each row that a
-    rehearsal recorded for the week its run, whose reading it used, its digest and the digest of its text taken anew - the text is private -; the
-    commits of these rows; the verdicts on them."""
+    rehearsal recorded for the week its run, whose reading it used, its digest and the digest of its text taken anew - the text is private -, and the
+    last moment of what it rests on (the end of its reading, and of each page when it was captured and completed: null when one of them is not a
+    time); of each commit of these rows whether BigQuery named a job for it; BigQuery's own word on when the week's rows were last touched; the
+    verdicts on them. That is what selection_arms.proven() and untimely() ask of a row."""
     day = _dt.date.fromisoformat(formation).isoformat()
     weeks, commits, verdicts = ("`%s.%s.%s` WHERE formation = DATE '%s'" % (project, dataset, t, day) for t in ARMS)
+    times = ("(SELECT IF(LOGICAL_AND(t IS NOT NULL), MAX(t), NULL) FROM UNNEST(ARRAY_CONCAT([SAFE.TIMESTAMP(JSON_VALUE(j.reading.finished_at))], "
+             "ARRAY(SELECT SAFE.TIMESTAMP(JSON_VALUE(j.captures[k][w])) FROM UNNEST(JSON_KEYS(j.captures, 1)) AS k, UNNEST(['captured_at', 'completed_at']) AS w))) AS t)")
+    changed = ("(SELECT IF(COUNT(*) = 1, UNIX_MICROS(MAX(last_modified_time)), NULL) FROM `%s.%s.INFORMATION_SCHEMA.PARTITIONS` WHERE table_name = '%s' AND partition_id = '%s')"
+               % (project, dataset, ARMS[0], day.replace("-", "")))
     return ("WITH t AS (SELECT TO_JSON_STRING(STRUCT('%s' AS formation, "
             "ARRAY(SELECT AS STRUCT run, run_id, CAST(entry AS STRING) AS entry, UNIX_MICROS(made_at) AS made_at, payload_sha256, TO_HEX(SHA256(payload)) AS text_sha256, "
-            "JSON_VALUE(payload, '$.reading.table') AS reading FROM %s ORDER BY made_at, run) AS weeks, "
-            "ARRAY(SELECT AS STRUCT run, payload_sha256, UNIX_MICROS(ended_at) AS ended_at FROM %s ORDER BY ended_at, run) AS commits, "
+            "JSON_VALUE(j.reading.table) AS reading, UNIX_MICROS(%s) AS evidence_at FROM (SELECT *, SAFE.PARSE_JSON(payload, wide_number_mode=>'round') AS j FROM %s) ORDER BY made_at, run) AS weeks, "
+            "ARRAY(SELECT AS STRUCT run, payload_sha256, UNIX_MICROS(ended_at) AS ended_at, IFNULL(job_id, '') != '' AS job FROM %s ORDER BY ended_at, run) AS commits, "
+            "%s AS changed_at, "
             "ARRAY(SELECT AS STRUCT run, run_id, UNIX_MICROS(made_at) AS made_at, verdict, reason, record_run, payload_sha256 FROM %s ORDER BY made_at, run) AS verdicts)) AS basis) "
-            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t" % (day, weeks, commits, verdicts))
+            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t" % (day, times, weeks, commits, changed, verdicts))
 
 
-def arms_of(row: Any) -> Tuple[Dict[str, str], str]:
-    """PURE: ({what is proved of the selection arms' week: the run of this repository that did it}, '') or ({}, why nothing is). RECORDED: a row of
-    each of the two readings, whose text is its digest's, there before the week's entry opened by its own commit. KEPT: every verdict on the week
-    says so of its last row, and was given after that open (selection_arms.verdict: one lost row loses the week for good)."""
+def arms_of(row: Any, now: Optional[_dt.datetime] = None) -> Tuple[Dict[str, str], str]:
+    """PURE: ({what is proved of the selection arms' week: the run of this repository that did it}, '') or ({}, why nothing is).
+    RECORDED: ONE rehearsal with both readings. The week's last row is score v6's reading, and the row of the weekly reading is of the same run of this
+    repository and one second older: that is how rehearse() writes the two, and a run that is started again keeps its number and not its moment (P1-1 of
+    ChatGPT's review of 42a34637: "A GitHub run ID alone is insufficient where a retry retains it"). Each of the two is proved by itself as
+    selection_arms.proven() and untimely() prove a row: its commit names a job; its load, the last change of the week's rows and its own making were
+    before the week's entry opened; all that it rests on was there before them; and the three times are no further apart than the clocks may be.
+    KEPT: every verdict on the week says so of its last row, and was given after that open (selection_arms.verdict: one lost row loses the week for good).
+    now: the moment of the freeze. Nothing in the evidence is later than it."""
     try:
         said = _text_of(row)
         f, weeks = _dt.date.fromisoformat(said["formation"]).isoformat(), said["weeks"] or []
@@ -155,15 +173,26 @@ def arms_of(row: Any) -> Tuple[Dict[str, str], str]:
             return {}, "a recorded week of the selection arms does not carry its own digest"
         entry = next(d for n in range(1, 10) for d in [_dt.date.fromisoformat(f) + _dt.timedelta(days=n)] if R.session_open(d) is not None)      # the session after the week's last one
         opens = R.session_open(entry)
-        ended = {(c["run"], c["payload_sha256"]): R._micros(c["ended_at"]) for c in said["commits"] or []}
-        good = [w for w in weeks if w["entry"] == entry.isoformat() and max(ended.get((w["run"], w["payload_sha256"]), opens), R._micros(w["made_at"])) < opens]
+        judged, commits = said["verdicts"] or [], said["commits"] or []
+        changed = None if said["changed_at"] is None else R._micros(said["changed_at"])
+        moments = [R._micros(x[k]) for rows, k in ((weeks, "made_at"), (commits, "ended_at"), (judged, "made_at")) for x in rows] + [changed] * (changed is not None)
+        if now is not None and any(t > now for t in moments):
+            return {}, "the selection arms' evidence of the week of %s holds a moment that is later than the freeze" % f
+        ended = {(c["run"], c["payload_sha256"]): R._micros(c["ended_at"]) for c in commits if c["job"] is True}
+
+        def proved(w: Dict[str, Any]) -> bool:                                # selection_arms.untimely(), on what the query hands over
+            end, made, rests = ended.get((w["run"], w["payload_sha256"])), R._micros(w["made_at"]), w["evidence_at"]
+            if end is None or changed is None or rests is None or max(end, changed, made) >= opens:
+                return False
+            return R._micros(rests) < min(end, changed, made) and end >= made - SKEW and changed >= end - SKEW
         last = max(weeks, key=lambda w: w["made_at"], default=None)
-        if last not in good or {w["reading"] for w in good} != set(READINGS):
-            return {}, "the selection arms' week of %s is not recorded whole: a row of each reading, there before its entry opened" % f
+        first = [w for w in weeks if last is not None and w is not last and w["run_id"] == last["run_id"] and R._micros(last["made_at"]) - R._micros(w["made_at"]) == BETWEEN]
+        if (last is None or len(first) != 1 or (last["reading"], first[0]["reading"]) != READINGS or not all(w["entry"] == entry.isoformat() and proved(w) for w in (last, first[0]))
+                or not str(last["run_id"] or "").strip()):
+            return {}, "the selection arms' week of %s is not recorded whole: one rehearsal with a row of each reading, each proved before its entry opened" % f
         if len({w["payload_sha256"] for w in weeks if w["made_at"] == last["made_at"]}) != 1:
             return {}, "two different records of the selection arms' week of %s have one moment" % f
         out["selection_arms %s recorded" % f] = "run:%s" % last["run_id"]
-        judged = said["verdicts"] or []
         if judged and all((v["verdict"], v["reason"], v["record_run"], v["payload_sha256"]) == ("kept", "the same", last["run"], last["payload_sha256"])
                           and R._micros(v["made_at"]) >= opens for v in judged):
             out["selection_arms %s kept" % f] = "run:%s" % judged[0]["run_id"]
@@ -227,7 +256,7 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     try:
         said = _text_of(row)
         day, short, rows, made = str(said["session"]), {}, [], {}
-        left_out = sorted(_dt.date.fromisoformat(x).isoformat() for x in said["left_out"] or [])
+        proved = sorted({_dt.date.fromisoformat(x).isoformat() for x in said["proved"] or []})
         if R.session_open(_dt.date.fromisoformat(day)) is None:
             return None, "%s is no session of the calendar" % day
         for b in said.get("bodies") or []:
@@ -253,7 +282,7 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     first, days = made[next(iter(of.values()))], {x: got["sources"][x]["day"] for x in R.SOURCES}
     if any(made_with(made[x]) != made_with(first) for x in of.values()):
         return None, "the lists of %s were decided by receipts with other code or other settings" % day
-    return dict(made_with(first), session=day, parts={x: {"receipt_id": rid, "sha256": made[rid]["sha256"]} for x, rid in of.items()}, days=days, left_out=left_out), ""
+    return dict(made_with(first), session=day, parts={x: {"receipt_id": rid, "sha256": made[rid]["sha256"]} for x, rid in of.items()}, days=days, proved=proved), ""
 
 
 def settings_fault(receipts: Sequence[Dict[str, Any]], root: Path) -> List[str]:
@@ -343,7 +372,12 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     late = [x for x in (session_fault(str(r["session"]), now) for r in receipts) if x]
     if late or [r["session"] for r in receipts] != sorted({r["session"] for r in receipts}):
         return None, out + (late or ["the receipts are not in the order of their days, one for each"])
-    left_out = sorted({x for r in receipts for x in r.get("left_out") or []} - {r["session"] for r in receipts})
+    # every row names the rehearsals that the store has proved from the first one that was asked for with it: its own is among them, and each one
+    # that any row names was handed in. A row that is lost on the way is named by the others
+    handed = {r["session"] for r in receipts}
+    if any(r["session"] not in (r.get("proved") or ()) for r in receipts):
+        out.append("a row of the basis does not name its own session among the rehearsals that the store has proved")
+    left_out = sorted({x for r in receipts for x in r.get("proved") or ()} - handed)
     if left_out:
         out.append("the store holds rehearsals that count and were not handed in: %s" % ", ".join(left_out))
     last = receipts[-1]
@@ -369,6 +403,15 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
             out.append("the rehearsal of %s, which the registry designates, did not run this code with these settings" % day)
         if not all(day_of(r, x) in (*R.WHOLE_DAYS, "OFF") for x in R.SOURCES) or not any(day_of(r, x) in R.WHOLE_DAYS for x in R.SOURCES):
             out.append("the rehearsal of %s, which the registry designates, did not decide every list that is on: %s" % (day, ", ".join("%s %s" % (x, day_of(r, x) if day_of(r, x) in ("OFF", "technical", *R.WHOLE_DAYS) else "no day") for x in R.SOURCES)))
+    # and every rehearsal that the store has proved from the first designated one on ran this code with these settings too, by a commit of this
+    # history: the days between the designated rehearsal and the freeze are days of the frozen system (P1-4 of ChatGPT's review of 42a34637:
+    # "Hold every proved rehearsal from the designated one onward to the complete producer identities, parent digests and settings"). A receipt
+    # of before the first designated one may be older than that
+    for r in receipts:
+        if named and r["session"] >= min(named) and r["session"] not in bound:
+            bound[r["session"]] = r
+            if r.get("settings") != last.get("settings") or r.get("short") or any((r.get("files") or {}).get(f) != ran.get(f) for f in every):
+                out.append("the rehearsal of %s, after the designated one, did not run this code with these settings" % r["session"])
     for day, r in sorted(bound.items()):
         then = (was or (lambda commit, files: at_commit(root, commit, files)))(str(r.get("commit")), sorted(parents))
         moved = sorted(f for f, sha in parents.items() if sha is not None and then.get(f) != sha)
@@ -386,6 +429,11 @@ def freeze(reg: Dict[str, Any], receipts: Sequence[Dict[str, Any]], root: Path, 
     stamp = {"read": True, "status": new["status"], "first_session": starts["first_session"], "parents": new["parents"], "settings": new["settings"]}
     wrong = ["the receipt's own check does not take it: %s" % x for x in R.registry_fault(stamp, root, first)] + public_fault(reg, new, root)
     return (new, []) if not wrong else (None, wrong)
+
+
+def weeks_of(reg: Dict[str, Any]) -> List[str]:
+    """PURE: the weeks of the selection arms that the registry's prerequisites name, in order, each once."""
+    return sorted({m[1] for x in (reg.get("starts") or {}).get("proved_by") or [] for m in [re.fullmatch(r"selection_arms (\d{4}-\d{2}-\d{2}) \w+", str(x))] if m})
 
 
 def text_of(draft: str, new: Dict[str, Any]) -> str:
@@ -417,12 +465,12 @@ def main(argv: Optional[Sequence[str]] = None, *, root: Path = ROOT, now: Option
     path = root / R.REGISTRY
     draft = path.read_text(encoding="utf-8")
     if a.sql:
-        weeks = sorted({m[1] for x in (json.loads(draft).get("starts") or {}).get("proved_by") or [] for m in [re.fullmatch(r"selection_arms (\d{4}-\d{2}-\d{2}) \w+", x)] if m})
-        print(";\n\n".join([basis_sql("PROJECT", "DATASET", a.sql), *(arms_sql("PROJECT", "DATASET", f) for f in weeks)]))
+        print(";\n\n".join([basis_sql("PROJECT", "DATASET", a.sql), *(arms_sql("PROJECT", "DATASET", f) for f in weeks_of(json.loads(draft)))]))
         return 0
+    now = now or _dt.datetime.now(_dt.timezone.utc)
     try:
         basis = json.loads(Path(a.basis or "").read_text(encoding="utf-8"))
-        read, arms = [receipt_of(x) for x in list(basis["receipts"])], [arms_of(x) for x in list(basis.get("arms") or [])]
+        read, arms = [receipt_of(x) for x in list(basis["receipts"])], [arms_of(x, now) for x in list(basis.get("arms") or [])]
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         say("the basis could not be read (%s)" % type(e).__name__)
         return 2
@@ -430,8 +478,11 @@ def main(argv: Optional[Sequence[str]] = None, *, root: Path = ROOT, now: Option
         for why in sorted({why for _x, why in (*read, *arms) if why}):
             say("NOT FROZEN: %s" % why)
         return 1
+    if sorted(str(_text_of(x)["formation"]) for x in basis.get("arms") or []) != weeks_of(json.loads(draft)):      # P1-2 of ChatGPT's review of 42a34637: two exports of one week were read as one, the better of each
+        say("NOT FROZEN: the basis has to hold one export of the selection arms for each week that the registry names, and no other: %s" % (", ".join(weeks_of(json.loads(draft))) or "none"))
+        return 1
     receipts = [r for r, _why in read if r is not None]
-    new, why = freeze(json.loads(draft), receipts, root, now or _dt.datetime.now(_dt.timezone.utc), a.passed, {k: v for x, _why in arms for k, v in x.items()})
+    new, why = freeze(json.loads(draft), receipts, root, now, a.passed, {k: v for x, _why in arms for k, v in x.items()})
     if new is None:
         for w in why:
             say("NOT FROZEN: %s" % w)

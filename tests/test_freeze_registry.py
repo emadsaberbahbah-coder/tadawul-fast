@@ -37,7 +37,7 @@ def sha(f, root=ROOT):
 def rec(session, sha256="ab" * 32, **kw):
     """One rehearsal as receipt_of() gives it: both lists from one receipt."""
     return dict({"session": session, "parts": {x: {"receipt_id": R.receipt_id(session, sha256), "sha256": sha256} for x in R.SOURCES}, "commit": COMMIT, "days": {"primary": "BUY", "rebound_list": "NO BUY"},
-                 "files": {f: sha(f) for f in EVERY}, "short": {}, "settings": copy.deepcopy(SETTINGS), "left_out": []}, **kw)
+                 "files": {f: sha(f) for f in EVERY}, "short": {}, "settings": copy.deepcopy(SETTINGS), "proved": [session]}, **kw)
 
 
 def was(commit, files):
@@ -82,7 +82,7 @@ def asked(rows, *days):
         for k in way:
             x = x.get(k) if isinstance(x, dict) else None
         return x
-    out, left_out = [], sorted({x["session"] for x in rows if x["row_kind"] == "proof" and x["kind"].startswith(R.REHEARSAL) and x["session"] > min(days) and x["session"] not in days})
+    out, proved = [], sorted({x["session"] for x in rows if x["row_kind"] == "proof" and x["kind"].startswith(R.REHEARSAL) and x["session"] >= min(days)})
     for day in days:
         mine = [x for x in rows if x["session"] == day and x["row_kind"] in ("body", "seal", "proof")]
         marks = [dict({k: x[k] for k in ("row_kind", "kind", "receipt_id", "sha256")}, written_at=micros(x["written_at"]), body=x.get("body") if x["row_kind"] == "proof" else None) for x in mine if x["row_kind"] != "body"]
@@ -97,7 +97,7 @@ def asked(rows, *days):
             bodies.append(dict({k: x[k] for k in ("kind", "receipt_id", "sha256")}, written_at=micros(x["written_at"]), text_sha256=hashlib.sha256(x["body"].encode()).hexdigest(),
                                said=dict({k: at(j, k) for k in ("session", "class", "kind", "built_at")}, days={p: at(j, "sources", p, "day") for p in R.SOURCES}), commit=at(j, "code", "commit"),
                                **{name: at(j, *way.split(".")) for name, way in F._PARTS}, settings={name: at(j, *way.split(".")) for name, way in F._SETTINGS}))
-        text = json.dumps({"session": day, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None, "left_out": left_out or None}, separators=(",", ":"))
+        text = json.dumps({"session": day, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None, "proved": proved or None}, separators=(",", ":"))
         out.append({"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()})
     return out
 
@@ -110,21 +110,32 @@ def arms_asked(tables, formation="2026-12-24"):
     """What arms_sql() gives on the rehearsal tables of the selection arms, line by line, in Python."""
     micros = lambda t: int(dt.datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() * 1e6 + 0.5)  # noqa: E731
     weeks, commits, verdicts = ([r for r in tables.get(t, []) if r["formation"] == formation] for t in F.ARMS)
+
+    def rests_on(payload):
+        """The last moment of what a row rests on; None when one of them is no time."""
+        j = json.loads(payload)
+        try:
+            return max(micros(t) for t in ((j.get("reading") or {}).get("finished_at"), *(v.get(k) for v in (j.get("captures") or {}).values() for k in ("captured_at", "completed_at"))))
+        except (AttributeError, TypeError, ValueError):
+            return None
     said = {"formation": formation, "weeks": [dict({k: r[k] for k in ("run", "run_id", "entry", "payload_sha256")}, made_at=micros(r["made_at"]), text_sha256=hashlib.sha256(r["payload"].encode()).hexdigest(),
-                                                   reading=json.loads(r["payload"])["reading"]["table"]) for r in weeks],
-            "commits": [dict({k: r[k] for k in ("run", "payload_sha256")}, ended_at=micros(r["ended_at"])) for r in commits],
+                                                   reading=json.loads(r["payload"])["reading"]["table"], evidence_at=rests_on(r["payload"])) for r in weeks],
+            "commits": [dict({k: r[k] for k in ("run", "payload_sha256")}, ended_at=micros(r["ended_at"]), job=bool(r.get("job_id"))) for r in commits],
+            "changed_at": max((micros(r["_loaded"]) for r in weeks if r.get("_loaded")), default=None),      # null when BigQuery lists no such partition
             "verdicts": [dict({k: r[k] for k in ("run", "run_id", "verdict", "reason", "record_run", "payload_sha256")}, made_at=micros(r["made_at"])) for r in verdicts]}
     text = json.dumps(said, separators=(",", ":"))
     return {"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
 
 
 def arms_tables(**verdict):
-    """The three tables after a rehearsal with both readings and its verdict."""
-    row_ = lambda run, hour, reading, run_id: {"run": run, "formation": "2026-12-24", "entry": "2026-12-28", "made_at": "2026-12-26T%02d:05:00.000000Z" % hour, "payload": json.dumps({"reading": {"table": reading}}), "run_id": run_id}  # noqa: E731
-    weeks = [row_("sa-1", 13, F.READINGS[1], "51300000001"), row_("sa-2", 14, F.READINGS[0], "51300000001")]
+    """The three tables after ONE rehearsal with both readings, as rehearse() leaves them, and its verdict: the weekly reading's row, and score v6's a second later."""
+    rests = {"finished_at": "2026-12-26T11:00:00Z"}, {"Global_Markets": {"captured_at": "2026-12-26T02:21:52.547923Z", "completed_at": "2026-12-26T02:35:10.000000Z"}}
+    row_ = lambda run, second, reading: {"run": run, "formation": "2026-12-24", "entry": "2026-12-28", "made_at": "2026-12-26T13:05:%02d.000000Z" % second, "_loaded": "2026-12-26T13:05:00.000000Z",  # noqa: E731
+                                         "payload": json.dumps({"reading": dict(rests[0], table=reading), "captures": rests[1]}), "run_id": "51300000001"}
+    weeks = [row_("sa-1", 0, F.READINGS[1]), row_("sa-2", 1, F.READINGS[0])]
     for r in weeks:
         r["payload_sha256"] = hashlib.sha256(r["payload"].encode()).hexdigest()
-    return {F.ARMS[0]: weeks, F.ARMS[1]: [dict({k: r[k] for k in ("run", "formation", "payload_sha256")}, ended_at=r["made_at"]) for r in weeks],
+    return {F.ARMS[0]: weeks, F.ARMS[1]: [dict({k: r[k] for k in ("run", "formation", "payload_sha256")}, ended_at="2026-12-26T13:05:00.000000Z", job_id="job%d" % n) for n, r in enumerate(weeks, 1)],
             F.ARMS[2]: [dict({"run": "sa-3", "formation": "2026-12-24", "run_id": "51300000002", "made_at": "2026-12-29T01:11:00.000000Z", "verdict": "kept", "reason": "the same", "record_run": "sa-2",
                               "payload_sha256": weeks[1]["payload_sha256"]}, **verdict)]}
 
@@ -461,17 +472,17 @@ def test_f2_a_rehearsal_that_counts_is_not_left_out():
     late["settings"]["exit_plan"]["TFB_EXIT_MAX_PCT"] = "4"
     store = [r for one in (*TWO, late) for r in store_of(body_of(one)).data]
     two = [F.receipt_of(q)[0] for q in asked(store, "2026-12-24", "2026-12-28")]
-    assert [r["left_out"] for r in two] == [["2026-12-29"]] * 2 and "were not handed in: 2026-12-29" in refused(receipts=two)
+    assert [r["proved"] for r in two] == [["2026-12-24", "2026-12-28", "2026-12-29"]] * 2 and "were not handed in: 2026-12-29" in refused(receipts=two)
     three = [F.receipt_of(q)[0] for q in asked(store, "2026-12-24", "2026-12-28", "2026-12-29")]
-    assert [r["left_out"] for r in three] == [[]] * 3 and "exit_plan ran with other settings on 2026-12-24: TFB_EXIT_MAX_PCT" in refused(receipts=three)
+    assert [r["proved"] for r in three] == [["2026-12-24", "2026-12-28", "2026-12-29"]] * 3 and "exit_plan ran with other settings on 2026-12-24: TFB_EXIT_MAX_PCT" in refused(receipts=three)
     gap = [F.receipt_of(q)[0] for q in asked(store, "2026-12-24", "2026-12-29")]
     assert "were not handed in: 2026-12-28" in refused(receipts=gap)
     broken = [r for one in TWO for r in store_of(body_of(one)).data] + store_of(body_of(late), cut=(7, "before")).data      # nobody read its seals back: it does not count, and holds nothing up
     assert go([F.receipt_of(q)[0] for q in asked(broken, "2026-12-24", "2026-12-28")])[1] == []
     each = [F.receipt_of(asked(broken, day)[0])[0] for day in ("2026-12-24", "2026-12-28")]      # asked for one by one, each says that the other is missing: they are both here
-    assert each[0]["left_out"] == ["2026-12-28"] and go(each)[1] == []
+    assert [r["proved"] for r in each] == [["2026-12-24", "2026-12-28"], ["2026-12-28"]] and go(each)[1] == []
     before = [r for one in (rec("2026-12-23"), *TWO) for r in store_of(body_of(one)).data]      # one before the first that is asked for is another matter
-    assert F.receipt_of(asked(before, "2026-12-24", "2026-12-28")[1])[0]["left_out"] == []
+    assert F.receipt_of(asked(before, "2026-12-24", "2026-12-28")[1])[0]["proved"] == ["2026-12-24", "2026-12-28"]
 
 
 def test_f2_what_the_receipt_would_not_take_is_not_written(monkeypatch):
@@ -643,12 +654,13 @@ def test_f3_whatever_the_store_holds_the_basis_says_what_the_receipts_rule_says(
 
 def test_f3_the_query_only_reads(capsys):
     sql = F.basis_sql("p", "d", ["2026-12-24", "2026-12-28"])
-    assert sql.startswith("WITH r AS (SELECT") and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP)\b", sql) and sql.count("DATE '2026-12-28'") == 3 and "session > DATE '2026-12-24' AND session NOT IN" in sql
+    assert sql.startswith("WITH r AS (SELECT") and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP)\b", sql) and sql.count("DATE '2026-12-28'") == 2 and "session >= DATE '2026-12-24')" in sql and "NOT IN" not in sql
     assert all("j.%s AS %s" % (way, name) in sql for name, way in (*F._PARTS, *F._SETTINGS)) and all("j.sources.%s.day" % x in sql for x in R.SOURCES)
     with pytest.raises(ValueError):
         F.basis_sql("p", "d", ["2026-12-24') OR ('1'='1"])
     more = F.arms_sql("p", "d", "2026-12-24")
     assert more.startswith("WITH t AS (SELECT") and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP)\b", more) and all("`p.d.%s` WHERE formation = DATE '2026-12-24'" % t in more for t in F.ARMS) and " payload AS" not in more
+    assert "`p.d.INFORMATION_SCHEMA.PARTITIONS` WHERE table_name = '%s' AND partition_id = '20261224'" % F.ARMS[0] in more and all(x in more for x in ("AS evidence_at", "IFNULL(job_id, '') != '' AS job", "AS changed_at"))
     with pytest.raises(ValueError):
         F.arms_sql("p", "d", "2026-12-24') OR ('1'='1")
     assert F.main(["--sql", "2026-12-28"]) == 0
@@ -768,7 +780,9 @@ def test_f5_a_row_of_the_arms_that_is_not_the_querys(tree, tmp_path, capsys):
         got, why = F.arms_of(bad)
         assert got == {} and why.startswith("a row of the basis is not one that arms_sql() gives"), bad
     here = [dict(r, commit=git(tree, "rev-parse", "HEAD")) for r in TWO]
-    for arms, word in (([], "is not the run that the store names for it"), ([dict(good, sha256="0" * 64)], "a row of the basis is not one that arms_sql() gives"), ([arms_asked(arms_tables(verdict="lost", reason="other_names"))], "prerequisite 2 is not the run"),
+    one = "one export of the selection arms for each week that the registry names, and no other: 2026-12-24"
+    for arms, word in (([], one), ([good, good], one), ([good, arms_asked(arms_tables(), "2026-12-17")], "week of 2026-12-17 is not recorded whole"),
+                       ([dict(good, sha256="0" * 64)], "a row of the basis is not one that arms_sql() gives"), ([arms_asked(arms_tables(verdict="lost", reason="other_names"))], "prerequisite 2 is not the run"),
                        ([arms_asked(arms_tables(run_id=None))], "prerequisite 2 is not the run"), ([good], "")):
         (tmp_path / "b.json").write_text(json.dumps({"receipts": rows_of(*here), "arms": arms}))
         rc = F.main(["--basis", str(tmp_path / "b.json"), *ASKED], root=tree, now=NOW)
@@ -802,3 +816,149 @@ def test_f4_the_draft_that_the_suites_read(monkeypatch):
 def test_pins_and_ci():
     pins, ci = ((ROOT / f).read_text(encoding="utf-8") for f in ("scripts/verify_deployment.py", ".github/workflows/ci.yml"))
     assert '("freeze_registry", "%s", ' % F.__version__ in pins and "tests/test_freeze_registry.py" in ci
+
+
+# ----------------------------------------------------------------------------- F6: after the review of 42a34637
+def _week(**change):
+    """The arms' export after one whole rehearsal, with one thing of it otherwise. weekly, v6: what changes in that reading's row (payload: its text); commit_weekly,
+    commit_v6: in its commit; loaded: when the week's rows were last touched; extra: a row more."""
+    t = arms_tables()
+    weeks, commits = t[F.ARMS[0]], t[F.ARMS[1]]
+    for n, who in enumerate(("weekly", "v6")):
+        old = weeks[n]["payload_sha256"]
+        weeks[n].update(change.get(who) or {})
+        if "payload" in (change.get(who) or {}):
+            weeks[n]["payload_sha256"] = hashlib.sha256(weeks[n]["payload"].encode()).hexdigest()
+        commits[n].update(change.get("commit_" + who) or {})
+        commits[n]["payload_sha256"] = weeks[n]["payload_sha256"]
+        for v in t[F.ARMS[2]]:
+            v["payload_sha256"] = weeks[n]["payload_sha256"] if v["payload_sha256"] == old else v["payload_sha256"]
+    for r in weeks:
+        r["_loaded"] = change.get("loaded", r["_loaded"])
+    weeks += change.get("extra") or []
+    return F.arms_of(arms_asked(t), NOW)
+
+
+_TEXT = lambda table, **rests: json.dumps({"reading": dict({"finished_at": "2026-12-26T11:00:00Z", "table": table}, **rests.get("reading", {})),  # noqa: E731
+                                             "captures": rests.get("captures", {"Global_Markets": {"captured_at": "2026-12-26T02:21:52Z", "completed_at": "2026-12-26T02:35:10Z"}})})
+_NOT_WHOLE = "is not recorded whole: one rehearsal with a row of each reading, each proved before its entry opened"
+
+
+@pytest.mark.parametrize("change", [
+    {"weekly": {"made_at": "2026-12-26T12:05:01.000000Z"}},                                   # an hour before score v6's: another attempt
+    {"weekly": {"made_at": "2026-12-26T13:04:59.000000Z"}},                                   # two seconds before
+    {"weekly": {"made_at": "2026-12-26T13:05:01.000000Z"}},                                   # the same moment
+    {"weekly": {"made_at": "2026-12-26T13:05:00.500000Z"}},                                   # half a second before
+    {"extra": [{"run": "sa-0", "formation": "2026-12-24", "entry": "2026-12-28", "made_at": "2026-12-26T13:05:00.000000Z", "_loaded": "2026-12-26T13:05:00.000000Z", "run_id": "51300000001",
+                "payload": _TEXT(F.READINGS[1], reading={"finished_at": "2026-12-26T10:59:59Z"}), "payload_sha256": hashlib.sha256(_TEXT(F.READINGS[1], reading={"finished_at": "2026-12-26T10:59:59Z"}).encode()).hexdigest()}]},      # two rows of the weekly reading at that second
+    {"weekly": {"run_id": "51300000000"}},                                                    # one second before, by another run of the repository
+    {"weekly": {"run_id": ""}, "v6": {"run_id": ""}},                                         # no run of the repository at all
+    {"weekly": {"made_at": "2026-12-26T13:05:02.000000Z"}},                                   # the weekly reading's row is the later one
+    {"weekly": {"reading": None, "payload": _TEXT(F.READINGS[0])}},                           # score v6's reading twice
+    {"commit_weekly": {"job_id": ""}}, {"commit_v6": {"job_id": None}},                       # a commit that names no job
+    {"commit_weekly": {"run": "sa-9"}}, {"commit_v6": {"run": "sa-9"}},                       # no commit of that row
+    {"commit_weekly": {"ended_at": "2026-12-26T12:59:59.000000Z"}},                           # its load ended more than five minutes before it was made
+    {"commit_v6": {"ended_at": "2026-12-28T14:30:00.000000Z"}},                               # its load ended at the open
+    {"loaded": "2026-12-28T14:30:00.000000Z"},                                                # the week's rows were touched at the open
+    {"loaded": "2026-12-26T12:59:59.000000Z"},                                                # and "last touched" more than five minutes before a load ended
+    {"loaded": None},                                                                         # BigQuery says nothing of the week's rows
+    {"weekly": {"payload": _TEXT(F.READINGS[1], reading={"finished_at": "2026-12-26T13:05:00Z"})}},      # its reading ended when it was made
+    {"v6": {"payload": _TEXT(F.READINGS[0], captures={"Global_Markets": {"captured_at": "2026-12-26T02:21:52Z", "completed_at": "2026-12-26T13:05:00Z"}})}},
+    {"v6": {"payload": _TEXT(F.READINGS[0], captures={"Global_Markets": {"captured_at": "2026-12-26T02:21:52Z"}})}},      # a page without the time of its completion
+    {"weekly": {"payload": _TEXT(F.READINGS[1], reading={"finished_at": None})}},
+    {"weekly": {"entry": "2026-12-29"}}, {"v6": {"entry": "2026-12-29"}},                     # recorded for another entry
+    {"extra": [{"run": "sa-5", "formation": "2026-12-24", "entry": "2026-12-28", "made_at": "2026-12-27T09:00:00.000000Z", "_loaded": "2026-12-26T13:05:00.000000Z", "run_id": "51300000001",
+                "payload": _TEXT(F.READINGS[0]), "payload_sha256": hashlib.sha256(_TEXT(F.READINGS[0]).encode()).hexdigest()}]},      # a later row of one reading alone: it is the week's last
+])
+def test_f6_one_whole_rehearsal_and_each_reading_proved_by_itself(change):
+    """P1-1: "The prerequisite needs one complete rehearsal of both readings. Establish their common attempt, including the producer's timing and proof requirements."
+    Every clause of selection_arms.proven() and untimely(), for the weekly reading's row as for score v6's."""
+    assert _week() == (ARMS, "")
+    got, why = _week(**change)
+    assert got == {} and _NOT_WHOLE in why, (change, got, why)
+
+
+def test_f6_at_the_open_and_at_the_edge_of_what_the_clocks_may_differ():
+    """A load that ended at the open is none of before it, also when the week's rows were last touched before and no further from it than the clocks may be. Five
+    minutes exactly between two of the times are within what they may differ."""
+    near = {"weekly": {"made_at": "2026-12-28T14:27:59.000000Z"}, "v6": {"made_at": "2026-12-28T14:28:00.000000Z"}, "loaded": "2026-12-28T14:29:00.000000Z", "commit_weekly": {"ended_at": "2026-12-28T14:28:00.000000Z"}}
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:59.000000Z"}) == (ARMS, "")
+    assert _NOT_WHOLE in _week(**near, commit_v6={"ended_at": "2026-12-28T14:30:00.000000Z"})[1]
+    assert _week(commit_weekly={"ended_at": "2026-12-26T13:00:00.000000Z"}) == (ARMS, "") and _week(loaded="2026-12-26T13:00:00.000000Z") == (ARMS, "")
+
+
+def test_f6_the_constants_are_the_arms_own():
+    from scripts import selection_arms as x
+    assert F.SKEW == x.SKEW and F.ARMS == x.REHEARSAL and F.READINGS == (x.SOURCES[0][1], x.LIMITED[1])
+
+
+@pytest.mark.parametrize("where,at", [("verdicts", "2026-12-31T18:00:01.000000Z"), ("verdicts", "2027-01-05T16:00:00.000000Z"), ("commits", "2026-12-31T18:00:01.000000Z"), ("weeks", "2026-12-31T18:00:01.000000Z")])
+def test_f6_nothing_in_the_evidence_is_later_than_the_freeze(where, at):
+    """P1-2: "Reject ... every observation or verdict after the freeze instant". At the instant itself it is there."""
+    t = arms_tables()
+    key = "ended_at" if where == "commits" else "made_at"
+    t[F.ARMS[("weeks", "commits", "verdicts").index(where)]][-1][key] = "2026-12-31T18:00:00.000000Z"
+    assert "later than the freeze" not in F.arms_of(arms_asked(t), NOW)[1]
+    t[F.ARMS[("weeks", "commits", "verdicts").index(where)]][-1][key] = at
+    assert F.arms_of(arms_asked(t), NOW) == ({}, "the selection arms' evidence of the week of 2026-12-24 holds a moment that is later than the freeze")
+    for r in t[F.ARMS[0]]:
+        r["_loaded"] = at
+    assert "later than the freeze" in F.arms_of(arms_asked(arms_tables() | {F.ARMS[0]: t[F.ARMS[0]]}), NOW)[1]
+
+
+THREE = ("2026-12-28", "2026-12-29", "2026-12-30")
+
+
+@pytest.mark.parametrize("gone", [0, 1, 2])
+def test_f6_a_row_that_is_lost_on_the_way_is_missed_by_the_others(gone):
+    """P1-3: "The store must supply the complete set of proved rehearsal sessions independently of which rows reach the tool." All three were asked for together."""
+    store = [r for day in THREE for r in store_of(body_of(rec(day))).data]
+    rows = asked(store, *THREE)
+    whole = [F.receipt_of(q)[0] for q in rows]
+    assert [r["proved"] for r in whole] == [list(THREE)] * 3 and go(whole)[1] == []
+    del rows[gone]
+    assert "were not handed in: %s" % THREE[gone] in refused(receipts=[F.receipt_of(q)[0] for q in rows])
+
+
+@pytest.mark.parametrize("named_by", ["first", "last"])
+def test_f6_one_row_alone_that_names_a_lost_rehearsal_is_enough(named_by):
+    """Rows of two queries: only one of them was asked from a day on that lets it know of the 29th."""
+    store = [r for day in THREE for r in store_of(body_of(rec(day))).data]
+    early = [r for day in THREE[:1] for r in store_of(body_of(rec(day))).data]                 # the store when the 28th alone was there
+    rows = [asked(store, THREE[0])[0], asked(store, THREE[2])[0]] if named_by == "first" else [asked(early, THREE[0])[0], asked(store, *THREE[1:])[1]]
+    got = [F.receipt_of(q)[0] for q in rows]
+    assert [THREE[1] in r["proved"] for r in got] == [named_by == "first", named_by == "last"] and "were not handed in: %s" % THREE[1] in refused(receipts=got)
+
+
+def test_f6_a_row_names_its_own_session_among_the_proved_ones():
+    assert go([rec(d) for d in THREE])[1] == []
+    for proved in ([], None, ["2026-12-28"], ["2026-12-30"]):
+        assert "does not name its own session among the rehearsals that the store has proved" in refused(receipts=[rec(THREE[0]), rec(THREE[1], proved=proved), rec(THREE[2])])
+
+
+@pytest.mark.parametrize("day", THREE[1:])
+@pytest.mark.parametrize("case", ["setting", "no_settings", "file", "short", "commit"])
+def test_f6_every_rehearsal_from_the_designated_one_on_ran_what_is_frozen(day, case):
+    """P1-4: "Hold every proved rehearsal from the designated one onward to the complete producer identities, parent digests and settings." The 28th is designated; the
+    29th, between it and the last one, and the 30th, the last one, are held to the same."""
+    assert REG["starts"]["rehearsals"] == [THREE[0]]
+    recs = {d: rec(d) for d in THREE}
+    assert go(list(recs.values()))[1] == []
+    if case == "setting":
+        recs[day]["settings"]["exit_plan"]["TFB_EXIT_MAX_PCT"] = "4"
+    elif case == "no_settings":
+        recs[day]["settings"]["exit_plan"] = {}
+    elif case == "file":
+        recs[day]["files"][EVERY[0]] = "0" * 64
+    elif case == "short":
+        recs[day]["short"] = {"exit_plan": [pp.PRODUCERS["exit_plan"][0]]}
+    else:
+        recs[day]["commit"] = "f" * 40
+    assert refused(receipts=list(recs.values()))
+
+
+def test_f6_a_receipt_of_before_the_designated_rehearsal_may_be_older():
+    """ "An older legacy receipt preceding the designated session may remain outside that test": the 24th knew no settings of the Exit Plan yet."""
+    old = rec("2026-12-24")
+    old["settings"]["exit_plan"] = {}
+    assert go([old, *(rec(d) for d in THREE)])[1] == []
