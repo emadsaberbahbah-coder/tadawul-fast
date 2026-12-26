@@ -114,6 +114,9 @@ class Lake:
         return self.tables.get(table, [])
 
 
+RUN = {"GITHUB_REPOSITORY": "owner/repository", "GITHUB_RUN_ID": "7700000001", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_SHA": "c" * 40}
+
+
 @pytest.fixture
 def lake(monkeypatch):
     k = Lake(market(3))
@@ -124,6 +127,8 @@ def lake(monkeypatch):
     monkeypatch.setattr(asd, "load", k.load)
     monkeypatch.setattr(pr, "read_weeks", k.read_weeks)
     monkeypatch.setenv("TFB_SELECTION_ARMS", "on")
+    for name, value in RUN.items():                                                          # the run that a rehearsal's pass is bound to (1.1.1)
+        monkeypatch.setenv(name, value)
     assert x.ISSUERS_LEAST == 1000
     monkeypatch.setattr(x, "ISSUERS_LEAST", 50)                                              # the invented markets are small
     return k
@@ -1046,5 +1051,215 @@ def test_r7_the_workflows_are_off_until_the_owner_says_so():
 
 def test_r7_the_tables():
     assert len({*x.TABLES, *x.REHEARSAL, *sac.TABLES, *sac.REHEARSAL, *cap.TABLES, *pr.LIVE, *pr.REHEARSAL}) == 23 and sac.REHEARSAL[:2] == x.LIMITED
+    assert x.PASSES not in {*x.TABLES, *x.REHEARSAL, *sac.TABLES, *sac.REHEARSAL, *cap.TABLES, *pr.LIVE, *pr.REHEARSAL} and "rehearsal" in x.PASSES
+    assert x.SPEC_PASSES[1] == "formation" and {f["name"] for f in x.SCHEMA_PASSES if f["mode"] == "REQUIRED"} >= {
+        "run", "formation", "made_at", "weekly_run", "weekly_sha256", "v6_run", "v6_sha256", "repository", "run_attempt", "payload_sha256"}
     assert all(spec[1] == "formation" and {"run", "formation", "made_at"} <= {f["name"] for f in spec[0] if f["mode"] == "REQUIRED"} for spec in x.SPECS)
     assert sac.TABLES[:2] == x.SOURCES[1] and [s[0] for s in sac.SPECS] == [cap.SCHEMA_ATTEMPTS, cap.SCHEMA_NAMES, cap.SCHEMA_RAW]
+
+
+# R9: a rehearsal that passed says so in a row (selection_arms 1.1.1; ChatGPT's review of 1596cfe6, P1-2, and its ruling on message 79)
+LIMITED60 = {"counts": {"listed": 3240, "read": 60}, "reason": "limited to 60 names"}
+MONDAY_OPEN = dt.datetime(2026, 12, 28, 14, 30, tzinfo=UTC)
+
+
+def _both_readings(lake):
+    lake.now = CHRISTMAS
+    lake.week.update(status="provisional", origin="replay", captures=page("2026-12-27T02:21:52.547923Z", "2026-12-27T02:35:10.000000Z"))
+    lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
+    lake.reading("sa-20261226T131700Z-0a1b2c3d", "2026-12-26T13:20:00Z", x.LIMITED, "2026-12-24", LIMITED60, mode="weekly")
+
+
+def _clock(*seconds, at=CHRISTMAS):
+    """A clock that is read once for the passes, and anew for the pass and for its commit."""
+    times = [at + dt.timedelta(seconds=s) for s in seconds]
+    return lambda: times.pop(0) if len(times) > 1 else times[0]
+
+
+def test_r9_a_whole_rehearsal_leaves_one_pass_bound_to_its_run_and_to_both_records(lake, capsys):
+    _both_readings(lake)
+    x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    said = capsys.readouterr().out
+    assert said.index("rehearsal: the pass of both readings is a row of selection_arms_rehearsal_passes, read back") < said.index("REHEARSAL PASSED with both readings")
+    weekly, own = lake.weeks(x.REHEARSAL[0])
+    assert [json.loads(r["payload"])["reading"]["table"] for r in (weekly, own)] == [x.LIMITED[1], "v6_capture_names"]
+    row, = lake.weeks(x.PASSES)
+    assert (row["weekly_run"], row["weekly_sha256"], row["v6_run"], row["v6_sha256"]) == (weekly["run"], weekly["payload_sha256"], own["run"], own["payload_sha256"])
+    assert (row["repository"], row["run_id"], row["run_attempt"], row["code_commit"]) == tuple(RUN.values()) and row["formation"] == "2026-12-24"
+    assert (weekly["run_id"], weekly["code_commit"]) == (own["run_id"], own["code_commit"]) == (row["run_id"], row["code_commit"])
+    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.1.1"
+    # the clock was read anew: neither the passes' moment nor the second after it
+    assert pr._ts(row["made_at"]) == CHRISTMAS + dt.timedelta(seconds=40) and [pr._ts(r["made_at"]) for r in (weekly, own)] == [CHRISTMAS, CHRISTMAS + dt.timedelta(seconds=1)]
+    # its own load job and read-back, in the rehearsal's commit rows, under its own id
+    mine = [r for r in lake.weeks(x.REHEARSAL[1]) if r["run"] == row["run"]]
+    assert len(mine) == 1 and mine[0]["payload_sha256"] == row["payload_sha256"] and mine[0]["job_id"] == "job1" and pr._ts(mine[0]["ended_at"]) < MONDAY_OPEN
+    assert len(lake.weeks(x.REHEARSAL[1])) == 3 and not {*x.TABLES, *x.SOURCES[1]} & set(lake.tables)
+
+
+def test_r9_each_rehearsal_has_a_pass_of_its_own_pair(lake):
+    _both_readings(lake)
+    for n in (0, 1):
+        lake.now = CHRISTMAS + hours(n)
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41, at=CHRISTMAS + hours(n)))
+    first, second = lake.weeks(x.PASSES)
+    runs = [r["run"] for r in lake.weeks(x.REHEARSAL[0])]
+    assert [first["weekly_run"], first["v6_run"], second["weekly_run"], second["v6_run"]] == runs and len(set(runs)) == 4
+    assert first["payload_sha256"] != second["payload_sha256"] and first["run"] != second["run"]
+
+
+@pytest.mark.parametrize("readings", ["v6 alone", "the weekly one alone", "neither"])
+def test_r9_a_rehearsal_in_part_leaves_no_pass(lake, capsys, readings):
+    lake.now = CHRISTMAS
+    lake.week.update(status="provisional", origin="replay", captures=page("2026-12-27T02:21:52.547923Z", "2026-12-27T02:35:10.000000Z"))
+    if readings == "v6 alone":
+        lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
+    if readings == "the weekly one alone":
+        lake.reading("sa-20261226T131700Z-0a1b2c3d", "2026-12-26T13:20:00Z", x.LIMITED, "2026-12-24", LIMITED60, mode="weekly")
+    x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    said = capsys.readouterr().out
+    assert "PASSED" not in said and "the pass of both readings" not in said and x.PASSES not in lake.tables
+    assert len(lake.weeks(x.REHEARSAL[0])) == (0 if readings == "neither" else 1)
+
+
+@pytest.mark.parametrize("stops_at", [2, 3, 4])
+def test_r9_an_interrupted_rehearsal_leaves_its_rows_and_no_pass(lake, capsys, monkeypatch, stops_at):
+    """The reviewer's case: "with the v6 second pass interrupted the producer raised ... and never printed REHEARSAL PASSED, yet the freeze accepted" the two rows.
+    Whichever look is the last one - the weekly reading's second, score v6's first or its second - no pass is written, and a later whole rehearsal's pass names its own pair."""
+    _both_readings(lake)
+    real, looks = x.record, []
+
+    def record(*a, **k):
+        looks.append(1)
+        if len(looks) == stops_at:
+            raise ConnectionError("no answer")
+        return real(*a, **k)
+    monkeypatch.setattr(x, "record", record)
+    with pytest.raises(ConnectionError):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out and x.PASSES not in lake.tables and len(lake.weeks(x.REHEARSAL[0])) == (1 if stops_at < 4 else 2)
+    monkeypatch.setattr(x, "record", real)
+    before = {r["run"] for r in lake.weeks(x.REHEARSAL[0])}
+    lake.now = CHRISTMAS + hours(1)
+    x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41, at=CHRISTMAS + hours(1)))
+    row, = lake.weeks(x.PASSES)
+    assert not {row["weekly_run"], row["v6_run"]} & before and "REHEARSAL PASSED" in capsys.readouterr().out
+
+
+def test_r9_a_second_pass_that_does_not_find_the_first_ones_record_leaves_no_pass(lake, capsys, monkeypatch):
+    _both_readings(lake)
+    real, looks = x.record, []
+
+    def record(io, *a, **k):
+        looks.append(1)
+        word = real(io, *a, **k)
+        if len(looks) == 4:
+            io.run = "sa-another-row"
+        return word
+    monkeypatch.setattr(x, "record", record)
+    with pytest.raises(x.Stop, match="the second pass did not find the first one's record"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out and x.PASSES not in lake.tables and len(lake.weeks(x.REHEARSAL[0])) == 2
+
+
+@pytest.mark.parametrize("lacks", sorted(RUN))
+@pytest.mark.parametrize("how", ["unset", "empty"])
+def test_r9_a_rehearsal_that_does_not_know_its_own_run_has_not_passed(lake, capsys, monkeypatch, lacks, how):
+    _both_readings(lake)
+    monkeypatch.delenv(lacks) if how == "unset" else monkeypatch.setenv(lacks, "  ")
+    with pytest.raises(x.Stop, match="does not know its own repository, run, attempt and commit"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out and x.PASSES not in lake.tables
+
+
+def test_r9_a_pass_is_no_later_than_the_entry_open(lake, capsys, monkeypatch):
+    """The clock that is read for the pass has reached the open; or the pass's own load ended at it, by BigQuery's word. Neither rehearsal has passed."""
+    _both_readings(lake)
+    monday = dt.datetime(2026, 12, 28, 14, 29, 30, tzinfo=UTC)
+    lake.now = monday
+    with pytest.raises(x.Stop, match="the entry has opened: no pass is recorded"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 30, 31, at=monday))
+    assert "PASSED" not in capsys.readouterr().out and x.PASSES not in lake.tables and len(lake.weeks(x.REHEARSAL[0])) == 2
+    load = lake.load
+
+    def late(_s, _p, _d, _l, table, *a, **k):
+        lake.ended = MONDAY_OPEN if table == x.PASSES else None
+        return load(_s, _p, _d, _l, table, *a, **k)
+    monkeypatch.setattr(asd, "load", late)
+    lake.now = monday + dt.timedelta(seconds=10)
+    with pytest.raises(x.Stop, match="BigQuery does not say that the rehearsal's pass was there before the entry open"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 10, 11, at=lake.now))
+    assert "PASSED" not in capsys.readouterr().out and len(lake.weeks(x.PASSES)) == 1
+    row, = lake.weeks(x.PASSES)
+    assert [pr._ts(r["ended_at"]) for r in lake.weeks(x.REHEARSAL[1]) if r["run"] == row["run"]] == [MONDAY_OPEN]      # and its commit row says when: whoever reads it sees a pass that came too late
+
+
+def test_r9_a_pass_whose_load_ended_long_before_its_own_clock_is_none(lake, capsys, monkeypatch):
+    _both_readings(lake)
+    load = lake.load
+
+    def early(_s, _p, _d, _l, table, *a, **k):
+        lake.ended = CHRISTMAS - x.SKEW - dt.timedelta(seconds=1) + dt.timedelta(seconds=40) if table == x.PASSES else None
+        return load(_s, _p, _d, _l, table, *a, **k)
+    monkeypatch.setattr(asd, "load", early)
+    with pytest.raises(x.Stop, match="BigQuery does not say"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fault", ["gone", "twice", "weekly_run", "v6_sha256", "run_attempt", "repository", "payload_sha256", "code_commit", "run_id"])
+def test_r9_a_pass_that_is_not_read_back_whole_has_not_passed(lake, capsys, monkeypatch, fault):
+    _both_readings(lake)
+    ask = lake.query
+
+    def query(_s, _p, _l, sql, *a, **k):
+        got = ask(_s, _p, _l, sql, *a, **k)
+        if "`p.d.%s`" % x.PASSES not in sql:
+            return got
+        return {"gone": [], "twice": got * 2}.get(fault, [dict(r, **{fault: "x" + str(r[fault])[1:]}) for r in got] if fault not in ("gone", "twice") else None)
+    monkeypatch.setattr(cs, "query_all", query)
+    with pytest.raises(x.Stop, match="the rehearsal's pass was not read back whole"):
+        x.rehearse(shelf(True), REG, PROTO, _clock(0, 40, 41))
+    assert "PASSED" not in capsys.readouterr().out and [r["run"] for r in lake.weeks(x.REHEARSAL[1])][2:] == []      # no commit row for it either
+
+
+def test_r9_a_pass_is_made_of_this_runs_two_rows_of_the_open_week_and_of_nothing_else(lake, monkeypatch):
+    _both_readings(lake)
+    io = shelf(True)
+    x.rehearse(io, REG, PROTO, _clock(0, 40, 41))
+    weekly, own = [r["run"] for r in lake.weeks(x.REHEARSAL[0])]
+    now = _clock(100, 101)
+    assert "read back" in x.keep_pass(io, REG, [weekly, own], now)
+    for runs, why in (([weekly], "are not rows of the open week"), ([weekly, weekly], "are not rows of the open week"), ([weekly, "sa-none"], "are not rows of the open week"),
+                      ([weekly, own, own], "are not rows of the open week")):
+        with pytest.raises(x.Stop, match=why):
+            x.keep_pass(io, REG, runs, now)
+    with pytest.raises(x.Stop, match="a pass is a rehearsal's"):
+        x.keep_pass(shelf(), REG, [weekly, own], now)
+    for k in ("GITHUB_RUN_ID", "GITHUB_SHA"):                                                # the same rows, read by a later run: theirs is another run's
+        monkeypatch.setenv(k, "9" * 10)
+        with pytest.raises(x.Stop, match="a record of the rehearsal is another run's"):
+            x.keep_pass(io, REG, [weekly, own], now)
+        monkeypatch.setenv(k, RUN[k])
+    assert len(lake.weeks(x.PASSES)) == 2
+
+
+def test_r9_the_text_of_a_pass_is_all_that_it_binds():
+    row = {"formation": "2026-12-24", "repository": "o/r", "run_id": "1", "run_attempt": "2", "code_commit": "c", "weekly_run": "a", "weekly_sha256": "b", "v6_run": "d", "v6_sha256": "e"}
+    base = x.pass_text(row)
+    assert json.loads(base) == {"code_commit": "c", "formation": "2026-12-24", "records": [{"payload_sha256": "b", "reading": "weekly", "run": "a"}, {"payload_sha256": "e", "reading": "v6", "run": "d"}],
+                                "repository": "o/r", "run_attempt": "2", "run_id": "1"}
+    assert all(x.pass_text(dict(row, **{k: "z"})) != base for k in row) and x.pass_text(dict(row, made_at="t", run="r", script_version="9")) == base
+    assert x.pass_text(dict(row, weekly_run="d", v6_run="a")) != base and x.pass_text(dict(row, formation="2026-12-24T00:00:00")) == base
+
+
+def test_r9_the_step_says_so_and_ends_red_without_a_pass(lake, capsys, monkeypatch):
+    _both_readings(lake)
+    monkeypatch.setenv("TFB_BQ_PROJECT", "p")
+    monkeypatch.setenv("TFB_BQ_DATASET", "d")
+    assert x.main(["--rehearse"], session=object(), now_fn=_clock(0, 0, 0, 40, 41)) == 0 and "REHEARSAL PASSED" in capsys.readouterr().out      # the step's own look and the verdicts' come first
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT")
+    lake.now = CHRISTMAS + hours(1)
+    assert x.main(["--rehearse"], session=object(), now_fn=_clock(0, 0, 0, 40, 41, at=lake.now)) == 1
+    said = capsys.readouterr().out
+    assert "stopped: Stop: the rehearsal does not know its own repository, run, attempt and commit: no pass is recorded" in said and "PASSED" not in said
+    assert len(lake.weeks(x.PASSES)) == 1
