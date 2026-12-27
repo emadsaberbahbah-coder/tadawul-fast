@@ -7,21 +7,24 @@ VERSION 1.6.0 (2026-12-27) - first written 2026-11-13 (1.0.0)
 1.6.0 [PROOF-OF-SALE]: WHAT AN ORDER IS HAS TO BE SAID BY ITS OWN ROW (ChatGPT's review of ef1a6536: a purchase, or an
 order of no known side, could stand as the protection of a holding; so could the order of another share class, and a day
 order of a session long closed; and a working purchase of an unknown size released the cash that it holds).
+  - THE ROW is read by one function, _read_order(), in the forms that are proof; whatever it has beside them is no proof.
   - THE SIDE. The word is read without its spaces: "BUY " was no BUY and went the way of the sales. Only BUY and SELL are
-    sides, and the row's two words, its field and its description, may not contradict each other. An order of any other
-    side is "unread": it may be a purchase, so it holds cash, and it covers nothing.
-  - THE NAME is the whole of what the description says after the shares: "Sell 10 QQA B" is an order of QQA.B and was read
-    as one of QQA. A description that names no plain share (an option, words) is unread as well.
-  - THE SHARES LEFT. Nothing left is nothing left only where the row says 0. A purchase with no readable size, or with a
-    remainder that is no number, was passed over in silence and its cash was free; it is unread now, with no size, and
-    reserved_usd() is incomplete: the plan pages' path for an order whose cash is not known. A purchase whose row gives its
-    whole size alone still holds that, and is listed under "buys_unsure". A sell stop whose remainder is no number is
-    not confirmed.
+    sides, and the row's two words, its field and the first word of its description, may not contradict each other. An order
+    of any other side is "unread": it may be a purchase, so it holds cash, and it covers nothing.
+  - THE NAME is the whole of what the description says after the shares, but for the order's own terms: "Sell 10 QQA B" is an
+    order of QQA.B and was read as one of QQA. A description that names no plain share, or says other terms than the row, is unread.
+  - THE KIND is one of the known words in full. A working sale of another kind is unread: it was not listed at all.
+  - THE SHARES. Nothing left is nothing left only where the row says 0. A count is digits, in threes if grouped; what is left is
+    not more than the size, nor than the size less the fills, and the description names one of them. A purchase whose shares do
+    not hold together was passed over in silence, or held for another number; it is unread now, with no size, and
+    reserved_usd() is incomplete: the plan pages' path for an order whose cash is not known. A purchase that gives its whole
+    size alone still holds that, and is listed under "buys_unsure". Such a stop is not confirmed.
   - THE TIME IN FORCE. A stop that is a day order, or whose time in force is not stated, stands in "stops" and beside it in
     "day_stops": {SYM: [(price, shares, "DAY" or "")]}. It is cover until its session closes and not after: believed_at(cap,
     now) moves it to "stops_unsure" once a US session has closed since the capture (scripts/us_sessions.py, half days
     included). parse() does so for its own time, and each reader asks again for the time at which it judges. A stop that
-    reads GTC is cover across a close, as before. No order at the broker is touched by any of this.
+    reads GTC, in one plain word, is cover across a close, as before. No order at the broker is touched by any of this.
+  - ONE WORD A SECURITY: by_security(cap) has the broker's lists by the identity that the receipt and the action plan compare.
 Every other key and value is that of 1.5.1. Rollback: revert.
 
 1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER
@@ -187,13 +190,20 @@ _DONE_RE = re.compile(r"^(FILLED|(API_?)?CANCELL?ED|EXPIRED|INACTIVE|REJECTED)$"
 # 1.5.1: an exact allowlist on the status reduced to its letters ("Partially Filled" -> PARTIALLYFILLED,
 # "Pre-Submitted" -> PRESUBMITTED); a status that only contains one of these words (NOT_WORKING) is not cover.
 _WORKING_STATUSES = frozenset({"NEW", "SUBMITTED", "PRESUBMITTED", "WORKING", "PARTIALLYFILLED", "REPLACED"})
-_DESC_RE = re.compile(r"^\s*(buy|sell)\s+[\d,\.]+\s+(\S.*?)(?:\s+(?:stp|stop|lmt|limit|mkt|market|moc|loc|mit|lit|rel|trail\w*)(?:\s.*)?)?\s*$", re.I)
-_SHARE_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]*(?: (?:[A-Z]|PR ?[A-Z]|WS|RT|UN))?", re.I)      # 1.6.0: a share as the broker names it, "QQA", "QQA B" or "QQA PRC", and no more
-_STP_RE = re.compile(r"STP\s+(?:LMT\s+)?([\d,]*\.?\d+)", re.I)
-_DAY_RE = re.compile(r"(?:^|[,;\s])day\s*$", re.I)        # 1.1.0: "Limit 28.20, Day" - the time in force comes last
-_GTC_RE = re.compile(r"(?:^|[,;\s])(?:gtc|good[ -]til(?:l)?[ -]cancel(?:l)?ed)\s*$", re.I)      # 1.6.0
+# 1.6.0 [PROOF-OF-SALE]: the forms in which an order's row is proof. A number: digits, in threes if they are grouped at all ("1,000.5"; "1,0" is none).
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_NUMBER_RE = re.compile(_NUMBER)
+_KINDS = {"STOP": "STOP", "STP": "STOP", "STOPLIMIT": "STOP", "STPLMT": "STOP", "STOPLMT": "STOP", "STPLIMIT": "STOP", "LIMIT": "LIMIT", "LMT": "LIMIT", "MARKET": "MARKET", "MKT": "MARKET"}
+_KIND = r"(?:STP|STOP)(?:[ _](?:LMT|LIMIT))?|LMT|LIMIT|MKT|MARKET"
+_FORCES = {"DAY": "DAY", "GTC": "GTC", "GOODTILCANCELED": "GTC", "GOODTILLCANCELED": "GTC", "GOODTILCANCELLED": "GTC", "GOODTILLCANCELLED": "GTC"}
+_FIRST_RE = re.compile(r"\s*(buy|sell)\b", re.I)          # the side that a description opens with, whatever follows it
+# "Sell 95 QQA": the shares, the name - a ticker, with its class of one letter or without - and at most the order's own terms behind it
+_DESC_RE = re.compile(r"\s*(?:buy|sell)\s+(%s)\s+([A-Z0-9]{1,6}(?:[ .\-/][A-Z])?(?:\.US)?)(?:\s+(%s)\b\s*(.*?))?\s*" % (_NUMBER, _KIND), re.I)
+_TERMS_RE = re.compile(r"(%s)?(?:\s+(%s))?(?:[,;\s]+(\S.*?))?\s*" % (_NUMBER, _NUMBER), re.I)      # "90.00, GTC": the price or prices, and what is said after them
+_SECOND_RE = re.compile(r"\s*(%s)\b\s*(.*)" % _KIND, re.I)
+_DAY_RE = re.compile(r"(?:^|[,;\s])day\s*(?:$|[,;])", re.I)      # 1.1.0: "Limit 28.20, Day"; 1.6.0: "Day, GTC" too, which is not one plain word
 _OVER = {"DAY": "it is a day order, and its session has closed since the capture",
-         "": "its time in force is not stated, and a session has closed since the capture"}
+         "": "its time in force is not stated in one plain word, and a session has closed since the capture"}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -323,42 +333,32 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
         o = o or {}
         if _DONE_RE.match(re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip())):
             continue
-        m = _DESC_RE.match(str(o.get("primary_description") or ""))
-        side = _side_of(o.get("side"), m.group(1) if m else "")                      # 1.6.0
-        rem, tot = _num(o.get("remaining_shares_qty")), _num(o.get("total_shares_qty"))
-        qty = rem if rem is not None and rem >= 0 else tot
-        if side == "BUY" and not _blank(o.get("remaining_shares_qty")) and (rem is None or rem < 0):
-            qty = None                                              # 1.6.0: something stands there and is no remainder
-        if qty == 0:
+        row = _read_order(o)                                        # 1.6.0
+        side, kind, sym, qty = row["side"], row["kind"], row["sym"], row["qty"]
+        if row["nothing_left"]:
             continue                                                # the row says that nothing is left to trade
-        qty = qty if qty is not None and qty > 0 else None
-        sym = symbol_of(m.group(2)) if m and _SHARE_RE.fullmatch(m.group(2)) else ""
-        if not side or not sym or qty is None:                      # 1.4.0: kept from its structured fields; 1.6.0: whatever of it is not proved
+        # 1.4.0: an order that cannot be read is kept from its structured fields; 1.6.0: whatever of it is not proved, and a sale of no known kind
+        if not side or not sym or qty is None or (side == "SELL" and (kind not in ("STOP", "LIMIT") or (kind == "LIMIT" and row["why"]))):
             out["unread"].append({"side": side, "type": str(o.get("order_type") or "").strip().upper(),
-                                  "qty": qty, "limit": _num(o.get("limit_price"))})
+                                  "qty": qty, "limit": _price(o.get("limit_price"))})
             continue
-        typ = str(o.get("order_type") or "").upper()
         out["n_orders"] += 1
         if side == "BUY":
-            out["buys"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
-            if _DAY_RE.search(str(o.get("secondary_description") or "").strip()):       # 1.1.0
+            out["buys"].setdefault(sym, []).append((_price(o.get("limit_price")), qty))
+            if _DAY_RE.search(str(o.get("secondary_description") or "")):                 # 1.1.0
                 out["day_buys"][sym] = out["day_buys"].get(sym, 0.0) + qty
-            if rem is None:                                         # 1.6.0: its whole size, the most that it can still be
+            if row["unsure"]:                                       # 1.6.0: the most that it can still be
                 out["buys_unsure"][sym] = out["buys_unsure"].get(sym, 0.0) + qty
-        elif "STOP" in typ or "STP" in typ:
-            ms = _STP_RE.search(str(o.get("secondary_description") or ""))
-            px = _num(ms.group(1)) if ms else None
-            left, why = _stop_left(o)                               # 1.5.0 [COVER-CONFIRMED]
-            if left > 0:                                            # nothing left to sell: neither cover nor risk
-                if why:
-                    out["stops_unsure"].setdefault(sym, []).append((px, left, why))
-                else:
-                    out["stops"].setdefault(sym, []).append((px, left))
-                    said = _force_of(o)                             # 1.6.0
-                    if said != "GTC":
-                        out["day_stops"].setdefault(sym, []).append((px, left, said))
-        elif "LIMIT" in typ or "LMT" in typ:
-            out["limits"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
+        elif kind == "STOP":
+            why = " and ".join([*row["why"], *_status_doubt(o)])    # 1.5.0 [COVER-CONFIRMED]
+            if why:
+                out["stops_unsure"].setdefault(sym, []).append((row["price"], qty, why))
+            else:
+                out["stops"].setdefault(sym, []).append((row["price"], qty))
+                if row["force"] != "GTC":                           # 1.6.0
+                    out["day_stops"].setdefault(sym, []).append((row["price"], qty, row["force"]))
+        else:
+            out["limits"].setdefault(sym, []).append((_price(o.get("limit_price")), qty))
     out["n_unread"] = len(out["unread"])                                            # 1.4.0
     out["as_of"] = at
     out["age_h"] = max(0.0, (now - at).total_seconds() / 3600.0)
@@ -370,17 +370,81 @@ def _blank(v: Any) -> bool:
     return v is None or not str(v).strip()
 
 
-def _side_of(said: Any, described: str) -> str:
-    """1.6.0 (pure): BUY or SELL when the order's row proves it, else "". Its field and its description may each be missing;
-    a field with another word in it, or two words that contradict each other, prove nothing."""
-    a, b = str(said or "").strip().upper(), described.upper()
-    return "" if a not in ("BUY", "SELL", "") or (a and b and a != b) else a or b
+def _shares(v: Any) -> Tuple[bool, Optional[float]]:
+    """1.6.0 (pure): (whether a field states something, the shares that it states). A field that states what is no count of shares - a word, a sum
+    below zero, digits in odd groups, a truth value - states something, and no shares."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return False, None
+    if isinstance(v, str) and not _NUMBER_RE.fullmatch(v.strip()):
+        return True, None
+    x = _num(v)                                                     # a truth value, a list: none
+    return True, x if x is not None and x >= 0 else None
 
 
-def _force_of(o: Dict[str, Any]) -> str:
-    """1.6.0 (pure): the time in force that the order's row states: DAY, GTC, or "" when it states neither."""
-    said = str(o.get("secondary_description") or "")
-    return "DAY" if _DAY_RE.search(said) else "GTC" if _GTC_RE.search(said) else ""
+def _price(v: Any) -> Optional[float]:
+    """1.6.0 (pure): a price field; digits in odd groups ("5,5") are no price."""
+    return None if isinstance(v, str) and "," in v and not _NUMBER_RE.fullmatch(v.strip()) else _num(v)
+
+
+def _terms(kind: str, rest: str) -> Optional[Tuple[str, Optional[float], str]]:
+    """1.6.0 (pure): what the words of an order say: (its kind, its first price or None, its time in force: DAY, GTC, or "" for none or for
+    anything but one plain word), or None when they are no terms of an order."""
+    m = _TERMS_RE.fullmatch(rest)
+    if not m:
+        return None
+    said = re.sub(r"[ \-]", "", m.group(3) or "").upper()
+    if said and said not in _FORCES:
+        return None
+    return _KINDS[re.sub(r"[^A-Z]", "", kind.upper())], _num(m.group(1)), _FORCES.get(said, "")
+
+
+def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
+    """1.6.0 [PROOF-OF-SALE] (pure): what the row of a working order proves: {"side": BUY, SELL or "", "kind": STOP, LIMIT, MARKET or "", "sym": the
+    share or "", "price": the stop's price or None, "force": DAY, GTC or "", "qty": the shares that it may still trade or None, "why": [what
+    does not hold together in its shares], "unsure": a purchase that does not state what is left of it, "nothing_left"}."""
+    text = str(o.get("primary_description") or "")
+    first = _FIRST_RE.match(text)
+    a, b = o.get("side"), first.group(1).upper() if first else ""
+    a = a.strip().upper() if isinstance(a, str) else "" if a is None else "?"        # a word, nothing, or something that is no word
+    side = "" if a not in ("BUY", "SELL", "") or (a and b and a != b) else a or b
+    kind = _KINDS.get(re.sub(r"[ _\-]", "", str(o.get("order_type") or "").upper()), "")
+    second = _SECOND_RE.fullmatch(str(o.get("secondary_description") or ""))
+    terms = _terms(*second.groups()) if second else None
+    price, force = (terms[1], terms[2]) if terms and terms[0] == "STOP" else (None, "")
+    if second and terms is None and kind == "STOP":                 # "STP 90, not GTC": the price stands, the words behind it say nothing plain
+        m = re.match(r"(%s)(?![\d,.]*\d)" % _NUMBER, second.group(2))
+        price = _num(m.group(1)) if m else None
+    m = _DESC_RE.fullmatch(text)
+    sym, told = (symbol_of(m.group(2)), _num(m.group(1))) if m else ("", None)
+    if m and m.group(3):                                            # the description's own terms: the row's, or the row contradicts itself
+        own = _terms(m.group(3), m.group(4) or "")
+        if own is None or (kind and own[0] != kind) or (kind == "STOP" and None not in (own[1], price) and own[1] != price) or (own[2] and force and own[2] != force):
+            sym = ""
+    if terms and kind and terms[0] != kind:                         # typed one way and described another
+        kind = ""
+
+    (rs, rem), (ts, tot), (cs, cum) = (_shares(o.get(k)) for k in ("remaining_shares_qty", "total_shares_qty", "cum_shares_qty"))
+    out = {"side": side, "kind": kind, "sym": sym, "price": price, "force": force, "why": [], "unsure": False, "nothing_left": rem == 0}
+    left = tot - cum if tot is not None and cum is not None else None
+    why = out["why"]
+    if (rs and rem is None) or (ts and tot is None) or (cs and cum is None):
+        why.append("its shares cannot be read")
+    elif (left is not None and left < 0) or (rem is not None and tot is not None and rem > (left if left is not None else tot)) or (rem is None and tot == 0) \
+            or (told is not None and (rs or ts) and told not in (tot, rem, left)):
+        why.append("its shares contradict each other")
+    elif rem is None and left is None:
+        why.append("its remaining shares are not stated")
+    known = max([x for x in (rem, tot) if x], default=None)
+    if side == "SELL":
+        out["qty"] = known if why else rem or left
+        if not why and rem is None and left == 0:                   # all of it has filled
+            out["nothing_left"] = True
+        elif why == ["its remaining shares are not stated"] and kind == "LIMIT":
+            out["why"] = []                                         # its whole size counts against the shares held, as before
+    else:                                                           # a purchase, or an order that may be one: what it states, or nobody knows
+        out["qty"] = None if why and why != ["its remaining shares are not stated"] else rem or known
+        out["unsure"] = rem is None
+    return out
 
 
 def _closed_between(a: _dt.datetime, b: _dt.datetime) -> bool:
@@ -415,30 +479,45 @@ def believed_at(cap: Dict[str, Any], now: Optional[_dt.datetime]) -> Dict[str, A
     return dict(cap, stops={s: rows for s, rows in stops.items() if rows}, stops_unsure=unsure, day_stops={})
 
 
-def _stop_left(o: Dict[str, Any]) -> Tuple[float, str]:
-    """1.5.0 [COVER-CONFIRMED] (pure): (the shares a sell stop can still sell, why its row does not confirm them).
-    "" as the reason = a working stop with a stated remainder: cover. The caller has already dropped the finished
-    statuses (_DONE_RE) and an order with no size at all. Without a remaining size the size less what has filled
-    stands; without that too the whole size is returned with the reason, as what the order may still sell."""
-    rem, tot, cum = (_num(o.get("remaining_shares_qty")), _num(o.get("total_shares_qty")),
-                     _num(o.get("cum_shares_qty")))
-    why: List[str] = []
-    if not _blank(o.get("remaining_shares_qty")) and (rem is None or rem < 0):       # 1.6.0
-        left = tot or 0.0
-        why.append("its remaining shares cannot be read")
-    elif rem is not None:
-        left = rem
-    elif tot is not None and cum is not None:
-        left = max(0.0, tot - cum)
-    else:
-        left = tot or 0.0
-        why.append("its remaining shares are not stated")
+def _status_doubt(o: Dict[str, Any]) -> List[str]:
+    """1.5.0 [COVER-CONFIRMED] (pure): why the status of a sell stop does not confirm that it works; the finished ones are out already (_DONE_RE)."""
     status = re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip()).upper()
     if not status:
-        why.append("its status is not stated")
-    elif re.sub(r"[^A-Z]", "", status) not in _WORKING_STATUSES:
-        why.append("its status reads %s" % (re.sub(r"[^A-Z_]", "", status)[:24] or "a word that is not a status"))
-    return left, " and ".join(why)
+        return ["its status is not stated"]
+    if re.sub(r"[^A-Z]", "", status) not in _WORKING_STATUSES:
+        return ["its status reads %s" % (re.sub(r"[^A-Z_]", "", status)[:24] or "a word that is not a status")]
+    return []
+
+
+def security_of(symbol: str) -> str:
+    """1.6.0: the one word of a security (core/symbols/security.py) for a name of the capture: its QQA.C is the broker's "QQA C", a class and never
+    an exchange. What is no name stays as it is: "QQA." is not QQA."""
+    from core.symbols.security import security_key  # noqa: PLC0415
+    k = str(symbol or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]+(?:[ .\-/][A-Z0-9]+)*", k):
+        return k
+    return security_key(k + ".US" if re.fullmatch(r"[A-Z0-9]+\.[A-Z]", k) else k)
+
+
+def by_security(cap: Dict[str, Any]) -> Dict[str, Any]:
+    """1.6.0 PURE: the parsed capture with each security under one word, whatever its spellings: the broker writes QQA.B where the workbook has
+    QQA-B.US, and QQAB.US is another company. The orders of two spellings stand together and their shares are added up; "spelt" keeps the
+    capture's own name of each. A number that cannot be read makes no sum."""
+    spelt: Dict[str, str] = {}
+    lists: Dict[str, Dict[str, List[Any]]] = {p: {} for p in ("buys", "limits", "stops", "stops_unsure", "day_stops")}
+    sums: Dict[str, Dict[str, Any]] = {p: {} for p in ("positions", "day_buys", "buys_unsure")}
+    for part, into in lists.items():
+        for name, rows in (cap.get(part) or {}).items():
+            into.setdefault(security_of(name), []).extend(rows or [])
+            spelt.setdefault(security_of(name), name)
+    for part, add in sums.items():
+        for name, v in (cap.get(part) or {}).items():
+            k = security_of(name)
+            was = add.get(k, 0.0)
+            add[k] = was + v if _num(v) is not None and was is not None else None
+            spelt.setdefault(k, name)
+    closed = {security_of(name): v for name, v in (cap.get("closed_today") or {}).items() if not sums["positions"].get(security_of(name))}
+    return dict(cap, **lists, **sums, closed_today=closed, spelt=spelt)
 
 
 def unsure_stops(cap: Dict[str, Any], symbol: str) -> List[Tuple[Optional[float], float, str]]:

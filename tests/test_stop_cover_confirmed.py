@@ -156,9 +156,9 @@ def test_r4_the_shares_a_stop_can_still_sell():
               stop("QQA", "50.00", 100, "NEW", rem=0)):
         p = read([o])
         assert p["stops"] == {} and p["stops_unsure"] == {}
-    # more filled than the size: still nothing, never a negative cover
-    assert read([stop("QQA", "50.00", 100, rem=None, cum=140)])["stops"] == {}
-    assert ic._stop_left(stop("QQA", "50.00", 100, rem=None, cum=140)) == (0.0, "")
+    # more filled than the size: never a negative cover, and no finished order either (1.6.0: it is to be verified)
+    p = read([stop("QQA", "50.00", 100, rem=None, cum=140)])
+    assert p["stops"] == {} and p["stops_unsure"] == {"QQA.US": [(50.0, 100.0, "its shares contradict each other")]}
     # neither the remaining size nor the filled one: the whole size may still sell, and nothing confirms it
     p = read([stop("QQA", "50.00", 100, rem=None, cum=None)])
     assert p["stops"] == {} and p["stops_unsure"] == {"QQA.US": [(50.0, 100.0, "its remaining shares are not stated")]}

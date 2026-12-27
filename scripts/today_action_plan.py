@@ -7,7 +7,10 @@ TFB Today Action Plan - one page that says what to do today, and why
 v1.20.3 (2026-12-27)
   1.20.3: [DAY-STOP] what the page and the day's receipt are given of the broker keeps the time in force of a stop and what is
     not stated of a purchase (scripts/ibkr_capture.py 1.6.0: "day_stops", "buys_unsure"). A stop that was a day order is no
-    cover once its session has closed, whichever of the two reads it. Rollback: git revert.
+    cover once its session has closed, whichever of the two reads it. [ONE-SECURITY] The broker's lists are read under one word a
+    security, as the receipt reads them: a class share's own stop, which the broker writes QQA B and the workbook QQA-B.US, was not
+    seen here, and the page asked for a second one; the plan's own purchase of such a share was counted as a stranger's. What is
+    shown keeps the workbook's spelling, and QQAB.US is another company. Rollback: git revert.
 v1.20.2 (2026-12-25)
   1.20.2: [CALENDAR-WORDS] A NAME THE CALENDAR HOLDS BACK IS SAID TO WAIT FOR THE CALENDAR (found on 25 Dec 2026 in a review of the whole
     workbook). Since daily_plan 1.38.0 "not ready:" opens two kinds of reasons: no score or no target on the main page, and a next
@@ -2778,51 +2781,56 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         out["quiet"] = bool(now is not None and isinstance(at, _dt.datetime) and at.tzinfo is not None
                             and us_shut_since(at, now))                  # 1.19.1: one reading of an open session
         return out
-    from scripts.ibkr_capture import believed_at, reserved_usd, stop_cover  # noqa: PLC0415
+    from scripts.ibkr_capture import believed_at, by_security, reserved_usd, security_of, stop_cover  # noqa: PLC0415
     cap = believed_at(cap, now) if now is not None else cap              # 1.20.3 [DAY-STOP]
-    picks = set(p["symbol"] for p in (plan["picks"] if plan.get("is_today") else []) if p["status"] == "OPEN")
+    # 1.20.3 [ONE-SECURITY]: the broker's lists under one word a security, as the receipt reads them: a class share's own stop, written QQA.B by the
+    # broker and QQA-B.US by the workbook, was not seen, and the page asked for a second one. What is shown keeps the workbook's spelling
+    cap = by_security(cap)
+    picks = {p["symbol"]: security_of(p["symbol"]) for p in (plan["picks"] if plan.get("is_today") else []) if p["status"] == "OPEN"}
+    shown = {**cap["spelt"], **{security_of(h["symbol"]): h["symbol"] for h in holdings}, **{k: sym for sym, k in picks.items()}}
     usd = min(x for x in (cap.get("cash_usd"), cap.get("settled_usd")) if x is not None)
-    held_back, complete = reserved_usd(cap, picks)
+    held_back, complete = reserved_usd(cap, set(picks.values()))
     # a working buy on another name without a limit price holds an unknown amount: the broker's cash is then not
     # used for the funding check at all (Codex P1, #972) - the page falls back to the cash ledger and says why
     out.update({"used": True, "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
                 "cash": max(0.0, usd - held_back) * PEG if complete else None,
                 "reserved": held_back * PEG, "complete": complete,
-                "open_orders": dict((sym, rows) for sym, rows in (cap.get("buys") or {}).items() if sym in picks),
-                "all_buys": dict(cap.get("buys") or {}),           # 1.19.2 [NEWS-WORD]: every working purchase, a pick's or not
+                "open_orders": {sym: cap["buys"][k] for sym, k in picks.items() if k in cap["buys"]},
+                "all_buys": {shown[k]: rows for k, rows in cap["buys"].items()},      # 1.19.2 [NEWS-WORD]: every working purchase, a pick's or not
                 # 1.3.3: the stop orders already working on a pick (an attached bracket stop):
                 # (lowest read price, shares at a read price, shares at an unread price, shares already held).
                 # The capture does not say which order a stop belongs to, so stops are counted against the
                 # shares already held first (Codex P2 x2, #975).
-                "open_stops": dict((sym, stop_summary(cap, sym)) for sym in picks if (cap.get("stops") or {}).get(sym)),
+                "open_stops": {sym: stop_summary(cap, k) for sym, k in picks.items() if cap["stops"].get(k)},
                 "unread": list(cap.get("unread") or [])})                  # 1.11.0: ibkr_capture 1.4.0's unread orders
     if now is not None:                                             # 1.3.2: market-open hours since the capture
         from scripts.consistency_check import open_hours  # noqa: PLC0415
         out["market_h"] = open_hours(cap["as_of"], now)
         # 1.7.0: the working buys that are day orders, and whether their session has closed since the capture
-        out["day_buys"] = dict((sym, q) for sym, q in (cap.get("day_buys") or {}).items() if sym in picks)
-        out["all_day_buys"] = dict(cap.get("day_buys") or {})        # 1.19.2 [NEWS-WORD]
+        out["day_buys"] = {sym: cap["day_buys"][k] for sym, k in picks.items() if k in cap["day_buys"]}
+        out["all_day_buys"] = {shown[k]: q for k, q in cap["day_buys"].items()}        # 1.19.2 [NEWS-WORD]
         out["us_closed"] = us_close_between(cap["as_of"], now)
         out["shut"] = us_shut_since(cap["as_of"], now)              # 1.18.1 [CLOSED-MARKET]
     closed = cap.get("closed_today") or {}                          # 1.8.0
     for h in holdings:
-        h["at_broker"] = h["symbol"] in cap["positions"]
+        key = security_of(h["symbol"])
+        h["at_broker"] = key in cap["positions"]
         h.pop("closed_at_broker", None)
         h.pop("broker_unread", None)
         h.pop("broker_unsure", None)
         if h["at_broker"]:
-            h["broker_stop"], h["broker_cover"] = stop_cover(cap, h["symbol"])
-            if (cap.get("stops_unsure") or {}).get(h["symbol"]):    # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242)
-                h["broker_unsure"] = list(cap["stops_unsure"][h["symbol"]])
-            h["broker_qty"] = cap["positions"][h["symbol"]]
-            h["broker_unread"] = stop_summary(cap, h["symbol"])[2]                 # 1.11.0 [STOP-UNREAD]
-        elif h["symbol"] in closed:
+            h["broker_stop"], h["broker_cover"] = stop_cover(cap, key)
+            if cap["stops_unsure"].get(key):                        # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242)
+                h["broker_unsure"] = list(cap["stops_unsure"][key])
+            h["broker_qty"] = cap["positions"][key]
+            h["broker_unread"] = stop_summary(cap, key)[2]          # 1.11.0 [STOP-UNREAD]
+        elif key in closed:
             h["closed_at_broker"] = True                            # 0 shares, with a P&L for the day
             # a sell order still working on a closed position can open a short (Codex P1, #1039)
-            h["open_sells"] = ([("stop", px, q) for px, q in (cap.get("stops") or {}).get(h["symbol"], [])] +
+            h["open_sells"] = ([("stop", px, q) for px, q in cap["stops"].get(key, [])] +
                                # 1.16.1 [COVER-CONFIRMED]: a stop that is not confirmed may still sell
-                               [("stop", px, q) for px, q, _why in (cap.get("stops_unsure") or {}).get(h["symbol"], [])] +
-                               [("limit", px, q) for px, q in (cap.get("limits") or {}).get(h["symbol"], [])])
+                               [("stop", px, q) for px, q, _why in cap["stops_unsure"].get(key, [])] +
+                               [("limit", px, q) for px, q in cap["limits"].get(key, [])])
     return out
 
 

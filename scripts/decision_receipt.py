@@ -749,26 +749,14 @@ def closed_since(a: _dt.datetime, b: _dt.datetime) -> bool:
     return False
 
 
-def by_security(cap: Dict[str, Any], held: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
-    """1.0.7 PURE: what the broker lists and what the portfolio holds, each security under one word (plan_publication.security_key): the broker
-    writes QQA.B where the book has QQA-B.US, and QQAB.US is another company. A security that the book has under two spellings has their
-    shares in all, and no level that its stops could be held against."""
-    word = plan_publication.security_key
-    theirs = lambda k: word(k + ".US" if re.fullmatch(r"[A-Z0-9]+\.[A-Z]", k) else k)  # noqa: E731 - the capture's QQA.C is the broker's "QQA C": a class, and never an exchange
-    lists = {p: {} for p in ("buys", "limits", "stops", "stops_unsure")}      # type: Dict[str, Dict[str, List[Any]]]
-    sums = {p: {} for p in ("positions", "day_buys", "buys_unsure")}          # type: Dict[str, Dict[str, Any]]
-    for p, out in lists.items():
-        for k, rows in (cap.get(p) or {}).items():
-            out.setdefault(theirs(k), []).extend(rows or [])
-    for p, add in sums.items():
-        for k, v in (cap.get(p) or {}).items():
-            was = add.get(theirs(k), 0.0)
-            add[theirs(k)] = was + v if _is_num(v) and _is_num(was) else None
-    own: Dict[str, Dict[str, Any]] = {}
+def held_by_security(held: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.0.7 PURE: the portfolio's holdings, each security under one word, as ibkr_capture.by_security() has the broker's: QQA-B.US is the broker's
+    QQA.B, and QQAB.US is another company. One that the book has under two spellings has their shares in all, and no level that its stops could be held against."""
+    word, own = plan_publication.security_key, {}  # type: Any, Dict[str, Dict[str, Any]]
     for k, v in held.items():
         had = own.get(word(k))
         own[word(k)] = v if had is None else dict(v, level=None, qty=had["qty"] + v["qty"] if _is_num(had.get("qty")) and _is_num(v.get("qty")) else None)
-    return dict(cap, **lists, **sums), own
+    return own
 
 
 def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _dt.date, sources: Dict[str, Dict[str, Any]], securities: Dict[str, Dict[str, Any]],
@@ -789,7 +777,7 @@ def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _
     if why:
         out["broker"], out["protection"] = say("UNKNOWN", why), say("UNKNOWN", "the broker's stops were not read")
         return _rest(out, d, day, say)
-    cap, securities = by_security(ibkr_capture.believed_at(cap, at), securities)      # 1.0.7: a day order is no stop after its session, and one word for every spelling of a security
+    cap, securities = ibkr_capture.by_security(ibkr_capture.believed_at(cap, at)), held_by_security(securities)      # 1.0.7: a day order is no stop after its session, and one word for every spelling of a security
     ours = {k: v["qty"] for k, v in securities.items() if k.upper().endswith(".US")}
     theirs = {k: float(v) for k, v in (cap.get("positions") or {}).items() if _is_num(v) and v}
     off = [k for k in {*ours, *theirs} if ours.get(k, 0.0) is None or not abs(ours.get(k, 0.0) - theirs.get(k, 0.0)) <= 1e-6]
