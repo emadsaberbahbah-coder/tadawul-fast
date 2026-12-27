@@ -349,8 +349,8 @@ def test_w7_no_fault_no_change_and_the_pins(ctx):
     service = LateFault(quota(), 0)
     out, slept = release(ctx, service)
     assert out["outcome"] == "released" and slept == [] and service.asked == 2 and "write_read_retries" not in out
-    assert R.SCRIPT_VERSION == "1.6.0" and "VERSION 1.6.0 (2026-12-23)" in R.__doc__ and "VERSION 1.5.1 (2026-12-12)" in R.__doc__
-    assert '("release_decision_feed", "1.6.0", ' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert R.SCRIPT_VERSION == "1.6.1" and "VERSION 1.6.0 (2026-12-23)" in R.__doc__ and "VERSION 1.5.1 (2026-12-12)" in R.__doc__
+    assert '("release_decision_feed", "1.6.1", ' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_release_write_reread_v160.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
