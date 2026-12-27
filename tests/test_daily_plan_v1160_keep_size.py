@@ -11,7 +11,7 @@ import pytest
 
 from scripts import daily_plan as dp
 from tests.test_daily_plan import (  # noqa: F401  (_env: the autouse env fixture)
-    K, NOW, OK_LINE, ROOT, Sheet, _env, board, book, plan, qrow,
+    K, NOW, OK_LINE, ROOT, SRC, Sheet, _env, board, book, lots, plan, qrow,
 )
 
 Q3 = [qrow(1, "NMM.US", "Industrials", 30, ""), qrow(2, "ITRN.US", "Technology", 30, ""),
@@ -177,3 +177,126 @@ def test_k4_a_name_held_back_for_another_reason_still_waits_and_an_ex_dividend_l
     nmm = [c for c in p["picks"] if c["symbol"] == "NMM.US"][0]
     assert nmm["entry"] == pytest.approx(59.5) and nmm["qty"] == 48
     assert len([w for w in nmm["labels"] if w.startswith("ex-dividend on the plan's session")]) == 1
+
+
+# ----------------------------------------------------------------------------- K5 (1.40.4 [WHOLE-TICKET]): no pick without a share
+Z3 = [qrow(1, "ZQA.US", "Industrials", 30, ""), qrow(2, "ZQB.US", "Technology", 30, ""), qrow(3, "ZQC.US", "Real Estate", 29, "")]      # invented
+
+
+def _dear(price, prior, cap=10000.0, mode="on", qual=Z3, **over):
+    """Three names, the first one at `price` dollars, with a size limit of `cap` SAR for each."""
+    src = [SRC[0], ["ZQA.US", "", "USD", "Industrials", str(price), ""], ["ZQB.US", "", "USD", "Technology", "52.00", ""], ["ZQC.US", "", "USD", "Real Estate", "11.00", ""]]
+    nav = plan(qual=qual, src=src, k=K(picks=3), mps=5)["nav"]
+    return plan(qual=qual, src=src, k=K(picks=3, keep_size=mode, prior_sizes=prior, weight_pct=cap / nav * 100.0, risk_pct=100.0, **over), prior=list(prior), mps=5)
+
+
+def test_k5_a_kept_pick_whose_limit_allows_no_share_waits_and_the_others_stand():
+    """The reviewer's case on ef1a6536: a kept share repriced from 2,660 to 2,680 against 10,000 SAR was a PICK of 0."""
+    ent = {"A": 2660.0, "B": 60.0}
+    one = dp.keep_size_plan([_p("A"), _p("B")], ent, {"A": 1}, 24000.0, 10000.0, 2000.0)
+    assert one["applies"] and one["qty"] == {"A": 1, "B": 44} and one["kept"] == ["A"] and not one["wait"]
+    none = dp.keep_size_plan([_p("A"), _p("B")], dict(ent, A=2680.0), {"A": 1, "B": 30}, 24000.0, 10000.0, 2000.0)
+    assert none["applies"] and none["qty"] == {"B": 30} and none["kept"] == ["B"] and none["wait"] == {"A": (10000.0, "one share")}
+    gone = dp.keep_size_plan([_p("A"), _p("B")], dict(ent, A=2680.0), {"A": 1}, 24000.0, 10000.0, 2000.0)
+    assert not gone["applies"] and gone["why"] == "no pick kept from the previous plan has room for one share" and not gone["wait"] and not gone["qty"]
+    room = dp.keep_size_plan([_p("A"), _p("B")], ent, {"A": 1, "B": 200}, 24000.0, 10000.0, 2000.0, caps={"A": 9000.0, "B": 9000.0})
+    assert room["qty"] == {"B": 40} and room["wait"] == {"A": (9000.0, "one share")}                       # its own limit, under the plan's
+
+
+def test_k5_the_cut_publishes_no_pick_without_a_share():
+    prior = {"ZQA.US": 1, "ZQB.US": 40}
+    before, now = _dear(2660, prior), _dear(2680, prior)
+    assert {c["symbol"]: c["qty"] for c in before["picks"]}["ZQA.US"] == 1
+    said = {c["symbol"]: c["waiting"] for c in now["pipeline"]}
+    assert said["ZQA.US"] == "cash: kept from the previous plan, but its size limit of 10,000 SAR is below one share"
+    got = {c["symbol"]: c["qty"] for c in now["picks"]}
+    assert "ZQA.US" not in got and got["ZQB.US"] == 40 and got["ZQC.US"] > 0 and min(got.values()) >= 1
+    alone = _dear(2680, {"ZQA.US": 1})                                                    # no kept pick is left: the day's own split
+    off = _dear(2680, {"ZQA.US": 1}, mode="off")
+    assert {c["symbol"]: c["qty"] for c in alone["picks"]} == {c["symbol"]: c["qty"] for c in off["picks"]} and "ZQA.US" not in {c["symbol"] for c in alone["picks"]}
+    assert [c["symbol"] for c in alone["pipeline"]].count("ZQA.US") == 1 and [c["symbol"] for c in now["pipeline"]].count("ZQA.US") == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "observe", "on"])
+def test_k5_whatever_the_price_no_pick_has_no_share(mode):
+    for price in (500, 1333, 2660, 2666.66, 2666.67, 2680, 5000, 9000):
+        for prior in ({}, {"ZQA.US": 1}, {"ZQA.US": 3, "ZQB.US": 40}, {"ZQB.US": 40}):
+            got = _dear(price, prior, mode=mode)
+            assert all(c["qty"] >= 1 and (c["alloc_sar"] >= 2000.0 or c["symbol"] in prior) for c in got["picks"]), (price, prior)      # a kept size is its own
+
+
+# ----------------------------------------------------------------------------- K6 (1.40.4, the review of 2e51f8e0)
+def _split(prices, room, cap, prior=None, mode="on", div=None, **over):
+    """The day of up to four names in as many sectors, at `prices` dollars, on exactly `room` SAR, each with a limit of `cap` SAR; div = {name: dollars less on the session}."""
+    names, sectors = ["ZQA.US", "ZQB.US", "ZQC.US", "ZQD.US"][:len(prices)], ["Industrials", "Technology", "Real Estate", "Energy"]
+    qual = [qrow(n + 1, s, sectors[n], 30, "") for n, s in enumerate(names)]
+    src = [[SRC[0], *([s, "", "USD", sectors[n], str(prices[n]), ""] for n, s in enumerate(names))]]
+    rows = [["Symbol", "Ex-Div Date", "Days To ExDiv", "Amount", "Currency"], *([s, "", 0, off, "USD"] for s, off in (div or {}).items())] if div else []
+    run_ = lambda k: dp.decide(dp.read_qualified(board(qual=qual)), dp.read_sources(src), dp.read_calendar([], rows), lots(), room, 5, k, prior_picks=list(prior or {}))  # noqa: E731
+    base = dict(dict(picks=3, session_offset=0, floor_pct=0.0, exdiv_pct=50.0, div_tax=False, keep_size=mode, prior_sizes=dict(prior or {}), risk_pct=1000.0, weight_pct=100.0), **over)
+    nav = run_(K(**base))["nav"]
+    assert nav > room
+    got = run_(K(**dict(base, weight_pct=cap / nav * 100.0)))
+    return {c["symbol"]: c["qty"] for c in got["picks"]}, {c["symbol"]: c["waiting"] for c in got["pipeline"]}, got
+
+
+def test_k6_a_kept_pick_that_can_buy_no_share_costs_no_other_its_place():
+    """The reviewer's case: 4,100 SAR for three; the kept share of 10,050 is over its limit of 10,000. The other two are 2,050 each, six shares."""
+    got, waits, _ = _split((2680, 90, 90), 4100.0, 10000.0, {"ZQA.US": 1})
+    assert got == {"ZQB.US": 6, "ZQC.US": 6} and waits == {"ZQA.US": "cash: kept from the previous plan, but its size limit of 10,000 SAR is below one share"}
+    held = _split((2680, 90, 90), 4100.0, 10000.0, {"ZQA.US": 1, "ZQB.US": 6})                       # the same with one that does keep its shares
+    assert held[0] == got and held[1] == waits
+    fits = _split((2660, 90, 90), 14100.0, 10000.0, {"ZQA.US": 1})                                    # one share inside its limit is a pick as before
+    assert fits[0] == {"ZQA.US": 1, "ZQB.US": 6, "ZQC.US": 6}
+
+
+def test_k6_no_name_outside_the_admitted_ones_comes_in():
+    got, waits, _ = _split((2680, 90, 90, 90), 6100.0, 10000.0, {"ZQA.US": 1})
+    assert got == {"ZQB.US": 9, "ZQC.US": 9} and waits["ZQD.US"].startswith("next in line")           # 3,050 each: the third seat stays empty
+
+
+@pytest.mark.parametrize("mode,prior", [("off", {"ZQA.US": 1}), ("observe", {"ZQA.US": 1}), ("on", {}), ("on", {"ZQB.US": 0})])
+def test_k6_only_a_kept_pick_under_the_rule_leaves_the_split(mode, prior):
+    """Without the rule, or for a new name, the split is the one of 1.40.3."""
+    got, waits, _ = _split((2680, 90, 90), 4100.0, 10000.0, prior, mode)
+    assert got == {"ZQB.US": 12} and set(waits) == {"ZQA.US", "ZQC.US"}
+
+
+def test_k6_both_orders_leave_it_out():
+    """One rule for the plan's order and for the observed one: they differ by the order alone."""
+    _g, _w, day = _split((2680, 90, 90), 4100.0, 10000.0, {"ZQA.US": 1}, ranker="observe")
+    assert sorted((a["symbol"], a["qty"]) for a in day["ranker"]["arm"]) == [("ZQB.US", 6), ("ZQC.US", 6)]
+
+
+@pytest.mark.parametrize("sar,price,n", [(2007.0, 267.6 * 3.75, 2), (2006.99, 267.6 * 3.75, 1), (2007.01, 267.6 * 3.75, 2), (2000.0, 2000.0, 1), (1999.99, 2000.0, 0), (0.0, 10.0, 0),
+                                         (-50.0, 10.0, 0), (100.0, 0.0, 0), (100.0, -5.0, 0), (0.3, 0.1, 3), (29.7, 9.9, 3)])
+def test_k6_a_sum_that_pays_for_its_shares_buys_them(sar, price, n):
+    assert dp.whole_shares(sar, price) == n
+
+
+def test_k6_an_exactly_affordable_ticket_keeps_its_last_share():
+    """Two shares at 267.60 dollars are 2,007.00 SAR: new, new after a dividend, new beside a kept purchase, and kept but cut to its own limit."""
+    for room, want in ((2006.99, {}), (2007.0, {"ZQA.US": 2}), (2007.01, {"ZQA.US": 2})):
+        for mode in ("off", "on"):
+            assert _split((267.6,), room, 9000.0, mode=mode)[0] == want, room
+            assert _split((268,), room, 9000.0, mode=mode, div={"ZQA.US": 0.4})[0] == want, room
+        assert _split((90, 267.6), 2700.0 + room, 9000.0, {"ZQA.US": 8})[0] == dict({"ZQA.US": 8}, **({"ZQB.US": 2} if want else {}))
+    assert _split((267.6,), 9000.0, 2007.0, {"ZQA.US": 3})[0] == {"ZQA.US": 2} and _split((267.6,), 9000.0, 2006.99, {"ZQA.US": 3})[0] == {"ZQA.US": 1}      # a kept one may be under the minimum
+
+
+def test_k6_the_whole_plan_never_spends_more_than_it_has():
+    for cents in range(1000, 1040):
+        for prior in ({}, {"ZQA.US": 7}, {"ZQA.US": 7, "ZQB.US": 9}):
+            got = _split((cents / 10.0, 267.6, 53.52), 9031.5, 4014.0, prior)[2]["picks"]
+            assert sum(c["alloc_sar"] for c in got) <= 9031.5 + 0.02 and all(c["qty"] >= 1 and c["alloc_sar"] <= 4014.0 + 0.01 for c in got)
+
+
+@pytest.mark.parametrize("cost", ["off", "observe"])
+@pytest.mark.parametrize("price,off,room,main,arm", [(536, 2, 2003.0, 1, None), (140, 4, 2050.0, 4, None), (140, 4, 2100.0, 4, 4), (140, 0, 2100.0, 4, 4), (108, 2, 2250.0, None, 5)])
+def test_k6_the_observed_order_is_tested_at_the_price_it_is_recorded_at(cost, price, off, room, main, arm):
+    """With the commission test off or observed, the arm is recorded at the source page's price: 0 shares at 536 and 3 at 140 (1,575 SAR) were on record."""
+    got, _w, day = _split((price,), room, 9000.0, mode="off", div={"ZQA.US": off} if off else None, ranker="observe", cost=cost)
+    assert got == ({"ZQA.US": main} if main else {})
+    assert [(a["qty"], a["entry"]) for a in day["ranker"]["arm"]] == ([(arm, price)] if arm else [])
+    on = _split((price,), room, 9000.0, mode="off", div={"ZQA.US": off} if off else None, ranker="observe", cost="on", cost_max_pct=100.0)
+    assert [(a["qty"], a["entry"]) for a in on[2]["ranker"]["arm"]] == ([(main, price - off)] if main else [])
