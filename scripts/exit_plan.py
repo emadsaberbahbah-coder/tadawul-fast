@@ -10,7 +10,7 @@ VERSION 1.16.1 (2026-12-27) - first written 2026-11-11 (1.0.0)
     rule: the broker's "QQA N" is a class of QQA, the workbook's QQA.N is QQA of the New York exchange, and the one was read as
     the other. An order that may be a sale and could not be read is named beside the stop check of the holding that it names, or of
     every one when it names none. A share of another exchange (QQA.C) is no class of the US share, and capture_lots() makes one holding of the
-    broker's spellings of one security: its shares added up, at their average weighted by the shares. No stop, target or action rule changes. Rollback: git revert.
+    broker's spellings of one security (QQA B, QQA-B, QQA/B): its shares added up, at their average weighted by the shares. No stop, target or action rule changes. Rollback: git revert.
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
     split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
@@ -2001,7 +2001,7 @@ def stop_check_counts(results: Sequence[Dict[str, Any]]) -> str:
 # 1.9.0 [CAPTURE-LOTS] ------------------------------------------------------------
 _SHARE_RE = re.compile(r"^[A-Z0-9]{1,6}(\.[A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}\.[A-Z]$")
 # 1.16.0 [EVIDENCE]: the same shares, a class written with any of the separators _plain_key reads as one ('QQA-B.US', 'QQA B')
-_SHARE_CLASS_RE = re.compile(r"^[A-Z0-9]{1,6}([.\- ][A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}[.\- ][A-Z]$")
+_SHARE_CLASS_RE = re.compile(r"^[A-Z0-9]{1,6}([.\-/ ][A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}[.\-/ ][A-Z]$")
 PROVISIONAL = "PROVISIONAL"
 
 

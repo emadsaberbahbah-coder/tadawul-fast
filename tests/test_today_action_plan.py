@@ -1806,18 +1806,20 @@ def test_t17_a_day_order_read_before_a_us_close_is_not_called_working():
     assert broker["us_closed"] is False and fin["NMM.US"]["decision"] == "BUY" and fin["NMM.US"]["control"] == "OK"
     assert fin["NMM.US"]["order"] == "WORKING at IBKR: 24 share(s) at 87.90"
     assert next(s for s in d["steps"] if s["symbol"] == "NMM.US")["do"].startswith("The buy order for NMM.US is working at IBKR")
-    # a GTC buy outlives the close; so does a symbol with a GTC buy beside a day one
+    own = d["picks"][0]["symbol"]
+    # a GTC buy outlives the close; 1.20.3: with a day one beside it, nobody knows how much of the two still works
     gtc = [ib_order("Buy 24 NMM", "LIMIT", "BUY", "Limit 87.90, GTC", 24, limit=87.9)]
     broker, d, fin = _t17(gtc, at, morning)
     assert broker["day_buys"] == {} and fin["NMM.US"]["decision"] == "BUY" and "placed_stale" not in d["picks"][0]
     mixed = [ib_order("Buy 10 NMM", "LIMIT", "BUY", "Limit 87.90, Day", 10, limit=87.9),
              ib_order("Buy 14 NMM", "LIMIT", "BUY", "Limit 87.00, GTC", 14, limit=87.0)]
     broker, d, fin = _t17(mixed, at, morning)
-    assert broker["day_buys"] == {"NMM.US": 10.0} and fin["NMM.US"]["decision"] == "BUY"
-    # off: 1.6.3 - the order reads working
+    assert broker["day_buys"] == {own: 10.0} and fin[own]["decision"] == "WATCH" and d["picks"][0]["placed_stale"] and not d["picks"][0].get("order_excess")
+    assert fin[own]["order"].startswith("DAY ORDER FOR 10 OF THEM read before a US close: 24 share(s)")
+    # off: the page's own mark goes; 1.20.3: the capture itself no longer proves the order after the close (ibkr_capture 1.6.0, "session_buys")
     broker, d, fin = _t17(day, at, morning, day_order=False)
-    assert fin["NMM.US"]["decision"] == "BUY" and "placed_stale" not in d["picks"][0]
-    assert next(s for s in d["steps"] if s["symbol"] == "NMM.US")["do"].startswith("The buy order for NMM.US is working at IBKR")
+    assert fin[own]["decision"] == "WATCH" and "placed_stale" not in d["picks"][0] and d["picks"][0]["placed_unsure"] == 24
+    assert next(s for s in d["steps"] if s["symbol"] == own)["kind"] == "verify"
     # a build run twice drops the mark with the other annotations (as 1.3.1 does for placed / review_reason)
     holdings, plan = tap.read_holdings(EXIT), tap.read_plan(LEDGER, dt.date(2026, 11, 12))
     cap = ib_capture([ib_order(x, "STOP", "SELL", sec, q) for x, sec, q in _T17_STOPS] + day, at=at.isoformat(), now=morning)

@@ -24,6 +24,8 @@ order of a session long closed; and a working purchase of an unknown size releas
     not hold together was passed over in silence, or held for another number; it is unread now, with no size, and
     reserved_usd() is incomplete: the plan pages' path for an order whose cash is not known. A purchase that gives its whole
     size alone still holds that, and is listed under "buys_unsure". Such a stop is not confirmed.
+  - CASH HELD IS NO PROOF OF A WORKING ORDER. A purchase whose status does not say that it works (being cancelled, pending, unknown, empty)
+    holds its cash and stands in "buys_unsure" too. One that is not GTC in one plain word stands in "session_buys" and goes there at the next close.
   - THE TIME IN FORCE. A stop that is a day order, or whose time in force is not stated, stands in "stops" and beside it in
     "day_stops": {SYM: [(price, shares, "DAY" or "")]}. It is cover until its session closes and not after: believed_at(cap,
     now) moves it to "stops_unsure" once a US session has closed since the capture (scripts/us_sessions.py, half days
@@ -268,12 +270,13 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
      "stops_unsure": {SYM: [(price, qty, why)]} (1.5.0: the sell stops whose row does not confirm a working order
      with shares left to sell - not cover, and still orders that may sell; "stops" holds the confirmed ones only),
      "day_stops": {SYM: [(price, qty, "DAY" or "")]} (1.6.0: those of "stops" that are cover until the close alone),
-     "buys_unsure": {SYM: qty} (1.6.0: the working buys whose row does not say what is left of them)}"""
+     "buys_unsure": {SYM: qty} (1.6.0: the listed buys whose row does not prove a plain working order: they hold their cash and confirm nothing),
+     "session_buys": {SYM: qty} (1.6.0: the plain ones that are not GTC in one plain word: from the next close on they are of that kind)}"""
     out: Dict[str, Any] = {"ok": False, "reason": "", "name": name, "as_of": None, "age_h": None, "cash_usd": None,
                            "settled_usd": None, "nav_usd": None, "stock_usd": None, "positions": {}, "stops": {},
                            "limits": {}, "buys": {}, "day_buys": {}, "closed_today": {}, "realized_usd": None,
                            "n_orders": 0, "lots": {}, "unread": [], "n_unread": 0, "stops_unsure": {},
-                           "day_stops": {}, "buys_unsure": {}}
+                           "day_stops": {}, "session_buys": {}, "buys_unsure": {}}
     if not isinstance(capture, dict) or str(capture.get("schema")) != SCHEMA:
         out["reason"] = "capture schema not recognised"
         return out
@@ -360,9 +363,11 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
             out["buys"].setdefault(sym, []).append((row["limit"], qty))
             if row["day"]:                                          # 1.1.0
                 out["day_buys"][sym] = out["day_buys"].get(sym, 0.0) + qty
-            # 1.6.0: the most that it can still be, an order whose terms contradict each other, or one that names no most (a stop: only a plain market order may)
-            if why or row["torn"] or (kind != "MARKET" and not (row["limit"] or 0) > 0):
+            # 1.6.0: the most that it can still be, one whose terms contradict each other, one that names no most (a stop: only a plain market order may), or one whose status does not say that it works
+            if why or row["torn"] or _status_doubt(o) or (kind != "MARKET" and not (row["limit"] or 0) > 0):
                 out["buys_unsure"][sym] = out["buys_unsure"].get(sym, 0.0) + qty
+            elif row["force"] != "GTC":
+                out["session_buys"][sym] = out["session_buys"].get(sym, 0.0) + qty
         elif kind != "LIMIT":
             doubt = " and ".join([*why, *_status_doubt(o)])         # 1.5.0 [COVER-CONFIRMED]
             if doubt:
@@ -484,13 +489,13 @@ def _closed_between(a: _dt.datetime, b: _dt.datetime) -> bool:
 
 
 def believed_at(cap: Dict[str, Any], now: Optional[_dt.datetime]) -> Dict[str, Any]:
-    """1.6.0 PURE: the parsed capture as it can be believed at `now`. A stop of "day_stops" is cover until a US session closes
+    """1.6.0 PURE: the parsed capture as it can be believed at `now`. A purchase of "session_buys" goes to "buys_unsure" in the same way. A stop of "day_stops" is cover until a US session closes
     after the capture; from then on it is one of "stops_unsure": it may have ended with its session, and only a later
     capture says whether it works. The same capture again when no session has closed, or when it holds no such stop; a
     time that is not known is taken for one after the close. `cap` itself is never changed."""
-    days, at = (cap or {}).get("day_stops") or {}, (cap or {}).get("as_of")
+    days, buys, at = (cap or {}).get("day_stops") or {}, (cap or {}).get("session_buys") or {}, (cap or {}).get("as_of")
     at = _time(at) if isinstance(at, str) else at
-    if not days or (at is not None and now is not None and not _closed_between(at, now)):
+    if not (days or buys) or (at is not None and now is not None and not _closed_between(at, now)):
         return cap
     stops = {s: list(rows) for s, rows in (cap.get("stops") or {}).items()}
     unsure = {s: list(rows) for s, rows in (cap.get("stops_unsure") or {}).items()}
@@ -500,11 +505,14 @@ def believed_at(cap: Dict[str, Any], now: Optional[_dt.datetime]) -> Dict[str, A
             if hit is not None:
                 del stops[s][hit]
                 unsure.setdefault(s, []).append((px, q, _OVER.get(said, _OVER[""])))
-    return dict(cap, stops={s: rows for s, rows in stops.items() if rows}, stops_unsure=unsure, day_stops={})
+    held = dict(cap.get("buys_unsure") or {})                        # a purchase of a closed session holds its cash, and is no working order until a later capture says so
+    for s, q in buys.items():
+        held[s] = held.get(s, 0.0) + q
+    return dict(cap, stops={s: rows for s, rows in stops.items() if rows}, stops_unsure=unsure, day_stops={}, buys_unsure=held, session_buys={})
 
 
 def _status_doubt(o: Dict[str, Any]) -> List[str]:
-    """1.5.0 [COVER-CONFIRMED] (pure): why the status of a sell stop does not confirm that it works; the finished ones are out already (_DONE_RE).
+    """1.5.0 [COVER-CONFIRMED] (pure): why the status of an order does not confirm that it works; the finished ones are out already (_DONE_RE).
     1.6.0: the word itself, in the broker's spellings of it ("Pre-Submitted"): "NEW?" and "WORKING 0" are none."""
     said = o.get("order_status")
     status = re.sub(r"[\s-]+", "_", said.strip()).upper() if isinstance(said, str) else "" if said is None else "?"
@@ -539,7 +547,7 @@ def by_security(cap: Dict[str, Any]) -> Dict[str, Any]:
     capture's own name of each. A number that cannot be read makes no sum."""
     spelt: Dict[str, str] = {}
     lists: Dict[str, Dict[str, List[Any]]] = {p: {} for p in ("buys", "limits", "stops", "stops_unsure", "day_stops")}
-    sums: Dict[str, Dict[str, Any]] = {p: {} for p in ("positions", "day_buys", "buys_unsure")}
+    sums: Dict[str, Dict[str, Any]] = {p: {} for p in ("positions", "day_buys", "session_buys", "buys_unsure")}
     for part, into in lists.items():
         for name, rows in (cap.get(part) or {}).items():
             into.setdefault(security_of(name), []).extend(rows or [])

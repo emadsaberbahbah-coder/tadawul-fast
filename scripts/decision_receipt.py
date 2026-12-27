@@ -949,7 +949,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
             "kind": "technical" if wrong else "economic", "faults": wrong, "class": "rehearsal" if because else "of record", "rehearsal_because": because,
             "sources": sources, "holdings": holdings, "holdings_faults": late, "readiness": readiness(run, fault, day, sources, held, late),
             "evidence": {"publication": record or None, "calendar_now": since, "producers": producers, "run_at": (run or {}).get("at"), "ages_h": d.get("ages"), "stale": d.get("stale"), "not_read": d.get("missing"),
-                         "broker_capture": {k: cap.get(k) for k in ("ok", "reason", "name", "as_of", "sha256", "positions", "stops", "limits", "buys", "day_buys", "stops_unsure", "unread", "day_stops", "buys_unsure")},
+                         "broker_capture": {k: cap.get(k) for k in ("ok", "reason", "name", "as_of", "sha256", "positions", "stops", "limits", "buys", "day_buys", "session_buys", "stops_unsure", "unread", "day_stops", "buys_unsure")},
                          "news_gate": {k: (d.get("news") or {}).get(k) for k in ("read", "verdict", "at", "age_h", "fault", "companies")}},
             "mode": "paper" if d.get("paper") else "unknown", "registry": reg,
             "code": {"commit": env.get("GITHUB_SHA") or None, "files": mine}, "settings_now": here,
