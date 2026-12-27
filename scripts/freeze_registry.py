@@ -120,7 +120,7 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
     list had, which securities each list's decision gives a right to and by which word (a private export needs them, and the frozen registry holds none), and
     the code and the settings it was made with (receipt_of() reads it), and the plan's own record and the calendar that it was authorized on, whole (rests_on() asks the receipt's rules of them). proved: every session from the first of these on that has a
     proof of a rehearsal in the store, asked or not: each row carries the whole list, so that a row that is lost on the way is missed by the others
-    (P1-3 of ChatGPT's review of 42a34637: "The store must supply the complete set of proved rehearsal sessions independently of which rows reach the tool")."""
+    (P1-3 of ChatGPT's review of 42a34637: "The store must supply the complete set of proved rehearsal sessions independently of which rows reach the tool"). read_at: when the store was asked, by its own clock (export_fault())."""
     first = min(_dt.date.fromisoformat(s) for s in sessions).isoformat()
     days = ", ".join("DATE '%s'" % _dt.date.fromisoformat(s).isoformat() for s in sessions)
     picked = ", ".join("j.%s AS %s" % (way, name) for name, way in _PARTS)
@@ -140,7 +140,7 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
             "STRUCT(%s) AS days, STRUCT(%s) AS holds) AS said, j.evidence.publication AS publication, j.evidence.calendar_now AS calendar_now, STRUCT(%s) AS settled, j.code.commit AS commit, %s, STRUCT(%s) AS settings) ORDER BY written_at, receipt_id) AS bodies FROM p GROUP BY session), "
             "o AS (SELECT ARRAY_AGG(DISTINCT CAST(session AS STRING) ORDER BY CAST(session AS STRING)) AS proved FROM `%s.%s.decision_receipts` WHERE row_kind = 'proof' AND STARTS_WITH(kind, '%s') "
             "AND session >= DATE '%s'), "
-            "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, m.marks AS marks, b.bodies AS bodies, o.proved AS proved)) AS basis "
+            "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, UNIX_MICROS(CURRENT_TIMESTAMP()) AS read_at, m.marks AS marks, b.bodies AS bodies, o.proved AS proved)) AS basis "
             "FROM UNNEST([%s]) AS day CROSS JOIN o LEFT JOIN m ON m.session = day LEFT JOIN b ON b.session = day) "
             "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, holds, settled, picked, given, project, dataset, R.REHEARSAL, first, days))
 
@@ -151,14 +151,14 @@ def arms_sql(project: str, dataset: str, formation: str) -> str:
     last moment of what it rests on (the end of its reading, and of each page when it was captured and completed: null when one of them is not a
     time); of each commit of these rows whether BigQuery named a job for it, and which; BigQuery's own word on when the week's rows were last touched; the
     verdicts on them; the passes, the rows that say that both second passes of a rehearsal found their record; and the completions, the rows that say
-    that a pass held every check of it, with BigQuery's word on when they were last touched. That is what selection_arms.proven() and untimely() ask of a row."""
+    that a pass held every check of it, with BigQuery's word on when they were last touched; read_at as in basis_sql(). That is what selection_arms.proven() and untimely() ask of a row."""
     day = _dt.date.fromisoformat(formation).isoformat()
     weeks, commits, verdicts, passes, done = ("`%s.%s.%s` WHERE formation = DATE '%s'" % (project, dataset, t, day) for t in (*ARMS, PASSES, COMPLETIONS))
     times = ("(SELECT IF(LOGICAL_AND(t IS NOT NULL), MAX(t), NULL) FROM UNNEST(ARRAY_CONCAT([SAFE.TIMESTAMP(JSON_VALUE(j.reading.finished_at))], "
              "ARRAY(SELECT SAFE.TIMESTAMP(JSON_VALUE(j.captures[k][w])) FROM UNNEST(JSON_KEYS(j.captures, 1)) AS k, UNNEST(['captured_at', 'completed_at']) AS w))) AS t)")
     changed, completed = ("(SELECT IF(COUNT(*) = 1, UNIX_MICROS(MAX(last_modified_time)), NULL) FROM `%s.%s.INFORMATION_SCHEMA.PARTITIONS` WHERE table_name = '%s' AND partition_id = '%s')"
                           % (project, dataset, x, day.replace("-", "")) for x in (ARMS[0], COMPLETIONS))
-    return ("WITH t AS (SELECT TO_JSON_STRING(STRUCT('%s' AS formation, "
+    return ("WITH t AS (SELECT TO_JSON_STRING(STRUCT('%s' AS formation, UNIX_MICROS(CURRENT_TIMESTAMP()) AS read_at, "
             "ARRAY(SELECT AS STRUCT run, run_id, code_commit, CAST(entry AS STRING) AS entry, UNIX_MICROS(made_at) AS made_at, payload_sha256, TO_HEX(SHA256(payload)) AS text_sha256, "
             "JSON_VALUE(j.reading.table) AS reading, UNIX_MICROS(%s) AS evidence_at FROM (SELECT *, SAFE.PARSE_JSON(payload, wide_number_mode=>'round') AS j FROM %s) ORDER BY made_at, run) AS weeks, "
             "ARRAY(SELECT AS STRUCT run, payload_sha256, UNIX_MICROS(made_at) AS made_at, UNIX_MICROS(ended_at) AS ended_at, IFNULL(job_id, '') != '' AS job, job_id FROM %s ORDER BY ended_at, run) AS commits, "
@@ -294,6 +294,25 @@ def _text_of(row: Any) -> Any:
     if hashlib.sha256(row["basis"].encode("utf-8")).hexdigest() != row["sha256"]:
         raise ValueError("another digest")
     return json.loads(row["basis"])
+
+
+def export_fault(row: Any, window: Any, now: _dt.datetime) -> str:
+    """PURE: '' when the store was asked for this row within the registry's freeze_window and no later than the freeze, by its own clock and under the
+    row's digest; else why not. A row says what the store held when it was asked: one of before the window cannot know a rehearsal that was proved
+    after it, nor a verdict, and nothing else in it tells (the review of d21101b4: "Checking the current time against freeze_window does not
+    establish when either export was read")."""
+    try:
+        said = _text_of(row)
+        name = "the rehearsal of %s" % said["session"] if "session" in said else "the selection arms' week of %s" % said["formation"]
+        since, until = (_dt.datetime.fromisoformat(str(window[k]).replace("Z", "+00:00")) for k in ("from", "to"))
+        at = said.get("read_at")
+        if type(at) is not int:
+            return "the export of %s does not say when the store was asked for it" % name
+        if not since <= R._micros(at) <= min(until, now):
+            return "the export of %s was not read within the window that the registry names for its freeze, and before the freeze" % name
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return "a row of the basis, or the registry's window, does not say when it was read"
+    return ""
 
 
 def at_commit(root: Path, commit: str, files: Sequence[str]) -> Dict[str, str]:
@@ -665,6 +684,9 @@ def main(argv: Optional[Sequence[str]] = None, *, root: Path = ROOT, now: Option
         return 1
     receipts = [r for r, _why in read if r is not None]
     new, why = freeze(json.loads(draft), receipts, root, now, a.passed, {k: v for x, _why in arms for k, v in x.items()})
+    old = [export_fault(x, (json.loads(draft).get("starts") or {}).get("freeze_window"), now) for x in (*basis["receipts"], *(basis.get("arms") or []))]
+    if any(old):
+        new, why = None, [*why, *sorted({x for x in old if x})]
     if new is None:
         for w in why:
             say("NOT FROZEN: %s" % w)

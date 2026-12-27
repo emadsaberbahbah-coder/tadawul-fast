@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRAFT = registry_draft.text()
 REG = json.loads(DRAFT)
 NOW = dt.datetime(2026, 12, 31, 9, 0, tzinfo=dt.timezone.utc)                # within the registry's freeze_window
+READ_AT = int((NOW - dt.timedelta(minutes=5)).timestamp()) * 1000000                 # when the store was asked for the two exports
 ARMS = {"selection_arms 2026-12-24 recorded": "run:51300000001", "selection_arms 2026-12-24 kept": "run:51300000002"}      # as arms_of() gives them
 PASSED = tuple(ARMS.values())
 COMMIT = "c" * 40
@@ -134,7 +135,7 @@ def asked(rows, *days):
                                          holds={p: [{k: d.get(k) for k in ("symbol", "decision")} for d in at(j, "sources", p, "decisions") or [] if d.get("decision") in F.DECIDES] for p in R.SOURCES}), publication=at(j, "evidence", "publication"), calendar_now=at(j, "evidence", "calendar_now"),
                                settled={p: {"said": "settled_by" in (at(j, "sources", p) or {}), "cut_at": at(j, "sources", p, "settled_by")} for p in R.SOURCES}, commit=at(j, "code", "commit"),
                                **{name: at(j, *way.split(".")) for name, way in F._PARTS}, settings={name: at(j, *way.split(".")) for name, way in F._SETTINGS}))
-        text = json.dumps({"session": day, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None, "proved": proved or None}, separators=(",", ":"))
+        text = json.dumps({"session": day, "read_at": READ_AT, "marks": sorted(marks, key=lambda m: (m["written_at"], m["row_kind"], m["kind"], m["receipt_id"])) or None, "bodies": bodies or None, "proved": proved or None}, separators=(",", ":"))
         out.append({"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()})
     return out
 
@@ -156,7 +157,7 @@ def arms_asked(tables, formation="2026-12-24"):
             return max(micros(t) for t in ((j.get("reading") or {}).get("finished_at"), *(v.get(k) for v in (j.get("captures") or {}).values() for k in ("captured_at", "completed_at"))))
         except (AttributeError, TypeError, ValueError):
             return None
-    said = {"formation": formation, "weeks": [dict({k: r[k] for k in ("run", "run_id", "code_commit", "entry", "payload_sha256")}, made_at=micros(r["made_at"]), text_sha256=hashlib.sha256(r["payload"].encode()).hexdigest(),
+    said = {"formation": formation, "read_at": READ_AT, "weeks": [dict({k: r[k] for k in ("run", "run_id", "code_commit", "entry", "payload_sha256")}, made_at=micros(r["made_at"]), text_sha256=hashlib.sha256(r["payload"].encode()).hexdigest(),
                                                    reading=json.loads(r["payload"])["reading"]["table"], evidence_at=rests_on(r["payload"])) for r in weeks],
             "commits": [dict({k: r[k] for k in ("run", "payload_sha256")}, made_at=micros(r["made_at"]), ended_at=micros(r["ended_at"]), job=bool(r.get("job_id")), job_id=r.get("job_id")) for r in commits],
             "changed_at": max((micros(r["_loaded"]) for r in weeks if r.get("_loaded")), default=None),      # null when BigQuery lists no such partition
@@ -1604,3 +1605,56 @@ def test_f12_a_technical_day_is_proved_by_its_own_run(own, why):
     r_ = {"session": "2026-12-29", "parts": {"technical": {"receipt_id": "t", "sha256": "s"}}, "evidence": {}, "beside": {"technical": own} if own is not None else {}}
     assert F.rests_on(r_, FROZEN()) == (["the technical receipt: " + why] if why else [])
 
+
+# ---------------------------------------------------------------- F13: when the store was asked (the review of d21101b4)
+def _when(row, at):
+    """That row of an export as if the store had been asked for it at another time ("" = it does not say when)."""
+    said = json.loads(row["basis"])
+    said.pop("read_at")
+    if at != "":
+        said["read_at"] = int(dt.datetime.fromisoformat(at).replace(tzinfo=dt.timezone.utc).timestamp() * 1000000) if isinstance(at, str) and at[:2] == "20" else at
+    text = json.dumps(said, separators=(",", ":"))
+    return {"basis": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
+WINDOW = json.loads(DRAFT)["starts"]["freeze_window"]
+
+
+@pytest.mark.parametrize("at,why", [
+    ("2026-12-30T21:00:00", ""), ("2026-12-31T09:00:00", ""), ("2026-12-30T20:59:59.999999", "was not read within"), ("2026-12-28T21:00:00", "was not read within"),
+    ("2026-12-31T09:00:00.000001", "was not read within"), ("", "does not say when"), (None, "does not say when"), (True, "does not say when"), ("1", "does not say when"), (1.5, "does not say when"),
+    (0, "was not read within"), (-1, "was not read within"), (10 ** 30, "does not say when")])
+def test_f13_the_moment_of_an_export(at, why):
+    for row, name in ((asked(store_of(body_of(TWO[1])).data, "2026-12-28")[0], "the rehearsal of 2026-12-28"), (arms_asked(arms_tables()), "the selection arms' week of 2026-12-24")):
+        got = F.export_fault(_when(row, at), WINDOW, NOW)
+        assert (why in got and (name in got or at == 10 ** 30)) if why else got == ""
+
+
+def test_f13_an_export_after_the_window_and_a_window_that_is_none():
+    row = asked(store_of(body_of(TWO[1])).data, "2026-12-28")[0]
+    late = NOW + dt.timedelta(hours=8)
+    assert F.export_fault(_when(row, "2026-12-31T10:30:00"), WINDOW, late) == "" and "was not read within" in F.export_fault(_when(row, "2026-12-31T10:30:01"), WINDOW, late)
+    for window in (None, {}, {"from": WINDOW["from"]}, dict(WINDOW, to="soon"), 3):
+        assert "does not say when" in F.export_fault(row, window, NOW)
+    for bad in (dict(row, sha256="0" * 64), dict(row, basis="[]", sha256=hashlib.sha256(b"[]").hexdigest()), None, 3):
+        assert F.export_fault(bad, WINDOW, NOW) != ""
+
+
+@pytest.mark.parametrize("which", ["", "receipt", "arms", "both"])
+def test_f13_an_old_export_of_either_store_freezes_nothing(which, tmp_path, capsys):
+    """The whole tool: a rehearsal proved on the 29th, or a verdict given after it, is not in an export of the 28th, and each of its rows agrees with the others."""
+    root = checkout(tmp_path / "tree")
+    basis = json.loads(basis_of(root, *TWO))
+    for key, name, at in (("receipts", "receipt", "2026-12-28T22:00:00"), ("arms", "arms", "2026-12-29T22:00:00")):
+        if which in (name, "both"):
+            basis[key] = [_when(q, at) for q in basis[key]]
+    (tmp_path / "b.json").write_text(json.dumps(basis), encoding="utf-8")
+    rc = F.main(["--basis", str(tmp_path / "b.json"), *ASKED, "--write"], root=root, now=NOW)
+    said = capsys.readouterr().out
+    assert rc == (1 if which else 0) and (R.registry_stamp(root)["status"] == "draft") is bool(which), said
+    assert ("the export of the rehearsal of 2026-12-28 was not read within" in said) is (which in ("receipt", "both")) and ("the export of the selection arms' week of 2026-12-24 was not read within" in said) is (which in ("arms", "both"))
+
+
+def test_f13_both_queries_ask_the_store_for_its_time():
+    for sql in (F.basis_sql("p", "d", ["2026-12-28"]), F.arms_sql("p", "d", "2026-12-24")):
+        assert sql.count("UNIX_MICROS(CURRENT_TIMESTAMP()) AS read_at") == 1
