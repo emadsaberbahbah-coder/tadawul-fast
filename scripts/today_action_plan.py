@@ -1002,7 +1002,7 @@ STOP_WORDS: Dict[str, Tuple[str, str]] = {
     "NOT AT IBKR": ("not at IBKR", "warn"),
     "NOT KNOWN": ("no usable IBKR capture - protection not confirmed", "warn"),
 }
-_LESS_COVER = frozenset(("NO STOP", "PART COVERED", "OVER COVERED", "PRICE NOT READ", "BROKER LOOSER"))      # 1.20.3: readings that no other capture of the same minute answers
+_LESS_COVER = frozenset(("NO STOP", "PART COVERED", "OVER COVERED", "PRICE NOT READ", "BROKER LOOSER", "CONFLICT"))      # 1.20.3: readings that no other capture of the same minute answers
 
 
 def stop_word_on() -> bool:
@@ -3545,7 +3545,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             h["owner"] = oh
         # 1.15.0 [STOP-WORD]: the Exit Plan's word, or - when the capture read here gives another by the Exit Plan's
         # rule - that one; for the Note and the steps only on a holding this page does not ask to verify
-        one_minute = same_cap and own_stop_word(h, stop_ev, k["stop_tol"] + 0.05) not in _LESS_COVER      # 1.20.3: two captures can carry one minute; what this one lacks is not in place
+        one_minute = same_cap and own_stop_word(h, stop_ev, k["stop_tol"]) not in _LESS_COVER      # 1.20.3: two captures can carry one minute; what this one lacks is not in place
         h["stop_seen"], h["stop_own"] = (settle_stop_word(h, stop_ev, one_minute, k["stop_tol"])
                                          if k.get("stop_word", True) else ("", ""))
         h["stop_word"] = ("" if h.get("review_reason") or h.get("sold_at_broker")

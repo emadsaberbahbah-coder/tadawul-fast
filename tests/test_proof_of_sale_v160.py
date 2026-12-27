@@ -881,27 +881,27 @@ SAYS = [{}, {"order_id": None}, {"order_id": " "}, {"order_id": 0}, {"order_id":
 
 
 def two_by_hand(a, b):
-    """Whether what both rows say makes them two orders, by a second reading of the ruling; None where only their terms are left to compare."""
+    """Whether what both rows say of their numbers makes them two orders, by a second reading of the ruling."""
     clean = lambda v: "" if v is None or not str(v).strip() else str(v).strip()  # noqa: E731
     perm = [clean(x.get("perm_id")).replace("0", "", clean(x.get("perm_id")) == "0") or clean(x.get("permanent_id")) for x in (a, b)]
     client, number = [clean(x.get("client_id")) for x in (a, b)], ["" if clean(x.get("order_id")) == "0" else clean(x.get("order_id")) for x in (a, b)]
     for field in (perm, client, number):
         if all(field) and (field is not client or field[0] != field[1]):
             return field[0] != field[1]
-    return None
+    return False
 
 
 @pytest.mark.parametrize("a", range(len(SAYS)))
 def test_p10_two_rows_are_judged_by_what_both_of_them_say(a):
     for b in range(len(SAYS)):
-        for terms, same in (({}, True), ({"total_shares_qty": 5.0, "remaining_shares_qty": " 5", "primary_description": "Sell 5.0 QQA.US", "secondary_description": "Stop 90, Good Till Canceled"}, True),
-                            ({"secondary_description": "STP 91, GTC"}, False), ({"primary_description": "Sell 6 QQA", "total_shares_qty": "6", "remaining_shares_qty": "6"}, False)):
+        for terms in ({}, {"total_shares_qty": 5.0, "remaining_shares_qty": " 5", "primary_description": "Sell 5.0 QQA.US", "secondary_description": "Stop 90, Good Till Canceled"},
+                      {"secondary_description": "STP 91, GTC"}, {"primary_description": "Sell 6 QQA", "total_shares_qty": "6", "remaining_shares_qty": "6"}):
             s = order(desc="Sell 5 QQA", total="5", rem="5")
             s.pop("order_id")
             two = two_by_hand(SAYS[a], SAYS[b])
             for rows in ([dict(s, **SAYS[a]), dict(s, **terms, **SAYS[b])], [dict(s, **terms, **SAYS[b]), dict(s, **SAYS[a])]):
                 cap = capture(*rows)
-                assert (len(cap["stops"].get("QQA.US", [])), len(cap["stops_unsure"].get("QQA.US", []))) == ((2, 0) if (two if two is not None else not same) else (0, 2)), (SAYS[a], SAYS[b], terms)
+                assert (len(cap["stops"].get("QQA.US", [])), len(cap["stops_unsure"].get("QQA.US", []))) == ((2, 0) if two else (0, 2)), (SAYS[a], SAYS[b], terms)
 
 
 def test_p10_a_page_that_is_built_again_keeps_nothing_of_the_capture_before():
@@ -950,12 +950,12 @@ LESS = {  # the second reading of it, and whether what both say makes them two o
     "alike": ({}, False), "no side": ({"side": None}, False), "no kind": ({"order_type": None}, False), "no limit field": ({"limit_price": None}, False), "a limit of nought": ({"limit_price": 0}, False), "no total": ({"total_shares_qty": None}, False),
     "no total, what is left is named": ({"total_shares_qty": None, "primary_description": "Sell 5 QQA"}, False), "no fills": ({"cum_shares_qty": None}, False), "nothing left": ({"remaining_shares_qty": "0", "cum_shares_qty": "10"}, False),
     "no total, no fills": ({"total_shares_qty": None, "cum_shares_qty": None}, False), "no term": ({"secondary_description": "STP LMT 90 89"}, False), "no second description": ({"secondary_description": ""}, False), "cancelled": ({"order_status": "CANCELLED"}, False),
-    "another trigger": ({"secondary_description": "STP LMT 91 89, GTC"}, True), "another limit": ({"limit_price": "88", "secondary_description": "STP LMT 90 88, GTC"}, True), "another size": ({"total_shares_qty": "12", "cum_shares_qty": "7", "primary_description": "Sell 12 QQA"}, True),
-    "another term": ({"secondary_description": "STP LMT 90 89, Day"}, True), "another kind": ({"order_type": "STOP", "limit_price": None, "secondary_description": "STP 90, GTC"}, True), "another share": ({"primary_description": "Sell 10 QQC"}, True)}
+    "another trigger": ({"secondary_description": "STP LMT 91 89, GTC"}, False), "another limit": ({"limit_price": "88", "secondary_description": "STP LMT 90 88, GTC"}, False), "another size": ({"total_shares_qty": "12", "cum_shares_qty": "7", "primary_description": "Sell 12 QQA"}, False),
+    "another term": ({"secondary_description": "STP LMT 90 89, Day"}, False), "another kind": ({"order_type": "STOP", "limit_price": None, "secondary_description": "STP 90, GTC"}, False), "a plain limit": ({"order_type": "LIMIT", "limit_price": "110", "secondary_description": "Limit 110, GTC"}, True), "another side": ({"side": "BUY", "primary_description": "Buy 10 QQA"}, True), "another share": ({"primary_description": "Sell 10 QQC"}, True)}
 
 
 @pytest.mark.parametrize("name", list(LESS))
-def test_p11_two_readings_are_two_orders_only_by_a_term_that_both_establish(name):
+def test_p11_two_readings_are_two_orders_only_by_the_share_the_side_or_a_plain_limit(name):
     less, two = LESS[name]
     for number in ({}, {"order_id": 7}):
         a, b = dict(WHOLE_STOP, **number), dict(WHOLE_STOP, **less)
@@ -963,8 +963,8 @@ def test_p11_two_readings_are_two_orders_only_by_a_term_that_both_establish(name
             cap = capture(*rows)
             assert bool(cap["stops"].get("QQA.US")) is two and bool(cap["stops_unsure"].get("QQA.US")) is not two, (name, number)
     bare = {"limit_price": None, "total_shares_qty": None, "primary_description": "Sell 5 QQA"}                                   # neither has the field: the description and the sum of the parts say it
-    for other, apart in (({}, False), ({"secondary_description": "STP LMT 90 88, GTC"}, True), ({"cum_shares_qty": "7"}, True)):
-        assert bool(capture(dict(WHOLE_STOP, **bare), dict(WHOLE_STOP, **dict(bare, **other)))["stops"].get("QQA.US")) is apart, other
+    for other in ({}, {"secondary_description": "STP LMT 90 88, GTC"}, {"cum_shares_qty": "7"}):
+        assert not capture(dict(WHOLE_STOP, **bare), dict(WHOLE_STOP, **dict(bare, **other)))["stops"], other
     a, b = dict(WHOLE_STOP, order_id=7), dict(WHOLE_STOP, order_id="007", **less)            # one number: only another share is another order
     assert bool(capture(a, b)["stops"].get("QQA.US")) is (name == "another share")
     assert capture(dict(a, client_id="1"), dict(b, client_id=1.0))["stops"].get("QQA.US") is None or name == "another share"
@@ -1059,8 +1059,22 @@ def test_p9_a_row_without_a_name_may_be_the_order_of_its_number():
     assert cap["stops_unsure"]["QQA.US"][0][2] == "another row has its order number" and not cap["stops"]
     cap = capture(dict(order(desc="Sell 10 QQA B"), **ONE), dict(order(desc="Sell 10 QQA-B.US"), **ONE), held=(("QQA B", 10),))      # one share in two spellings
     assert len(ic.by_security(cap)["stops_unsure"][ic.security_of("QQA B")]) == 2 and not cap["stops"]
-    cap = capture(dict(order(), order_id=None), dict(order(second="STP 91, GTC"), order_id=None))      # no number, and they differ: two orders
-    assert len(cap["stops"]["QQA.US"]) == 2 and not cap["stops_unsure"]
+    for other in ({"second": "STP 91, GTC"}, {"second": "STP 90, Day"}, {"desc": "Sell 4 QQA", "total": 4, "rem": 4}, {"kind": "STP LMT", "second": "STP LMT 90 89, GTC"}):
+        cap = capture(dict(order(), order_id=None), dict(order(**other), order_id=None))        # no number, and they differ: an order that was amended does too
+        assert not cap["stops"] and len(cap["stops_unsure"]["QQA.US"]) == 2
+    for other in (order(kind="LIMIT", second="Limit 110, GTC", limit="110"), order(desc="Sell 10 QQC"), buy(desc="Buy 10 QQA")):      # another kind, another share, another side
+        cap = capture(dict(order(), order_id=None), dict(other, order_id=None))
+        assert cap["stops"]["QQA.US"] == [(90.0, 10.0)] and not cap["stops_unsure"]
+
+
+@pytest.mark.parametrize("word,side,other", [("Sold", "SELL", False), ("Bought", "BUY", True), ("sold", None, False), ("Sell", "SELL", False)])
+def test_p12_a_finished_row_is_an_order_of_its_own_share(word, side, other):
+    """"Sold 40 QQG" is how a filled row speaks. Without a number it says nothing of the stops of other shares, and it may be the stop of its own."""
+    filled = lambda name, status="FILLED": dict(order(side=side, desc="%s 10 %s" % (word, name), rem=0, cum=10, status=status), order_id=None)  # noqa: E731
+    assert capture(order(), filled("QQC"))["stops"] and not capture(order(), filled("QQC"))["stops_unsure"]
+    assert bool(capture(order(), filled("QQA"))["stops"]) is other
+    if word != "Sell":                                              # a working row that speaks so says no share
+        assert not capture(filled("QQA", "NEW"))["stops"] and bool(capture(order(), filled("QQC", "CANCELLED"))["stops"]) is other
 
 
 @pytest.mark.parametrize("held,sizes,words_", [(0, (10,), "nothing more to place"), (0, (5, 5), "nothing more to place"), (0, (4,), "covers 4 of 10 shares"), (0, (12,), "cover 12 shares, and 10 are held or being bought"),
@@ -1117,13 +1131,14 @@ def test_p12_a_number_or_a_size_that_proves_nothing_tells_no_orders_apart(name):
 
 @pytest.mark.parametrize("change,word", [
     ({}, "ALIGNED"), ({"order_status": "CANCELLED"}, "NO STOP"), ({"order_status": "PENDING_CANCEL"}, "NO STOP"), ({"remaining_shares_qty": 5, "cum_shares_qty": 5}, "PART COVERED"), ({"primary_description": "Sell 14 QQA", "total_shares_qty": 14, "remaining_shares_qty": 14}, "OVER COVERED"),
-    ({"secondary_description": "STP 30, GTC"}, "BROKER LOOSER"), ({"secondary_description": "GTC"}, "PRICE NOT READ"), ({"secondary_description": "STP 89.07, GTC"}, "ALIGNED"), ({"secondary_description": "STP 88.9, GTC"}, "BROKER LOOSER"), ({"secondary_description": "STP 99, GTC"}, "ALIGNED")])
+    ({"secondary_description": "STP 30, GTC"}, "BROKER LOOSER"), ({"secondary_description": "GTC"}, "PRICE NOT READ"), ({"secondary_description": "STP 89.07, GTC"}, "BROKER LOOSER"), ({"secondary_description": "STP 89.1, GTC"}, "ALIGNED"), ({"secondary_description": "STP 88.9, GTC"}, "BROKER LOOSER"), ({"secondary_description": "STP 99, GTC"}, "ALIGNED"),
+    ({"floor": 85.0}, "CONFLICT"), ({"floor": 90.0}, "ALIGNED"), ({"floor": 92.0}, "BROKER LOOSER")])
 @pytest.mark.parametrize("seconds", [42, 62])
 def test_p12_one_minute_is_not_one_capture(change, word, seconds):
     """The exit plan read 20:30:00 and this page 20:30:42: both say 23:30. What protects less there is said at once; the rest of what the exit plan read stands, as on one capture."""
-    now = NIGHT + dt.timedelta(seconds=seconds)
-    cap = capture(dict(order(), **change), at=now, now=now)
-    h, plan = dict(lot("QQA.US"), stop_check="ALIGNED"), dict(is_today=True, quality="VERIFIED", pipeline=[], picks=[])
+    now, floor = NIGHT + dt.timedelta(seconds=seconds), change.get("floor")
+    cap = capture(dict(order(), **{k: v for k, v in change.items() if k != "floor"}), at=now, now=now)
+    h, plan = dict(lot("QQA.US"), stop_check="ALIGNED", **({"stop": 94.0, "last": 93.0, "why": "the state rule does not sell it while the close stays above %.2f" % floor} if floor else {})), dict(is_today=True, quality="VERIFIED", pipeline=[], picks=[])
     ev = ep.broker_evidence(cap, now, 30.0, 2.5)
     broker = tap.apply_capture([h], plan, cap, 30.0, now)
     d = tap.build([h], plan, {}, [], T._T17_AGES, dict(T.K, stop_word=True), extra=dict(broker=broker, stop_ev=ev, exit_cap_at=NIGHT.astimezone(tap.RIYADH).strftime("%Y-%m-%d %H:%M")))

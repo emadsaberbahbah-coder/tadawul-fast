@@ -219,6 +219,7 @@ _FIRST_RE = re.compile(r"\s*(buy|sell)\b(?:\s+(\S*\d\S*))?", re.I)      # what a
 _DESC_RE = re.compile(r"\s*(?:buy|sell)\s+%s\s+([A-Z0-9]{1,6}(?:[ .\-/][A-Z])?(?:\.US)?)(?:\s+((?:%s)\b.*))?\s*" % (_NUMBER, _KIND), re.I)
 _TERMS_RE = re.compile(r"\s*(%s)\b(.*)" % _KIND, re.I)
 _TAIL_RE = re.compile(r"\s+\S.*?\s((?:%s)\b.*)" % _KIND, re.I)        # the terms behind a name that is none: the first kind that stands there
+_DID = {"SOLD": "Sell", "BOUGHT": "Buy"}                                  # how a finished row says its side
 _AT_ONCE_RE = re.compile(r"IOC|FOK|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")      # it trades at once or not at all: nothing of it goes on working
 _WHOLE_TERM_RE = re.compile(r"GOOD[ -]TILL?[ -]CANCEL(?:L?ED)?|G T C|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")
 _DURATION_WORDS = frozenset("DAY DAYS GTC GTD GTX GTT DTC IOC FOK EXT EXTENDED HOURS HRS RTH OUTSIDE REGULAR TRADING SESSION TODAY GOOD TILL TIL UNTIL DATE TIME THE AND".split())      # what can speak of a time in force
@@ -443,15 +444,17 @@ def _identity(o: Dict[str, Any]) -> Dict[str, Any]:
     def number(*names: str) -> str:                                 # two names that say two numbers say none
         found = {said(k) for k in names} - {"", "0"}
         return found.pop() if len(found) == 1 else ""
-    row = _read_order(o)
+    row = _read_order(dict(o, primary_description=re.sub(r"^\s*(Sold|Bought)\b", lambda m: _DID[m.group(1).upper()], str(o.get("primary_description") or ""), flags=re.I))
+                      if str(o.get("order_status") or "").strip().upper() == "FILLED" else o)      # a finished row says "Sold 40 QQG": it covers nothing, and it is an order of that share
     return {"permanent": number("perm_id", "permanent_id"), "client": said("client_id"), "number": number("order_id"), "security": security_of(row["sym"]) if row["sym"] else "",
-            "terms": (row["side"], row["kind"], row["stop"], row["agreed_limit"], row["force"], row["size"])}
+            "side": row["side"], "kind": row["kind"]}
 
 
 def _two_orders(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     """1.6.0 (pure): whether what BOTH rows say makes them two orders. What one of them alone says distinguishes nothing. A permanent number is the
-    order's own; an order number belongs to its client, so two clients, or two securities, have two orders under one number. Without a shared field
-    they are two when a term that both of them state is another one in each."""
+    order's own; an order number belongs to its client, so two clients, or two securities, have two orders under one number. Without a shared number
+    only two sides, or a plain limit beside a stop, are two orders: an order that is amended keeps its number and changes its trigger, its limit, its
+    size, its time in force, and a stop can become a stop limit."""
     if a["permanent"] and b["permanent"]:
         return a["permanent"] != b["permanent"]
     if a["security"] and b["security"] and a["security"] != b["security"]:
@@ -460,7 +463,9 @@ def _two_orders(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return True
     if a["number"] and b["number"]:
         return a["number"] != b["number"]
-    return any(x and y and x != y for x, y in zip(a["terms"], b["terms"]))
+    if a["side"] and b["side"] and a["side"] != b["side"]:
+        return True
+    return {a["kind"], b["kind"]} in ({"LIMIT", "STOP"}, {"LIMIT", "STOP LIMIT"})
 
 
 def _look_alike(orders: Sequence[Any]) -> set:
@@ -475,7 +480,7 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
     those that are there may not contradict each other.
       side: BUY, SELL or "" (it may be either); sym: the share or ""; kind: one of _PRICES or "" (none that is known, or two);
       qty: the shares that it may still trade, or None when nobody knows; nothing_left; why: [what of its shares does not hold together];
-      size: the shares of the whole order, or None where the row does not establish them: what has filled of an order with nothing left is not its size; agreed_limit: the one limit price that it states anywhere; limit: the most that a purchase can pay for a share, or None when nobody knows; stop: the trigger of a stop, or None;
+      limit: the most that a purchase can pay for a share, or None when nobody knows; stop: the trigger of a stop, or None;
       at_once: it is an IOC or a FOK, which trades at once and never goes on working; force: DAY, GTC, or "" for none, two, or no plain word; day: a purchase that may have ended with its session;
       torn: its kind or its prices contradict each other."""
     text, second = str(o.get("primary_description") or ""), str(o.get("secondary_description") or "")
@@ -522,8 +527,7 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
             why = []                                                # its whole size counts against the shares held, as before
     else:                                                           # a purchase, or an order that may be one: what it states, or nobody knows
         qty = rem or known if not why or why == [unstated] else None
-    return {"side": side, "sym": symbol_of(m.group(1)) if m else "", "kind": kind, "qty": qty, "size": (tot or (round(rem + cum, 9) if rem and cum is not None else None)) if not why or why == [unstated] else None,
-            "agreed_limit": next(iter(limits)) if len(limits) == 1 else None, "nothing_left": nothing, "why": why, "limit": limit,
+    return {"side": side, "sym": symbol_of(m.group(1)) if m else "", "kind": kind, "qty": qty, "nothing_left": nothing, "why": why, "limit": limit,
             "stop": stops.pop() if len(stops) == 1 else None, "force": force,
             "torn": torn or (side == "SELL" and forces >= {"DAY", "GTC"}),
             "day": force != "GTC" and any(t["day"] for t in said), "at_once": any(t["at_once"] for t in said)}
