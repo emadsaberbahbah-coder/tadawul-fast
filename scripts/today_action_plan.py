@@ -4,6 +4,16 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.2 (2026-12-25)
+  1.20.2: [CALENDAR-WORDS] A NAME THE CALENDAR HOLDS BACK IS SAID TO WAIT FOR THE CALENDAR (found on 25 Dec 2026 in a review of the whole
+    workbook). Since daily_plan 1.38.0 "not ready:" opens two kinds of reasons: no score or no target on the main page, and a next
+    report whose date is not known (a next dividend too, in the version under review). The table DO THE PAGES AGREE ON A NAME? put
+    both into the words of the first, "the score or the target is missing or too low" - on 25 Dec for eight of its twelve names,
+    each with a score over the plan's entry level. The two calendar reasons now have their own words, read before every
+    other pattern, because their sentence can name a date or a dividend that a later pattern would take for its own. And the final
+    decision of a name that is not a pick gives the plan's reason as it stands: "Not today's pick: waiting for not ready: ..." and
+    "... waiting for already held" read as if the name waited for the reason itself.
+    Words only: no decision, level (both stay STRONG), order, count, tab or archive column changes. Rollback: git revert.
 v1.20.1 (2026-12-23)
   1.20.1: [NOT-READ] A ROW THE EXIT PLAN COULD NOT CALCULATE IS VERIFIED, NOT ACTED ON. exit_plan 1.16.0 gives CHECK and
     a Why sentence "NOT READ - <what> - <what follows>" when the bars, the last close, the market state its rule needs or
@@ -710,7 +720,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.20.1"
+__version__ = "1.20.2"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -1833,7 +1843,10 @@ QUALIFIED_MARK = "ALL QUALIFIED"
 STRONG, WEAK, UNCLASSED = "STRONG", "WEAK", "NOT CLASSED"
 AGREE_MAX = 12                                                  # rows shown; the rest are counted in one line
 # The first pattern that matches wins: what cannot be funded is read before the word "research" beside it.
+# 1.20.2 [CALENDAR-WORDS]: the calendar's two come first - what they say of a date or a dividend is no other rule's reason.
 _REASONS: Tuple[Tuple[str, str, str], ...] = (
+    (r"^not ready: its next report is not known", STRONG, "the date of its next report is not confirmed"),
+    (r"^not ready: its next dividend is not known", STRONG, "its next dividend is not confirmed"),
     (r"earnings in \d+ day", STRONG, "earnings are close"),
     (r"ex-dividend", STRONG, "a taxed dividend is close"),
     (r"already held|^portfolio: held|held vs exclude", STRONG, "already in the portfolio"),
@@ -2526,7 +2539,7 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
             continue                                                # a holding, or a pick listed before: decided
         control, order, o_qty = "n/a", "", None
         if in_pipe:
-            dec, do = "WATCH", "Not today's pick: waiting for %s." % (p.get("waiting") or "the plan")
+            dec, do = "WATCH", "Not today's pick: %s." % (text(p.get("waiting")).rstrip(". ") or "waiting for the plan")      # 1.20.2
             why = p.get("reason") or ""
         else:
             dec, do = _pick_decision(p)

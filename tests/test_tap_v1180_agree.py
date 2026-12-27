@@ -11,6 +11,8 @@ the difference; a three-day wait alone may be unsuitable.
     A4  the page shows the table; no decision, step, tile or other row moves; off is 1.17.2
     A5  the public log carries counts, never a name
     A6  version, header, pins, the workflow and the lane
+    A7  1.20.2 [CALENDAR-WORDS]: a name that the earnings or the dividend calendar holds back is said to wait for the
+        calendar, on the table and in its final decision
 
 Every symbol is invented (ZQ...); the page runs on the shared fixtures of tests/test_today_action_plan.py.
 """
@@ -385,7 +387,7 @@ def test_a5_the_log_carries_counts_only(capsys):
 # ----------------------------------------------------------------------------- A6
 def test_a6_version_header_pins_workflow_and_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1") and "v1.18.0 (2026-12-22)" in doc and "1.18.0: [AGREE]" in doc
+    assert tap.__version__ in ("1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2") and "v1.18.0 (2026-12-22)" in doc and "1.18.0: [AGREE]" in doc
     assert "v1.17.2 (2026-12-18)" in doc and "TFB_TAP_AGREE (on | off; 1.18.0)" in doc
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
@@ -396,3 +398,92 @@ def test_a6_version_header_pins_workflow_and_lane():
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert ("            tests/test_tap_v1172_skill_unproven.py \\\n"
             "            tests/test_tap_v1180_agree.py \\\n") in ci
+
+
+# ----------------------------------------------------------------------------- A7
+REPORT, DIVIDEND = "not ready: its next report is not known - ", "not ready: its next dividend is not known - "
+# what follows the reason is the calendar's own sentence: each of these holds words that another pattern looks for
+SAID = [
+    "the calendar has no row for it", "the run that made the calendar left no record",
+    "the calendar's date for it (2027-02-11) clears nothing: its note does not say when it was seen",
+    "the provider's last answer for it is 9 day(s) old: earnings in 3 day(s)", "its row names an ex-dividend date and no report",
+    "its row is a held research seat's", "the answer is weak", "sector cap", "its price was not read: no price on its page",
+    "the score is under the entry level", "it is already held by the last answer", "Unfunded",
+]
+NO_LEVEL = [
+    "not ready: no 12-month forecast and no analyst target above the price",
+    "not ready: no valid score on the main page - the entry level 72 cannot be read on it (a pick stays down to 67)",
+    "score 70.9 is under the entry level 72 (a pick stays down to 67)",
+]
+
+
+@pytest.mark.parametrize("said", SAID)
+def test_a7_a_calendar_reason_is_said_in_the_calendars_words(said):
+    assert tap.reason_class(REPORT + said) == (tap.STRONG, "the date of its next report is not confirmed")
+    assert tap.reason_class(DIVIDEND + said) == (tap.STRONG, "its next dividend is not confirmed")
+
+
+@pytest.mark.parametrize("why", NO_LEVEL)
+def test_a7_a_missing_score_or_target_keeps_its_own_words(why):
+    assert tap.reason_class(why) == (tap.STRONG, "the score or the target is missing or too low")
+
+
+def test_a7_the_plans_own_not_ready_texts_are_told_apart():
+    """Read from the plan's source: a "not ready" text that says neither what the calendar lacks nor what the main page
+    lacks is a new kind and needs its own words here."""
+    src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
+    kinds = {}
+    for t in set(re.findall(r'"(not ready: [^"]{6,})"', src)):
+        kinds.setdefault(tap.reason_class(re.sub(r"%[-+.\d]*[a-z]", "7", t))[1], set()).add(t)
+    assert REPORT + "%s" in kinds["the date of its next report is not confirmed"]
+    for words, texts in kinds.items():
+        for t in texts:
+            assert ("its next report" in t) == ("next report" in words) and ("its next dividend" in t) == ("next dividend" in words), t
+            assert (("forecast" in t or "score" in t) == ("score or the target" in words)), t
+
+
+def test_a7_the_table_and_the_final_decision_say_it(monkeypatch):
+    """Both pages qualify the name; the plan waits for the calendar. On 25 Dec 2026 the table said that its score or its
+    target was missing or too low, and its final decision "waiting for not ready: ..."."""
+    monkeypatch.setenv("TFB_TAP_FINAL", "on")
+    why = REPORT + "the run that made the calendar left no record."
+    ledger = [LEDGER[0], lrow(DAY, "PIPELINE", 4, "ZQA.US", "", wait=why), lrow(DAY, "PIPELINE", 5, "ZQB.US", "", wait=NO_LEVEL[0]),
+              lrow(DAY, "PIPELINE", 6, "ZQC.US", "", wait="already held"), lrow(DAY, "PIPELINE", 7, "ZQD.US", "", wait="")]
+    book = aligned_book(Top_10_Investments=Sheet(_t10(("ZQA.US", WEAK[0]), ("ZQB.US", ""), ("ZQC.US", ""), ("ZQD.US", ""))),
+                        _Daily_Plan=Sheet(ledger), Final_Decisions=Sheet([["old"]]))
+    assert tap.run_once(False, book=book, now=NOW, capture=plan_capture()) == 0
+    table = {r[0]: r for r in _cut(book.tabs["Today_Action_Plan"].values)[0]}
+    assert table["ZQA.US"][4] == "STRONG REASON"
+    assert table["ZQA.US"][6] == ("this plan: the date of its next report is not confirmed \u00b7 "
+                                  "Top_10_Investments: it waits for days on the list")
+    assert table["ZQB.US"][6] == "this plan: the score or the target is missing or too low"
+    values = book.tabs["Final_Decisions"].values
+    head = next(r for r in values if r and r[0] == "Symbol")
+    final = {r[0]: dict(zip(head, r)) for r in values}
+    want = {"ZQA.US": "Not today's pick: " + why, "ZQB.US": "Not today's pick: " + NO_LEVEL[0] + ".",
+            "ZQC.US": "Not today's pick: already held.", "ZQD.US": "Not today's pick: waiting for the plan."}
+    assert {k: (final[k]["Decision"], final[k]["Do today"]) for k in want} == {k: ("WATCH", v) for k, v in want.items()}
+
+
+def test_a7_only_the_words_differ_from_the_version_before(monkeypatch):
+    """The same book under 1.20.1's words: every cell but the reason of the calendar name, its two sentences and the
+    page's version is equal."""
+    monkeypatch.setenv("TFB_TAP_FINAL", "on")
+    ledger = LEDGER + [lrow(DAY, "PIPELINE", 11, "ZQA.US", "", wait=REPORT + SAID[0])]
+
+    def pages():
+        book = aligned_book(Top_10_Investments=Sheet(_t10((PICKED, WEAK[0]), ("ZQA.US", ""))), _Daily_Plan=Sheet(ledger),
+                            Final_Decisions=Sheet([["old"]]))
+        assert tap.run_once(False, book=book, now=NOW, capture=plan_capture()) == 0
+        return {n: [list(r) for r in book.tabs[n].values] for n in ("Today_Action_Plan", "Final_Decisions")}
+    now = pages()
+    monkeypatch.setattr(tap, "_REASONS", tuple(r for r in tap._REASONS if not r[0].startswith("^not ready: its next")))
+    old = pages()
+    moved = [(n, a, b) for n in now for a, b in zip(now[n], old[n]) if a != b]
+    assert {n: len(now[n]) for n in now} == {n: len(old[n]) for n in old}
+    assert [(n, a[0]) for n, a, _b in moved] == [("Today_Action_Plan", "ZQA.US")]
+    assert "the score or the target is missing or too low" in str(moved[0][2]) and "not confirmed" in str(moved[0][1])
+
+
+def test_a7_version_and_header():
+    assert "v1.20.2 (2026-12-25)" in (tap.__doc__ or "") and "1.20.2: [CALENDAR-WORDS]" in (tap.__doc__ or "")

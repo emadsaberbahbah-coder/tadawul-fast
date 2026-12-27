@@ -1,7 +1,16 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.16 (2026-12-16)
+ * Version: 1.4.17 (2026-12-25)
+ *   1.4.17: [INCEPTION-TWR] THE RETURN SINCE INCEPTION IS THE BROKER'S FIGURE OF ITS LAST DAY, NOT ONE TYPED IN OCTOBER
+ *          (found in the review of the owner's workbook of 25 Dec 2026). The tile RETURN (TWR) of Portfolio_Decision_v2
+ *          shows two figures: the return since the first day of _IBKR_NAV_History, computed from that tab, and
+ *          'inception', read from the cell twr_inception_pct of _IBKR_Account. That tab was filled by hand on 17 Oct and
+ *          nothing writes the cell, so the second figure stood still while the first one moved. _IBKR_NAV_History holds
+ *          IBKR's cumulative return since inception itself (twr_cum_since_inception, written every day by
+ *          scripts/ibkr_history.py and carried over IBKR's yearly reset), so its last row is the figure. No other cell,
+ *          tile, chart, limit, gate, alert or e-mail changes and Top_10_Investments_v2 is untouched; _IBKR_Account keeps
+ *          its other uses. Rollback: Project History -> 1.4.16.
  *   1.4.16: [EVIDENCE-REST] THE EVIDENCE TILE IS READ AGAINST THE REST OF THE LIST (owner, Wed 16 Dec 2026 16:13 Riyadh,
  *          on the tile '45.00% INVESTABLE hit rate ... since 2026-11-10: 26.3% (n 391) ... targets of the last 30 days:
  *          30.9% (n 947)': 'is learning curve going down?', then 'go with the best recommended possible way'). The
@@ -683,7 +692,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.16';   // lockstep with the header
+var DP2_VERSION = '1.4.17';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -4723,7 +4732,7 @@ function buildPortfolioDecisionV2() {
     }
     twr = twrRows[twrRows.length - 1][1];
   }
-  var twrInception = dp2Num_(ib.account['twr_inception_pct']);
+  var twrInception = ib.nav.length ? ib.nav[ib.nav.length - 1].cps * 100 : null;   // v1.4.17 [INCEPTION-TWR]: the broker's own series, its last day
 
   // evidence
   var evState = pd.evidence ? pd.evidence.state : 'UNKNOWN';
