@@ -173,7 +173,7 @@ def test_r4_the_shares_a_stop_can_still_sell():
 # ----------------------------------------------------------------------------- R5
 def test_r5_an_unconfirmed_stop_keeps_its_price_read_or_not():
     p = read([stop("QQA", None, 10, "PENDING_CANCEL"), stop("QQA", "1,050.25", 5, "HELD"),
-              stop("QQA", "49.50", 3, "PENDING_CANCEL", typ="STP LMT")])
+              dict(stop("QQA", "49.50", 3, "PENDING_CANCEL", typ="STP LMT"), secondary_description="STP LMT 49.50 49.00, GTC")])
     assert p["stops_unsure"] == {"QQA.US": [(None, 10.0, WHY), (1050.25, 5.0, "its status reads HELD"), (49.5, 3.0, WHY)]}
     assert p["stops"] == {}
 

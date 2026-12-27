@@ -6,7 +6,10 @@ VERSION 1.16.1 (2026-12-27) - first written 2026-11-11 (1.0.0)
 1.16.1 (27 Dec 2026): [DAY-STOP] a stop at the broker that is a day order, or whose time in force is not stated, is cover until
     its session closes and not after: capture_stops() and broker_evidence() read the capture as it can be believed at
     their own time (scripts/ibkr_capture.py 1.6.0, believed_at()). After the close it is listed as not confirmed, with the
-    reason. No stop, target or action rule changes. Rollback: git revert.
+    reason. [ONE-SECURITY] The broker's names and the workbook's are compared under the shared word of a security, each by its own
+    rule: the broker's "QQA N" is a class of QQA, the workbook's QQA.N is QQA of the New York exchange, and the one was read as
+    the other. An order that may be a sale and could not be read is named beside the stop check of the holding that it names, or of
+    every one when it names none. No stop, target or action rule changes. Rollback: git revert.
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
     split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
@@ -1811,31 +1814,35 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
         return {"ok": False, "late": True,           # "late": readable, and too old for an open session (a reader's cue)
                 "why": "the newest IBKR capture is %.1f h old while the US session is open (limit %.1f h in a "
                        "session)" % (age, session_max_h)}
-    from scripts.ibkr_capture import believed_at  # noqa: PLC0415 - 1.16.1 [DAY-STOP]
+    from scripts.ibkr_capture import believed_at, sale_doubt  # noqa: PLC0415 - 1.16.1 [DAY-STOP]
     cap = believed_at(cap, now)
     pos: Dict[str, float] = {}
     for sym, q in (cap.get("positions") or {}).items():
-        pos[_plain_key(sym)] = pos.get(_plain_key(sym), 0.0) + (num(q) or 0.0)
+        pos[_their_key(sym)] = pos.get(_their_key(sym), 0.0) + (num(q) or 0.0)
     stops: Dict[str, List[Tuple[Optional[float], float]]] = {}
     for sym, rows in (cap.get("stops") or {}).items():
         for px, q in rows:
             if num(q) and num(q) > 0:
-                stops.setdefault(_plain_key(sym), []).append((num(px) if px else None, num(q)))
+                stops.setdefault(_their_key(sym), []).append((num(px) if px else None, num(q)))
     unsure: Dict[str, List[Tuple[Optional[float], float, str]]] = {}                    # 1.14.0 [COVER-CONFIRMED]
     for sym, rows in (cap.get("stops_unsure") or {}).items():
         for px, q, why in rows:
             if num(q) and num(q) > 0:
-                unsure.setdefault(_plain_key(sym), []).append((num(px) if px else None, num(q), text(why)))
+                unsure.setdefault(_their_key(sym), []).append((num(px) if px else None, num(q), text(why)))
+    for o in cap.get("unread") or []:                           # 1.16.1: what may be the sale of a holding, and could not be read
+        for key in ({_their_key(o["symbol"])} if o.get("symbol") else set(pos)) if sale_doubt(o) else ():
+            unsure.setdefault(key, []).append((None, num(o.get("qty")) or pos.get(key) or 1.0, sale_doubt(o)))
     return {"ok": True, "why": "", "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
             "positions": pos, "stops": stops, "unsure": unsure,
-            "closed": set(_plain_key(sym) for sym in (cap.get("closed_today") or {}))}
+            "closed": set(_their_key(sym) for sym in (cap.get("closed_today") or {}))}
 
 
 def _unsure_words(rows: Sequence[Tuple[Optional[float], float, str]]) -> str:
     """1.14.0 [COVER-CONFIRMED]: the unconfirmed stop orders of one share in words, each with its own reason:
     'a stop order at 50.00 on 10 share(s) that the capture does not confirm as working (its status reads X)'."""
-    return " and ".join("a stop order %son %s share(s) that the capture does not confirm as working (%s)" % (
-        "at %s " % fmt(px) if px else "", fmt(q, 0), why or "no reason given") for px, q, why in rows)
+    return " and ".join("%s %son %s share(s) that the capture does not confirm as working (%s)" % (
+        "an order that may sell," if why.startswith("its row ") else "a stop order", "at %s " % fmt(px) if px else "", fmt(q, 0),
+        why or "no reason given") for px, q, why in rows)
 
 
 def _working_words(rows: Sequence[Tuple[Optional[float], float]]) -> str:
@@ -1855,15 +1862,15 @@ def _working_words(rows: Sequence[Tuple[Optional[float], float]]) -> str:
 
 
 def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k: Dict[str, Any],
-               older_stop: Optional[float] = None) -> Tuple[str, str]:
+               older_stop: Optional[float] = None, key: Optional[str] = None) -> Tuple[str, str]:
     """1.14.0 [COVER-CONFIRMED] (pure): (word, sentence) of the row. The word is judged on the confirmed stops
     (_stop_check_confirmed, the 1.13.x rule, unchanged); a stop order the capture lists without confirming it is
     then named in the sentence and never counted as cover. One word changes: with no shares at IBKR and no
     closing record, NOT AT IBKR becomes OVER COVERED - an order that may work on shares that are not there."""
-    word, said = _stop_check_confirmed(symbol, res, ev, k, older_stop)
+    key = key or _plain_key(symbol)                 # 1.16.1: of a lot that the broker's capture listed, its word (_lot_key)
+    word, said = _stop_check_confirmed(symbol, res, ev, k, older_stop, key)
     if not word or not ev or not ev.get("ok"):
         return word, said
-    key = _plain_key(symbol)
     rows = list((ev.get("unsure") or {}).get(key) or [])
     if sum(q for _px, q, _why in rows) <= 1e-9:
         return word, said
@@ -1880,7 +1887,7 @@ def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k
 
 
 def _stop_check_confirmed(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k: Dict[str, Any],
-                          older_stop: Optional[float] = None) -> Tuple[str, str]:
+                          older_stop: Optional[float] = None, key: Optional[str] = None) -> Tuple[str, str]:
     """1.13.0 [STOP-CHECK] (pure): (word, sentence) - how the stop orders working at IBKR stand against the row's
     stop of record. ("", "") for a row with no stop (no rule, no price history, no entry). `ev` is
     broker_evidence(); `older_stop` is a price the workbook's older broker tab gave when no capture could be used:
@@ -1897,7 +1904,7 @@ def _stop_check_confirmed(symbol: str, res: Dict[str, Any], ev: Optional[Dict[st
             (ev or {}).get("why") or "no IBKR capture was read",
             "; the workbook's older broker tab shows %s, a record and not a reading of today" % fmt(older_stop)
             if older_stop is not None else "")
-    key, at = _plain_key(symbol), ev["at"]
+    key, at = key or _plain_key(symbol), ev["at"]
     rows = list((ev.get("stops") or {}).get(key) or [])
     held = (ev.get("positions") or {}).get(key) or 0.0
     cover = sum(q for _px, q in rows)
@@ -1999,20 +2006,39 @@ PROVISIONAL = "PROVISIONAL"
 
 def _plain_key(symbol: Any) -> str:
     """A listing's letters and digits without the US suffix: 'AAA-B.US' and the broker's 'AAA.B' are one share.
-    1.16.0 [EVIDENCE]: the class stays apart - 'AAA-B.US', 'AAA.B' and 'AAA B' are 'AAA-B', and 'AAAB' is another share. (1.15.0, and
+    1.16.0 [EVIDENCE]: the class stays apart - 'AAA-B.US', 'AAA.B' and 'AAA B' are 'AAA-B', and 'AAAB' is another share. 1.16.1: the shared word
+    of a security (core/symbols/security.py), so that the exit plan, the action plan and the receipt compare the same thing. (1.15.0, and
     TFB_EXIT_EVIDENCE=off, drop the separator: the positions and the stops of the two were then added up as one holding.)"""
     s = text(symbol).upper()
-    if s.endswith(".US"):
-        s = s[:-3]
     if evidence_mode() == "off":
-        return re.sub(r"[^A-Z0-9]", "", s)
-    return "-".join(part for part in re.split(r"[^A-Z0-9]+", s) if part)
+        return re.sub(r"[^A-Z0-9]", "", s[:-3] if s.endswith(".US") else s)
+    from core.symbols.security import security_key as one_word  # noqa: PLC0415 - the shared rule, not this file's own name for a tab's rows
+    return _as_key(one_word(s)) if s else ""
+
+
+def _as_key(word: str) -> str:
+    """The word of a security as this file keeps it: QQA.B.US is 'QQA-B', and 2222.SR '2222-SR'."""
+    return "-".join(part for part in re.split(r"[^A-Z0-9]+", word[:-3] if word.endswith(".US") else word) if part)
+
+
+def _their_key(symbol: Any) -> str:
+    """1.16.1 [ONE-SECURITY]: the same word for a name of the IBKR capture, whose QQA.N is the broker's "QQA N", a class; the workbook's QQA.N is QQA of
+    the New York exchange (scripts/ibkr_capture.py, security_of)."""
+    if evidence_mode() == "off":
+        return _plain_key(symbol)
+    from scripts.ibkr_capture import security_of  # noqa: PLC0415
+    return _as_key(security_of(text(symbol)))
+
+
+def _lot_key(lot: Dict[str, Any], sym: Any) -> str:
+    """The word of a lot: by the broker's own name where the capture listed it (1.9.0), else by the workbook's."""
+    return _their_key(lot["broker_symbol"]) if lot.get("broker_symbol") else _plain_key(sym)
 
 
 def book_symbol(symbol: Any, known: Sequence[str] = ()) -> str:
     """The workbook's spelling of a broker symbol: a known US symbol with the same letters and digits, else the
     broker's own with a class-share dot as a hyphen and the US suffix ('AAA.B' -> 'AAA-B.US')."""
-    s, key = text(symbol).upper(), _plain_key(symbol)
+    s, key = text(symbol).upper(), _their_key(symbol)
     same = sorted(k for k in (text(x).upper() for x in known) if k.endswith(".US") and _plain_key(k) == key)
     if same:
         return same[0]
@@ -2056,7 +2082,7 @@ def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
     detail = cap.get("lots") or {}
     for sym, qty in sorted((cap.get("positions") or {}).items()):
         sym, q = text(sym).upper(), num(qty)
-        if not sym or q is None or q <= 0 or _plain_key(sym) in booked:
+        if not sym or q is None or q <= 0 or _their_key(sym) in booked:
             continue
         d = detail.get(sym) or {}
         ccy = text(d.get("ccy")).upper()
@@ -3029,6 +3055,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     elif capture:
         _out("IBKR capture not used for stops (%s); the workbook's broker tabs decide" % (
             capture.get("reason") or "older than %.0f h" % k["ibkr_max_h"]))
+    stops_by: Dict[str, float] = {}                                                # 1.16.1 [ONE-SECURITY]: by the word of the security
+    for name, px in stops.items():
+        stops_by[_their_key(name)] = min(px, stops_by.get(_their_key(name), px))
     # 1.13.0 [STOP-CHECK]: the working orders as the capture gave them - the same capture, under the same age limit
     evidence = (broker_evidence(capture, now, k["ibkr_max_h"], k.get("ibkr_session_max_h"))    # 1.14.0: in session
                 if k["stop_check"] == "on" else None)
@@ -3130,7 +3159,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                           k["evidence"])
                 if res.get("not_read"):
                     res["why"].append(lot["note"])
-                    word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k) if k["stop_check"] == "on" else ("", "")
+                    word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k, key=_lot_key(lot, sym)) if k["stop_check"] == "on" else ("", "")
                     res["stop_check"] = word if word in LEVEL_FREE else ""
                     if res["stop_check"]:
                         res["why"].append("stop check %s: %s" % (word, said))
@@ -3139,7 +3168,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         inf["news_neg"] = (news.get(sym) or {}).get("n", 0)
         inf["earn_days"] = (cal.get(sym) or {}).get("earn_days")
         # 1.9.0: a provisional lot is listed under the workbook's spelling; the broker's stops under the broker's
-        bstop = stops.get(sym) if sym in stops else stops.get(lot.get("broker_symbol") or sym)
+        bstop = (stops_by.get(_lot_key(lot, sym)) if k["evidence"] != "off" else            # 1.16.1: one word a security
+                 stops.get(sym) if sym in stops else stops.get(lot.get("broker_symbol") or sym))
         inf["broker_stop"] = bstop
         inf["broker_stop_floor"] = bstop if from_capture is not None else None            # 1.5.0: capture only
         if is_prov:
@@ -3240,7 +3270,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                     found.append(("basis", "the dividend adjustment of the session of %s: the daily bars carry no adjusted close for it, "
                                            "so its prices and the basis of a lot bought then are not known" % _days_words(unread)))
             if res.get("ok"):
-                there, bkey = None, _plain_key(lot.get("broker_symbol") or sym)          # the shares a usable capture shows at IBKR
+                there, bkey = None, _lot_key(lot, sym)          # the shares a usable capture shows at IBKR
                 if seen_ev and seen_ev.get("ok"):
                     there = (seen_ev.get("positions") or {}).get(bkey, 0.0 if bkey in (seen_ev.get("closed") or ()) else None)
                 found.append(("issued", issued_on_close(ledger, sym, res.get("bars_to"), lot.get("shares"), there)))
@@ -3272,7 +3302,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 no_action(res, lacks, k["evidence"])
         if k["stop_check"] == "on":                                                    # 1.13.0 [STOP-CHECK]
             word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k,
-                                    bstop if from_capture is None else None)
+                                    bstop if from_capture is None else None, _lot_key(lot, sym))
             if res.get("not_read") and word not in LEVEL_FREE:   # 1.16.0: no working stop is judged beside a level this run did not calculate
                 word, said = "", ""
             res["stop_check"] = word

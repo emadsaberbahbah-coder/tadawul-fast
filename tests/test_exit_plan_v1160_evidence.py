@@ -1429,7 +1429,7 @@ def test_l7_a_class_share_and_the_share_without_the_separator_are_two_at_the_bro
     for name, word in (("TFB_EXIT_STOP_CHECK", "on"), ("TFB_EXIT_CAPTURE_LOTS", "on")):
         monkeypatch.setenv(name, word)
     key = ep._plain_key
-    assert key("QQA-B.US") == key("QQA.B") == key("qqa b") == "QQA-B" != key("QQAB.US") == "QQAB" and key("QQA.US") == "QQA" and key("") == ""
+    assert key("QQA-B.US") == key("QQA.B") == key("qqa b") == "QQA-B" != key("QQAB.US") == "QQAB" and key("QQA.US") == key("QQA.N") == "QQA" != ep._their_key("QQA.N") and key("") == ""
     cap = {"ok": True, "as_of": NOW - H, "positions": {"QQA-B.US": 240.0, "QQAB.US": 240.0}, "stops": {"QQAB.US": [(85.0, 240.0)]}, "closed_today": {},
            "lots": {"QQAB.US": {"qty": 240.0, "avg": 100.0, "ccy": "USD"}}}
     lost = [100.0] * (N - 1) + [100.0]

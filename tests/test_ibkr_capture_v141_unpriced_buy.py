@@ -43,7 +43,9 @@ def test_b1_a_negative_price_never_lowers_what_is_held():
 
 def test_b1_a_usable_buy_is_unchanged():
     assert ic.reserved_usd(_cap(GOOD)) == (500.0, True)
-    assert ic.reserved_usd(_cap(GOOD, _buy("12.5", total="4"))) == (550.0, True)
+    small = order("BUY 4 OTHR", "LMT", "BUY", "Limit 12.50, Day", total="4", limit="12.5")
+    assert ic.reserved_usd(_cap(GOOD, small)) == (550.0, True)
+    assert ic.reserved_usd(_cap(GOOD, _buy("12.5", total="4"))) == (500.0, False)      # 1.6.0: a market order pays what it finds, whatever limit stands beside it
     assert ic.reserved_usd(_cap(_buy(None))) == (0.0, False)          # no price at all: as before
 
 
