@@ -220,8 +220,8 @@ _DESC_RE = re.compile(r"\s*(?:buy|sell)\s+%s\s+([A-Z0-9]{1,6}(?:[ .\-/][A-Z])?(?
 _TERMS_RE = re.compile(r"\s*(%s)\b(.*)" % _KIND, re.I)
 _TAIL_RE = re.compile(r"\s+\S.*?\s((?:%s)\b.*)" % _KIND, re.I)        # the terms behind a name that is none: the first kind that stands there
 _AT_ONCE_RE = re.compile(r"(?<![A-Z])(?:IOC|FOK)(?![A-Z])|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")      # it trades at once or not at all: nothing of it goes on working
-_WHOLE_TERM_RE = re.compile(r"GOOD[ -]TILL?[ -]CANCEL[A-Z]*|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")
-_DURATION_WORDS = frozenset("DAY DAYS GTC GTD GTX GTT OPG CLS DTC IOC FOK EXT EXTENDED HOURS HRS RTH OUTSIDE REGULAR TRADING SESSION OVERNIGHT TODAY GOOD TILL TIL UNTIL AFTER DATE TIME THE AT OPEN CLOSE AND OR NOT".split())      # what can speak of a time in force
+_WHOLE_TERM_RE = re.compile(r"GOOD[ -]TILL?[ -]CANCEL(?:L?ED)?|G T C|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")
+_DURATION_WORDS = frozenset("DAY DAYS GTC GTD GTX GTT DTC IOC FOK EXT EXTENDED HOURS HRS RTH OUTSIDE REGULAR TRADING SESSION TODAY GOOD TILL TIL UNTIL DATE TIME THE AND".split())      # what can speak of a time in force
 _OVER = {"DAY": "it is a day order, and its session has closed since the capture",
          "": "its time in force is not stated in one plain word, and a session has closed since the capture"}
 SESSION_OVER = frozenset(_OVER.values())                           # the reasons that stand on a stop once its session has closed
@@ -425,7 +425,8 @@ def _terms(text: str, side: str = "") -> Dict[str, Any]:
     n = next((i for i, w in enumerate(rest) if not re.search(r"\d", w)), len(rest))
     prices = [(_num(w) or None) if _NUMBER_RE.fullmatch(w) else None for w in rest[:n]] + [None for w in rest[n:] if re.search(r"\d", w)]
     said = " ".join(rest[n:]).upper()
-    if set(re.findall(r"[^\W\d_]{2,}", _WHOLE_TERM_RE.sub(" ", said))) - _DURATION_WORDS - {side}:      # "Good Till Cancelled", "Immediate or Cancel" and "Fill or Kill" are terms
+    words = set(re.split(r"[\s!-/:-@\[-`{-~]+", _WHOLE_TERM_RE.sub(" ", said))) - {""}      # "Good Till Cancelled", "G T C", "Immediate or Cancel" and "Fill or Kill" are terms
+    if words - _DURATION_WORDS - {side}:                            # a word of one letter, or of another script, is a word too
         prices = [None]                                             # another kind, a state, the other side, or any word that is no duration: "STP 90, MARKET"; "TRAILING STOP"; "STP 90, CANCELLED"; a sale's "STP 90, BUY"
     return {"kind": kind, "prices": None if None in prices or len(prices) > _PRICES.get(kind, 0) else prices,
             "force": "" if not said else "DAY" if said == "DAY" else "GTC" if _GTC_RE.fullmatch(said) else "?", "day": bool(re.search(r"(?<![A-Z+])DAY(?![A-Z+])", said)),
@@ -435,16 +436,15 @@ def _terms(text: str, side: str = "") -> Dict[str, Any]:
 def _identity(o: Dict[str, Any]) -> Dict[str, Any]:
     """1.6.0 (pure): what one row says of which order it is. A field that is absent, null or blank says nothing, and neither does a number of zero
     (client 0 is a client). The permanent number has two names."""
-    def said(*names: str) -> str:
-        return next((t for t in (str(o[k]).strip() for k in names if o.get(k) is not None) if t), "")
+    def said(name: str) -> str:                                     # 1001, "01001" and 1001.0 are one number, and -1001 is another (an order that was bound); a truth value or a text is none
+        word = "" if isinstance(o.get(name), bool) else str(o.get(name)).strip()
+        return str(int(word.split(".")[0])) if re.fullmatch(r"[+-]?\d+(?:\.0+)?", word) else ""
 
-    def plain(word: str) -> str:                                    # 1001, "01001" and 1001.0 are one number
-        return str(int(word.split(".")[0])) if re.fullmatch(r"\d+(?:\.0+)?", word) else word
-
-    def number(*names: str) -> str:
-        return next((t for t in (plain(said(k)) for k in names) if t not in ("", "0")), "")
+    def number(*names: str) -> str:                                 # two names that say two numbers say none
+        found = {said(k) for k in names} - {"", "0"}
+        return found.pop() if len(found) == 1 else ""
     row = _read_order(o)
-    return {"permanent": number("perm_id", "permanent_id"), "client": plain(said("client_id")), "number": number("order_id"), "security": security_of(row["sym"]) if row["sym"] else "",
+    return {"permanent": number("perm_id", "permanent_id"), "client": said("client_id"), "number": number("order_id"), "security": security_of(row["sym"]) if row["sym"] else "",
             "terms": (row["side"], row["kind"], row["stop"], row["agreed_limit"], row["force"], row["size"])}
 
 
@@ -475,7 +475,7 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
     those that are there may not contradict each other.
       side: BUY, SELL or "" (it may be either); sym: the share or ""; kind: one of _PRICES or "" (none that is known, or two);
       qty: the shares that it may still trade, or None when nobody knows; nothing_left; why: [what of its shares does not hold together];
-      size: the shares of the whole order, or None where the row does not establish them; agreed_limit: the one limit price that it states anywhere; limit: the most that a purchase can pay for a share, or None when nobody knows; stop: the trigger of a stop, or None;
+      size: the shares of the whole order, or None where the row does not establish them: what has filled of an order with nothing left is not its size; agreed_limit: the one limit price that it states anywhere; limit: the most that a purchase can pay for a share, or None when nobody knows; stop: the trigger of a stop, or None;
       at_once: it is an IOC or a FOK, which trades at once and never goes on working; force: DAY, GTC, or "" for none, two, or no plain word; day: a purchase that may have ended with its session;
       torn: its kind or its prices contradict each other."""
     text, second = str(o.get("primary_description") or ""), str(o.get("secondary_description") or "")
@@ -513,6 +513,8 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
     elif rem is None and (left is None or side != "SELL"):
         why = [unstated]
     known = max([x for x in (rem, tot) if x], default=None)
+    if side == "SELL" and why and why != [unstated] and known:
+        known = max(known, told or 0.0)                             # counts that contradict each other: the most that any of them says
     nothing = rem == 0 or (side == "SELL" and not why and rem is None and left == 0)           # said so, or all of a sale has filled
     if side == "SELL":
         qty = known if why else rem or left
@@ -520,7 +522,7 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
             why = []                                                # its whole size counts against the shares held, as before
     else:                                                           # a purchase, or an order that may be one: what it states, or nobody knows
         qty = rem or known if not why or why == [unstated] else None
-    return {"side": side, "sym": symbol_of(m.group(1)) if m else "", "kind": kind, "qty": qty, "size": tot or (rem + cum if rem is not None and cum is not None else None),
+    return {"side": side, "sym": symbol_of(m.group(1)) if m else "", "kind": kind, "qty": qty, "size": (tot or (round(rem + cum, 9) if rem and cum is not None else None)) if not why or why == [unstated] else None,
             "agreed_limit": next(iter(limits)) if len(limits) == 1 else None, "nothing_left": nothing, "why": why, "limit": limit,
             "stop": stops.pop() if len(stops) == 1 else None, "force": force,
             "torn": torn or (side == "SELL" and forces >= {"DAY", "GTC"}),

@@ -167,7 +167,7 @@ EVE = dt.datetime(2026, 12, 24, 17, 0, tzinfo=UTC)              # noon in New Yo
 
 @pytest.mark.parametrize("second,at,later,stands", [
     ("STP 90.00, GTC", NIGHT, NEXT, True), ("STP 90.00, Good Till Canceled", NIGHT, NEXT, True), ("STP 90.00, gtc ", NIGHT, NEXT, True),
-    ("STP 90.00, Day", NIGHT, NEXT, False), ("STP 90.00", NIGHT, NEXT, False), ("STP 90.00, OPG", NIGHT, NEXT, False),
+    ("STP 90.00, Day", NIGHT, NEXT, False), ("STP 90.00", NIGHT, NEXT, False), ("STP 90.00, GTT", NIGHT, NEXT, False),
     ("STP 90.00, Day", NIGHT, NIGHT + dt.timedelta(minutes=29), True), ("STP 90.00, Day", NIGHT, NIGHT + dt.timedelta(minutes=30), False),
     ("STP 90.00", NIGHT, NIGHT + dt.timedelta(minutes=29), True),
     ("STP 90.00, Day", EVE, EVE + dt.timedelta(minutes=59), True), ("STP 90.00, Day", EVE, EVE + dt.timedelta(minutes=60), False),        # Christmas Eve
@@ -362,7 +362,7 @@ def test_p5_a_stop_is_cover_by_a_whole_row_alone(fields, ok):
 
 
 @pytest.mark.parametrize("term,ok", [("GTC", True), ("gtc", True), ("Good Till Canceled", True), ("Good-Til-Cancelled", True), ("Day", False), ("Day, GTC", False), ("GTC, Day", False),
-                                     ("not GTC", False), ("GTC GTC", False), ("GTC?", False), ("GTD", False), ("Good Till Date", False)])
+                                     ("GTT", False), ("GTC GTC", False), ("GTC?", False), ("GTD", False), ("Good Till Date", False)])
 def test_p5_only_one_plain_word_holds_a_stop_across_a_close(term, ok):
     for sep in (", ", " "):
         cap = capture(order(second="STP 90.00" + sep + term), at=NIGHT)
@@ -778,7 +778,7 @@ def test_p8_two_orders_on_a_holding_and_on_a_closed_position(a):
             assert ("to be checked" in tap._holding_control(h), "a sell order is still working" in tap._holding_control(h)) == (bool(doubt), known), (a, b)
 
 
-@pytest.mark.parametrize("term,after", [("GTC", True), ("Good Till Canceled", True), ("Day", False), ("Day+Ext", False), ("Today", False), ("not GTC", False), ("", False), ("Day/GTC", False)])
+@pytest.mark.parametrize("term,after", [("GTC", True), ("Good Till Canceled", True), ("Day", False), ("Day+Ext", False), ("Today", False), ("GTT", False), ("", False), ("Day/GTC", False)])
 def test_p8_a_purchase_of_a_closed_session_keeps_its_cash_and_proves_nothing(term, after):
     ticket = [row("QQB.US", Qty="10", **{"Zone Low": "53", "Zone High": "56", "Entry": "55", "Stop": "50"})]
     cap = capture(buy(second=("Limit 55, " + term).rstrip(", ")), held=(), at=NIGHT)
@@ -1081,6 +1081,67 @@ def test_p8_a_slash_is_a_spelling_of_a_class():
     for name, found in (("QQA/B", 1), ("QQA/B.US", 1), ("QQA B", 1), ("USD.SAR", 0), ("QQA 15JAN27 100 C", 0)):
         cap = dict(capture(held=()), positions={name: 10.0}, lots={name: {"qty": 10.0, "avg": 50.0, "ccy": "USD"}})
         assert ep.capture_lots(cap, {}, {}, AT.date())[1]["found"] == found, name
+
+
+@pytest.mark.parametrize("term,ok", [
+    ("GTC", True), ("G T C", True), ("Good Till Cancelled", True), ("GTC, Sell", True), ("GTC?", True), ("Day+Ext", True), ("GTD", True), ("GTC, Outside RTH", True), ("Day and Extended Hours", True),
+    ("I.O.C.", False), ("F O K", False), ("I O C", False), ("NOT SELL", False), ("Sell, not", False), ("not GTC", False), ("GTC, not open", False), ("OPG", False), ("At the open", False), ("At the close", False), ("CLS", False), ("Good after time", False), ("Overnight", False),
+    ("GTC, \u4e70", False), ("GTC \u2717", False), ("GTC, b", False), ("B GTC", False), ("G T C B", False), ("xG T C", False), ("GTC, Good Till Cancelling", False)])
+def test_p12_a_time_in_force_is_known_words_alone(term, ok):
+    """What a stop of these words is before the close; the other side, a state, a time at which it does not work yet or no more, and a word that nobody knows confirm nothing."""
+    cap = capture(order(second="STP 90, " + term))
+    assert (words(cap)[1] == "PASS") is ok and bool(cap["stops"]) is ok
+    b = capture(buy(second="Limit 55, " + term), held=())
+    assert (b["buys_unsure"] == {}) is (ok and "Sell" not in term) and b["buys"]["QQB.US"]
+
+
+TOLD = {"primary_description": "Sell 10 QQA", "total_shares_qty": 10, "cum_shares_qty": 5, "remaining_shares_qty": 5, "order_id": None}
+PAIRS = {  # two readings of a stop, five shares held, and whether they are two orders
+    "cancelled, no total": (TOLD, {"total_shares_qty": None, "remaining_shares_qty": 0, "order_status": "CANCELLED"}, False), "nothing left, no total": (TOLD, {"total_shares_qty": None, "remaining_shares_qty": 0}, False),
+    "cancelled, no total, no name": (TOLD, {"total_shares_qty": None, "remaining_shares_qty": 0, "primary_description": "", "order_status": "CANCELLED"}, False),
+    "0.56 and 5 are 5.56": (dict(TOLD, primary_description="Sell 5 QQA", total_shares_qty="5.56", cum_shares_qty="0.56"), {"total_shares_qty": None}, False), "a total that its row contradicts": (TOLD, {"total_shares_qty": 12, "cum_shares_qty": 7, "primary_description": "Sell 10 QQA"}, False),
+    "a bound order": (dict(TOLD, order_id=-1001), {"order_id": -1001.0}, False), "a bound order as a word": (dict(TOLD, order_id=-1001), {"order_id": "-01001 "}, False), "two bound orders": (dict(TOLD, order_id=-1001), {"order_id": -1002}, True), "bound and not": (dict(TOLD, order_id=-1001), {"order_id": 1001}, True),
+    "a truth value": (dict(TOLD, order_id=7, perm_id=False), {"perm_id": 42}, False), "true is not one": (dict(TOLD, order_id=7, perm_id=True), {"perm_id": 42}, False), "a truth value as a number": (dict(TOLD, order_id=1), {"order_id": True}, False), "a text": (dict(TOLD, order_id="A7"), {"order_id": "A8"}, False), "half a number": (dict(TOLD, order_id=7.5), {"order_id": 8.5}, False),
+    "two permanent numbers in one row": (dict(TOLD, order_id=7, perm_id=41), {"perm_id": 42, "permanent_id": 41}, False), "two permanent numbers, the other one": (dict(TOLD, order_id=7, perm_id=42), {"perm_id": 41, "permanent_id": 42}, False), "one permanent number under two names": (dict(TOLD, order_id=7, perm_id=41), {"perm_id": 42, "permanent_id": 42}, True), "a client that is a word": (dict(TOLD, order_id=7, client_id="a"), {"client_id": "b"}, False)}
+
+
+@pytest.mark.parametrize("name", list(PAIRS))
+def test_p12_a_number_or_a_size_that_proves_nothing_tells_no_orders_apart(name):
+    first, change, two = PAIRS[name]
+    a = dict(order(), **first)
+    for rows in ([a, dict(a, **change)], [dict(a, **change), a]):
+        cap = capture(*rows, held=(("QQA", 10 if two else 5),))
+        assert (words(cap)[1] == "PASS") is two and bool(cap["stops"]) is two, name
+        assert two or cap["stops_unsure"]["QQA.US"]
+
+
+@pytest.mark.parametrize("change,word", [
+    ({}, "ALIGNED"), ({"order_status": "CANCELLED"}, "NO STOP"), ({"order_status": "PENDING_CANCEL"}, "NO STOP"), ({"remaining_shares_qty": 5, "cum_shares_qty": 5}, "PART COVERED"), ({"primary_description": "Sell 14 QQA", "total_shares_qty": 14, "remaining_shares_qty": 14}, "OVER COVERED"),
+    ({"secondary_description": "STP 30, GTC"}, "BROKER LOOSER"), ({"secondary_description": "GTC"}, "PRICE NOT READ"), ({"secondary_description": "STP 89.07, GTC"}, "ALIGNED"), ({"secondary_description": "STP 88.9, GTC"}, "BROKER LOOSER"), ({"secondary_description": "STP 99, GTC"}, "ALIGNED")])
+@pytest.mark.parametrize("seconds", [42, 62])
+def test_p12_one_minute_is_not_one_capture(change, word, seconds):
+    """The exit plan read 20:30:00 and this page 20:30:42: both say 23:30. What protects less there is said at once; the rest of what the exit plan read stands, as on one capture."""
+    now = NIGHT + dt.timedelta(seconds=seconds)
+    cap = capture(dict(order(), **change), at=now, now=now)
+    h, plan = dict(lot("QQA.US"), stop_check="ALIGNED"), dict(is_today=True, quality="VERIFIED", pipeline=[], picks=[])
+    ev = ep.broker_evidence(cap, now, 30.0, 2.5)
+    broker = tap.apply_capture([h], plan, cap, 30.0, now)
+    d = tap.build([h], plan, {}, [], T._T17_AGES, dict(T.K, stop_word=True), extra=dict(broker=broker, stop_ev=ev, exit_cap_at=NIGHT.astimezone(tap.RIYADH).strftime("%Y-%m-%d %H:%M")))
+    assert h["stop_word"] == (word if seconds == 42 else tap.own_stop_word(h, ev, 1.0))
+    assert ("1 aligned" in tap.stop_word_line(d)[0]) is (h["stop_word"] == "ALIGNED")
+
+
+@pytest.mark.parametrize("name", ["QQB", "QQB B"])
+@pytest.mark.parametrize("fields,cut", [({"total": 10}, False), ({"total": "ten"}, False), ({"total": 10, "cum": 1}, False), ({"total": 12}, True), ({"total": LEFT}, False), ({"desc": "Sell 10 %s", "total": 10}, True), ({"desc": "Sell 10 %s", "total": 12, "rem": 12}, False)])
+def test_p12_a_sale_that_says_two_sizes_may_sell_the_larger(name, fields, cut):
+    """A purchase of 12 where the plan asks for 10. A plain sale of 10 leaves two that the owner can cut. A sale that says 12 in one place and 10 in another may sell them all."""
+    own = ic.security_of(name).replace(".B.US", "-B.US")
+    for kind in ({"second": "STP 40, GTC"}, {"kind": "STOP LIMIT", "second": "STP LMT 40 39, GTC", "limit": 39}, {"kind": "LIMIT", "second": "LMT 70, GTC", "limit": 70}, {"kind": "MARKET", "second": "Market, GTC"}):
+        f = dict({"desc": "Sell 12 %s", "rem": 10}, **fields)
+        sale, b = order(**dict(kind, **dict(f, desc=f["desc"] % name))), buy(desc="Buy 12 " + name, total=12, rem=12)
+        for pair in ([b, sale], [sale, b]):
+            d = funded(capture(*pair, held=(), cash=1120.0), names=(own, "QQC.US"))[1]
+            assert d["cash_left"] == (37.5 if cut else 1725) and bool(d["picks"][0].get("order_excess")) is cut and ("Buy 10 QQC.US" in told(d, "QQC.US")) is cut, (kind, pair)
 
 
 def test_pins_and_ci():
