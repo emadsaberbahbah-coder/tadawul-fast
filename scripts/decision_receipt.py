@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.7 (2026-12-27) - A PROTECTIVE ORDER IS PROVED, AND STILL WORKS (ChatGPT's review of ef1a6536; with scripts/ibkr_capture.py 1.6.0). The word on
+the protection of the holdings reads the broker's orders as they can be believed at the time of the run: a stop that was a day order, or
+whose time in force was not stated, is not confirmed once a session has closed since the capture. A working purchase whose remainder the
+broker does not state is to be verified, whatever its whole size. And a security is one word on both sides, the broker's QQA.B and the
+book's QQA-B.US; QQA.US and QQAB.US are others. The receipt keeps the two new parts of the capture ("day_stops", "buys_unsure").
+
 v1.0.6 (2026-12-27) - WHO GRANTED IT, AND ON WHAT (P1-1 and P1-2 of ChatGPT's review of the freeze tool at d3cfbc1d: "Make the evidence of the
 actual authorization durable and bound to that authorization"). A receipt holds what was read when it was built. Its seal and its proof rest
 on later readings of the calendar, and a proof may be written by a run that completes an earlier run's seal. The body of a proof names both now, in
@@ -153,9 +159,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import plan_publication, us_sessions  # noqa: E402
+from scripts import ibkr_capture, plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 FORMAT = "1"
 DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")                                              # 1.0.4: daily_plan.dividend_evidence
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")                                          # 1.0.2: daily_plan.earnings_state
@@ -743,6 +749,16 @@ def closed_since(a: _dt.datetime, b: _dt.datetime) -> bool:
     return False
 
 
+def held_by_security(held: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.0.7 PURE: the portfolio's holdings, each security under one word, as ibkr_capture.by_security() has the broker's: QQA-B.US is the broker's
+    QQA.B, and QQAB.US is another company. One that the book has under two spellings has their shares in all, and no level that its stops could be held against."""
+    word, own = plan_publication.security_key, {}  # type: Any, Dict[str, Dict[str, Any]]
+    for k, v in held.items():
+        had = own.get(word(k))
+        own[word(k)] = v if had is None else dict(v, level=None, qty=had["qty"] + v["qty"] if _is_num(had.get("qty")) and _is_num(v.get("qty")) else None)
+    return own
+
+
 def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _dt.date, sources: Dict[str, Dict[str, Any]], securities: Dict[str, Dict[str, Any]],
               exits: Sequence[str] = ()) -> Dict[str, Dict[str, str]]:
     """Five of the six words; the sixth (the decision recorded) is the seal's own. PASS, BLOCK or UNKNOWN, each with its reason. A defect
@@ -761,6 +777,7 @@ def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _
     if why:
         out["broker"], out["protection"] = say("UNKNOWN", why), say("UNKNOWN", "the broker's stops were not read")
         return _rest(out, d, day, say)
+    cap, securities = ibkr_capture.by_security(ibkr_capture.believed_at(cap, at)), held_by_security(securities)      # 1.0.7: a day order is no stop after its session, and one word for every spelling of a security
     ours = {k: v["qty"] for k, v in securities.items() if k.upper().endswith(".US")}
     theirs = {k: float(v) for k, v in (cap.get("positions") or {}).items() if _is_num(v) and v}
     off = [k for k in {*ours, *theirs} if ours.get(k, 0.0) is None or not abs(ours.get(k, 0.0) - theirs.get(k, 0.0)) <= 1e-6]
@@ -770,8 +787,8 @@ def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _
     loose = [k for part in ("stops", "limits", "stops_unsure") for k, v in (cap.get(part) or {}).items() if v and k not in theirs]
     if loose:
         defects.append("%d working sale(s) of a name that is not held" % len(loose))
-    ticket = {x["symbol"]: x["original"] for s in sources.values() if s["day"] in WHOLE_DAYS for x in s["decisions"] if x["decision"] == "BUY" and x.get("original")}
-    unsettled = {x["symbol"] for s in sources.values() if s["day"] == "technical" for x in s["decisions"] if x["decision"] == "BUY"}
+    ticket = {plan_publication.security_key(x["symbol"]): x["original"] for s in sources.values() if s["day"] in WHOLE_DAYS for x in s["decisions"] if x["decision"] == "BUY" and x.get("original")}
+    unsettled = {plan_publication.security_key(x["symbol"]) for s in sources.values() if s["day"] == "technical" for x in s["decisions"] if x["decision"] == "BUY"}
     over = closed_since(seen, at)                                             # a day order of a session that has closed since is not known to work
     for k, orders in (cap.get("buys") or {}).items():                        # a purchase at the broker is the plan's own: name, shares and price
         if not orders:
@@ -779,7 +796,7 @@ def readiness(run: Optional[Dict[str, Any]], fault: Dict[str, List[str]], day: _
         good = [x for x in orders if len(x) >= 2 and _is_num(x[0]) and x[0] > 0 and _is_num(x[1]) and x[1] > 0]
         known = sum(float(x[1]) for x in orders if len(x) >= 2 and _is_num(x[1]) and x[1] > 0)      # shares count whether their price was read or not
         gone = float((cap.get("day_buys") or {}).get(k) or 0.0) if over else 0.0
-        torn = len(good) < len(orders) or gone > 0                           # what can be read of it still counts
+        torn = len(good) < len(orders) or gone > 0 or bool((cap.get("buys_unsure") or {}).get(k))      # what can be read of it still counts; 1.0.7: what is left of it is not stated
         unread += torn
         r = ticket.get(k)
         num = lambda c: float(str(r[c]).replace(",", ""))  # noqa: E731
@@ -932,7 +949,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
             "kind": "technical" if wrong else "economic", "faults": wrong, "class": "rehearsal" if because else "of record", "rehearsal_because": because,
             "sources": sources, "holdings": holdings, "holdings_faults": late, "readiness": readiness(run, fault, day, sources, held, late),
             "evidence": {"publication": record or None, "calendar_now": since, "producers": producers, "run_at": (run or {}).get("at"), "ages_h": d.get("ages"), "stale": d.get("stale"), "not_read": d.get("missing"),
-                         "broker_capture": {k: cap.get(k) for k in ("ok", "reason", "name", "as_of", "sha256", "positions", "stops", "limits", "buys", "day_buys", "stops_unsure", "unread")},
+                         "broker_capture": {k: cap.get(k) for k in ("ok", "reason", "name", "as_of", "sha256", "positions", "stops", "limits", "buys", "day_buys", "session_buys", "stops_unsure", "unread", "day_stops", "buys_unsure")},
                          "news_gate": {k: (d.get("news") or {}).get(k) for k in ("read", "verdict", "at", "age_h", "fault", "companies")}},
             "mode": "paper" if d.get("paper") else "unknown", "registry": reg,
             "code": {"commit": env.get("GITHUB_SHA") or None, "files": mine}, "settings_now": here,

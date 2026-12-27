@@ -1429,7 +1429,7 @@ def test_l7_a_class_share_and_the_share_without_the_separator_are_two_at_the_bro
     for name, word in (("TFB_EXIT_STOP_CHECK", "on"), ("TFB_EXIT_CAPTURE_LOTS", "on")):
         monkeypatch.setenv(name, word)
     key = ep._plain_key
-    assert key("QQA-B.US") == key("QQA.B") == key("qqa b") == "QQA-B" != key("QQAB.US") == "QQAB" and key("QQA.US") == "QQA" and key("") == ""
+    assert key("QQA-B.US") == key("QQA.B") == key("qqa b") == "QQA-B" != key("QQAB.US") == "QQAB" and key("QQA.US") == key("QQA.N") == "QQA" != ep._their_key("QQA.N") and key("") == ""
     cap = {"ok": True, "as_of": NOW - H, "positions": {"QQA-B.US": 240.0, "QQAB.US": 240.0}, "stops": {"QQAB.US": [(85.0, 240.0)]}, "closed_today": {},
            "lots": {"QQAB.US": {"qty": 240.0, "avg": 100.0, "ccy": "USD"}}}
     lost = [100.0] * (N - 1) + [100.0]
@@ -1574,12 +1574,12 @@ def test_e11_the_switch(monkeypatch):
 
 
 def test_e11_versions_workflows_and_pins():
-    assert ep.__version__ == "1.16.0" and "1.16.0 (2026-12-23): WHAT WAS NOT READ GIVES NO ACTION" in (ep.__doc__ or "")
-    assert tap.__version__ == "1.20.2" and "1.20.1: [NOT-READ]" in (tap.__doc__ or "")
+    assert ep.__version__ == "1.16.1" and "1.16.0 (2026-12-23): WHAT WAS NOT READ GIVES NO ACTION" in (ep.__doc__ or "")
+    assert tap.__version__ == "1.20.3" and "1.20.1: [NOT-READ]" in (tap.__doc__ or "")
     from scripts import decision_receipt as R
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("exit_plan", "1.16.0", "exit plan")' in pins and '("today_action_plan", "1.20.2", "today action plan")' in pins
-    assert R.__version__ in ("1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6") and '("decision_receipt", "%s", ' % R.__version__ in pins and "v1.0.1 (2026-12-23)" in (R.__doc__ or "")
+    assert '("exit_plan", "1.16.1", "exit plan")' in pins and '("today_action_plan", "1.20.3", "today action plan")' in pins
+    assert R.__version__ in ("1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7") and '("decision_receipt", "%s", ' % R.__version__ in pins and "v1.0.1 (2026-12-23)" in (R.__doc__ or "")
     word = "${{ vars.TFB_EXIT_EVIDENCE || 'on' }}"
     xp = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))
     assert any(s.get("env", {}).get("TFB_EXIT_EVIDENCE") == word for j in xp["jobs"].values() for s in j["steps"])

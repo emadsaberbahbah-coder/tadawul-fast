@@ -1,6 +1,7 @@
 """scripts/ibkr_capture.py v1.2.0 - the read-only IBKR capture for the plan pages (owner, 13 Nov 2026: the action plan
 should follow the cash available at IBKR). Zero network: a fake Drive session."""
 import datetime as dt
+import itertools
 import json
 import pathlib
 import sys
@@ -16,8 +17,11 @@ NOW = dt.datetime(2026, 11, 13, 9, 0, tzinfo=UTC)             # 12:00 Riyadh
 CREATED = dt.datetime(2026, 11, 13, 5, 41, 17, tzinfo=UTC)
 
 
+NUMBER = itertools.count(1)                                       # every order that is made has its own (1.6.0)
+
+
 def order(desc, typ, side, second, status="NEW", total="100", rem=None, limit=None):
-    o = {"order_id": 1, "order_status": status, "order_type": typ, "side": side, "total_shares_qty": total,
+    o = {"order_id": next(NUMBER), "order_status": status, "order_type": typ, "side": side, "total_shares_qty": total,
          "cum_shares_qty": "0", "remaining_shares_qty": rem if rem is not None else total,
          "primary_description": desc, "secondary_description": second, "order_time": "2026-11-12T14:24:40Z"}
     if limit is not None:

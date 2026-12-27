@@ -41,6 +41,7 @@ Every symbol, price and share count here is invented.
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import re
 from pathlib import Path
@@ -73,8 +74,11 @@ def _env(monkeypatch):
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
 
+NUMBER = itertools.count(1)                                       # every order that is made has its own (ibkr_capture 1.6.0)
+
+
 def stop(sym, price, total, status="NEW", rem="same", cum="0", typ="STOP", side="SELL"):
-    o = {"order_id": 7, "order_type": typ, "side": side, "total_shares_qty": str(total),
+    o = {"order_id": next(NUMBER), "order_type": typ, "side": side, "total_shares_qty": str(total),
          "primary_description": "%s %s %s" % ("Sell" if side == "SELL" else "Buy", total, sym),
          "secondary_description": "STP %s, GTC" % price if price is not None else "GTC"}
     if status is not None:
@@ -156,9 +160,9 @@ def test_r4_the_shares_a_stop_can_still_sell():
               stop("QQA", "50.00", 100, "NEW", rem=0)):
         p = read([o])
         assert p["stops"] == {} and p["stops_unsure"] == {}
-    # more filled than the size: still nothing, never a negative cover
-    assert read([stop("QQA", "50.00", 100, rem=None, cum=140)])["stops"] == {}
-    assert ic._stop_left(stop("QQA", "50.00", 100, rem=None, cum=140)) == (0.0, "")
+    # more filled than the size: never a negative cover, and no finished order either (1.6.0: it is to be verified)
+    p = read([stop("QQA", "50.00", 100, rem=None, cum=140)])
+    assert p["stops"] == {} and p["stops_unsure"] == {"QQA.US": [(50.0, 100.0, "its shares contradict each other")]}
     # neither the remaining size nor the filled one: the whole size may still sell, and nothing confirms it
     p = read([stop("QQA", "50.00", 100, rem=None, cum=None)])
     assert p["stops"] == {} and p["stops_unsure"] == {"QQA.US": [(50.0, 100.0, "its remaining shares are not stated")]}
@@ -173,7 +177,7 @@ def test_r4_the_shares_a_stop_can_still_sell():
 # ----------------------------------------------------------------------------- R5
 def test_r5_an_unconfirmed_stop_keeps_its_price_read_or_not():
     p = read([stop("QQA", None, 10, "PENDING_CANCEL"), stop("QQA", "1,050.25", 5, "HELD"),
-              stop("QQA", "49.50", 3, "PENDING_CANCEL", typ="STP LMT")])
+              dict(stop("QQA", "49.50", 3, "PENDING_CANCEL", typ="STP LMT"), secondary_description="STP LMT 49.50 49.00, GTC")])
     assert p["stops_unsure"] == {"QQA.US": [(None, 10.0, WHY), (1050.25, 5.0, "its status reads HELD"), (49.5, 3.0, WHY)]}
     assert p["stops"] == {}
 
@@ -187,9 +191,11 @@ def test_r6_buys_and_sell_limits_are_read_as_before():
            "primary_description": "Sell 10 QQA", "secondary_description": "Limit 70.00, GTC"}
     p = read([buy, odd, lim, stop("QQA", "50.00", 10, "HELD")])
     assert p["buys"] == {"QQB.US": [(20.0, 10.0)], "QQC.US": [(20.0, 5.0)]} and p["day_buys"] == {"QQB.US": 10.0, "QQC.US": 5.0}
-    assert p["limits"] == {"QQA.US": [(70.0, 10.0)]}
+    # ibkr_capture 1.6.0: a sale limit whose status does not say that it works is a possible sale, kept with its share
+    assert p["limits"] == {} and [(x["side"], x["symbol"], x["limit"], x["qty"]) for x in p["unread"]] == [("SELL", "QQA.US", 70.0, 10.0)]
+    assert read([dict(lim, order_status="NEW")])["limits"] == {"QQA.US": [(70.0, 10.0)]}
     assert ic.reserved_usd(p) == (pytest.approx(300.0), True)     # the cash both buys may still take is held
-    assert p["n_orders"] == 4 and p["stops"] == {} and list(p["stops_unsure"]) == ["QQA.US"]
+    assert p["n_orders"] == 3 and p["stops"] == {} and list(p["stops_unsure"]) == ["QQA.US"]
     # a buy stop is a buy, whatever its status: it is never listed as a sell stop
     p = read([stop("QQD", "30.00", 10, "PENDING_CANCEL", side="BUY")])
     assert p["stops"] == {} and p["stops_unsure"] == {} and "QQD.US" in p["buys"]
@@ -600,9 +606,10 @@ def test_t3_every_other_stop_step_is_preceded_by_one_verify_step():
     assert [s["do"] for s in steps] == [want, "Raise the stop on QQB.US to 50.00 for all 20 shares."]
     assert steps[0]["kind"] == "verify" and steps[0]["urgency"] == 1.9 and tap.step_kind(steps[0]) == "verify"
     assert steps[0]["levels"] == "plan stop 50.00 · broker stop none confirmed · an order not confirmed"
-    # a sale: the order may be left on shares that are gone - it is still named, after the sale
+    # a sale: 1.20.3 (ibkr_capture 1.6.0) - the order may sell the same shares, so it is checked before the sale, in the sale's own step
     steps = sorted(tap.holding_steps(held("SELL"), 1.0), key=lambda s: s["urgency"])
-    assert [s["do"] for s in steps] == ["Sell all 20 shares of QQB.US.", want]
+    assert len(steps) == 1 and steps[0]["urgency"] == 0 and steps[0]["do"].startswith("First check at IBKR a stop order at 50.00 on 20 share(s) that the capture does not confirm")
+    assert steps[0]["do"].endswith("Then sell what is left of QQB.US: 20 shares in total, with what those orders sell counted in.")
     # fully covered by a confirmed stop, and one more order in doubt: nothing to place, one thing to check
     full = held(broker_stop=50.0, broker_cover=20.0, broker_unsure=[(49.0, 20.0, WHY)])
     steps = tap.holding_steps(full, 1.0)
@@ -671,15 +678,15 @@ def test_t4_in_a_session_this_page_judges_its_capture_under_the_exit_plans_limit
 
 # ----------------------------------------------------------------------------- L1
 def test_l1_versions_headers_pins_workflow_and_lane():
-    assert ic.__version__ == "1.5.1" and "VERSION 1.5.1 (2026-12-17)" in (ic.__doc__ or "")
+    assert ic.__version__ == "1.6.0" and "VERSION 1.6.0 (2026-12-27)" in (ic.__doc__ or "")
     assert "1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS" in (ic.__doc__ or "")
     assert "1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER" in (ic.__doc__ or "")
-    assert ep.__version__ in ("1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0")       # 1.14.1 [BASIS-EXACT], 1.14.2 [TAB-ORDERS-CAPTURE]
+    assert ep.__version__ in ("1.14.0", "1.14.1", "1.14.2", "1.15.0", "1.16.0", "1.16.1")       # 1.14.1 [BASIS-EXACT], 1.14.2 [TAB-ORDERS-CAPTURE]
     assert "1.14.0 (11 Dec 2026): THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS" in (ep.__doc__ or "")
-    assert tap.__version__ in ("1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2") and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
+    assert tap.__version__ in ("1.16.1", "1.17.0", "1.17.1", "1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2", "1.20.3") and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
     assert "1.16.1: [COVER-CONFIRMED]" in (tap.__doc__ or "")
     manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    for line in ('("ibkr_capture", "1.5.1", "ibkr capture")', '("exit_plan", "%s", "exit plan")' % ep.__version__,
+    for line in ('("ibkr_capture", "1.6.0", "ibkr capture")', '("exit_plan", "%s", "exit plan")' % ep.__version__,
                  '("today_action_plan", "%s", "today action plan")' % tap.__version__):
         assert line in manifest, line
     raw_wf = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")

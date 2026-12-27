@@ -766,7 +766,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-11 (pin only): 1.13.2 -> 1.14.0 [COVER-CONFIRMED] (the stop check counts confirmed stops only, from a capture of this session).
     # 2026-12-13 (pin only): 1.14.0 -> 1.14.1 [BASIS-EXACT] (a stop of record no longer rises by a rounding of its basis).
     # 2026-12-17 (pin only): 1.14.1 -> 1.14.2 [TAB-ORDERS-CAPTURE] (the orders tab counts only with its own capture time).
-    ("exit_plan", "1.16.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    ("exit_plan", "1.16.1", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.4", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open
@@ -785,17 +785,17 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
-    ("today_action_plan", "1.20.2", "today action plan"),
+    ("today_action_plan", "1.20.3", "today action plan"),
     ("plan_publication", "1.1.3", "the plan's publication record"),   # 2026-12-23: 1.1.0 the forecast record and the calendar's health are part of a cut
     # 2026-12-27: 1.0.5 -> 1.0.6 (a proof names the run that grants it and each reading of the calendar; a list names the cut that settled it).
-    ("decision_receipt", "1.0.6", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
+    ("decision_receipt", "1.0.7", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
     ("paper_portfolio", "1.0.1", "the executable paper portfolio (O1)"),
     ("paper_ledger", "1.0.0", "what became of every sealed decision (O1)"),
     ("freeze_registry", "1.0.0", "the freeze of the operating registry (O1)"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).
-    ("ibkr_capture", "1.5.1", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
+    ("ibkr_capture", "1.6.0", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
     # unknown (1.4.0 "unread" orders hold cash; 1.3.0 "lots")
     # 2026-11-21 (new script, pinned on arrival): _IBKR_NAV_History, _IBKR_Fills and _IBKR_Trades from the daily
     # read-only IBKR history file, for Portfolio_Decision_v2's return and trade record.

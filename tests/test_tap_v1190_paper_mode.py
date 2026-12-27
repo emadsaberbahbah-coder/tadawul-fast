@@ -164,7 +164,7 @@ def test_q7f_no_order_at_the_broker_is_changed_by_a_paper_size(day, orders, want
     for word in ("Cancel the duplicate", "raise it", "reduce it", "Reduce the buy", "Keep one", "keep 24"):
         assert word not in said, word
     if orders == [10.0, 14.0]:                                            # 1.19.1: both parts are named
-        assert "Orders for 24 shares were read at IBKR before the US close: 10 in day orders, 14 in orders that stay." in said
+        assert "Orders for 24 shares were read at IBKR before the US close: 10 in day orders, 14 in other listed orders." in said
     elif want == "stale" and day == sum(orders):
         assert "A day order for" in said
     assert bool(p.get("placed_stale")) is (want == "stale") and bool(p.get("paper_placed")) is (want != "stale")
@@ -256,7 +256,7 @@ def test_q9c_an_earlier_buy_does_not_outlive_an_empty_or_a_failed_run(monkeypatc
 
 def test_q10_version_pins_workflow_lane_and_symbols():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
+    assert tap.__version__ in ("1.19.0", "1.19.1", "1.19.2", "1.19.3", "1.20.0", "1.20.1", "1.20.2", "1.20.3") and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
     assert '("today_action_plan", "%s"' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "PAPER_MODE" not in flow

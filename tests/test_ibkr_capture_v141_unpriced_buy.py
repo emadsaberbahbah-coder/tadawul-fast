@@ -43,7 +43,9 @@ def test_b1_a_negative_price_never_lowers_what_is_held():
 
 def test_b1_a_usable_buy_is_unchanged():
     assert ic.reserved_usd(_cap(GOOD)) == (500.0, True)
-    assert ic.reserved_usd(_cap(GOOD, _buy("12.5", total="4"))) == (550.0, True)
+    small = order("BUY 4 OTHR", "LMT", "BUY", "Limit 12.50, Day", total="4", limit="12.5")
+    assert ic.reserved_usd(_cap(GOOD, small)) == (550.0, True)
+    assert ic.reserved_usd(_cap(GOOD, _buy("12.5", total="4"))) == (500.0, False)      # 1.6.0: a market order pays what it finds, whatever limit stands beside it
     assert ic.reserved_usd(_cap(_buy(None))) == (0.0, False)          # no price at all: as before
 
 
@@ -99,7 +101,7 @@ def test_b3_the_action_plan_falls_back_and_says_why():
 
 # ----------------------------------------------------------------------------- B4 version, pin, lane
 def test_b4_version_pin_lane():
-    assert ic.__version__ in ("1.4.1", "1.5.0", "1.5.1")                     # moved: 1.5.0 [COVER-CONFIRMED], 1.5.1
+    assert ic.__version__ in ("1.4.1", "1.5.0", "1.5.1", "1.6.0")                     # moved: 1.5.0 [COVER-CONFIRMED], 1.5.1
     assert "1.4.1 [UNPRICED-BUY]" in (ic.__doc__ or "")
     assert '("ibkr_capture", "%s", "ibkr capture")' % ic.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
