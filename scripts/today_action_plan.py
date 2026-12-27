@@ -20,7 +20,8 @@ v1.20.3 (2026-12-27)
     day. A second order that may sell the shares is said beside the first, and one whose kind is not read is not called a stop.
     A pick that a listed order may sell, with no holding that explains it, waits for the check. A sale of a holding begins with the check of
     whatever else may sell the same shares - an order in doubt, a sale limit, stops for more than is held - and is asked for as a total; the decision and
-    its urgency stay. An order larger than the plan's size is not cut, and frees no money, while the sales listed on it would exceed what is left. Stops for more shares than are held and bought are to be checked,
+    its urgency stay. An order larger than the plan's size is not cut, and frees no money, while the sales listed on it would exceed what is left. The Exit
+    Plan's word on a stop is not taken over for a stop that has ended with its session since that run, though both pages read one capture. Stops for more shares than are held and bought are to be checked,
     on a working purchase and on a holding. Rollback: git revert.
 v1.20.2 (2026-12-25)
   1.20.2: [CALENDAR-WORDS] A NAME THE CALENDAR HOLDS BACK IS SAID TO WAIT FOR THE CALENDAR (found on 25 Dec 2026 in a review of the whole
@@ -1751,8 +1752,8 @@ def commit_cost(p: Dict[str, Any]) -> Optional[float]:
 
 def cut_waits_text(p: Dict[str, Any]) -> str:
     """1.20.3 (pure): why an order that is larger than the plan's size is not cut yet, and its money is not free; "" when nothing holds the cut back."""
-    return (" Today's plan sizes %s, and IBKR lists sales of %s of the shares being bought: check there which of them is meant, before the order is cut. Until then it "
-            "counts at all its %s shares." % (fmt(p["cut_waits"][1], 0), fmt(p["cut_waits"][2], 0), fmt(p["cut_waits"][0], 0))) if p.get("cut_waits") else ""
+    return (" Today's plan sizes %s, and IBKR lists sales of %s shares being bought: check there which of them is meant, before the order is cut. Until then it "
+            "counts at all its %s shares." % (fmt(p["cut_waits"][1], 0), "%s of the" % fmt(p["cut_waits"][2], 0) if p["cut_waits"][2] < 1e12 else "an unknown number of the", fmt(p["cut_waits"][0], 0))) if p.get("cut_waits") else ""
 
 
 def _in_doubt(p: Dict[str, Any]) -> bool:
@@ -2847,6 +2848,12 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
 
     def doubts(key: str) -> List[Tuple[Optional[float], float, str]]:
         return cap["stops_unsure"].get(key, []) + [(None, o.get("qty") or cap["positions"].get(key) or 1.0, sale_doubt(o)) for o in sales if o["key"] in ("", key)]
+
+    def most_sold(key: str) -> float:
+        """The most that the sales listed on a share may sell: its stops, or its limits, each with every order in doubt that may be of that kind. A
+        size that nobody knows is no size."""
+        loose = sum(o.get("qty") or float("inf") for o in sales if o["key"] in ("", key))
+        return max(sum(q for _px, q in cap["stops"].get(key, [])) + sum(q for _px, q, _why in cap["stops_unsure"].get(key, [])), sum(q for _px, q in cap["limits"].get(key, []))) + loose
     # a working buy on another name without a limit price holds an unknown amount: the broker's cash is then not
     # used for the funding check at all (Codex P1, #972) - the page falls back to the cash ledger and says why
     out.update({"used": True, "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
@@ -2860,9 +2867,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                 # shares already held first (Codex P2 x2, #975).
                 "open_stops": {sym: stop_summary(cap, k) for sym, k in picks.items() if cap["stops"].get(k)},
                 "stop_doubts": {sym: doubts(k) for sym, k in picks.items() if doubts(k)},
-                # the most that the sales listed on a pick may sell: its stops and every order in doubt, or its limits
-                "listed_sales": {sym: max(sum(q for _px, q in cap["stops"].get(k, [])) + sum(q for _px, q, _why in doubts(k)), sum(q for _px, q in cap["limits"].get(k, []))) - (cap["positions"].get(k) or 0.0)
-                                 for sym, k in picks.items()},
+                "listed_sales": {sym: most_sold(k) - (cap["positions"].get(k) or 0.0) for sym, k in picks.items()},
                 # sales of a pick that no purchase and no holding explains: of more shares than are held
                 "bare_sales": {sym: rows for sym, k in picks.items() for rows in [[(w, px, q) for w, part in (("stop", "stops"), ("limit", "limits")) for px, q in cap[part].get(k, [])]]
                                if rows and sum(q for _w, _px, q in rows) > (cap["positions"].get(k) or 0.0) + 1e-6},
@@ -3008,7 +3013,8 @@ def settle_stop_word(h: Dict[str, Any], ev: Optional[Dict[str, Any]], same: bool
     word = text(h.get("stop_check"))
     if not word:
         return "", ""
-    if same or word not in STOP_WORDS:
+    from scripts import exit_plan  # noqa: PLC0415 - one identity for one share
+    if (same and exit_plan._plain_key(h["symbol"]) not in ((ev or {}).get("ended") or ())) or word not in STOP_WORDS:      # 1.20.3: not where a day stop has ended since that run
         return word, ""
     if ev and not ev.get("ok") and ev.get("late"):
         # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242): this page's newest capture is too old for an open US session,

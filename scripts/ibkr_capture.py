@@ -26,6 +26,8 @@ order of a session long closed; and a working purchase of an unknown size releas
     size alone still holds that, and is listed under "buys_unsure". Such a stop is not confirmed.
   - TWO ROWS ARE TWO ORDERS ONLY WHERE WHAT BOTH OF THEM SAY MAKES THEM TWO: _two_orders(). Else they may be one order listed twice, or an order
     and its own cancellation, and prove nothing. The finished rows are asked too.
+  - WORDS THAT ARE NO TERM. Whatever stands behind the price and speaks of no duration - a state ("STP 90, CANCELLED"), the other side, a second kind, any
+    other word - is no part of a plain order, and the row proves nothing. A duration that is not one plain word is only not known.
   - A SALE LIMIT whose status does not say that it works is a possible sale, as a stop is.
   - AN IOC OR A FOK trades at once or not at all. It is no working order in its own session either: a purchase holds its cash and confirms nothing.
   - CASH HELD IS NO PROOF OF A WORKING ORDER. A purchase whose status does not say that it works (being cancelled, pending, unknown, empty)
@@ -218,9 +220,11 @@ _DESC_RE = re.compile(r"\s*(?:buy|sell)\s+%s\s+([A-Z0-9]{1,6}(?:[ .\-/][A-Z])?(?
 _TERMS_RE = re.compile(r"\s*(%s)\b(.*)" % _KIND, re.I)
 _TAIL_RE = re.compile(r"\s+\S.*?\s((?:%s)\b.*)" % _KIND, re.I)        # the terms behind a name that is none: the first kind that stands there
 _AT_ONCE_RE = re.compile(r"(?<![A-Z])(?:IOC|FOK)(?![A-Z])|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")      # it trades at once or not at all: nothing of it goes on working
-_KIND_WORDS = frozenset("STP STOP LMT LIMIT MKT MARKET TRAIL TRAILING MOC LOC MIT LIT REL PEG MIDPRICE AUCTION".split())      # a kind named where the time in force stands
+_WHOLE_TERM_RE = re.compile(r"GOOD[ -]TILL?[ -]CANCEL[A-Z]*|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")
+_DURATION_WORDS = frozenset("DAY DAYS GTC GTD GTX GTT OPG CLS DTC IOC FOK EXT EXTENDED HOURS HRS RTH OUTSIDE REGULAR TRADING SESSION OVERNIGHT TODAY GOOD TILL TIL UNTIL AFTER DATE TIME THE AT OPEN CLOSE AND OR NOT".split())      # what can speak of a time in force
 _OVER = {"DAY": "it is a day order, and its session has closed since the capture",
          "": "its time in force is not stated in one plain word, and a session has closed since the capture"}
+SESSION_OVER = frozenset(_OVER.values())                           # the reasons that stand on a stop once its session has closed
 
 
 def _env(name: str, default: str = "") -> str:
@@ -412,17 +416,17 @@ def _price(v: Any) -> Optional[float]:
     return None if isinstance(v, str) and "," in v and not _NUMBER_RE.fullmatch(v.strip()) else _num(v)
 
 
-def _terms(text: str) -> Dict[str, Any]:
+def _terms(text: str, side: str = "") -> Dict[str, Any]:
     """1.6.0 (pure): what one description says of the order's terms: {"kind": one of _PRICES or "", "prices": [...], or None where what stands there is
-    no price, one too many, one out of its place, or a second kind, "force": GTC, DAY, "" for nothing said, or "?" for anything that is not one plain word, "day": the word Day is in it (Day+Ext is another, as in 1.1.0), "at_once": IOC or FOK}."""
+    no price, one too many, one out of its place, or where any word but the own side and a duration is said, "force": GTC, DAY, "" for nothing said, or "?" for anything that is not one plain word, "day": the word Day is in it (Day+Ext is another, as in 1.1.0), "at_once": IOC or FOK}."""
     m = _TERMS_RE.fullmatch(text)
     kind = _KINDS[re.sub(r"[^A-Z]", "", m.group(1).upper())] if m else ""
     rest = [w for w in re.split(r"[\s;]+|,(?!\d)", m.group(2) if m else text) if w]
     n = next((i for i, w in enumerate(rest) if not re.search(r"\d", w)), len(rest))
     prices = [(_num(w) or None) if _NUMBER_RE.fullmatch(w) else None for w in rest[:n]] + [None for w in rest[n:] if re.search(r"\d", w)]
     said = " ".join(rest[n:]).upper()
-    if _KIND_WORDS.intersection(re.split(r"[^A-Z]+", said)):
-        prices = [None]                                             # "STP 90, MARKET"; "TRAILING STOP": another kind than the row's, whatever stands before it
+    if set(re.findall(r"[^\W\d_]{2,}", _WHOLE_TERM_RE.sub(" ", said))) - _DURATION_WORDS - {side}:      # "Good Till Cancelled", "Immediate or Cancel" and "Fill or Kill" are terms
+        prices = [None]                                             # another kind, a state, the other side, or any word that is no duration: "STP 90, MARKET"; "TRAILING STOP"; "STP 90, CANCELLED"; a sale's "STP 90, BUY"
     return {"kind": kind, "prices": None if None in prices or len(prices) > _PRICES.get(kind, 0) else prices,
             "force": "" if not said else "DAY" if said == "DAY" else "GTC" if _GTC_RE.fullmatch(said) else "?", "day": bool(re.search(r"(?<![A-Z+])DAY(?![A-Z+])", said)),
             "at_once": bool(_AT_ONCE_RE.search(said))}
@@ -434,17 +438,20 @@ def _identity(o: Dict[str, Any]) -> Dict[str, Any]:
     def said(*names: str) -> str:
         return next((t for t in (str(o[k]).strip() for k in names if o.get(k) is not None) if t), "")
 
+    def plain(word: str) -> str:                                    # 1001, "01001" and 1001.0 are one number
+        return str(int(word.split(".")[0])) if re.fullmatch(r"\d+(?:\.0+)?", word) else word
+
     def number(*names: str) -> str:
-        return next((t for t in (said(k) for k in names) if t and t.strip("0")), "")
+        return next((t for t in (plain(said(k)) for k in names) if t not in ("", "0")), "")
     row = _read_order(o)
-    return {"permanent": number("perm_id", "permanent_id"), "client": said("client_id"), "number": number("order_id"), "security": security_of(row["sym"]) if row["sym"] else "",
-            "terms": (row["side"], row["kind"], row["stop"], row["limit"], row["force"], row["size"])}
+    return {"permanent": number("perm_id", "permanent_id"), "client": plain(said("client_id")), "number": number("order_id"), "security": security_of(row["sym"]) if row["sym"] else "",
+            "terms": (row["side"], row["kind"], row["stop"], row["agreed_limit"], row["force"], row["size"])}
 
 
 def _two_orders(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     """1.6.0 (pure): whether what BOTH rows say makes them two orders. What one of them alone says distinguishes nothing. A permanent number is the
-    order's own; an order number belongs to its client, so two clients, or two securities, have two orders under one number. Without a shared field the
-    rows are compared by their security and their terms."""
+    order's own; an order number belongs to its client, so two clients, or two securities, have two orders under one number. Without a shared field
+    they are two when a term that both of them state is another one in each."""
     if a["permanent"] and b["permanent"]:
         return a["permanent"] != b["permanent"]
     if a["security"] and b["security"] and a["security"] != b["security"]:
@@ -453,7 +460,7 @@ def _two_orders(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         return True
     if a["number"] and b["number"]:
         return a["number"] != b["number"]
-    return a["terms"] != b["terms"]
+    return any(x and y and x != y for x, y in zip(a["terms"], b["terms"]))
 
 
 def _look_alike(orders: Sequence[Any]) -> set:
@@ -468,7 +475,7 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
     those that are there may not contradict each other.
       side: BUY, SELL or "" (it may be either); sym: the share or ""; kind: one of _PRICES or "" (none that is known, or two);
       qty: the shares that it may still trade, or None when nobody knows; nothing_left; why: [what of its shares does not hold together];
-      size: the shares of the whole order, as far as it is said; limit: the most that a purchase can pay for a share, or None when nobody knows; stop: the trigger of a stop, or None;
+      size: the shares of the whole order, or None where the row does not establish them; agreed_limit: the one limit price that it states anywhere; limit: the most that a purchase can pay for a share, or None when nobody knows; stop: the trigger of a stop, or None;
       at_once: it is an IOC or a FOK, which trades at once and never goes on working; force: DAY, GTC, or "" for none, two, or no plain word; day: a purchase that may have ended with its session;
       torn: its kind or its prices contradict each other."""
     text, second = str(o.get("primary_description") or ""), str(o.get("secondary_description") or "")
@@ -478,7 +485,7 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
     side = "" if a not in ("BUY", "SELL", "") or (a and b and a != b) else a or b
     m = _DESC_RE.fullmatch(text)
     tail = m or (_TAIL_RE.fullmatch(text[first.end():]) if first else None)
-    said = [_terms((tail.group(2 if m else 1) or "") if tail else ""), _terms(second)]
+    said = [_terms((tail.group(2 if m else 1) or "") if tail else ""), _terms(second, side)]      # behind the name only a plain term stands
 
     typed = re.sub(r"[ _\-]", "", str(o.get("order_type") or "").upper())
     kinds = {x for x in (_KINDS.get(typed, "?"), *(t["kind"] for t in said)) if x}
@@ -513,7 +520,8 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
             why = []                                                # its whole size counts against the shares held, as before
     else:                                                           # a purchase, or an order that may be one: what it states, or nobody knows
         qty = rem or known if not why or why == [unstated] else None
-    return {"side": side, "sym": symbol_of(m.group(1)) if m else "", "kind": kind, "qty": qty, "size": next((x for x in (tot, told, rem) if x), None), "nothing_left": nothing, "why": why, "limit": limit,
+    return {"side": side, "sym": symbol_of(m.group(1)) if m else "", "kind": kind, "qty": qty, "size": tot or (rem + cum if rem is not None and cum is not None else None),
+            "agreed_limit": next(iter(limits)) if len(limits) == 1 else None, "nothing_left": nothing, "why": why, "limit": limit,
             "stop": stops.pop() if len(stops) == 1 else None, "force": force,
             "torn": torn or (side == "SELL" and forces >= {"DAY", "GTC"}),
             "day": force != "GTC" and any(t["day"] for t in said), "at_once": any(t["at_once"] for t in said)}

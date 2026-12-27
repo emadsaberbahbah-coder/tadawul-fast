@@ -862,7 +862,7 @@ def test_p9_whatever_the_exit_asks_an_order_in_doubt_is_checked_first(act):
                     assert word[1].count("does not confirm as working") == len(maybe), (act, a, b)
 
 
-@pytest.mark.parametrize("term,at_once", [("IOC", True), ("FOK", True), ("Immediate or Cancel", True), ("Fill-or-Kill", True), ("ioc", True), ("GTC", False), ("Day", False), ("Day+Ext", False), ("", False), ("Biocon", False)])
+@pytest.mark.parametrize("term,at_once", [("IOC", True), ("FOK", True), ("Immediate or Cancel", True), ("Fill-or-Kill", True), ("ioc", True), ("GTC", False), ("Day", False), ("Day+Ext", False), ("", False), ("Today", False)])
 def test_p9_an_order_that_trades_at_once_is_never_working(term, at_once):
     ticket = [row("QQB.US", Qty="10", **{"Zone Low": "53", "Zone High": "56", "Entry": "55", "Stop": "50"})]
     tail = lambda first: (first + ", " + term).rstrip(", ")  # noqa: E731
@@ -941,6 +941,86 @@ def test_p10_an_order_is_cut_only_when_its_sales_fit_what_is_left(sales, held, c
             p, said = d["picks"][0], told(d, "QQB.US")
             assert (bool(p.get("order_excess")), bool(p.get("cut_waits"))) == (cut, not cut) and d["cash_left"] == (37.5 if cut else 1725) and ("Buy 10 QQC.US" in told(d, "QQC.US")) is cut
             assert ("Until then it counts at all its 12 shares" in said and "Until then it counts at all its 12 shares" in tap._pick_decision(p)[1]) is not cut and ("educe the" in said or "ancel the" in said) is cut
+
+
+# ---------------------------------------------------------------- P11: the review of c6b96f45 - what two rows both establish, words that are no terms, a verdict that outlives its session, and a limit in doubt
+WHOLE_STOP = {"side": "SELL", "order_type": "STOP_LIMIT", "limit_price": "89", "total_shares_qty": "10", "cum_shares_qty": "5", "remaining_shares_qty": "5", "primary_description": "Sell 10 QQA", "secondary_description": "STP LMT 90 89, GTC",
+              "order_status": "NEW"}
+LESS = {  # the second reading of it, and whether what both say makes them two orders
+    "alike": ({}, False), "no side": ({"side": None}, False), "no kind": ({"order_type": None}, False), "no limit field": ({"limit_price": None}, False), "a limit of nought": ({"limit_price": 0}, False), "no total": ({"total_shares_qty": None}, False),
+    "no total, what is left is named": ({"total_shares_qty": None, "primary_description": "Sell 5 QQA"}, False), "no fills": ({"cum_shares_qty": None}, False), "nothing left": ({"remaining_shares_qty": "0", "cum_shares_qty": "10"}, False),
+    "no total, no fills": ({"total_shares_qty": None, "cum_shares_qty": None}, False), "no term": ({"secondary_description": "STP LMT 90 89"}, False), "no second description": ({"secondary_description": ""}, False), "cancelled": ({"order_status": "CANCELLED"}, False),
+    "another trigger": ({"secondary_description": "STP LMT 91 89, GTC"}, True), "another limit": ({"limit_price": "88", "secondary_description": "STP LMT 90 88, GTC"}, True), "another size": ({"total_shares_qty": "12", "cum_shares_qty": "7", "primary_description": "Sell 12 QQA"}, True),
+    "another term": ({"secondary_description": "STP LMT 90 89, Day"}, True), "another kind": ({"order_type": "STOP", "limit_price": None, "secondary_description": "STP 90, GTC"}, True), "another share": ({"primary_description": "Sell 10 QQC"}, True)}
+
+
+@pytest.mark.parametrize("name", list(LESS))
+def test_p11_two_readings_are_two_orders_only_by_a_term_that_both_establish(name):
+    less, two = LESS[name]
+    for number in ({}, {"order_id": 7}):
+        a, b = dict(WHOLE_STOP, **number), dict(WHOLE_STOP, **less)
+        for rows in ([a, b], [b, a]):
+            cap = capture(*rows)
+            assert bool(cap["stops"].get("QQA.US")) is two and bool(cap["stops_unsure"].get("QQA.US")) is not two, (name, number)
+    bare = {"limit_price": None, "total_shares_qty": None, "primary_description": "Sell 5 QQA"}                                   # neither has the field: the description and the sum of the parts say it
+    for other, apart in (({}, False), ({"secondary_description": "STP LMT 90 88, GTC"}, True), ({"cum_shares_qty": "7"}, True)):
+        assert bool(capture(dict(WHOLE_STOP, **bare), dict(WHOLE_STOP, **dict(bare, **other)))["stops"].get("QQA.US")) is apart, other
+    a, b = dict(WHOLE_STOP, order_id=7), dict(WHOLE_STOP, order_id="007", **less)            # one number: only another share is another order
+    assert bool(capture(a, b)["stops"].get("QQA.US")) is (name == "another share")
+    assert capture(dict(a, client_id="1"), dict(b, client_id=1.0))["stops"].get("QQA.US") is None or name == "another share"
+
+
+@pytest.mark.parametrize("words_,whole", [
+    ("GTC", True), ("Good Till Cancelled", True), ("Good Till Cancel", True), ("Day", True), ("Day, GTC", True), ("GTC, Sell", True), ("Cancelled", False), ("GTC, CANCELLED", False), ("Good Till Cancelled, cancelled", False), ("GTC, PENDING_CANCEL", False),
+    ("GTC, Pending Submit", False), ("GTC, REJECTED", False), ("GTC, Expired", False), ("GTC, Filled", False), ("GTC, Inactive", False), ("BUY", False), ("GTC, Buy", False), ("GTC, Limit", False), ("GTC, Untransmitted", False), ("GTC, Preview", False), ("Paper", False), ("GTC, Whatever", False), ("GTC, ملغى", False), ("G T C", True),
+    ("GTC, Outside RTH", True), ("GTD", True), ("Day+Ext", True)])
+def test_p11_a_word_that_is_no_term_contradicts_the_row(words_, whole):
+    cap = capture(order(second="STP 90, " + words_))
+    assert (words(cap)[1] == "PASS") is whole and (ep.stop_check("QQA.US", {"ok": True, "stop": 90, "shares": 10}, ep.broker_evidence(cap, AT), {})[0] == "ALIGNED") is whole
+    assert not capture(order(desc="Sell 10 QQA STP 90, BUY", second="STP 90, GTC"))["stops"] and not capture(buy(desc="Buy 10 QQB LMT 55, SELL"), held=())["n_orders"] - 1
+    cap = capture(order(desc="Sell 10 QQA STP 90, " + words_))
+    assert (words(cap)[1] == "PASS") is (words_ in ("GTC", "Good Till Cancelled")) or words_ in ("Good Till Cancel", "GTC, Sell")
+    other = words_.replace("Buy", "SIDE").replace("BUY", "SIDE").replace("Sell", "Buy").replace("SIDE", "Sell")
+    cap = capture(buy(second="Limit 55, " + other), held=())
+    assert (not cap["buys_unsure"] and not cap["unread"]) is whole and dp.capture_cash(cap, 30.0)[0] in (1687.5, None)
+    cap = capture(order(kind="LIMIT", second="Limit 110, " + words_, limit="110"))
+    assert bool(cap["limits"]) is whole
+
+
+@pytest.mark.parametrize("term,after", [("Day", False), ("", False), ("Day/GTC", False), ("GTC", True)])
+@pytest.mark.parametrize("word", ["ALIGNED", "OVER COVERED", "BROKER LOOSER", "NO STOP"])
+def test_p11_the_exit_plans_word_ends_with_the_stop_that_it_was_read_on(term, after, word):
+    first = NIGHT + dt.timedelta(minutes=5)
+    for minutes in (10, 29, 31, 60 * 14):
+        now = NIGHT + dt.timedelta(minutes=minutes)
+        for cap in (capture(order(second=("STP 90, " + term).rstrip(", ")), at=NIGHT, now=now), capture(order(second=("STP 90, " + term).rstrip(", ")), at=NIGHT, now=first)):      # parsed now, or before the close
+            h = dict(lot("QQA.US"), stop_check=word)
+            ev = ep.broker_evidence(cap, now, 30.0, 24.0)
+            seen = tap.settle_stop_word(h, ev, True, 1.0)
+            stands = after or minutes < 30 or word == tap.own_stop_word(h, ev, 1.0)
+            assert seen == ((word, "") if stands else ("", tap.own_stop_word(h, ev, 1.0))) and (stands or seen[1] not in ("ALIGNED", "OVER COVERED", "")), (minutes, seen)
+            assert ev["ended"] == (set() if after or minutes < 30 else {"QQA"})
+    ev = ep.broker_evidence(capture(order(), order(desc="Sell 10 QQB", second="STP 50, Day"), held=(("QQA", 10), ("QQB", 10)), at=NIGHT, now=now), now, 30.0, 24.0)
+    assert ev["ended"] == {"QQB"} and tap.settle_stop_word(dict(lot("QQA.US"), stop_check="ALIGNED"), ev, True, 1.0) == ("ALIGNED", "")      # another share's stop
+    fewer = dict(lot("QQA.US"), stop_check="ALIGNED", qty=8.0)                               # the page counts other shares than the exit plan did: on one capture its word stands
+    assert tap.own_stop_word(fewer, ev, 1.0) == "SHARES DIFFER" and tap.settle_stop_word(fewer, ev, True, 1.0) == ("ALIGNED", "")
+    ev = ep.broker_evidence(capture(order(), order(status="PENDING_CANCEL"), at=NIGHT, now=now), now, 30.0, 24.0)
+    assert ev["unsure"] and not ev["ended"] and tap.settle_stop_word(fewer, ev, True, 1.0) == ("ALIGNED", "")
+
+
+@pytest.mark.parametrize("sales,cut", [
+    ([("L", 6, "NEW"), ("L", 6, "PENDING_CANCEL")], False), ([("L", 6, "PENDING_CANCEL"), ("L", 6, "")], False), ([("L", 6, "NEW"), ("L", 4, "PENDING_CANCEL")], True), ([("S", 10, "NEW"), ("L", 10, "NEW")], True), ([("S", 10, "NEW"), ("L", 6, "PENDING_CANCEL")], False),
+    ([("S", 6, "NEW"), ("S", 6, "PENDING_CANCEL")], False), ([("S", 6, "PENDING_CANCEL"), ("L", 6, "NEW")], True), ([("S", None, "NEW")], False), ([("L", None, "NEW")], False), ([("M", 4, "NEW")], True), ([("M", 6, "NEW"), ("L", 6, "NEW")], False), ([("L", 12, "CANCELLED")], True), ([("L", 6, "NEW"), ("N", 6, "NEW")], False), ([("L", 6, "NEW"), ("N", 4, "NEW")], True), ([("L", 6, "NEW"), ("D", 6, "NEW")], True)])
+@pytest.mark.parametrize("name", ["QQB", "QQB B"])
+def test_p11_every_sale_that_may_be_of_a_kind_counts_with_it(sales, cut, name):
+    kinds = {"L": {"kind": "LIMIT", "second": "Limit 70, GTC", "limit": 70}, "S": {"second": "STP 40, GTC"}, "M": {"kind": "MARKET", "second": "Market, GTC"}, "N": {"second": "STP 40, GTC"}, "D": {"second": "STP 40, GTC", "status": "PENDING_CANCEL"}}
+    rows = [order(desc="Sell %s %s" % (n or 12, {"N": "QQE PRC", "D": "QQD"}.get(k, name)), total=n if n else LEFT, rem=n if n else LEFT, **dict({"status": status}, **kinds[k])) for k, n, status in sales]
+    own = ic.security_of(name).replace(".B.US", "-B.US")
+    for pair in ([buy(desc="Buy 12 " + name, total=12, rem=12)] + rows, rows[::-1] + [buy(desc="Buy 12 " + name, total=12, rem=12)]):
+        d = funded(capture(*pair, held=(), cash=1120.0), names=(own, "QQC.US"))[1]
+        third = cut and not any(k == "N" for k, _n, _s in sales)                              # a sale that names no share holds the third purchase back by itself
+        assert d["cash_left"] == (37.5 if third else 2137.5 if cut else 1725) and bool(d["picks"][0].get("order_excess")) is cut and ("Buy 10 QQC.US" in told(d, "QQC.US")) is third
+        assert ("an unknown number of the shares being bought" in told(d, own)) is any(n is None for _k, n, _s in sales)
 
 
 ONE = {"order_id": 1001}

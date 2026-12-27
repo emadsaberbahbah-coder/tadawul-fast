@@ -10,7 +10,8 @@ VERSION 1.16.1 (2026-12-27) - first written 2026-11-11 (1.0.0)
     rule: the broker's "QQA N" is a class of QQA, the workbook's QQA.N is QQA of the New York exchange, and the one was read as
     the other. An order that may be a sale and could not be read is named beside the stop check of the holding that it names, or of
     every one when it names none. A share of another exchange (QQA.C) is no class of the US share, and capture_lots() makes one holding of the
-    broker's spellings of one security (QQA B, QQA-B, QQA/B): its shares added up, at their average weighted by the shares. No stop, target or action rule changes. Rollback: git revert.
+    broker's spellings of one security (QQA B, QQA-B, QQA/B): its shares added up, at their average weighted by the shares. broker_evidence() names the
+    shares of which a stop has ended with its session ("ended"). No stop, target or action rule changes. Rollback: git revert.
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
     split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
@@ -1815,7 +1816,7 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
         return {"ok": False, "late": True,           # "late": readable, and too old for an open session (a reader's cue)
                 "why": "the newest IBKR capture is %.1f h old while the US session is open (limit %.1f h in a "
                        "session)" % (age, session_max_h)}
-    from scripts.ibkr_capture import believed_at, sale_doubt  # noqa: PLC0415 - 1.16.1 [DAY-STOP]
+    from scripts.ibkr_capture import SESSION_OVER, believed_at, sale_doubt  # noqa: PLC0415 - 1.16.1 [DAY-STOP]
     cap = believed_at(cap, now)
     pos: Dict[str, float] = {}
     for sym, q in (cap.get("positions") or {}).items():
@@ -1835,6 +1836,7 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
             unsure.setdefault(key, []).append((None, num(o.get("qty")) or pos.get(key) or 1.0, sale_doubt(o)))
     return {"ok": True, "why": "", "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
             "positions": pos, "stops": stops, "unsure": unsure,
+            "ended": {key for key, rows in unsure.items() if any(why in SESSION_OVER for _px, _q, why in rows)},      # 1.16.1: a word that was read on them before their session closed is over
             "closed": set(_their_key(sym) for sym in (cap.get("closed_today") or {}))}
 
 
