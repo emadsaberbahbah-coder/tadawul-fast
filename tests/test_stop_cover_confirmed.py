@@ -41,6 +41,7 @@ Every symbol, price and share count here is invented.
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import re
 from pathlib import Path
@@ -73,8 +74,11 @@ def _env(monkeypatch):
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
 
+NUMBER = itertools.count(1)                                       # every order that is made has its own (ibkr_capture 1.6.0)
+
+
 def stop(sym, price, total, status="NEW", rem="same", cum="0", typ="STOP", side="SELL"):
-    o = {"order_id": 7, "order_type": typ, "side": side, "total_shares_qty": str(total),
+    o = {"order_id": next(NUMBER), "order_type": typ, "side": side, "total_shares_qty": str(total),
          "primary_description": "%s %s %s" % ("Sell" if side == "SELL" else "Buy", total, sym),
          "secondary_description": "STP %s, GTC" % price if price is not None else "GTC"}
     if status is not None:
@@ -600,9 +604,10 @@ def test_t3_every_other_stop_step_is_preceded_by_one_verify_step():
     assert [s["do"] for s in steps] == [want, "Raise the stop on QQB.US to 50.00 for all 20 shares."]
     assert steps[0]["kind"] == "verify" and steps[0]["urgency"] == 1.9 and tap.step_kind(steps[0]) == "verify"
     assert steps[0]["levels"] == "plan stop 50.00 · broker stop none confirmed · an order not confirmed"
-    # a sale: the order may be left on shares that are gone - it is still named, after the sale
+    # a sale: 1.20.3 (ibkr_capture 1.6.0) - the order may sell the same shares, so it is checked before the sale, in the sale's own step
     steps = sorted(tap.holding_steps(held("SELL"), 1.0), key=lambda s: s["urgency"])
-    assert [s["do"] for s in steps] == ["Sell all 20 shares of QQB.US.", want]
+    assert len(steps) == 1 and steps[0]["urgency"] == 0 and steps[0]["do"].startswith("First check at IBKR a stop order at 50.00 on 20 share(s) that the capture does not confirm")
+    assert steps[0]["do"].endswith("Then, for the shares that it does not sell: Sell all 20 shares of QQB.US.")
     # fully covered by a confirmed stop, and one more order in doubt: nothing to place, one thing to check
     full = held(broker_stop=50.0, broker_cover=20.0, broker_unsure=[(49.0, 20.0, WHY)])
     steps = tap.holding_steps(full, 1.0)

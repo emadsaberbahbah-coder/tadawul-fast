@@ -3,6 +3,7 @@ day's steps and copies every level from Exit_Plan, _Daily_Plan, Evidence_Board a
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import re
 from pathlib import Path
 
@@ -832,8 +833,11 @@ def test_t8_funding_news_age_optional_reads_and_off(monkeypatch, capsys):
 from scripts import ibkr_capture as ic  # noqa: E402
 
 
+NUMBER = itertools.count(1)                                       # every order that is made has its own (ibkr_capture 1.6.0)
+
+
 def ib_order(desc, typ, side, second, total, limit=None, status="NEW"):
-    o = {"order_status": status, "order_type": typ, "side": side, "total_shares_qty": str(total),
+    o = {"order_id": next(NUMBER), "order_status": status, "order_type": typ, "side": side, "total_shares_qty": str(total),
          "remaining_shares_qty": str(total), "primary_description": desc, "secondary_description": second}
     if limit is not None:
         o["limit_price"] = str(limit)
@@ -1197,7 +1201,9 @@ def test_t13_a_stop_attached_to_a_working_buy_and_no_amount_in_the_log(capsys):
     # Codex P2 on #975: shares stopped at an unread price are not protected at the read price
     assert text(80.17, priced=10.0, unpriced=14.0) == unread
     assert text(80.17, priced=10.0, unpriced=4.0) == "The stop attached at IBKR covers 14 of 24 shares; the plan's stop is 80.17."
-    assert text(80.17, priced=24.0, unpriced=5.0) == "Its stop at 80.17 is attached at IBKR; nothing more to place."
+    # 1.20.3: more is stopped than is held and bought - which of them is meant is to be checked
+    assert text(80.17, priced=24.0, unpriced=5.0) == ("The stop orders at IBKR cover 29 shares, and 24 are held or being bought: check there which of them is meant "
+                                                      "before anything is changed; the plan's stop is 80.17.")
     cap0 = {"stops": {"X.US": [(80.17, 10.0), (None, 14.0), (79.0, 3.0)]}, "positions": {"X.US": 20.0}}
     assert tap.stop_summary(cap0, "X.US") == (79.0, 13.0, 14.0, 20.0) and tap.stop_summary(cap0, "Y.US") == (None, 0, 0, 0.0)
     # the page: a bracket stop on the working buy

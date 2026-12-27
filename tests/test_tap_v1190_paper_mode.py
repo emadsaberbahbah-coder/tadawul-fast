@@ -164,7 +164,7 @@ def test_q7f_no_order_at_the_broker_is_changed_by_a_paper_size(day, orders, want
     for word in ("Cancel the duplicate", "raise it", "reduce it", "Reduce the buy", "Keep one", "keep 24"):
         assert word not in said, word
     if orders == [10.0, 14.0]:                                            # 1.19.1: both parts are named
-        assert "Orders for 24 shares were read at IBKR before the US close: 10 in day orders, 14 in orders that stay." in said
+        assert "Orders for 24 shares were read at IBKR before the US close: 10 in day orders, 14 in other listed orders." in said
     elif want == "stale" and day == sum(orders):
         assert "A day order for" in said
     assert bool(p.get("placed_stale")) is (want == "stale") and bool(p.get("paper_placed")) is (want != "stale")
