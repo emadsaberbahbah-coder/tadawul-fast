@@ -787,7 +787,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
     ("today_action_plan", "1.20.1", "today action plan"),
     ("plan_publication", "1.1.3", "the plan's publication record"),   # 2026-12-23: 1.1.0 the forecast record and the calendar's health are part of a cut
-    ("decision_receipt", "1.0.5", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
+    # 2026-12-27: 1.0.5 -> 1.0.6 (a proof names the run that grants it and each reading of the calendar; a list names the cut that settled it).
+    ("decision_receipt", "1.0.6", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
     ("paper_portfolio", "1.0.0", "the executable paper portfolio (O1)"),
     ("paper_ledger", "1.0.0", "what became of every sealed decision (O1)"),
     ("plan_archive", "1.1.1", "plan archive"),
