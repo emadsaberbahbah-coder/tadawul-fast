@@ -128,6 +128,7 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
     lists = ", ".join("j.sources.%s.day AS %s" % (x, x) for x in R.SOURCES)
     holds = ", ".join("ARRAY(SELECT AS STRUCT JSON_VALUE(d.symbol) AS symbol, JSON_VALUE(d.decision) AS decision FROM UNNEST(JSON_QUERY_ARRAY(j.sources.%s.decisions)) AS d WITH OFFSET AS n "
                       "WHERE JSON_VALUE(d.decision) IN (%s) ORDER BY n) AS %s" % (x, ", ".join("'%s'" % w for w in DECIDES), x) for x in R.SOURCES)
+    settled = ", ".join("STRUCT(IFNULL('settled_by' IN UNNEST(JSON_KEYS(j.sources.%s, 1)), FALSE) AS said, JSON_VALUE(j.sources.%s.settled_by) AS cut_at) AS %s" % (x, x, x) for x in R.SOURCES)
     return ("WITH r AS (SELECT session, row_kind, kind, receipt_id, sha256, UNIX_MICROS(written_at) AS written_at, body FROM `%s.%s.decision_receipts` "
             "WHERE session IN (%s) AND row_kind IN ('body', 'seal', 'proof')), "
             "m AS (SELECT session, ARRAY_AGG(STRUCT(row_kind, kind, receipt_id, sha256, written_at, IF(row_kind = 'proof', body, NULL) AS body) ORDER BY written_at, row_kind, kind, receipt_id) AS marks "
@@ -136,12 +137,12 @@ def basis_sql(project: str, dataset: str, sessions: Sequence[str]) -> str:
             "p AS (SELECT session, r.kind, receipt_id, sha256, r.written_at, TO_HEX(SHA256(r.body)) AS text_sha256, SAFE.PARSE_JSON(r.body, wide_number_mode=>'round') AS j "
             "FROM r JOIN n USING (session, receipt_id, sha256) WHERE r.row_kind = 'body'), "
             "b AS (SELECT session, ARRAY_AGG(STRUCT(kind, receipt_id, sha256, written_at, text_sha256, STRUCT(j.session AS session, j.class AS class, j.kind AS kind, j.built_at AS built_at, "
-            "STRUCT(%s) AS days, STRUCT(%s) AS holds) AS said, j.evidence.publication AS publication, j.evidence.calendar_now AS calendar_now, j.code.commit AS commit, %s, STRUCT(%s) AS settings) ORDER BY written_at, receipt_id) AS bodies FROM p GROUP BY session), "
+            "STRUCT(%s) AS days, STRUCT(%s) AS holds) AS said, j.evidence.publication AS publication, j.evidence.calendar_now AS calendar_now, STRUCT(%s) AS settled, j.code.commit AS commit, %s, STRUCT(%s) AS settings) ORDER BY written_at, receipt_id) AS bodies FROM p GROUP BY session), "
             "o AS (SELECT ARRAY_AGG(DISTINCT CAST(session AS STRING) ORDER BY CAST(session AS STRING)) AS proved FROM `%s.%s.decision_receipts` WHERE row_kind = 'proof' AND STARTS_WITH(kind, '%s') "
             "AND session >= DATE '%s'), "
             "t AS (SELECT day, TO_JSON_STRING(STRUCT(CAST(day AS STRING) AS session, m.marks AS marks, b.bodies AS bodies, o.proved AS proved)) AS basis "
             "FROM UNNEST([%s]) AS day CROSS JOIN o LEFT JOIN m ON m.session = day LEFT JOIN b ON b.session = day) "
-            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, holds, picked, given, project, dataset, R.REHEARSAL, first, days))
+            "SELECT basis, TO_HEX(SHA256(basis)) AS sha256 FROM t ORDER BY day" % (project, dataset, days, lists, holds, settled, picked, given, project, dataset, R.REHEARSAL, first, days))
 
 
 def arms_sql(project: str, dataset: str, formation: str) -> str:
@@ -175,8 +176,8 @@ def pass_fault(p: Dict[str, Any], pair: Sequence[Dict[str, Any]], commits: Seque
     """PURE: '' when that row proves that the rehearsal of these two rows (the weekly reading's, score v6's) was completed, else why it does not. It is held
     to all that selection_arms.keep_pass() promises and the export can show: it names both rows by id and digest; it is of their run and commit of this
     repository, with an attempt; its digest is that of what it binds; one commit row says of it that BigQuery's job for it ended, and was made itself,
-    before the week's entry opened; its load ended after those of the two rows, and no later than it was read back; it was made after the two rows
-    were there; each of the three has one row and one commit row. The two of a rehearsal that stopped at its own last check look the same (P1-2 of
+    before the week's entry opened; the weekly row's load ended first, then score v6's, then its own, on BigQuery's clock, and no later than it was read back; it was made after the
+    rehearsal began and after both rows were read back, on the runner's, and all of that was before the open; each of the three has one row and one commit row. The two of a rehearsal that stopped at its own last check look the same (P1-2 of
     ChatGPT's review of ebb87771), so exactly one completion has to speak of it as well, the row that is written after that check: with a digest of
     its own, the words of the commit row that is stored, the run and the commit of the pass, made after the read-back, and there before the entry
     opened by the runner's clock and by the last change of the completions of that week (`touched`)."""
@@ -199,9 +200,15 @@ def pass_fault(p: Dict[str, Any], pair: Sequence[Dict[str, Any]], commits: Seque
     loads = [c for w in pair for c in commits if c["run"] == w["run"]]
     if sorted((c["run"], c["payload_sha256"]) for c in loads) != sorted((w["run"], w["payload_sha256"]) for w in pair):
         return "a record of it has no commit row, or more than one"
-    there, loaded = max(R._micros(w["made_at"]) for w in pair), max(R._micros(c["ended_at"]) for c in loads)
-    # BigQuery's two ends are of one clock, and so are the runner's: only between the two is there an allowance
-    if not (end >= loaded and made - SKEW <= end <= read + SKEW and read >= made >= max(there, loaded) - SKEW):
+    if any(R._micros(c["made_at"]) >= opens for c in loads):
+        return "a record of it was not read back before the entry opened"
+    of = {c["run"]: c for c in loads}
+    ends = [R._micros(of[w["run"]]["ended_at"]) for w in pair]
+    # the runner's times of score v6's row are those of the rehearsal's beginning and one second (BETWEEN): the two passes have one moment each, not a clock read anew
+    begun = [weekly["made_at"], of[weekly["run"]]["made_at"]], [own["made_at"], of[own["run"]]["made_at"]]
+    ran = max(*(R._micros(x) for x in begun[0]), *(R._micros(x) - BETWEEN for x in begun[1]))
+    # BigQuery's times are of one clock, and the runner's of another: only between the two is there an allowance
+    if not (ends[0] <= ends[1] <= end and ran <= made <= read and made - SKEW <= end <= read + SKEW and made >= ends[1] - SKEW):
         return "its times are out of order"
     its = [c for c in done if c["pass_run"] == p["run"]]
     if len(its) != 1 or sum(1 for c in done if c["run"] == its[0]["run"]) != 1:
@@ -217,7 +224,7 @@ def pass_fault(p: Dict[str, Any], pair: Sequence[Dict[str, Any]], commits: Seque
     said = R._micros(c["made_at"])
     if touched is None or max(said, touched) >= opens:
         return "its completion was not there before the entry opened"
-    return "" if said >= read and touched >= said - SKEW else "the times of its completion are out of order"
+    return "" if said >= read and touched >= max(end, said - SKEW) else "the times of its completion are out of order"
 
 
 def arms_of(row: Any, now: Optional[_dt.datetime] = None, repository: Optional[str] = None) -> Tuple[Dict[str, str], str]:
@@ -363,29 +370,62 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     if any(made_with(made[x]) != made_with(first) for x in of.values()):
         return None, "the lists of %s were decided by receipts with other code or other settings" % day
     return dict(made_with(first), session=day, parts={x: {"receipt_id": rid, "sha256": made[rid]["sha256"]} for x, rid in of.items()}, days=days, proved=proved,
-                evidence={x: {k: made[rid].get(k) for k in ("publication", "calendar_now")} for x, rid in of.items() if x in R.SOURCES}), ""
+                evidence={x: dict({k: made[rid].get(k) for k in ("publication", "calendar_now")}, settled=(made[rid].get("settled") or {}).get(x), by=granted(said.get("marks") or [], day, x, rid, made[rid]["sha256"]))
+                          for x, rid in of.items() if x in R.SOURCES}), ""
+
+
+def granted(marks: Sequence[Dict[str, Any]], day: str, source: str, receipt_id: str, sha256: str) -> Optional[Dict[str, Any]]:
+    """PURE: what the proof that gave this list its authority says of the run that wrote it ("by": decision_receipt 1.0.6), or None: when it says nothing, or when
+    more than one proof can be the first. The first is the one that qualified - by the receipt's own rule, _read_at() - and was written before all others."""
+    mine = []
+    for m in marks:
+        if m["row_kind"] == "proof" and (m["kind"], m["receipt_id"], m["sha256"]) == (R.REHEARSAL + source, receipt_id, sha256):
+            at = R._micros(m["written_at"])
+            if R._read_at({"body": m.get("body"), "written_at": at}, day) is not None:
+                mine.append((at, str(m["body"])))
+    first = [body for at, body in mine if at == min(x[0] for x in mine)]
+    said = json.loads(first[0]).get("by") if len(first) == 1 else None
+    return said if isinstance(said, dict) else None
 
 
 def rests_on(r: Dict[str, Any], frozen: Dict[str, Any]) -> List[str]:
     """PURE: what of the evidence that decided this rehearsal the registry to be frozen would not take. The code and the settings that made_with() reads are
-    of five places in a receipt; the decision rests on more: the page of the rebound list as it was read AT THE CUT, the calendar as it stood when the
-    main list was authorized, every look since the cut, and an empty cut of before that had settled a list already (P1-1 of ChatGPT's review of
-    ebb87771: with an empty cut of four picks and a later one of three the frozen system bought where the rehearsal had decided NO BUY). Asked are the
-    receipt's own rules, once as in the rehearsal and once under `frozen`: a list has to be settled by the same cut, and one that is settled
-    by none must have no fault that the draft did not find. r["evidence"]: of each list that was decided, the record and the calendar of the
-    receipt that decided it."""
+    of five places in a receipt; the decision rests on more: the page of the rebound list as it was read AT THE CUT, every look since the cut, an empty
+    cut of before that had settled a list already (P1-1 of ChatGPT's review of ebb87771: with an empty cut of four picks and a later one of three the
+    frozen system bought where the rehearsal had decided NO BUY), and what was read after the receipt was built, until its proof (P1-1 of its review of
+    d3cfbc1d). r["evidence"]: of each list that was decided, the record and the calendar of the receipt that decided it, which cut settled it
+    ("settled") and whose run proved it ("by"). Asked are the receipt's own rules, once as in the rehearsal and once under `frozen`.
+    WHO GRANTED IT: the proof names the very receipt that it proves; a run that completed the seal of another one had evidence that is not in the store.
+    ON WHICH CALENDAR: each reading of the run that granted the main list - the receipt's, the seal's and the proof's at least - is of the
+    settings and the files to be frozen.
+    BY WHICH CUT: the one that the receipt names. The rule cannot be asked again here which one it was: it goes by the rights that the session before
+    had proved (P1-2 of the same review). That cut, or the day's own, has to pass under `frozen` as it did.
+    What is missing or says two things is no evidence: such a rehearsal does not count for the freeze, whatever it is for a reader of its decision."""
     out: List[str] = []
     day, plain = _dt.date.fromisoformat(r["session"]), {"status": "draft"}
+    calendar_of = R.made_by({"producer": {"files": {f: (frozen.get("parents") or {}).get(f) for f in plan_publication.PRODUCERS["calendar_sync"]}, "settings": (frozen.get("settings") or {}).get("calendar_sync")}})
     for x in sorted(k for k in r.get("parts") or {} if k in R.SOURCES):
         held = (r.get("evidence") or {}).get(x) or {}
-        record, since = held.get("publication"), held.get("calendar_now")
+        record, since, by, chose = held.get("publication"), held.get("calendar_now"), held.get("by"), held.get("settled")
         if not isinstance(record, dict) or not record.get("cut"):
             out.append("%s: the plan's record is not in the basis" % x)
             continue
-        then, now_ = (R.settled(record, day, reg).get(x) for reg in (plain, frozen))
-        if then != now_:
-            out.append("%s: an earlier cut that settled it was made with other settings or other code" % x)
-        if then is not None:
+        if not isinstance(by, dict):
+            out.append("%s: no single first proof says whose run granted it" % x)
+        elif (by.get("receipt_id"), by.get("sha256")) != (r["parts"][x].get("receipt_id"), r["parts"][x].get("sha256")):
+            out.append("%s: it was granted by the run of another receipt" % x)
+        elif x == "primary" and (not isinstance(by.get("calendar"), list) or len(by["calendar"]) < 3 or any(d != calendar_of for d in by["calendar"])):
+            out.append("%s: a reading of the calendar that it was granted on is not there, or is of other settings or other code" % x)
+        if not isinstance(chose, dict) or chose.get("said") is not True:
+            out.append("%s: the receipt does not say which cut settled it" % x)
+            continue
+        if chose.get("cut_at") is not None:
+            named = [e for e in [*(record.get("earlier") or []), *([record["stood"]] if record.get("stood") else [])] if str((e.get("cut") or {}).get("at")) == chose["cut_at"]]
+            alone = dict(record, earlier=named, stood=None)
+            if len(named) != 1 or R.settled(alone, day, plain).get(x) != chose["cut_at"]:
+                out.append("%s: the cut that the receipt names for it is not one that settled it" % x)
+            elif R.settled(alone, day, frozen).get(x) != chose["cut_at"]:
+                out.append("%s: an earlier cut that settled it was made with other settings or other code" % x)
             continue
         made = record["cut"]
         more = [w for w in R.cut_faults(record, frozen, None) if w not in R.cut_faults(record, plain, None)]

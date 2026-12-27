@@ -103,7 +103,7 @@ def frozen(tmp_path, receipt):
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / f, root / f)
     store = S.T.Store(SEAL)
-    assert R.record(store, receipt, "1") == "sealed"
+    assert Z.record(store, receipt, "1") == "sealed"
     said, why = F.receipt_of(Z.asked(S.stored(store), DAY.isoformat())[0])    # what the store holds of the rehearsal, by the freeze's own query
     assert why == ""
     new, why = F.freeze(draft, [said], ROOT, Z.NOW, Z.PASSED, Z.ARMS, Z.was)
@@ -253,7 +253,7 @@ def test_c6_the_first_day_of_record_from_the_freeze_to_the_ledger(monkeypatch, t
     first, _b = the_day(monkeypatch, tmp_path, by)
     again, _b = the_day(monkeypatch, tmp_path, by, frozen(tmp_path, first))
     store = S.T.Store(SEAL)
-    assert again["class"] == "of record" and R.record(store, again, "1") == "sealed" and R.decision_of(S.stored(store), DAY.isoformat()) is not None
+    assert again["class"] == "of record" and Z.record(store, again, "1") == "sealed" and R.decision_of(S.stored(store), DAY.isoformat()) is not None
     assert R.decision_of(S.stored(store), DAY.isoformat(), True) is None      # and no rehearsal
     bars = lambda evening: [{"source": "deep", "symbol": s, "date": d.isoformat(), "open": 49.0, "high": 49.5, "low": 48.5, "close": 49.0, "adj_close": 49.0, "volume": 1e6}  # noqa: E731
                             for s in ("QQA.US", "QQB.US", L.SPY) for d in Q.DAYS if d <= evening]
@@ -583,7 +583,10 @@ def test_c9_a_write_that_failed_leaves_the_freeze_without_its_rehearsal(monkeypa
     draft = registry_draft.data()
     draft["starts"]["freeze_window"]["from"] = "2026-12-28T21:00:00Z"          # on the evening of this one day; the registered window begins after the session of the 30th
     new, no = F.freeze(draft, [got] if got else [], ROOT, dt.datetime(2026, 12, 28, 21, 5, tzinfo=UTC), Z.PASSED, Z.ARMS, Z.was)
-    assert (new is not None) is whole, (why, no)
+    own = whole and Z.by_itself(S.stored(w.store, on(ROAD)), on(ROAD))
+    assert (new is not None) is own, (why, no)                                # a later step completed another one's seal or proof: the decision stands, and the freeze has not the evidence of the run that granted it
+    if whole and not own:
+        assert all("it was granted by the run of another receipt" in x for x in no)
     if not whole:
         assert "no rehearsal of 2026-12-28 counts" in why or "the rehearsal of 2026-12-28, which the registry designates, did not decide every list that is on" in " | ".join(no)
         assert R.klass_of(R.registry_stamp(ROOT), ROOT, dt.date(2027, 1, 4)) == "rehearsal"

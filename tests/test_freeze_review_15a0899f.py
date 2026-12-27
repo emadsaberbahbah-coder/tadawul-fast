@@ -1,7 +1,7 @@
 """ChatGPT's review suite of 15a0899f (26 Dec 2026, 10 of its 12 cases failed there). Its own word: "When replacing the basis interface, adapt its positive
 controls to provide the genuine proved export. Preserve the interrupted-store cases." So the basis is what the store itself proves of the session
 (freeze_registry.receipt_of on the rows of the query), the day is the one that the registry designates, and the prerequisites have the runs
-that the store names for them. The cases, their inputs and what they expect are the reviewer's."""
+that the store names for them. Since the review of d3cfbc1d a proof carries the calendar's readings of its run, so the receipt is recorded as the step records it (Z.record). The cases, their inputs and what they expect are the reviewer's."""
 import json
 import shutil
 
@@ -22,9 +22,9 @@ def test_store(monkeypatch, tmp_path, cut):
     store = S.T.Store(SEAL, (cut, "after"))
     if cut:
         with pytest.raises(ConnectionError):
-            R.record(store, doc, "1")
+            Z.record(store, doc, "1")
     else:
-        R.record(store, doc, "1")
+        Z.record(store, doc, "1")
     rows = S.stored(store)
     proved = R.decision_of(rows, DAY.isoformat(), True)
     assert bool(proved) == (cut is None)
@@ -39,7 +39,7 @@ def test_producer(monkeypatch, tmp_path):
     doc, _ = the_day(monkeypatch, tmp_path, {})
     doc["evidence"]["publication"]["cut"]["files"].pop("scripts/daily_plan.py")
     store = S.T.Store(SEAL)
-    assert R.record(store, json.loads(R.canonical(doc)), "1") == "sealed"
+    assert Z.record(store, json.loads(R.canonical(doc)), "1") == "sealed"
     basis, why = basis_of(S.stored(store))
     assert why == "" and F.freeze(REG_OF_THE_DAY, [basis], ROOT, NOW, PASSED, ARMS, was)[0] is None
 
