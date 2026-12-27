@@ -4,6 +4,10 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.3 (2026-12-27)
+  1.20.3: [DAY-STOP] what the page and the day's receipt are given of the broker keeps the time in force of a stop and what is
+    not stated of a purchase (scripts/ibkr_capture.py 1.6.0: "day_stops", "buys_unsure"). A stop that was a day order is no
+    cover once its session has closed, whichever of the two reads it. Rollback: git revert.
 v1.20.2 (2026-12-25)
   1.20.2: [CALENDAR-WORDS] A NAME THE CALENDAR HOLDS BACK IS SAID TO WAIT FOR THE CALENDAR (found on 25 Dec 2026 in a review of the whole
     workbook). Since daily_plan 1.38.0 "not ready:" opens two kinds of reasons: no score or no target on the main page, and a next
@@ -720,7 +724,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.20.2"
+__version__ = "1.20.3"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -2774,7 +2778,8 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         out["quiet"] = bool(now is not None and isinstance(at, _dt.datetime) and at.tzinfo is not None
                             and us_shut_since(at, now))                  # 1.19.1: one reading of an open session
         return out
-    from scripts.ibkr_capture import reserved_usd, stop_cover  # noqa: PLC0415
+    from scripts.ibkr_capture import believed_at, reserved_usd, stop_cover  # noqa: PLC0415
+    cap = believed_at(cap, now) if now is not None else cap              # 1.20.3 [DAY-STOP]
     picks = set(p["symbol"] for p in (plan["picks"] if plan.get("is_today") else []) if p["status"] == "OPEN")
     usd = min(x for x in (cap.get("cash_usd"), cap.get("settled_usd")) if x is not None)
     held_back, complete = reserved_usd(cap, picks)
@@ -4493,7 +4498,7 @@ def leave_receipt(d: Dict[str, Any], ledger: Sequence[Sequence[Any]], now: _dt.d
         from scripts.daily_plan import _read  # noqa: PLC0415
         today = now.astimezone(RIYADH).date().isoformat()
         grid = [list(r) for n, r in enumerate(ledger) if n == 0 or (r and text(r[0])[:10] == today)]      # with its header, as the workbook gave it
-        cap = {k: (capture or {}).get(k) for k in ("ok", "reason", "name", "as_of", "positions", "stops", "limits", "buys", "stops_unsure", "unread", "day_buys")}
+        cap = {k: (capture or {}).get(k) for k in ("ok", "reason", "name", "as_of", "positions", "stops", "limits", "buys", "stops_unsure", "unread", "day_buys", "day_stops", "buys_unsure")}
         cap["sha256"] = dr.digest(dr.canonical(capture)) if capture and capture.get("ok") else None
         def tab(name: str, rng: str) -> List[List[Any]]:
             """Each of these is evidence of one thing: one that cannot be read takes nothing from the others."""

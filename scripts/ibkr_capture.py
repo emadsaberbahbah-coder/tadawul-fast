@@ -2,7 +2,27 @@
 """
 scripts/ibkr_capture.py - the latest read-only IBKR capture, for the plan pages
 ================================================================================
-VERSION 1.5.1 (2026-12-17) - first written 2026-11-13 (1.0.0)
+VERSION 1.6.0 (2026-12-27) - first written 2026-11-13 (1.0.0)
+
+1.6.0 [PROOF-OF-SALE]: WHAT AN ORDER IS HAS TO BE SAID BY ITS OWN ROW (ChatGPT's review of ef1a6536: a purchase, or an
+order of no known side, could stand as the protection of a holding; so could the order of another share class, and a day
+order of a session long closed; and a working purchase of an unknown size released the cash that it holds).
+  - THE SIDE. The word is read without its spaces: "BUY " was no BUY and went the way of the sales. Only BUY and SELL are
+    sides, and the row's two words, its field and its description, may not contradict each other. An order of any other
+    side is "unread": it may be a purchase, so it holds cash, and it covers nothing.
+  - THE NAME is the whole of what the description says after the shares: "Sell 10 QQA B" is an order of QQA.B and was read
+    as one of QQA. A description that names no plain share (an option, words) is unread as well.
+  - THE SHARES LEFT. Nothing left is nothing left only where the row says 0. A purchase with no readable size, or with a
+    remainder that is no number, was passed over in silence and its cash was free; it is unread now, with no size, and
+    reserved_usd() is incomplete: the plan pages' path for an order whose cash is not known. A purchase whose row gives its
+    whole size alone still holds that, and is listed under "buys_unsure". A sell stop whose remainder is no number is
+    not confirmed.
+  - THE TIME IN FORCE. A stop that is a day order, or whose time in force is not stated, stands in "stops" and beside it in
+    "day_stops": {SYM: [(price, shares, "DAY" or "")]}. It is cover until its session closes and not after: believed_at(cap,
+    now) moves it to "stops_unsure" once a US session has closed since the capture (scripts/us_sessions.py, half days
+    included). parse() does so for its own time, and each reader asks again for the time at which it judges. A stop that
+    reads GTC is cover across a close, as before. No order at the broker is touched by any of this.
+Every other key and value is that of 1.5.1. Rollback: revert.
 
 1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER
 (joint review by ChatGPT and Claude, 17 Dec 2026, exits of the holdings). IBKR's
@@ -149,7 +169,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "1.5.1"
+__version__ = "1.6.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -167,9 +187,13 @@ _DONE_RE = re.compile(r"^(FILLED|(API_?)?CANCELL?ED|EXPIRED|INACTIVE|REJECTED)$"
 # 1.5.1: an exact allowlist on the status reduced to its letters ("Partially Filled" -> PARTIALLYFILLED,
 # "Pre-Submitted" -> PRESUBMITTED); a status that only contains one of these words (NOT_WORKING) is not cover.
 _WORKING_STATUSES = frozenset({"NEW", "SUBMITTED", "PRESUBMITTED", "WORKING", "PARTIALLYFILLED", "REPLACED"})
-_DESC_RE = re.compile(r"^(buy|sell)\s+[\d,\.]+\s+(\S+)", re.I)
+_DESC_RE = re.compile(r"^\s*(buy|sell)\s+[\d,\.]+\s+(\S.*?)(?:\s+(?:stp|stop|lmt|limit|mkt|market|moc|loc|mit|lit|rel|trail\w*)(?:\s.*)?)?\s*$", re.I)
+_SHARE_RE = re.compile(r"[A-Z0-9][A-Z0-9.\-]*(?: (?:[A-Z]|PR ?[A-Z]|WS|RT|UN))?", re.I)      # 1.6.0: a share as the broker names it, "QQA", "QQA B" or "QQA PRC", and no more
 _STP_RE = re.compile(r"STP\s+(?:LMT\s+)?([\d,]*\.?\d+)", re.I)
 _DAY_RE = re.compile(r"(?:^|[,;\s])day\s*$", re.I)        # 1.1.0: "Limit 28.20, Day" - the time in force comes last
+_GTC_RE = re.compile(r"(?:^|[,;\s])(?:gtc|good[ -]til(?:l)?[ -]cancel(?:l)?ed)\s*$", re.I)      # 1.6.0
+_OVER = {"DAY": "it is a day order, and its session has closed since the capture",
+         "": "its time in force is not stated, and a session has closed since the capture"}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -222,11 +246,14 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
      "lots": {SYM: {"qty", "avg", "ccy"}} (1.3.0: per held symbol, the broker's average price - None unless every
      row carries one - and its currency; "MIXED" when the rows disagree),
      "stops_unsure": {SYM: [(price, qty, why)]} (1.5.0: the sell stops whose row does not confirm a working order
-     with shares left to sell - not cover, and still orders that may sell; "stops" holds the confirmed ones only)}"""
+     with shares left to sell - not cover, and still orders that may sell; "stops" holds the confirmed ones only),
+     "day_stops": {SYM: [(price, qty, "DAY" or "")]} (1.6.0: those of "stops" that are cover until the close alone),
+     "buys_unsure": {SYM: qty} (1.6.0: the working buys whose row does not say what is left of them)}"""
     out: Dict[str, Any] = {"ok": False, "reason": "", "name": name, "as_of": None, "age_h": None, "cash_usd": None,
                            "settled_usd": None, "nav_usd": None, "stock_usd": None, "positions": {}, "stops": {},
                            "limits": {}, "buys": {}, "day_buys": {}, "closed_today": {}, "realized_usd": None,
-                           "n_orders": 0, "lots": {}, "unread": [], "n_unread": 0, "stops_unsure": {}}
+                           "n_orders": 0, "lots": {}, "unread": [], "n_unread": 0, "stops_unsure": {},
+                           "day_stops": {}, "buys_unsure": {}}
     if not isinstance(capture, dict) or str(capture.get("schema")) != SCHEMA:
         out["reason"] = "capture schema not recognised"
         return out
@@ -297,20 +324,18 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
         if _DONE_RE.match(re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip())):
             continue
         m = _DESC_RE.match(str(o.get("primary_description") or ""))
-        if not m:                                                   # 1.4.0: kept from its structured fields
-            rem = _num(o.get("remaining_shares_qty"))
-            qty = rem if rem is not None else _num(o.get("total_shares_qty"))
-            if qty is not None and qty <= 0:
-                continue                                            # nothing left to trade
-            out["unread"].append({"side": str(o.get("side") or "").strip().upper(),
-                                  "type": str(o.get("order_type") or "").strip().upper(),
+        side = _side_of(o.get("side"), m.group(1) if m else "")                      # 1.6.0
+        rem, tot = _num(o.get("remaining_shares_qty")), _num(o.get("total_shares_qty"))
+        qty = rem if rem is not None and rem >= 0 else tot
+        if side == "BUY" and not _blank(o.get("remaining_shares_qty")) and (rem is None or rem < 0):
+            qty = None                                              # 1.6.0: something stands there and is no remainder
+        if qty == 0:
+            continue                                                # the row says that nothing is left to trade
+        qty = qty if qty is not None and qty > 0 else None
+        sym = symbol_of(m.group(2)) if m and _SHARE_RE.fullmatch(m.group(2)) else ""
+        if not side or not sym or qty is None:                      # 1.4.0: kept from its structured fields; 1.6.0: whatever of it is not proved
+            out["unread"].append({"side": side, "type": str(o.get("order_type") or "").strip().upper(),
                                   "qty": qty, "limit": _num(o.get("limit_price"))})
-            continue
-        side = str(o.get("side") or m.group(1)).upper()
-        sym = symbol_of(m.group(2))
-        rem = _num(o.get("remaining_shares_qty"))
-        qty = rem if rem is not None else _num(o.get("total_shares_qty"))
-        if not sym or not qty or qty <= 0:
             continue
         typ = str(o.get("order_type") or "").upper()
         out["n_orders"] += 1
@@ -318,6 +343,8 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
             out["buys"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
             if _DAY_RE.search(str(o.get("secondary_description") or "").strip()):       # 1.1.0
                 out["day_buys"][sym] = out["day_buys"].get(sym, 0.0) + qty
+            if rem is None:                                         # 1.6.0: its whole size, the most that it can still be
+                out["buys_unsure"][sym] = out["buys_unsure"].get(sym, 0.0) + qty
         elif "STOP" in typ or "STP" in typ:
             ms = _STP_RE.search(str(o.get("secondary_description") or ""))
             px = _num(ms.group(1)) if ms else None
@@ -327,13 +354,65 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
                     out["stops_unsure"].setdefault(sym, []).append((px, left, why))
                 else:
                     out["stops"].setdefault(sym, []).append((px, left))
+                    said = _force_of(o)                             # 1.6.0
+                    if said != "GTC":
+                        out["day_stops"].setdefault(sym, []).append((px, left, said))
         elif "LIMIT" in typ or "LMT" in typ:
             out["limits"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
     out["n_unread"] = len(out["unread"])                                            # 1.4.0
     out["as_of"] = at
     out["age_h"] = max(0.0, (now - at).total_seconds() / 3600.0)
     out["ok"] = True
-    return out
+    return believed_at(out, now)                                    # 1.6.0
+
+
+def _blank(v: Any) -> bool:
+    return v is None or not str(v).strip()
+
+
+def _side_of(said: Any, described: str) -> str:
+    """1.6.0 (pure): BUY or SELL when the order's row proves it, else "". Its field and its description may each be missing;
+    a field with another word in it, or two words that contradict each other, prove nothing."""
+    a, b = str(said or "").strip().upper(), described.upper()
+    return "" if a not in ("BUY", "SELL", "") or (a and b and a != b) else a or b
+
+
+def _force_of(o: Dict[str, Any]) -> str:
+    """1.6.0 (pure): the time in force that the order's row states: DAY, GTC, or "" when it states neither."""
+    said = str(o.get("secondary_description") or "")
+    return "DAY" if _DAY_RE.search(said) else "GTC" if _GTC_RE.search(said) else ""
+
+
+def _closed_between(a: _dt.datetime, b: _dt.datetime) -> bool:
+    """1.6.0: a US session closed in (a, b], by the exchange's own table."""
+    from scripts import us_sessions  # noqa: PLC0415
+    d, last = a.astimezone(us_sessions.NEW_YORK).date(), b.astimezone(us_sessions.NEW_YORK).date()
+    while d <= last:
+        h = us_sessions.hours(d)
+        if h and a < _dt.datetime(d.year, d.month, d.day, *h[1], tzinfo=us_sessions.NEW_YORK) <= b:
+            return True
+        d += _dt.timedelta(days=1)
+    return False
+
+
+def believed_at(cap: Dict[str, Any], now: Optional[_dt.datetime]) -> Dict[str, Any]:
+    """1.6.0 PURE: the parsed capture as it can be believed at `now`. A stop of "day_stops" is cover until a US session closes
+    after the capture; from then on it is one of "stops_unsure": it may have ended with its session, and only a later
+    capture says whether it works. The same capture again when no session has closed, or when it holds no such stop; a
+    time that is not known is taken for one after the close. `cap` itself is never changed."""
+    days, at = (cap or {}).get("day_stops") or {}, (cap or {}).get("as_of")
+    at = _time(at) if isinstance(at, str) else at
+    if not days or (at is not None and now is not None and not _closed_between(at, now)):
+        return cap
+    stops = {s: list(rows) for s, rows in (cap.get("stops") or {}).items()}
+    unsure = {s: list(rows) for s, rows in (cap.get("stops_unsure") or {}).items()}
+    for s, rows in days.items():
+        for px, q, said in rows:
+            hit = next((n for n, r in enumerate(stops.get(s) or []) if r[0] == px and r[1] == q), None)
+            if hit is not None:
+                del stops[s][hit]
+                unsure.setdefault(s, []).append((px, q, _OVER.get(said, _OVER[""])))
+    return dict(cap, stops={s: rows for s, rows in stops.items() if rows}, stops_unsure=unsure, day_stops={})
 
 
 def _stop_left(o: Dict[str, Any]) -> Tuple[float, str]:
@@ -344,7 +423,10 @@ def _stop_left(o: Dict[str, Any]) -> Tuple[float, str]:
     rem, tot, cum = (_num(o.get("remaining_shares_qty")), _num(o.get("total_shares_qty")),
                      _num(o.get("cum_shares_qty")))
     why: List[str] = []
-    if rem is not None:
+    if not _blank(o.get("remaining_shares_qty")) and (rem is None or rem < 0):       # 1.6.0
+        left = tot or 0.0
+        why.append("its remaining shares cannot be read")
+    elif rem is not None:
         left = rem
     elif tot is not None and cum is not None:
         left = max(0.0, tot - cum)

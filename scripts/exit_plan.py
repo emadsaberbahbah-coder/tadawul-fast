@@ -2,7 +2,11 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.15.0 (2026-12-23) - first written 2026-11-11 (1.0.0)
+VERSION 1.16.1 (2026-12-27) - first written 2026-11-11 (1.0.0)
+1.16.1 (27 Dec 2026): [DAY-STOP] a stop at the broker that is a day order, or whose time in force is not stated, is cover until
+    its session closes and not after: capture_stops() and broker_evidence() read the capture as it can be believed at
+    their own time (scripts/ibkr_capture.py 1.6.0, believed_at()). After the close it is listed as not confirmed, with the
+    reason. No stop, target or action rule changes. Rollback: git revert.
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
     split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
@@ -591,7 +595,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.16.0"
+__version__ = "1.16.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1750,6 +1754,8 @@ def capture_stops(cap: Optional[Dict[str, Any]], now: _dt.datetime,
     age = (now - cap["as_of"]).total_seconds() / 3600.0
     if age > max_age_h:
         return None
+    from scripts.ibkr_capture import believed_at  # noqa: PLC0415 - 1.16.1 [DAY-STOP]: a day order is no stop after its session
+    cap = believed_at(cap, now)
     out: Dict[str, float] = {}
     for sym, rows in (cap.get("stops") or {}).items():
         prices = [px for px, _q in rows if px]
@@ -1805,6 +1811,8 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
         return {"ok": False, "late": True,           # "late": readable, and too old for an open session (a reader's cue)
                 "why": "the newest IBKR capture is %.1f h old while the US session is open (limit %.1f h in a "
                        "session)" % (age, session_max_h)}
+    from scripts.ibkr_capture import believed_at  # noqa: PLC0415 - 1.16.1 [DAY-STOP]
+    cap = believed_at(cap, now)
     pos: Dict[str, float] = {}
     for sym, q in (cap.get("positions") or {}).items():
         pos[_plain_key(sym)] = pos.get(_plain_key(sym), 0.0) + (num(q) or 0.0)
