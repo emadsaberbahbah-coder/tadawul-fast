@@ -2451,7 +2451,9 @@ def test_l27_what_a_mark_asks_for():
         return [(r["event"], *(json.loads(r["body"]).get(k) for k in ("since", "reached", "interrupted"))) for r in new]
     assert step("2026-12-07", "2026-12-07") == [("absent", "2026-12-07", "2026-12-07", None)] and step("2026-12-08", "2026-12-08") == []      # an ordinary absence is one row
     assert step("2026-12-09", "2026-12-09", True) == [("absent", "2026-12-07", "2026-12-09", True)] and step("2026-12-09", "2026-12-09", True) == []
+    assert step("2026-12-09", "2026-12-09") == []
     assert step("2026-12-10", "2026-12-08") == [] and step("2026-12-10", "2026-12-10") == [("absent", "2026-12-07", "2026-12-10", True)]
     assert step("2026-12-11", "2026-12-11", there=True) == [("answers", "2026-12-07", "2026-12-11", None)]
     assert step("2026-12-14", "2026-12-14") == [("absent", "2026-12-14", "2026-12-14", None)] and step("2026-12-15", "2026-12-15") == []      # a new absence knows nothing of the old interruption
+    assert step("2026-12-15", "2026-12-14", True) == [("absent", "2026-12-14", "2026-12-14", True)] and step("2026-12-15", "2026-12-14", True) == []      # the stop is said, though it asks for no more
     assert step("2026-12-29", "2026-12-29", True) == [("withdrawn", "2026-12-14", "2026-12-29", None)] and step("2026-12-30", "2026-12-30", True) == []

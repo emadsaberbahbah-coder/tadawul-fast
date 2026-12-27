@@ -614,7 +614,7 @@ def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, s
     that was cut off at 6 November dated its own absence, and six answers, 6 November).
     stopped: this run looked at none of it (interrupted()). An absence that such a run is part of asks for evidence through that session; and as long as
     it goes on, a later session that was stopped too, or on which the evidence was looked at and still missing, asks for more: that is one row more of
-    the same absence, with its first day (P1 of ChatGPT's review of bc56c427: a history that ended before the stopped session answered, and the ten sessions began anew)."""
+    the same absence, with its first day; and so is the stop itself, when the absence was an ordinary one until then (P1 of ChatGPT's review of bc56c427: a history that ended before the stopped session answered, and the ten sessions began anew)."""
     far: Dict[Tuple[str, ...], str] = {}
     for r in written:
         if r["row_kind"] not in ("bound", "evidence"):
@@ -630,7 +630,7 @@ def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, s
         elif was["event"] == "answers":
             event, was = "absent", dict(was, since=last_day)
         else:
-            event = "absent" if was["event"] == "absent" and (stopped or was.get("interrupted")) and reached > was["reached"] else ""
+            event = "absent" if was["event"] == "absent" and (stopped or was.get("interrupted")) and (reached > was["reached"] or not was.get("interrupted")) else ""
         if event:
             part = {"interrupted": True} if event == "absent" and (stopped or was.get("interrupted")) else {}
             ref = pf.row_id("O1", "evidence", *key, was["n"] + 1)
