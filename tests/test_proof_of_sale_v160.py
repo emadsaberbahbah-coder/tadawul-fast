@@ -415,7 +415,8 @@ def test_p6_each_side_is_named_by_its_own_rule_and_every_reader_agrees(broker, b
 
 def test_p6_the_exit_plans_own_reading_of_the_stop_goes_by_the_word_of_the_security():
     assert ep._plain_key("QQA.N") == ep._plain_key("QQA.US") == ep._their_key("QQA.US") == "QQA" and ep._their_key("QQA.N") == ep._plain_key("QQA-N.US") == "QQA-N"
-    assert ep._lot_key({"broker_symbol": "QQA.N"}, "QQA.US") == "QQA-N" and ep._lot_key({}, "QQA.N") == "QQA" and ep._plain_key("2222.SR") == "2222-SR"
+    assert ep._lot_key({"broker_symbol": "QQA.N"}, "QQA.US") == "QQA-N" and ep._lot_key({}, "QQA.N") == "QQA" and ep._plain_key("2222.SR") == "2222.SR"
+    assert all(ep._plain_key("QQA." + x) != ep._their_key("QQA." + x) == ep._plain_key("QQA-%s.US" % x) == "QQA-" + x for x in "CFTVNL")      # the letters that name an exchange
     assert ep.book_symbol("QQA.N", ["QQA.US", "QQA-N.US"]) == "QQA-N.US" and ep.book_symbol("QQA.B", ["QQA.US", "QQA.B.US"]) == "QQA.B.US"
 
 
@@ -489,6 +490,169 @@ def test_p6_a_purchase_that_is_not_plain_is_to_be_verified_and_not_called_workin
     said = " ".join(s["do"] for s in p["steps"])
     assert "IBKR lists an order for up to 10 shares. Verify QQB.US before any new buy" in said and "already working" not in said
     assert tap._pick_order(p["picks"][0], "WATCH")[0].startswith("LISTED at IBKR: up to 10 share(s)")
+
+
+# ---------------------------------------------------------------- P7: the review of 80a8b5c7
+SALE = {"side": (("SELL", "sell ", None), ("BUY", "UNKNOWN", 0)),
+        "desc": (("Sell 10 QQA", "Sell 10 QQA STP 90", "Sell 10 QQA STP 90.00, GTC", "Sell 10.0 QQA.US"),
+                 ("Buy 10 QQA", "Sell 20 QQA", "Sell 1,0 QQA", "Sell 10 QQA.", "Sell 10 QQA PRC", "Sell 10 QQA STP 80", "Sell 10 QQA LMT 90", "Sell 10 QQA STP 90, Day", "Sell 10 QQA STP QQC", "10 QQA", "")),
+        "kind": (("STOP", "stp"), ("LIMIT", "STOP_LIMIT", "NOT_STOP", "MARKET", "", None)),
+        "second": (("STP 90.00, GTC", "STP 90; Good Till Canceled"), ("STP 90, MARKET", "TRAILING STOP", "LMT 90, GTC", "STP 9,0, GTC", "STP 90 80, GTC", "STP LMT 90 0, GTC", "STP 0, GTC", "STP GTC 90")),
+        "limit": ((LEFT, "", "0"), ("89", "5,5")),
+        "rem": (("10", 10.0), ("ten", "1,0", "-10", "11", True)), "total": (("10", LEFT), ("5", "x")), "cum": (("0", LEFT), ("6", "-1")),
+        "status": (("NEW", "Pre-Submitted", "REPLACED"), ("NEW?", "", "PENDING_CANCEL", ["NEW"]))}
+PURCHASE = {"side": (("BUY", "buy "), ("SELL", "UNKNOWN", False)),
+            "desc": (("Buy 10 QQB", "Buy 10 QQB LMT 55", "Buy 10 QQB LIMIT 55.00, GTC"), ("Sell 10 QQB", "Buy 20 QQB", "Buy 1,0 QQB", "Buy 10 QQB PRC", "Buy 10 QQB LMT 95", "Buy 10 QQB STP 55", "Buy 10 QQB.", "")),
+            "kind": (("LIMIT", "lmt"), ("MARKET", "STP", "LIMITED", "")), "second": (("Limit 55.00, GTC", "LMT 55 GTC"), ("Limit 95, GTC", "Limit 55, MARKET", "Limit 55 54", "Market, GTC", "Limit 0, GTC")),
+            "limit": (("55", 55.0), ("5,5", "0", "-5", LEFT, "95")), "rem": (("10", 10), ("ten", "11", "1,0", False)), "total": (("10", LEFT), ("5", "x")), "cum": (("0", LEFT), ("6", "-1"))}
+KEEPS_THE_AMOUNT = {("side", x) for x in ("SELL", "UNKNOWN", False)} | {("desc", x) for x in ("Sell 10 QQB", "Buy 10 QQB PRC", "Buy 10 QQB.", "")}       # which share, or which side: what it can cost is known
+
+
+def rows_of(table):
+    """Every whole row by one spelling of each field at a time; and every fault of every field, with each whole spelling of every other field."""
+    first = {k: good[0] for k, (good, _bad) in table.items()}
+    whole = [dict(first, **{k: v}) for k, (good, _bad) in table.items() for v in good]
+    torn = [((f, x), dict(first, **{k: v}, **{f: x}) if k != f else dict(first, **{f: x})) for f, (_g, bad) in table.items() for x in bad for k, (good, _b) in table.items() for v in good]
+    return whole, [(at, f) for at, f in torn if not (at == ("cum", "6") and f["total"] is LEFT)]      # a filled part without a total beside it fits what is left: no contradiction
+
+
+def test_p7_one_statement_that_does_not_fit_takes_the_proof_from_a_stop_everywhere():
+    whole, torn = rows_of(SALE)
+    for f in whole:
+        cap, h = capture(order(**f)), lot("QQA.US")
+        d = page(cap, [h])[1]
+        assert words(cap) == ("PASS", "PASS") and not [s for s in d["steps"] if "IBKR first" in s["do"] or "place one" in s["do"]], f
+        assert ep.stop_check("QQA.US", {"ok": True, "stop": 90, "shares": 10}, ep.broker_evidence(cap, AT), {})[0] == "ALIGNED", f
+    seen = set()
+    for (field, bad), f in torn:
+        cap, h = capture(order(**f)), lot("QQA.US")
+        said = [s["do"] for s in page(cap, [h])[1]["steps"]]
+        assert words(cap)[1] != "PASS", f
+        assert ep.stop_check("QQA.US", {"ok": True, "stop": 90, "shares": 10}, ep.broker_evidence(cap, AT), {})[0] != "ALIGNED", f
+        if not (f["side"] is None and bad == "Buy 10 QQA"):                                 # but one that its whole row calls a purchase, it may sell the shares
+            assert not [s for s in said if ": place one at" in s], f
+        seen.add(field)
+    assert seen == set(SALE) and len(torn) > 900
+
+
+def shown(d, sym="QQB.US"):
+    """(the words beside a symbol in any table of the drawn page, the kinds of its steps)"""
+    return {str(r[1]) for r in tap.page_rows(d, "stamp", "day", dict(T.K, paper=("paper", ""))) if r and r[0] == sym}, {s.get("kind") for s in d["steps"] if s["symbol"] == sym}
+
+
+def test_p7_one_statement_that_does_not_fit_takes_the_proof_from_a_purchase_everywhere():
+    whole, torn = rows_of(PURCHASE)
+    ticket = [row("QQB.US", Qty="10", **{"Zone Low": "53", "Zone High": "56", "Entry": "55", "Stop": "50"})]
+    for f in whole:
+        cap = capture(buy(**f), held=())
+        view, d = page(cap, picks=[pick("QQB.US")])
+        assert words(cap, rows=ticket)[0] == "PASS" and d["picks"][0].get("paper_placed") and (view["complete"], d["cash_left"], dp.capture_cash(cap, 30.0)[0]) == (True, 1687.5, 1687.5), f
+        assert "PLACED" in shown(d)[0] and "verify" not in shown(d)[1], f
+    for (field, bad), f in torn:
+        cap = capture(buy(**f), held=())
+        view, d = page(cap, picks=[pick("QQB.US")])
+        p = d["picks"][0]
+        assert words(cap, rows=ticket)[0] != "PASS" and not p.get("paper_placed") and tap._pick_decision(p)[0] == "WATCH", f
+        assert "WORKING at IBKR" not in tap._pick_order(p, "WATCH")[0] and tap.day_tiles(d, 0, [], [])[1][1] == "0 of 1", f
+        nameless = field == "desc" and bad in ("Buy 10 QQB PRC", "Buy 10 QQB.", "")                             # an order that names no share, or none that is known, is said by itself
+        assert not shown(d)[0] & {"PLACED", "REDUCE ORDER"} and nameless is not ("VERIFY" in shown(d)[0] and shown(d)[1] == {"verify"}), f
+        known = (field, bad) in KEEPS_THE_AMOUNT and type(bad) in (str, bool)
+        assert dp.capture_cash(cap, 30.0)[0] == page(cap)[0]["cash"] == (1687.5 if known else None), (field, bad, f)
+        assert view["complete"] is known and d["cash_left"] == (1687.5 if known else None), (field, bad, f)
+
+
+def test_p7_a_purchase_named_by_an_unread_order_is_not_asked_for_again():
+    def funded(cap, *names):
+        plan = {"is_today": True, "quality": "VERIFIED", "pipeline": [], "picks": [pick(s) for s in names]}
+        view = tap.apply_capture([], plan, cap, 30, AT)
+        return tap.build([], plan, {}, [], T._T17_AGES, dict(T.K, paper=None, order_size=True), extra={"broker": view, "cash": view["cash"]})
+    for side in ("UNKNOWN", "SELL"):
+        d = funded(capture(buy(side=side), held=(), cash=9000.0), "QQB.US", "QQC.US")
+        said = [s["do"] for s in d["steps"]]
+        assert not [s for s in said if s.startswith("Buy 10 QQB.US")] and [s for s in said if s.startswith("Buy 10 QQC.US")]
+        assert "may already buy it" in tap._pick_order(d["picks"][0], "WATCH")[0] and "does not say plainly on which side it is" in " ".join(said)
+    d = funded(capture(buy(rem="ten", total="x"), held=(), cash=9000.0), "QQB.US")             # a purchase of an unknown size: neither its cash nor the pick is free
+    assert d["cash_left"] is None and tap._pick_decision(d["picks"][0])[0] == "WATCH" and "may already buy it" in tap._pick_order(d["picks"][0], "WATCH")[0]
+    twelve = capture(buy(desc="Buy 12 QQB", total="12", rem=LEFT), held=(), cash=1120.0)
+    d = funded(twelve, "QQB.US", "QQC.US")
+    assert d["cash_left"] == 1725 and d["picks"][1]["unfunded"] and not d["picks"][0].get("order_excess")      # all that it can still cost, and no cut that nobody made
+    d = funded(capture(buy(desc="Buy 12 QQB", total="12", rem="12"), held=(), cash=1120.0), "QQB.US", "QQC.US")
+    assert d["picks"][0]["order_excess"] == (12.0, 10)                                       # a plain one is still cut to the plan
+
+
+@pytest.mark.parametrize("fields,proved", [({}, True), ({"limit": LEFT}, True), ({"second": "STP LMT 90 0, GTC", "limit": LEFT}, False), ({"second": "STP LMT 90, GTC", "limit": "0"}, False),
+                                           ({"second": "STP LMT 90, GTC", "limit": "-5"}, False), ({"second": "STP LMT 90, GTC", "limit": "5,5"}, False)])
+def test_p7_the_limit_of_a_stop_limit_is_a_price(fields, proved):
+    cap = capture(order(**dict({"kind": "STOP_LIMIT", "second": "STP LMT 90 89, GTC", "limit": "89"}, **fields)))
+    assert (words(cap)[1] == "PASS") is proved and bool(cap["stops"]) is proved and bool(cap["unread"]) is not proved
+
+
+def test_p7_a_market_order_is_counted_as_before():
+    cap = capture(buy(kind="MARKET", second="Market, Day", limit=LEFT), held=())
+    view, d = page(cap, picks=[pick("QQB.US")])
+    assert view["complete"] and d["cash_left"] == 3750 - 10 * 56 * 3.75 and dp.capture_cash(cap, 30.0)[0] is None and not cap["buys_unsure"]
+    for other in ({"kind": "STOP", "second": "STP 90, GTC", "limit": LEFT}, {"kind": "STOP", "second": "STP 90, GTC", "limit": "0"}):      # a stop names no most that it can pay
+        cap = capture(buy(**other), held=())
+        view, d = page(cap, picks=[pick("QQB.US")])
+        assert cap["buys_unsure"] == {"QQB.US": 10.0} and not view["complete"] and d["cash_left"] is None and tap._pick_decision(d["picks"][0])[0] == "WATCH"
+    assert tap.commit_cost(dict(pick("QQB.US"), placed=[(-5.0, 10.0)])) == tap.commit_cost(dict(pick("QQB.US"), placed=[(0.0, 10.0)])) == 2100.0
+
+
+@pytest.mark.parametrize("fields,stays", [({}, True), ({"side": "UNKNOWN"}, True), ({"side": "UNKNOWN", "second": "Limit 55, Day"}, False), ({"desc": "Buy 10 QQB PRC", "second": "Limit 55, Day"}, False),
+                                          ({"second": "Limit 55, Day/GTC"}, False), ({"second": "Limit 55, Day-GTC"}, False), ({"second": "Limit 55, (Day)"}, False), ({"second": "Limit 55, Today"}, True), ({"second": "Limit 55, IOC"}, True), ({"second": "Limit 55"}, True),
+                                          ({"second": "Limit 55, Day+Ext"}, True), ({"second": "Limit 55, Good Till Canceled"}, True)])
+def test_p7_the_day_of_a_purchase_is_not_lost_with_its_name(fields, stays):
+    cap = capture(buy(**fields), held=(), at=NIGHT)
+    sale = capture(order(desc="Sell 10 QQB PRC", second="STP 90, Day"), order(kind="ODD", second="STP 90, Day"), held=(), at=NIGHT)
+    assert len(sale["unread"]) == 2 and sale["day_buys"] == {} and dp.capture_cash(sale, 30.0, NEXT, True)[0] is not None      # a sale takes no cash
+    assert dp.capture_cash(cap, 30.0, NIGHT, True)[0] == 1687.5 and (dp.capture_cash(cap, 30.0, NEXT, True)[0] is not None) is stays
+
+
+@pytest.mark.parametrize("fields,place", [
+    ({}, False), ({"status": "PENDING_CANCEL"}, False), ({"desc": "Sell 10 QQB STP 40"}, False), ({"desc": "Sell 10 QQB PRC"}, False), ({"side": "UNKNOWN"}, False), ({"status": "CANCELLED"}, True),
+    ({"desc": "Sell 10 QQC", "status": "PENDING_CANCEL"}, True), ({"desc": "Sell 10 QQC STP 40"}, True)])
+def test_p7_the_stop_of_a_working_purchase_may_be_there_already(fields, place):
+    sale = order(**dict({"desc": "Sell 10 QQB", "second": "STP 50, GTC"}, **fields))
+    said = " ".join(s["do"] for s in page(capture(buy(), sale, held=()), picks=[pick("QQB.US")])[1]["steps"])
+    assert ("After it fills, place the stop" in said) is place
+    if fields.get("side") == "UNKNOWN":                                                      # it may be a second purchase as well: the pick itself is to be verified
+        assert "does not say plainly on which side it is" in said
+    else:
+        assert ("Before a stop is placed on it, check at IBKR" in said) is (not place and bool(fields))
+
+
+@pytest.mark.parametrize("fields,cancel,verify", [({}, True, False), ({"status": "PENDING_CANCEL"}, True, False), ({"desc": "Sell 10 QQA STP 80"}, True, False), ({"side": "BUY"}, False, True),
+                                                  ({"desc": "Sell 10 QQA PRC"}, False, True), ({"desc": "Sell 10 QQC STP 80"}, False, False), ({"status": "CANCELLED"}, False, False)])
+def test_p7_an_order_on_a_closed_position_is_cancelled_only_when_it_is_a_sale_of_it(fields, cancel, verify):
+    cap = capture(order(**fields), held=())
+    cap["closed_today"] = {"QQA.US": {"day_pnl_usd": 5.0, "price": 90.0}}
+    h = lot("QQA.US")
+    said = " ".join(s["do"] for s in page(cap, [h])[1]["steps"] if s["symbol"] == "QQA.US")
+    assert ("Cancel it at IBKR" in said, "check at IBKR whether it sells QQA.US" in said, "no stop is working on it" in said) == (cancel, verify, not cancel and not verify)
+    assert ("cancel it at IBKR" in tap._holding_decision(h)[1], "check at IBKR whether it sells" in tap._holding_decision(h)[1]) == (cancel, verify)
+    assert ("to be verified" in tap._holding_order(h, 1.0)) is verify and ("to be checked" in tap._holding_control(h)) is verify
+
+
+@pytest.mark.parametrize("names", [("QQA-B", "QQA B"), ("QQA B", "QQA-B"), ("QQA-B", "QQA.B.US"), ("QQA/B", "QQA B")])
+def test_p7_the_lots_of_one_security_are_one_holding(names):
+    def lots_of(avg, ccy=("USD", "USD"), known=()):
+        cap = capture(held=((names[0], 4), (names[1], 6)))
+        for x, a, c in zip(cap["lots"].values(), avg, ccy):
+            x.update(avg=a, ccy=c)
+        return ep.capture_lots(cap, {}, {}, AT.date(), known)
+    lots, stats = lots_of((50.0, 100.0))
+    assert [(x["shares"], x["entry"], x["cost"]) for x in lots.values()] == [(10.0, 80.0, 800.0)] and stats == {"found": 1, "no_entry": 0, "not_share": 0}
+    lots, stats = lots_of((50.0, None))
+    assert [(x["shares"], x["entry"]) for x in lots.values()] == [(10.0, None)] and stats["no_entry"] == 1        # a part without a price: no average is made up
+    assert not lots_of((50.0, 100.0), ("USD", "CAD"))[0]
+    assert list(lots_of((50.0, 100.0), known=("QQA.B.US",))[0]) == ["QQA.B.US"]
+
+
+@pytest.mark.parametrize("letter", list("CFTVNL"))
+def test_p7_a_share_of_another_exchange_is_no_class(letter):
+    cap = capture(order(desc="Sell 10 QQA " + letter), held=(("QQA " + letter, 10),))
+    lots, stats = ep.capture_lots(cap, {"QQA." + letter: {}}, {}, AT.date())
+    assert list(lots) == ["QQA-%s.US" % letter] and stats["found"] == 1 and not ep.capture_lots(cap, {"QQA-%s.US" % letter: {}}, {}, AT.date())[0]
 
 
 def test_pins_and_ci():

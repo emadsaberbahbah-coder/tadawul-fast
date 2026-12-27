@@ -12,8 +12,10 @@ v1.20.3 (2026-12-27)
     seen here, and the page asked for a second one; the plan's own purchase of such a share was counted as a stranger's. What is
     shown keeps the workbook's spelling, and QQAB.US is another company. [POSSIBLE-SALE] While an order that is or may be a sale could not
     be read, no second stop is asked for on the holding that it names, or on any when it names none: the page asks to check that
-    order first, as it does for a stop that is not confirmed. A purchase whose row does not say plainly what it still buys is
-    listed and to be verified, and not called working. Rollback: git revert.
+    order first, as it does for a stop that is not confirmed. The stop of a working
+    purchase, and a position closed today, are spoken of with the same care. A purchase whose row does not say plainly what it still buys is
+    listed and to be verified: it is called working nowhere, not cut to the plan's size, and counts at all that it can still cost; without
+    a price of its own the cash is not known. A pick that an unread order may already buy is not asked for again. Rollback: git revert.
 v1.20.2 (2026-12-25)
   1.20.2: [CALENDAR-WORDS] A NAME THE CALENDAR HOLDS BACK IS SAID TO WAIT FOR THE CALENDAR (found on 25 Dec 2026 in a review of the whole
     workbook). Since daily_plan 1.38.0 "not ready:" opens two kinds of reasons: no score or no target on the main page, and a next
@@ -1732,12 +1734,19 @@ def commit_cost(p: Dict[str, Any]) -> Optional[float]:
         return pick_cost(p)
     fx = {"USD": PEG, "SAR": 1.0}.get(text(p.get("ccy")).upper())
     top = max(float(p.get("zone_high") or 0.0), float(p.get("price") or 0.0))
-    if not fx or any(px is None and top <= 0 for px, _ in p["placed"]):
+    placed = [(px if px is not None and px > 0 else None, q) for px, q in p["placed"]]      # 1.20.3: a price of zero or below is none
+    if not fx or any(px is None and top <= 0 for px, _ in placed):
         return pick_cost(p)
     if p.get("order_excess"):                                       # 1.10.0: the order is to be cut to the plan's size
-        px = max((px if px is not None else top) for px, _ in p["placed"])
+        px = max((px if px is not None else top) for px, _ in placed)
         return float(p["order_excess"][1]) * px * fx
-    return sum(q * (px if px is not None else top) for px, q in p["placed"]) * fx
+    return sum(q * (px if px is not None else top) for px, q in placed) * fx
+
+
+def _in_doubt(p: Dict[str, Any]) -> bool:
+    """1.20.3 (pure): the order that IBKR lists on the pick is to be verified: a day order read before a close (1.7.0), or one whose row does not say
+    plainly what it still buys. It is not called working anywhere, not cut to the plan's size, and counts at all that it can still cost."""
+    return bool(p.get("placed") and (p.get("placed_stale") or p.get("placed_unsure")))
 
 
 def fund(picks: Sequence[Dict[str, Any]], cash: Optional[float]) -> Optional[float]:
@@ -2204,6 +2213,9 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
         if open_sells_text(h):                                      # Codex P1, #1039
             return "SELL", ("Sold at IBKR today, but a sell order is still working on it: cancel it at IBKR (with no "
                             "shares it can open a short position), then record the sale in the ledger.")
+        if open_doubts_text(h):                                     # 1.20.3
+            return "SELL", ("Sold at IBKR today. The capture also lists %s: check at IBKR whether it sells %s - with no shares it could open a short position - "
+                            "then record the sale in the ledger." % (open_doubts_text(h), h["symbol"]))
         return "SELL", ("Sold at IBKR today: the position is 0 and no stop is working on it - nothing to place. Record "
                         "the sale in the ledger from the broker's confirmation.")
     if owner_holding(h):                                            # 1.14.0 [OWNER-HOLD]
@@ -2339,7 +2351,7 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
             " A buy order for %s shares was read at IBKR: confirm at IBKR what was ordered before any new buy." % fmt(
                 sum(q for _, q in p["placed"]), 0)) if p.get("placed") else "")
     if st == "OPEN" and p.get("qty"):
-        if p.get("placed") and not p.get("placed_stale"):
+        if p.get("placed") and not _in_doubt(p):
             return "WATCH" if p.get("paper_placed") else "BUY", "The buy order is working at IBKR (%s shares); nothing new to place.%s%s" % (
                 fmt(sum(q for _, q in p["placed"]), 0),
                 " The plan's checks under test say wait or not ready (%s)." % caution_text(p) if caution_text(p) else "",
@@ -2370,7 +2382,7 @@ def _holding_control(h: Dict[str, Any]) -> str:
         return "n/a"                                                # no exit rule: nothing here is checked at IBKR
     if h.get("sold_at_broker"):                                     # 1.8.0
         return "VERIFY: sold at IBKR today - %sthe ledger still holds it" % (
-            "a sell order is still working and " if open_sells_text(h) else "")
+            "a sell order is still working and " if open_sells_text(h) else "an order that may sell it is to be checked and " if open_doubts_text(h) else "")
     if one_share_half(h) and not h.get("review_reason"):            # 1.19.0 [SALE-QTY]
         return "VERIFY: a half sale is due on a position without a half"
     return "VERIFY: %s" % h["review_reason"] if h.get("review_reason") else "OK"
@@ -2382,7 +2394,8 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
         return ""
     if h.get("sold_at_broker"):                                     # 1.8.0
         left = open_sells_text(h)
-        return "SOLD at IBKR today (position 0)" + ("; sell order still working: %s" % left if left else "")
+        return "SOLD at IBKR today (position 0)" + ("; sell order still working: %s" % left if left else "") + (
+            "; to be verified: %s" % open_doubts_text(h) if open_doubts_text(h) else "")
     if h.get("at_broker") is False:
         return "not in the IBKR capture"
     if h.get("cover_unknown"):                                      # 1.20.1: a capture that confirms no order now - the same word as the verification
@@ -2433,15 +2446,17 @@ def _pick_order(p: Dict[str, Any], dec: str) -> Tuple[str, Optional[float]]:
         plan = "" if abs(o_qty - p["qty"]) < 1e-6 else " (the plan sized %s)" % fmt(p["qty"], 0)
         if p.get("placed_stale"):
             return "DAY ORDER read before a US close: %s share(s) at %s%s - not confirmed since" % (fmt(o_qty, 0), o_px, plan), o_qty
+        if p.get("placed_unsure"):                                  # 1.20.3
+            return "LISTED at IBKR: up to %s share(s) at %s%s - to be verified there" % (fmt(o_qty, 0), o_px, plan), o_qty
         if p.get("order_excess") and order_duplicate(p["placed"], p["qty"]):      # 1.10.1 [DUPLICATE]
             return "%d WORKING orders at IBKR: %s share(s) at %s - duplicate, keep %s" % (
                 len(p["placed"]), fmt(o_qty, 0), o_px, fmt(p["qty"], 0)), o_qty
         if p.get("order_excess"):                                   # 1.10.0
             return "WORKING at IBKR: %s share(s) at %s - reduce it to the plan's %s" % (
                 fmt(o_qty, 0), o_px, fmt(p["qty"], 0)), o_qty
-        if p.get("placed_unsure"):                                  # 1.20.3
-            return "LISTED at IBKR: up to %s share(s) at %s%s - to be verified there" % (fmt(o_qty, 0), o_px, plan), o_qty
         return "WORKING at IBKR: %s share(s) at %s%s" % (fmt(o_qty, 0), o_px, plan), o_qty
+    if p.get("maybe_placed"):                                       # 1.20.3
+        return "an order that may already buy it could not be read: to be verified at IBKR", None
     return ("NOT PLACED" if dec == "BUY" else ""), None
 
 
@@ -2803,8 +2818,15 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
     shown = {**cap["spelt"], **{security_key(h["symbol"]): h["symbol"] for h in holdings}, **{k: sym for sym, k in picks.items()}}
     usd = min(x for x in (cap.get("cash_usd"), cap.get("settled_usd")) if x is not None)
     held_back, complete = reserved_usd(cap, set(picks.values()))
-    # 1.20.3: a pick's own order is counted at its own price when the buys are funded; one whose price is said in two ways costs what nobody knows
-    complete = complete and not any(px is None for k in picks.values() if cap["buys_unsure"].get(k) for px, _q in cap["buys"].get(k) or [])
+    # 1.20.3: a pick's own order is counted at its own price when the buys are funded; one whose price does not stand costs what nobody knows. (A plain
+    # market order is counted at the highest price that the plan allows, as before.)
+    complete = complete and not any(px is None or px <= 0 for k in picks.values() if cap["buys_unsure"].get(k) for px, _q in cap["buys"].get(k) or [])
+    # [POSSIBLE-SALE] an order that is or may be a sale and could not be read may be the stop of a holding: of the one that it names, or of any
+    unread = [dict(o, key=security_of(o["symbol"]) if o.get("symbol") else "") for o in cap.get("unread") or []]
+    sales = [o for o in unread if sale_doubt(o)]
+
+    def doubts(key: str) -> List[Tuple[Optional[float], float, str]]:
+        return cap["stops_unsure"].get(key, []) + [(None, o.get("qty") or cap["positions"].get(key) or 1.0, sale_doubt(o)) for o in sales if o["key"] in ("", key)]
     # a working buy on another name without a limit price holds an unknown amount: the broker's cash is then not
     # used for the funding check at all (Codex P1, #972) - the page falls back to the cash ledger and says why
     out.update({"used": True, "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
@@ -2817,10 +2839,10 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                 # The capture does not say which order a stop belongs to, so stops are counted against the
                 # shares already held first (Codex P2 x2, #975).
                 "open_stops": {sym: stop_summary(cap, k) for sym, k in picks.items() if cap["stops"].get(k)},
+                "stop_doubts": {sym: doubts(k) for sym, k in picks.items() if k in cap["buys"] and doubts(k)},
+                "maybe_buys": {sym: True for sym, k in picks.items() if any(o["key"] == k and o.get("side") != "SELL" for o in unread)},
                 "unsure_buys": {sym: cap["buys_unsure"][k] for sym, k in picks.items() if cap["buys_unsure"].get(k)},      # 1.20.3: what it still buys is not said plainly
                 "unread": list(cap.get("unread") or [])})                  # 1.11.0: ibkr_capture 1.4.0's unread orders
-    # 1.20.3 [POSSIBLE-SALE]: an order that is or may be a sale and could not be read may be the stop of a holding: of the one that it names, or of any
-    sales = [o for o in cap.get("unread") or [] if sale_doubt(o)]
     if now is not None:                                             # 1.3.2: market-open hours since the capture
         from scripts.consistency_check import open_hours  # noqa: PLC0415
         out["market_h"] = open_hours(cap["as_of"], now)
@@ -2836,12 +2858,11 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         h.pop("closed_at_broker", None)
         h.pop("broker_unread", None)
         h.pop("broker_unsure", None)
+        h.pop("open_doubts", None)
         if h["at_broker"]:
             h["broker_stop"], h["broker_cover"] = stop_cover(cap, key)
-            doubts = cap["stops_unsure"].get(key, []) + [(None, o.get("qty") or cap["positions"][key] or 1.0, sale_doubt(o)) for o in sales
-                                                         if not o.get("symbol") or security_of(o["symbol"]) == key]
-            if doubts:                                              # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242)
-                h["broker_unsure"] = doubts
+            if doubts(key):                                         # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242)
+                h["broker_unsure"] = doubts(key)
             h["broker_qty"] = cap["positions"][key]
             h["broker_unread"] = stop_summary(cap, key)[2]          # 1.11.0 [STOP-UNREAD]
         elif key in closed:
@@ -2851,7 +2872,9 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                                # 1.16.1 [COVER-CONFIRMED]: a stop that is not confirmed may still sell
                                [("stop", px, q) for px, q, _why in cap["stops_unsure"].get(key, [])] +
                                [("limit", px, q) for px, q in cap["limits"].get(key, [])] +
-                               [("order", None, o.get("qty") or 1.0) for o in sales if o.get("symbol") and security_of(o["symbol"]) == key])
+                               [("order", None, o.get("qty") or 1.0) for o in sales if o["key"] == key and o.get("side") == "SELL"])
+            # 1.20.3: one that may be a sale, or may be a sale of it: to be verified, and neither cancelled nor passed over
+            h["open_doubts"] = [(None, o.get("qty") or 1.0, sale_doubt(o)) for o in sales if not o["key"] or (o["key"] == key and o.get("side") != "SELL")]
     return out
 
 
@@ -2871,6 +2894,14 @@ def open_sells_text(h: Dict[str, Any]) -> str:
     e.g. "stop 80.98 for 24 shares; limit 99.50 for 24 shares" ("" when none)."""
     return "; ".join("%s %s for %s shares" % (kind, fmt(px) if px is not None else "(price not read)", fmt(q, 0))
                      for kind, px, q in h.get("open_sells") or [])
+
+
+def open_doubts_text(h: Dict[str, Any]) -> str:
+    """1.20.3 [POSSIBLE-SALE] (pure): the orders that may still sell a position that IBKR closed today, in the exit plan's words; "" when there is none."""
+    if not h.get("open_doubts"):
+        return ""
+    from scripts import exit_plan  # noqa: PLC0415
+    return exit_plan._unsure_words(h["open_doubts"])
 
 
 def stop_state(h: Dict[str, Any], tol_pct: float) -> str:
@@ -3047,6 +3078,13 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                            "Cancel it at IBKR - with no shares it can open a short position - then record the sale in "
                            "the ledger (_Portfolio_CostBasis) from the broker's confirmation." % (sym, left),
                      "levels": "plan stop %s · last %s · sell order still working" % (fmt(stop), fmt(h.get("last"))),
+                     "why": h.get("why", "")}]
+        if open_doubts_text(h):                                     # 1.20.3
+            return [{"urgency": 0.5, "symbol": sym, "kind": "sold", "source": "Exit_Plan",
+                     "do": "IBKR shows %s sold today: the position is 0. The capture also lists %s: check at IBKR whether it sells %s - with no shares it could "
+                           "open a short position - then record the sale in the ledger (_Portfolio_CostBasis) from the broker's confirmation." % (
+                               sym, open_doubts_text(h), sym),
+                     "levels": "plan stop %s · last %s · an order to be verified" % (fmt(stop), fmt(h.get("last"))),
                      "why": h.get("why", "")}]
         return [{"urgency": 2.6, "symbol": sym, "kind": "sold", "source": "Exit_Plan",
                  "do": "IBKR shows %s sold today: the position is 0 and no stop is working on it. Record the sale in "
@@ -3225,6 +3263,10 @@ def placed_stop_text(p: Dict[str, Any], o_qty: float) -> str:
     read price count as protected at that price."""
     plan, at = p.get("stop"), p.get("placed_stop")
     todo = "After it fills, place the stop at %s." % fmt(plan)
+    if p.get("stop_doubt"):                                         # 1.20.3 [POSSIBLE-SALE]: it may be there already
+        from scripts import exit_plan  # noqa: PLC0415 - one wording for one fact
+        todo = "Before a stop is placed on it, check at IBKR %s: if it works, it may be the stop of these shares; the plan's stop is %s." % (
+            exit_plan._unsure_words(p["stop_doubt"]), fmt(plan))
     if not at:
         return todo
     low, priced, unpriced, held = at
@@ -3273,7 +3315,7 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
         elif p.get("placed"):
             working = "An order for %s shares is already working at IBKR. " % fmt(sum(q for _, q in p["placed"]), 0)
         return {"urgency": 4.8, "symbol": p["symbol"],
-                "kind": "placed" if working and not p.get("placed_stale") else "verify", "source": "Daily_Plan",
+                "kind": "placed" if working and not _in_doubt(p) else "verify", "source": "Daily_Plan",
                 "do": working + "Verify %s before any new buy or stop change: %s." % (p["symbol"], p["review_reason"]),
                 "levels": "research: %s shares · limit %s - %s · stop %s" % (
                     fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("stop"))),
@@ -3475,7 +3517,12 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("placed_stop", None)
         p.pop("placed_stale", None)
         p.pop("placed_day", None)
-        p.pop("placed_unsure", None)
+        for kk in ("placed_unsure", "maybe_placed", "stop_doubt"):
+            p.pop(kk, None)
+        if p["status"] == "OPEN" and (broker.get("maybe_buys") or {}).get(p["symbol"]):     # 1.20.3
+            p["maybe_placed"] = broker["maybe_buys"][p["symbol"]]
+        if p["status"] == "OPEN" and (broker.get("stop_doubts") or {}).get(p["symbol"]):
+            p["stop_doubt"] = broker["stop_doubts"][p["symbol"]]
         p.pop("order_excess", None)
         p.pop("paper_excess", None)
         p.pop("ticket_problem", None)
@@ -3495,7 +3542,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                 p["placed_day"] = day_q                             # 1.19.1: how much of it was for that day
             if (broker.get("unsure_buys") or {}).get(p["symbol"]):  # 1.20.3: it stays an order at the broker - how much of it is left is to be verified
                 p["placed_unsure"] = broker["unsure_buys"][p["symbol"]]
-            if k.get("order_size") and not p.get("placed_stale") and not p.get("ticket_problem"):  # 1.10.0 [ORDER-SIZE]
+            if k.get("order_size") and not _in_doubt(p) and not p.get("ticket_problem"):  # 1.10.0 [ORDER-SIZE]
                 ex = order_excess(p["placed"], p.get("qty"))
                 if ex and k.get("paper"):                           # 1.19.0: a paper size changes no order at the broker
                     p["paper_excess"] = ex
@@ -3507,6 +3554,9 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                       ) if p.get("placed_stale") else (
                       "the order read at IBKR at %s Riyadh for up to %s shares does not say plainly what it still buys (what is left of it, its price or "
                       "its kind) - confirm it at IBKR before placing anything" % (broker.get("at") or "?", fmt(p["placed_unsure"], 0))) if p.get("placed_unsure") else ""
+        if p.get("maybe_placed") and not day_reason:
+            day_reason = ("IBKR lists an order on it that may be this purchase already (its row, read at %s Riyadh, does not say plainly on which side it is) - "
+                          "check it at IBKR before placing the buy" % (broker.get("at") or "?"))
         reason = (("the plan's ticket is not valid: " + p["ticket_problem"]) if p.get("ticket_problem") else
                   plan_reason or custody_reason or day_reason or (funding_reason if not p.get("placed") else ""))
         if reason and p["status"] == "OPEN" and p.get("qty"):
@@ -3517,7 +3567,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         said = news_checks(x["news"], p["symbol"], k.get("news_max_h", 24.0)) if "news" in x and p["status"] == "OPEN" and p.get("qty") else []
         if k.get("paper") and p["status"] == "OPEN" and p.get("qty"):                # 1.19.0 [PAPER-MODE]
             if p.get("placed"):
-                if not p.get("placed_stale") and not p.get("placed_unsure"):      # a day order of a closed session is to be verified, and one of unknown size
+                if not _in_doubt(p):                                # a day order of a closed session is to be verified, and one of unknown size
                     p["paper_placed"] = True
             elif not p.get("review_reason"):
                 p["paper"] = {"note": k["paper"][1], "checks": "; ".join(     # 1.19.2 [NEWS-WORD]
@@ -3727,7 +3777,7 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason") and not p.get("paper")
                     and not p.get("paper_placed"))
     on_paper = sum(1 for p in d["picks"] if p.get("paper"))         # 1.19.0 [PAPER-MODE]
-    placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale") and not p.get("paper_placed"))   # 1.7.0
+    placed = sum(1 for p in d["picks"] if p.get("placed") and not _in_doubt(p) and not p.get("paper_placed"))   # 1.7.0
     working = sum(1 for p in d["picks"] if p.get("paper_placed"))   # 1.19.0: an order that is there, never a new buy
     news = d.get("news") or {}
     # 1.19.2 [NEWS-WORD]: the companies a GO should speak of, and the BLOCKs that are known, each said by itself
@@ -4017,7 +4067,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
     for p in d["picks"]:
         e = (ev.get("names") or {}).get(p["symbol"]) or {}
         # 1.3.0: the status says what section A says (an OPEN pick that is not funded, or whose order is working)
-        shown = "REDUCE ORDER" if p.get("placed") and p.get("order_excess") else "PLACED" if p.get("placed") and not p.get("placed_stale") else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("PAPER BUY" if p.get("paper") else "NOT FUNDED" if p.get("unfunded") else p["status"]))
+        shown = "REDUCE ORDER" if p.get("placed") and p.get("order_excess") else "PLACED" if p.get("placed") and not _in_doubt(p) else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("PAPER BUY" if p.get("paper") else "NOT FUNDED" if p.get("unfunded") else p["status"]))
         pg.add([p["symbol"], shown, fmt(p.get("qty"), 0),
                 "%s - %s" % (fmt(p.get("zone_low")), fmt(p.get("zone_high"))), fmt(p.get("price")), fmt(p.get("stop")),
                 # 1.16.0 [EXIT-SET]: the Exit Plan's first target; never the forecast under this heading

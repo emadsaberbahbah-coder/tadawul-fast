@@ -9,7 +9,8 @@ VERSION 1.16.1 (2026-12-27) - first written 2026-11-11 (1.0.0)
     reason. [ONE-SECURITY] The broker's names and the workbook's are compared under the shared word of a security, each by its own
     rule: the broker's "QQA N" is a class of QQA, the workbook's QQA.N is QQA of the New York exchange, and the one was read as
     the other. An order that may be a sale and could not be read is named beside the stop check of the holding that it names, or of
-    every one when it names none. No stop, target or action rule changes. Rollback: git revert.
+    every one when it names none. A share of another exchange (QQA.C) is no class of the US share, and capture_lots() makes one holding of the
+    broker's spellings of one security: its shares added up, at their average weighted by the shares. No stop, target or action rule changes. Rollback: git revert.
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
     split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
@@ -2017,8 +2018,9 @@ def _plain_key(symbol: Any) -> str:
 
 
 def _as_key(word: str) -> str:
-    """The word of a security as this file keeps it: QQA.B.US is 'QQA-B', and 2222.SR '2222-SR'."""
-    return "-".join(part for part in re.split(r"[^A-Z0-9]+", word[:-3] if word.endswith(".US") else word) if part)
+    """The word of a security as this file keeps it: QQA.B.US is 'QQA-B'. One of another exchange keeps its own, dot and all: QQA.C and 2222.SR are
+    no class of a US share."""
+    return "-".join(part for part in re.split(r"[^A-Z0-9]+", word[:-3]) if part) if word.endswith(".US") else word
 
 
 def _their_key(symbol: Any) -> str:
@@ -2078,13 +2080,20 @@ def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
     if not cap or not cap.get("ok"):
         return out, stats
     booked = {_plain_key(s) for s in lots}
-    at = cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M") if cap.get("as_of") else "unknown time"
     detail = cap.get("lots") or {}
-    for sym, qty in sorted((cap.get("positions") or {}).items()):
-        sym, q = text(sym).upper(), num(qty)
-        if not sym or q is None or q <= 0 or _their_key(sym) in booked:
+    same: Dict[str, List[str]] = {}                                 # 1.16.1: the broker's names of each security, whatever their spelling
+    for name in sorted(cap.get("positions") or {}):
+        same.setdefault(_their_key(name), []).append(name)
+    at = cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M") if cap.get("as_of") else "unknown time"
+    for key, names in same.items():
+        parts = [(num(cap["positions"][x]), num((detail.get(x) or {}).get("avg")), text((detail.get(x) or {}).get("ccy")).upper()) for x in names]
+        sym, q = text(names[0]).upper(), None if any(n is None for n, _a, _c in parts) else sum(n for n, _a, _c in parts)
+        if not sym or q is None or q <= 0 or key in booked:
             continue
-        d = detail.get(sym) or {}
+        d = detail.get(names[0]) or {}
+        if len(parts) > 1:                                          # one holding: all its shares, at their average weighted by the shares, where each part has one
+            whole = all(a is not None and a > 0 and n > 0 for n, a, _c in parts)
+            d = {"avg": sum(n * a for n, a, _c in parts) / q if whole else None, "ccy": parts[0][2] if len({c for _n, _a, c in parts}) == 1 else "MIXED"}
         ccy = text(d.get("ccy")).upper()
         # 1.16.0: _plain_key now keeps 'QQA-B' apart from a booked 'QQAB' - it has to be listed as the share it is, or it is on no row
         if (ccy and ccy != "USD") or not (_SHARE_RE if evidence_mode() == "off" else _SHARE_CLASS_RE).match(sym):

@@ -17,7 +17,8 @@ order of a session long closed; and a working purchase of an unknown size releas
   - THE KIND is one of the known words in full, a stop is no stop limit, and the row says one kind wherever it says one. A working
     sale of another kind is unread, with its security: it was not listed at all.
   - THE PRICE. A trigger, or the limit of a purchase, is one number wherever it is said. A purchase whose price or kind is said in two
-    ways, or whose kind has no limit, can cost what nobody knows: reserved_usd() is incomplete, and it is no confirmed ticket.
+    ways, or whose kind has no limit (a stop; a plain market order stays what it was), can cost what nobody knows: reserved_usd() is
+    incomplete, and it is no confirmed ticket. A second kind behind the price ("STP 90, MARKET") is a contradiction, and a price is over nought.
   - THE SHARES. Nothing left is nothing left only where the row says 0. A count is digits, in threes if grouped; what is left is
     not more than the size, nor than the size less the fills, and the description names one of them. A purchase whose shares do
     not hold together was passed over in silence, or held for another number; it is unread now, with no size, and
@@ -27,7 +28,8 @@ order of a session long closed; and a working purchase of an unknown size releas
     "day_stops": {SYM: [(price, shares, "DAY" or "")]}. It is cover until its session closes and not after: believed_at(cap,
     now) moves it to "stops_unsure" once a US session has closed since the capture (scripts/us_sessions.py, half days
     included). parse() does so for its own time, and each reader asks again for the time at which it judges. A stop that
-    reads GTC, in one plain word, is cover across a close, as before. A purchase is for the day wherever that is said. No order at the broker is touched by any of this.
+    reads GTC, in one plain word, is cover across a close, as before. A purchase is for the day wherever that is said ("Day/GTC"),
+    and so is an unread order that may be one: "day_buys" has it. No order at the broker is touched by any of this.
   - ONE WORD A SECURITY: by_security(cap) has the broker's lists by the identity that every reader compares. security_of() names a
     share of the capture, where QQA.N is the broker's "QQA N", a class; the workbook's own QQA.N is QQA of the New York exchange.
   - A POSSIBLE SALE that could not be read stays beside the holding that it names, or beside every one: sale_doubt().
@@ -209,6 +211,7 @@ _FIRST_RE = re.compile(r"\s*(buy|sell)\b(?:\s+(\S*\d\S*))?", re.I)      # what a
 _DESC_RE = re.compile(r"\s*(?:buy|sell)\s+%s\s+([A-Z0-9]{1,6}(?:[ .\-/][A-Z])?(?:\.US)?)(?:\s+((?:%s)\b.*))?\s*" % (_NUMBER, _KIND), re.I)
 _TERMS_RE = re.compile(r"\s*(%s)\b(.*)" % _KIND, re.I)
 _TAIL_RE = re.compile(r"\s+\S.*?\s((?:%s)\b.*)" % _KIND, re.I)        # the terms behind a name that is none: the first kind that stands there
+_KIND_WORDS = frozenset("STP STOP LMT LIMIT MKT MARKET TRAIL TRAILING MOC LOC MIT LIT REL PEG MIDPRICE AUCTION".split())      # a kind named where the time in force stands
 _OVER = {"DAY": "it is a day order, and its session has closed since the capture",
          "": "its time in force is not stated in one plain word, and a session has closed since the capture"}
 
@@ -346,6 +349,9 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
             continue                                                # the row says that nothing is left to trade
         # 1.4.0: an order that cannot be read is kept from its structured fields; 1.6.0: whatever of it is not proved, with its security where that is known
         if not side or not sym or qty is None or (side == "SELL" and (kind not in ("STOP", "STOP LIMIT", "LIMIT") or row["torn"] or (kind == "LIMIT" and why))):
+            if side != "SELL" and row["day"] and qty:               # what may be a purchase, and may have ended with its session: its cash is not known after the close
+                name = sym or "AN UNREAD ORDER"
+                out["day_buys"][name] = out["day_buys"].get(name, 0.0) + qty
             out["unread"].append(dict({"side": side, "type": str(o.get("order_type") or "").strip().upper(), "qty": qty, "limit": row["limit"]},
                                       **({"symbol": sym} if sym else {})))
             continue
@@ -354,7 +360,8 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
             out["buys"].setdefault(sym, []).append((row["limit"], qty))
             if row["day"]:                                          # 1.1.0
                 out["day_buys"][sym] = out["day_buys"].get(sym, 0.0) + qty
-            if why or row["torn"]:                                  # 1.6.0: the most that it can still be, or an order whose terms contradict each other
+            # 1.6.0: the most that it can still be, an order whose terms contradict each other, or one that names no most (a stop: only a plain market order may)
+            if why or row["torn"] or (kind != "MARKET" and not (row["limit"] or 0) > 0):
                 out["buys_unsure"][sym] = out["buys_unsure"].get(sym, 0.0) + qty
         elif kind != "LIMIT":
             doubt = " and ".join([*why, *_status_doubt(o)])         # 1.5.0 [COVER-CONFIRMED]
@@ -395,15 +402,17 @@ def _price(v: Any) -> Optional[float]:
 
 def _terms(text: str) -> Dict[str, Any]:
     """1.6.0 (pure): what one description says of the order's terms: {"kind": one of _PRICES or "", "prices": [...], or None where what stands there is
-    no price, one too many or one out of its place, "force": GTC, DAY, "" for nothing said, or "?" for anything that is not one plain word, "day": the word Day is in it}."""
+    no price, one too many, one out of its place, or a second kind, "force": GTC, DAY, "" for nothing said, or "?" for anything that is not one plain word, "day": the word Day is in it (Day+Ext is another, as in 1.1.0)}."""
     m = _TERMS_RE.fullmatch(text)
     kind = _KINDS[re.sub(r"[^A-Z]", "", m.group(1).upper())] if m else ""
     rest = [w for w in re.split(r"[\s;]+|,(?!\d)", m.group(2) if m else text) if w]
     n = next((i for i, w in enumerate(rest) if not re.search(r"\d", w)), len(rest))
-    prices = [_num(w) if _NUMBER_RE.fullmatch(w) else None for w in rest[:n]] + [None for w in rest[n:] if re.search(r"\d", w)]
+    prices = [(_num(w) or None) if _NUMBER_RE.fullmatch(w) else None for w in rest[:n]] + [None for w in rest[n:] if re.search(r"\d", w)]
     said = " ".join(rest[n:]).upper()
+    if _KIND_WORDS.intersection(re.split(r"[^A-Z]+", said)):
+        prices = [None]                                             # "STP 90, MARKET"; "TRAILING STOP": another kind than the row's, whatever stands before it
     return {"kind": kind, "prices": None if None in prices or len(prices) > _PRICES.get(kind, 0) else prices,
-            "force": "" if not said else "DAY" if said == "DAY" else "GTC" if _GTC_RE.fullmatch(said) else "?", "day": "DAY" in said.split()}
+            "force": "" if not said else "DAY" if said == "DAY" else "GTC" if _GTC_RE.fullmatch(said) else "?", "day": bool(re.search(r"(?<![A-Z+])DAY(?![A-Z+])", said))}
 
 
 def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
@@ -431,6 +440,8 @@ def _read_order(o: Dict[str, Any]) -> Dict[str, Any]:
     stops = {t["prices"][0] for t in said if t["prices"] and t["kind"].startswith("STOP")}
     limits = {t["prices"][-1] for t in said if t["prices"] and (t["kind"] == "LIMIT" or len(t["prices"]) == 2)} | ({field} if limited else set())
     torn = torn or len(stops) > 1 or len(limits) > 1 or (kind in ("STOP", "MARKET") and bool(limits - {0.0}))
+    if kind in ("LIMIT", "STOP LIMIT") and limited and (field is None or field <= 0):
+        torn = True                                                 # a limit that is stated is a price
     limit = field if not torn or field is None or field <= 0 else None               # an unusable one stays as it came: reserved_usd() sees that it is none
     forces = {t["force"] for t in said if t["force"]}
     force = "GTC" if forces == {"GTC"} else "DAY" if forces == {"DAY"} else ""
