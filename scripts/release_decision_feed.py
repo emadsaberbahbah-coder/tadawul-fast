@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """Release one audited decision-feed cell from the final veto to EXECUTABLE.
 
+VERSION 1.6.1 (2026-12-27) -- A BUSY WORKBOOK (HTTP 409) IS READ AGAIN.
+Run 52050144758 (27 Dec 03:23 UTC) ended red at the writer-start supersede: the key-block read was answered with HTTP
+409 "The operation was aborted". That is the passing conflict that scripts/sheets_backoff.py 1.1.0 knows since 6 Dec
+(is_conflict): the workbook is busy and the request was not carried out. This script's own list had no 409, so the
+answer ended the run as "layout_fault" on the first try, and the recovery of the market pages after it was skipped.
+WHAT: a READ that is answered 409 is tried again like one that got no answer: TIMEOUT_RETRIES = 2 more tries, after
+TIMEOUT_WAITS = (30, 60) s, in the release read, the supersede read and the last read before the write (1.6.0's rule:
+the release is accepted again from the start before each new try). No write is tried again. Three such answers in a row
+still end in exit 3 with zero writes. Every other fault, wait and result is unchanged.
+ROLLBACK: git revert.
+
 VERSION 1.6.0 (2026-12-23) -- THE LAST READ BEFORE THE WRITE IS TRIED AGAIN TOO.
 On 22 Dec at 12:14 and 12:53 UTC two accepted releases ended exit 3 "compare_and_set_read_failed": the read that
 compares the cell just before the write got the per-minute quota answer (HTTP 429). The first read of the run waits
@@ -419,12 +430,12 @@ from core.secret_redaction import safe_error_text  # noqa: E402
 from scripts import audit_decision_surface_freshness as freshness  # noqa: E402
 from scripts import finalize_decision_publication as final  # noqa: E402
 
-SCRIPT_VERSION = "1.6.0"
+SCRIPT_VERSION = "1.6.1"
 EVIDENCE_AHEAD_S = 900                 # v1.6.0: how far ahead the audits say whether they would still pass
 # v1.4.1: one retry of the first key-block read on a transient fault.
 READ_RETRY_ENV = "TFB_RELEASE_READ_RETRY_S"
 READ_RETRY_DEFAULT_S = 5.0
-_TRANSIENT_HTTP = (408, 429, 500, 502, 503, 504)
+_TRANSIENT_HTTP = (408, 409, 429, 500, 502, 503, 504)
 RELEASE_ENV = "TFB_DECISION_RELEASE"
 # v1.4.0: a live release whose re-verification fails only on a recent render
 # is held (deferred, zero writes) instead of withdrawn (default off).
@@ -1102,6 +1113,11 @@ def _is_timeout_fault(exc: BaseException) -> bool:
     return "timeout" in type(exc).__name__.lower() or "timed out" in str(exc).lower()
 
 
+def _is_conflict_fault(exc: BaseException) -> bool:
+    """PURE (v1.6.1). The passing conflict answer of Google Sheets (HTTP 409, ABORTED): the workbook is busy, the request was not carried out."""
+    return str(getattr(getattr(exc, "resp", None), "status", None)) == "409"
+
+
 def _is_quota_fault(exc: BaseException) -> bool:
     """PURE (v1.4.2). The Sheets per-minute quota answer (HTTP 429)."""
     status = getattr(getattr(exc, "resp", None), "status", None)
@@ -1112,29 +1128,29 @@ def _is_quota_fault(exc: BaseException) -> bool:
 
 def may_retry_read(exc: BaseException, tries: int) -> bool:
     """PURE (v1.4.3, v1.5.1). May a failed key-block read be tried again after `tries` retries? A quota answer up
-    to QUOTA_RETRIES times, a read that got no answer up to TIMEOUT_RETRIES times, any other transient fault once,
+    to QUOTA_RETRIES times, a read that got no answer or met a busy workbook (v1.6.1) up to TIMEOUT_RETRIES times, any other transient fault once,
     a layout or auth fault never."""
     if not is_transient_read_fault(exc):
         return False
     if _is_quota_fault(exc):
         return tries < QUOTA_RETRIES
-    return tries < (TIMEOUT_RETRIES if _is_timeout_fault(exc) else 1)
+    return tries < (TIMEOUT_RETRIES if _is_timeout_fault(exc) or _is_conflict_fault(exc) else 1)
 
 
 def read_retry_wait(exc: BaseException, retry: int = 1) -> float:
     """PURE (v1.4.2, v1.5.1). Seconds before retry number `retry` (1 = the first): a quota answer waits into the
-    next minute; a read that got no answer waits TIMEOUT_WAITS - a workbook that has just been written can be
+    next minute; a read that got no answer or met a busy workbook (v1.6.1) waits TIMEOUT_WAITS - a workbook that has just been written can be
     busy for minutes - unless the base wait is set to 0, which keeps "do not wait"; any other fault the base."""
     base = read_retry_seconds()
     if _is_quota_fault(exc):
         return max(base, QUOTA_RETRY_MIN_S)
-    if _is_timeout_fault(exc) and base > 0:
+    if (_is_timeout_fault(exc) or _is_conflict_fault(exc)) and base > 0:
         return max(base, TIMEOUT_WAITS[min(max(int(retry), 1), len(TIMEOUT_WAITS)) - 1])
     return base
 
 
 def is_transient_read_fault(exc: BaseException) -> bool:
-    """PURE (v1.4.1). A timeout, a dropped connection, HTTP 408/429/5xx. Never a
+    """PURE (v1.4.1). A timeout, a dropped connection, HTTP 408/409/429/5xx. Never a
     layout fault (ValueError, KeyError, ...) and never an auth/permission error."""
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True

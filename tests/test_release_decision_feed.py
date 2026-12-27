@@ -1404,7 +1404,7 @@ def case_n30_one_transient_read_fault_is_retried(mp, tmp_path):
     for raw, want in (("", 5.0), ("abc", 5.0), ("-3", 0.0), ("99", 30.0), ("nan", 5.0), ("2", 2.0)):
         mp.setenv(R.READ_RETRY_ENV, raw)
         assert R.read_retry_seconds() == want, raw
-    assert R.SCRIPT_VERSION == "1.6.0"   # 2026-12-23: 1.5.1 -> 1.6.0 (tests/test_release_write_reread_v160.py)
+    assert R.SCRIPT_VERSION == "1.6.1"   # 2026-12-23: 1.5.1 -> 1.6.0 (tests/test_release_write_reread_v160.py)
 
 
 def case_n31_quota_answer_is_retried_in_the_next_quota_minute(mp, tmp_path):
