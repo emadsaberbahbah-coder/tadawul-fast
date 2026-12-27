@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """The day's decision, written down once before the US open and never changed afterwards. OBSERVE ONLY.
 
+v1.0.6 (2026-12-27) - WHO GRANTED IT, AND ON WHAT (P1-1 and P1-2 of ChatGPT's review of the freeze tool at d3cfbc1d: "Make the evidence of the
+actual authorization durable and bound to that authorization"). A receipt holds what was read when it was built. Its seal and its proof rest
+on later readings of the calendar, and a proof may be written by a run that completes an earlier run's seal. The body of a proof names both now, in
+"by": the receipt of the run that proves it, by id and digest, and, of each reading of the calendar that this run made, in their order, the
+digest of the settings and the files of the calendar's run (made_by). And each list of a receipt names the earlier cut that settled it, "settled_by", or none. A
+note for the freeze: no decision, no seal, no proof and no withdrawal is judged by it.
+
 v1.0.5 (2026-12-24) - THE CALENDAR AS IT STANDS WHEN THE DAY IS SEALED (P1-1 of ChatGPT's review of 0ee57970: "Preserve the
 cut. Require current publication evidence through the first economic seal of each source. An existing valid economic seal remains governed
 by the existing withdrawal rules."). The step reads the calendar's page, its run's record and the mark of the last run that asked
@@ -148,7 +155,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_publication, us_sessions  # noqa: E402
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 FORMAT = "1"
 DIV_STATES = ("CLEAR", "DUE", "UNKNOWN")                                              # 1.0.4: daily_plan.dividend_evidence
 EARN_STATES = ("CLEAR", "BLOCK", "UNKNOWN")                                          # 1.0.2: daily_plan.earnings_state
@@ -901,6 +908,7 @@ def build(run: Optional[Dict[str, Any]], day: _dt.date, now: _dt.datetime, env: 
             "said_on_the_page": (final.get(sym) or {}).get("do"),
             "working_orders": (picks.get(sym) or {}).get("placed") if pick else None})
     for name, s in sources.items():
+        s["settled_by"] = done.get(name)                                      # 1.0.6: when the earlier cut was made that decided this list, as settled() found it with the class and the rights of this run
         s["bought"] = sum(1 for x in s["decisions"] if x["decision"] == "BUY")
         s["faults"] = fault.get(name, [])
         s["day"] = "OFF" if name not in fault else "technical" if fault[name] else "BUY" if s["bought"] else "NO BUY"
@@ -1228,7 +1236,7 @@ def _put(store: Any, row: Dict[str, Any], name: str) -> bool:
 EXHAUSTED = "every job of this name has failed"
 
 
-def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Callable[[], List[str]]] = None) -> str:
+def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Callable[[], List[str]]] = None, seen: Optional[List[Any]] = None) -> str:
     """The purchases that the plan has withdrawn since, and then the day's receipt, sealed and proved (_record()).
     WHAT IS WITHDRAWN COMES BEFORE WHAT IS GRANTED (P1-1 of ChatGPT's review of 365e9dfd: "service withdrawals that are already established
     before beginning unrelated grants"), AT EVERY READING OF THE STORE (look()): a proof that was under way may show in any of them, and the grant
@@ -1279,7 +1287,7 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
         own_word = next((x for x in told if x != ELSEWHERE), "")
         return own_word if own_word.startswith("too late") else word_of("too late: nothing granted")
     try:
-        return word_of(_record(store, receipt, run_id, still, first, look, told))
+        return word_of(_record(store, receipt, run_id, still, first, look, told, seen))
     except RuntimeError as stop:
         if any(stop is x for x in own) or not (isinstance(stop, Pending) or stop.args[:1] == (EXHAUSTED,)):
             raise
@@ -1299,7 +1307,7 @@ def record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Cal
 
 def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Callable[[], List[str]]],
             read: Tuple[List[Dict[str, Any]], _dt.datetime, str], look: Callable[[], Tuple[List[Dict[str, Any]], _dt.datetime, str]],
-            told: List[str]) -> str:
+            told: List[str], seen: Optional[List[Any]] = None) -> str:
     """What record() grants: the word of it. read: the reading that it goes on from, in the window; look(): each later one, and
     told: what was withdrawn at them (record()).
     still (1.0.5): what the calendar has against the main list's purchases NOW, read just before that list's first economic seal, and again
@@ -1307,6 +1315,7 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
     against a known outstanding calendar attempt" (P1-1 of ChatGPT's review of eaf15b1a). Anything but nothing leaves the list for the
     next run of the step.
     Body, read back; a seal for each source that is whole and has none yet (else the technical one), read back; proofs, read back.
+    seen (1.0.6): the readings of the calendar that this run has made so far, to which still() adds its own; a proof names them (made_by()).
     Returns the word of what happened; raises when a step is not known to have worked. A seal that an earlier run left without its
     proof is proved here, when this run's own receipt speaks for that list: "An unproved seal has established no economic authority" (P1-1 of
     ChatGPT's review of b30e26fd) - and when it stands by the same picks, with the same tickets (as_before): a purchase that waits or was
@@ -1398,8 +1407,9 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
     # lists share, and whoever has that name is the first. A job of that name that runs, or whose end is not known, stops this run (Pending);
     # one that is done and not this call's own may be the other list's, and the next run of the step reads it and judges by it.
     first = None if any(ns + x in proved for x in SOURCES) else next((k for k in seals if k[len(ns):] in SOURCES), None)
+    by = {"receipt_id": receipt_id(day, sha), "sha256": sha, "calendar": None if seen is None else [made_by(x) for x in seen]}      # 1.0.6: whose run grants it, and every reading of the calendar up to here
     for k, s in seals.items():
-        proof = dict(row, kind=k, receipt_id=s["receipt_id"], sha256=s["sha256"], row_kind="proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": _job}))
+        proof = dict(row, kind=k, receipt_id=s["receipt_id"], sha256=s["sha256"], row_kind="proof", written_at=_stamp(now), body=canonical({"read_at": _stamp(now), "job": _job, "by": by}))
         if k != first:
             _put(store, proof, base % "proof" + "_%s_%s" % (k, digest(_stamp(now) + (run_id or ""))[:12]))
         elif not _put(store, proof, base % "first" + "_" + ns + "authority"):
@@ -1408,6 +1418,14 @@ def _record(store: Any, receipt: Dict[str, Any], run_id: str, still: Optional[Ca
     if not set(seals) <= set(sealed(rows, day)):
         raise RuntimeError("a proof was not read back")
     return "sealed" if all(s["sha256"] == sha for s in seals.values()) else "sealed: a receipt of an earlier run is the decision"
+
+
+def made_by(since: Any) -> str:
+    """1.0.6 PURE: the digest of the settings and the files that the calendar's run was made with, as one reading of it (calendar_now()) names them; "" when it names none."""
+    said = since.get("producer") if isinstance(since, dict) else None
+    if not isinstance(said, dict) or not said.get("settings") or not said.get("files"):
+        return ""
+    return digest(canonical({"files": said["files"], "settings": said["settings"]}))
 
 
 def _stamp(t: _dt.datetime) -> str:
@@ -1703,6 +1721,11 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
             _out("the ledger of the session before was not read: %s" % type(exc).__name__)
     published = plan_publication.read((run or {}).get("publication") or []) if isinstance(run, dict) else None
     since = calendar_now((published or {}).get("cut"), book, clock())         # 1.0.5: as late as it can be read
+    seen = [since]                                                            # 1.0.6: each reading of the calendar that this run rests on, for the proof
+
+    def still() -> List[str]:
+        seen.append(calendar_now((published or {}).get("cut"), book, clock()))
+        return since_faults(seen[-1], rows_, registry_stamp(ROOT))
     receipt = build(run if isinstance(run, dict) else None, day, now, env, proved=proved, since=since)
     _out("%s receipt for %s: %s" % (receipt["kind"], day, "; ".join(
         "%s %d name(s), %d to buy" % (n, len(s["decisions"]), s["bought"]) for n, s in sorted(receipt["sources"].items()))))
@@ -1722,7 +1745,7 @@ def main(argv: Optional[Sequence[str]] = None, *, now: Optional[_dt.datetime] = 
         if store is None:
             raise RuntimeError("the store was not opened")
         rows_ = plan_publication.by_name((run or {}).get("ledger_grid") or [], day.isoformat()) if isinstance(run, dict) else []
-        word = record(store, receipt, env.get("GITHUB_RUN_ID", ""), lambda: since_faults(calendar_now((published or {}).get("cut"), book, clock()), rows_, registry_stamp(ROOT)))
+        word = record(store, receipt, env.get("GITHUB_RUN_ID", ""), still, seen)
     except Exception as exc:  # noqa: BLE001 - the page is written; a receipt that is not sealed does not count
         _out("NOT RECORDED: %s" % type(exc).__name__)
         print("::warning::Decision receipt: not recorded (%s)" % type(exc).__name__, flush=True)
