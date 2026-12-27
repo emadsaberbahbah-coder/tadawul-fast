@@ -191,9 +191,11 @@ def test_r6_buys_and_sell_limits_are_read_as_before():
            "primary_description": "Sell 10 QQA", "secondary_description": "Limit 70.00, GTC"}
     p = read([buy, odd, lim, stop("QQA", "50.00", 10, "HELD")])
     assert p["buys"] == {"QQB.US": [(20.0, 10.0)], "QQC.US": [(20.0, 5.0)]} and p["day_buys"] == {"QQB.US": 10.0, "QQC.US": 5.0}
-    assert p["limits"] == {"QQA.US": [(70.0, 10.0)]}
+    # ibkr_capture 1.6.0: a sale limit whose status does not say that it works is a possible sale, kept with its share
+    assert p["limits"] == {} and [(x["side"], x["symbol"], x["limit"], x["qty"]) for x in p["unread"]] == [("SELL", "QQA.US", 70.0, 10.0)]
+    assert read([dict(lim, order_status="NEW")])["limits"] == {"QQA.US": [(70.0, 10.0)]}
     assert ic.reserved_usd(p) == (pytest.approx(300.0), True)     # the cash both buys may still take is held
-    assert p["n_orders"] == 4 and p["stops"] == {} and list(p["stops_unsure"]) == ["QQA.US"]
+    assert p["n_orders"] == 3 and p["stops"] == {} and list(p["stops_unsure"]) == ["QQA.US"]
     # a buy stop is a buy, whatever its status: it is never listed as a sell stop
     p = read([stop("QQD", "30.00", 10, "PENDING_CANCEL", side="BUY")])
     assert p["stops"] == {} and p["stops_unsure"] == {} and "QQD.US" in p["buys"]
@@ -607,7 +609,7 @@ def test_t3_every_other_stop_step_is_preceded_by_one_verify_step():
     # a sale: 1.20.3 (ibkr_capture 1.6.0) - the order may sell the same shares, so it is checked before the sale, in the sale's own step
     steps = sorted(tap.holding_steps(held("SELL"), 1.0), key=lambda s: s["urgency"])
     assert len(steps) == 1 and steps[0]["urgency"] == 0 and steps[0]["do"].startswith("First check at IBKR a stop order at 50.00 on 20 share(s) that the capture does not confirm")
-    assert steps[0]["do"].endswith("Then, for the shares that it does not sell: Sell all 20 shares of QQB.US.")
+    assert steps[0]["do"].endswith("Then sell what is left of QQB.US: 20 shares in total, with what those orders sell counted in.")
     # fully covered by a confirmed stop, and one more order in doubt: nothing to place, one thing to check
     full = held(broker_stop=50.0, broker_cover=20.0, broker_unsure=[(49.0, 20.0, WHY)])
     steps = tap.holding_steps(full, 1.0)

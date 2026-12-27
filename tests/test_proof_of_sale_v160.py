@@ -695,7 +695,7 @@ SALES = {
 @pytest.mark.parametrize("a", list(BUYS))
 def test_p8_two_purchases_and_a_third_one_that_needs_the_cash(a):
     for b in BUYS:
-        two = [dict(buy(**BUYS[x][0]), order_id=n) for n, x in enumerate((a, b)) if BUYS[x][0] is not None]
+        two = [dict(buy(**BUYS[x][0]), order_id=n) for n, x in enumerate((a, b), 1) if BUYS[x][0] is not None]
         costs, works = [BUYS[x][1] for x in (a, b)], sum(BUYS[x][2] for x in (a, b))
         doubt = {BUYS[x][3] for x in (a, b)} - {None}
         for usd in (1000.0, 1120.0, 1670.0, 4000.0):
@@ -723,7 +723,7 @@ def test_p8_two_purchases_and_a_third_one_that_needs_the_cash(a):
 def test_p8_a_purchase_beside_two_sales_of_its_share(b):
     for x in SALES:
         for y in SALES:
-            sales = [dict(order(**dict({"desc": "Sell 10 QQB", "second": "STP 50, GTC"}, **SALES[z][0])), order_id=n) for n, z in enumerate((x, y))]
+            sales = [dict(order(**dict({"desc": "Sell 10 QQB", "second": "STP 50, GTC"}, **SALES[z][0])), order_id=n) for n, z in enumerate((x, y), 1)]
             own = [dict(buy(**BUYS[b][0]), order_id=7)] if BUYS[b][0] is not None else []
             doubt = {SALES[z][1] for z in (x, y)} - {None}
             seen = []
@@ -758,7 +758,7 @@ HELD = {
 @pytest.mark.parametrize("a", list(HELD))
 def test_p8_two_orders_on_a_holding_and_on_a_closed_position(a):
     for b in HELD:
-        two = [dict(order(**HELD[x][0]), order_id=n) for n, x in enumerate((a, b))]
+        two = [dict(order(**HELD[x][0]), order_id=n) for n, x in enumerate((a, b), 1)]
         cover, known, maybe = HELD[a][1] + HELD[b][1], HELD[a][2] or HELD[b][2], [x for x in (a, b) if HELD[x][3]]
         for rows in (two, two[::-1]):
             said = told(page(capture(*rows), [lot("QQA.US")])[1], "QQA.US")
@@ -823,7 +823,7 @@ def test_p9_whatever_the_exit_asks_an_order_in_doubt_is_checked_first(act):
     for a in HELD:
         for b in HELD:
             for rows in ((a, b), (b, a)):
-                cap = capture(*[dict(order(**HELD[x][0]), order_id=n) for n, x in enumerate(rows)])
+                cap = capture(*[dict(order(**HELD[x][0]), order_id=n) for n, x in enumerate(rows, 1)])
                 h = lot("QQA.US")
                 h["action"] = {"kept sale": "SELL", "to be verified": "HOLD", "at the stop": "HOLD", "owner's hold": "SELL"}.get(act, act)
                 if act == "at the stop":
@@ -843,9 +843,21 @@ def test_p9_whatever_the_exit_asks_an_order_in_doubt_is_checked_first(act):
                 assert maybe or not any("does not confirm as working" in s["do"] for s in steps), (act, a, b)
                 if act in ("SELL", "TAKE PROFIT"):
                     assert sum("does not confirm as working" in s["do"] for s in steps) == bool(maybe), (act, a, b)      # said once, before the sale
-                    sale = "Sell all 10 shares" if act == "SELL" else "Sell half"
-                    assert steps[0]["urgency"] == (0 if act == "SELL" else 1) and sale in steps[0]["do"] and steps[0]["do"].startswith(sale) is not bool(maybe), (act, a, b)
-                    assert word[0] == "SELL" and sale in word[1] and word[1].startswith(sale) is not bool(maybe) and ("no share is sold twice" in word[1]) is bool(maybe), (act, a, b)
+                    plain, total = ("Sell all 10 shares", "10 shares in total") if act == "SELL" else ("Sell half", "sell half")
+                    first = bool(maybe) or "limit" in (a, b) or HELD[a][1] + HELD[b][1] > 10     # any order that the holding's own stop does not explain
+                    for said in (steps[0]["do"], word[1]):
+                        assert said.startswith("First check at IBKR") is first and said.startswith(plain) is not first, (act, a, b)
+                        assert (total in said and "with what those orders sell counted in" in said and "no share is sold twice" in said) is first, (act, a, b)
+                        assert (said.count("sale limit at 110.00") == (a, b).count("limit")) and ("stops for 1" in said or "stops for 2" in said) is (HELD[a][1] + HELD[b][1] > 10), (act, a, b)
+                    assert steps[0]["urgency"] == (0 if act == "SELL" else 1) and word[0] == "SELL" and not any("cover" in s["do"] for s in steps[1:]), (act, a, b)
+                if act not in ("SELL", "TAKE PROFIT", "kept sale"):                         # a target order beside the stop is nothing to check where nothing is sold
+                    assert "sale limit" not in word[1] and not any("sale limit" in s["do"] for s in steps), (act, a, b)
+                elif act == "kept sale":
+                    assert ("sale limit" in word[1]) is ("sale limit" in steps[0]["do"]) is ("limit" in (a, b)), (act, a, b)
+                if act in ("RAISE STOP", "HOLD", "kept sale", "to be verified", "owner's hold"):
+                    over = HELD[a][1] + HELD[b][1] > 10
+                    assert ("stops for" in word[1] or "The stop orders at IBKR cover" in word[1]) is over and (not over or "nothing to change" not in word[1]), (act, a, b)
+                    assert any("stops for" in s["do"] or "The stop orders on QQA.US at IBKR cover" in s["do"] for s in steps) is over, (act, a, b)
                 if act in ("RAISE STOP", "kept sale", "to be verified", "owner's hold") and maybe and "nothing to change" not in word[1]:
                     assert word[1].count("does not confirm as working") == len(maybe), (act, a, b)
 
@@ -862,6 +874,73 @@ def test_p9_an_order_that_trades_at_once_is_never_working(term, at_once):
     assert not at_once or "it trades at once or not at all" in told(page(cap, [lot("QQA.US")])[1], "QQA.US")
     cap = capture(order(kind="LIMIT", second=tail("Limit 110"), limit="110"))
     assert bool(cap["limits"]) is not at_once and bool(cap["unread"]) is at_once
+
+
+SAYS = [{}, {"order_id": None}, {"order_id": " "}, {"order_id": 0}, {"order_id": 1001}, {"order_id": " 1001"}, {"order_id": 1002}, {"order_id": 1001, "client_id": 0}, {"order_id": 1001, "client_id": 7},
+        {"order_id": 1002, "client_id": 7}, {"order_id": 1001, "perm_id": 0}, {"order_id": 1001, "perm_id": 42}, {"order_id": 1002, "permanent_id": "42"}, {"order_id": 1001, "permanent_id": 43}, {"perm_id": 42}, {"client_id": 7}]
+
+
+def two_by_hand(a, b):
+    """Whether what both rows say makes them two orders, by a second reading of the ruling; None where only their terms are left to compare."""
+    clean = lambda v: "" if v is None or not str(v).strip() else str(v).strip()  # noqa: E731
+    perm = [clean(x.get("perm_id")).replace("0", "", clean(x.get("perm_id")) == "0") or clean(x.get("permanent_id")) for x in (a, b)]
+    client, number = [clean(x.get("client_id")) for x in (a, b)], ["" if clean(x.get("order_id")) == "0" else clean(x.get("order_id")) for x in (a, b)]
+    for field in (perm, client, number):
+        if all(field) and (field is not client or field[0] != field[1]):
+            return field[0] != field[1]
+    return None
+
+
+@pytest.mark.parametrize("a", range(len(SAYS)))
+def test_p10_two_rows_are_judged_by_what_both_of_them_say(a):
+    for b in range(len(SAYS)):
+        for terms, same in (({}, True), ({"total_shares_qty": 5.0, "remaining_shares_qty": " 5", "primary_description": "Sell 5.0 QQA.US", "secondary_description": "Stop 90, Good Till Canceled"}, True),
+                            ({"secondary_description": "STP 91, GTC"}, False), ({"primary_description": "Sell 6 QQA", "total_shares_qty": "6", "remaining_shares_qty": "6"}, False)):
+            s = order(desc="Sell 5 QQA", total="5", rem="5")
+            s.pop("order_id")
+            two = two_by_hand(SAYS[a], SAYS[b])
+            for rows in ([dict(s, **SAYS[a]), dict(s, **terms, **SAYS[b])], [dict(s, **terms, **SAYS[b]), dict(s, **SAYS[a])]):
+                cap = capture(*rows)
+                assert (len(cap["stops"].get("QQA.US", [])), len(cap["stops_unsure"].get("QQA.US", []))) == ((2, 0) if (two if two is not None else not same) else (0, 2)), (SAYS[a], SAYS[b], terms)
+
+
+def test_p10_a_page_that_is_built_again_keeps_nothing_of_the_capture_before():
+    plan = {"is_today": True, "quality": "VERIFIED", "pipeline": [], "picks": [pick("QQB.US")]}
+    own, stop = buy(desc="Buy 12 QQB", total="12", rem="12"), order(desc="Sell 12 QQB", total="12", rem="12", second="STP 50, GTC")
+    marks = []
+    for rows in ((own, stop), (stop,), (order(desc="Sell 10 QQB", status="PENDING_CANCEL"), buy(side="UNKNOWN")), ()):
+        view = tap.apply_capture([], plan, capture(*rows, held=(), cash=4000.0), 30, AT)
+        tap.build([], plan, {}, [], T._T17_AGES, dict(T.K, paper=None, order_size=True), extra={"broker": view, "cash": view["cash"]})
+        marks.append(sorted(k for k in ("cut_waits", "bare_sale", "stop_doubt", "maybe_placed", "placed_unsure") if plan["picks"][0].get(k)))
+    assert marks == [["bare_sale", "cut_waits"], ["bare_sale"], ["maybe_placed", "stop_doubt"], []]
+
+
+def test_p10_one_order_at_two_times_and_a_limit_that_is_not_confirmed():
+    s = order()
+    s.pop("order_id")
+    cap = capture(s, dict(s, remaining_shares_qty="4", cum_shares_qty="6"))                 # the same ten shares, read before and after a part filled
+    assert not cap["stops"] and len(cap["stops_unsure"]["QQA.US"]) == 2
+    m = order(kind="LIMIT", second="Limit 110, GTC", limit="110")
+    h = lot("QQA.US")
+    h["action"] = "SELL"
+    assert "sale limit at 110.00 for 10 shares" in told(page(capture(m), [h])[1], "QQA.US") and h["broker_limits"] == [(110.0, 10.0)]
+    for status in ("PENDING_CANCEL", "", "HELD"):
+        cap = capture(dict(m, order_status=status))
+        assert not cap["limits"] and "an order that may sell" in told(page(cap, [h])[1], "QQA.US") and "broker_limits" not in h      # and nothing is left of the capture before
+
+
+@pytest.mark.parametrize("sales,held,cut", [
+    ([], 0, True), ([("stop", 10)], 0, True), ([("stop", 12)], 0, False), ([("stop", 5), ("stop", 5)], 0, True), ([("stop", 10), ("stop", 2)], 0, False), ([("limit", 12)], 0, False), ([("limit", 10)], 0, True),
+    ([("stop", 10), ("limit", 10)], 0, True), ([("doubt", 12)], 0, False), ([("doubt", 10)], 0, True), ([("stop", 10), ("doubt", 10)], 0, False), ([("stop", 14)], 4, True), ([("stop", 15)], 4, False), ([("gone", 12)], 0, True)])
+def test_p10_an_order_is_cut_only_when_its_sales_fit_what_is_left(sales, held, cut):
+    kinds = {"stop": {"second": "STP 50, GTC"}, "limit": {"kind": "LIMIT", "second": "Limit 70, GTC", "limit": "70"}, "doubt": {"second": "STP 50, GTC", "status": "PENDING_CANCEL"}, "gone": {"second": "STP 50, GTC", "status": "CANCELLED"}}
+    listed = [order(desc="Sell %d QQB" % n, total=str(n), rem=str(n), **kinds[k]) for k, n in sales]
+    for own in ([buy(desc="Buy 12 QQB", total="12", rem="12")], [buy(desc="Buy 6 QQB", total="6", rem="6"), buy(desc="Buy 6 QQB", total="6", rem="6")]):
+        for rows in (own + listed, listed[::-1] + own):
+            d = funded(capture(*rows, held=(("QQB", held),) if held else (), cash=1120.0))[1]
+            p, said = d["picks"][0], told(d, "QQB.US")
+            assert (bool(p.get("order_excess")), bool(p.get("cut_waits"))) == (cut, not cut) and d["cash_left"] == (37.5 if cut else 1725) and ("Buy 10 QQC.US" in told(d, "QQC.US")) is cut
+            assert ("Until then it counts at all its 12 shares" in said and "Until then it counts at all its 12 shares" in tap._pick_decision(p)[1]) is not cut and ("educe the" in said or "ancel the" in said) is cut
 
 
 ONE = {"order_id": 1001}

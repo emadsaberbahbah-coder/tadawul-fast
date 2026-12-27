@@ -1046,7 +1046,8 @@ def test_t10_partial_fill_quantity_mismatch_reconciles_before_any_exit_or_stop()
     assert not any(c[1] == "DDI.US" and c[2].startswith(("Sell ", "Raise ")) for c in cards(page))
     assert any(r[0] == "DDI.US" and r[5] == "VERIFY" for r in page)
     assert any(c[1] == "NMM.US" and "working at IBKR" in c[2] for c in cards(page))
-    assert any(c[1] == "SUPN.US" and c[2].startswith("Sell half") for c in cards(page))
+    own = next(c for c in cards(page) if " half of " in c[2])[1]                # 1.20.3: its working sale limit is checked before the half
+    assert any(c[1] == own and c[2].startswith("First check at IBKR a sale limit at") and "Then sell half of" in c[2] for c in cards(page))
 
 
 @pytest.mark.parametrize("tab,rows,reason", [

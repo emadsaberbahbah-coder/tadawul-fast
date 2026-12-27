@@ -19,7 +19,8 @@ v1.20.3 (2026-12-27)
     order that may be a purchase names no share. A plain order beside one in doubt is in doubt with it, and so is one a part of which was for a closed
     day. A second order that may sell the shares is said beside the first, and one whose kind is not read is not called a stop.
     A pick that a listed order may sell, with no holding that explains it, waits for the check. A sale of a holding begins with the check of
-    an order that may sell the same shares; the decision and its urgency stay. Stops for more shares than are held and bought are to be checked,
+    whatever else may sell the same shares - an order in doubt, a sale limit, stops for more than is held - and is asked for as a total; the decision and
+    its urgency stay. An order larger than the plan's size is not cut, and frees no money, while the sales listed on it would exceed what is left. Stops for more shares than are held and bought are to be checked,
     on a working purchase and on a holding. Rollback: git revert.
 v1.20.2 (2026-12-25)
   1.20.2: [CALENDAR-WORDS] A NAME THE CALENDAR HOLDS BACK IS SAID TO WAIT FOR THE CALENDAR (found on 25 Dec 2026 in a review of the whole
@@ -1320,7 +1321,7 @@ def kept_sale_text(h: Dict[str, Any], named: bool) -> str:
         what = "Sell half%s (%s)" % (of, "%d shares" % half if half else "half the position")
         if half:                                                    # 1.19.0 [SALE-QTY]
             what += " and keep the stop on the %d that remain" % (qty - half)
-    return "%s - after verifying it at IBKR: %s.%s" % (what, h["review_reason"], _also_listed(h["symbol"], unsure_text(h)))      # 1.20.3
+    return "%s - after verifying it at IBKR: %s.%s" % (what, h["review_reason"], _also_listed(h["symbol"], sales_there(h)))      # 1.20.3
 
 
 # 1.14.0 [OWNER-HOLD] ---------------------------------------------------------------
@@ -1746,6 +1747,12 @@ def commit_cost(p: Dict[str, Any]) -> Optional[float]:
         px = max((px if px is not None else top) for px, _ in placed)
         return float(p["order_excess"][1]) * px * fx
     return sum(q * (px if px is not None else top) for px, q in placed) * fx
+
+
+def cut_waits_text(p: Dict[str, Any]) -> str:
+    """1.20.3 (pure): why an order that is larger than the plan's size is not cut yet, and its money is not free; "" when nothing holds the cut back."""
+    return (" Today's plan sizes %s, and IBKR lists sales of %s of the shares being bought: check there which of them is meant, before the order is cut. Until then it "
+            "counts at all its %s shares." % (fmt(p["cut_waits"][1], 0), fmt(p["cut_waits"][2], 0), fmt(p["cut_waits"][0], 0))) if p.get("cut_waits") else ""
 
 
 def _in_doubt(p: Dict[str, Any]) -> bool:
@@ -2225,11 +2232,11 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
         return "SELL", ("Sold at IBKR today: the position is 0 and no stop is working on it - nothing to place. Record "
                         "the sale in the ledger from the broker's confirmation.")
     if owner_holding(h):                                            # 1.14.0 [OWNER-HOLD]
-        return "HOLD", owner_hold_text(h, h["owner"], False, h["owner"]["max_loss"]) + _also_listed(h["symbol"], unsure_text(h))      # 1.20.3
+        return "HOLD", owner_hold_text(h, h["owner"], False, h["owner"]["max_loss"]) + _also_listed(h["symbol"], sales_there(h, False))      # 1.20.3
     if kept_sale(h):                                                # 1.13.0 [KEEP-DECISION]
         return "SELL", kept_sale_text(h, False)
     if h.get("review_reason") and act != "NO RULE":
-        return "HOLD", "Hold. Verify at IBKR before any change: %s.%s" % (h["review_reason"], _also_listed(h["symbol"], unsure_text(h)))
+        return "HOLD", "Hold. Verify at IBKR before any change: %s.%s" % (h["review_reason"], _also_listed(h["symbol"], sales_there(h, False)))
     om = offer_manual(h)                                            # 1.9.0
     if om and act in ("REVIEW", "CHECK"):
         return "HOLD", ("Hold; review today: the cash offer (%s) needs a decision - sell in the market, tender at the "
@@ -2239,23 +2246,25 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
                         % offer_until(om))
     first = sale_first(h)                                           # 1.20.3: nothing is sold twice
     if act == "SELL":
-        return "SELL", "%sSell all %s." % (first, shares)
+        return "SELL", "%sThen sell what is left: %s in total, with what those orders sell counted in." % (first, shares) if first else "Sell all %s." % shares
     if act == "TAKE PROFIT":
         if one_share_half(h):                                       # 1.19.0 [SALE-QTY]
             return "HOLD", ONE_SHARE % (fmt(qty, 0), fmt(stop))
         half = int(qty // 2) if qty else 0
-        return "SELL", first + "Sell half (%s); keep a stop at %s on the rest%s." % (
+        return "SELL", ("%sThen sell half in total, with what those orders sell counted in " % first if first else "Sell half ") + "(%s); keep a stop at %s on the rest%s." % (
             "%d shares" % half if half else "half the position", fmt(stop), " (%s shares)" % fmt(qty - half, 0) if half else "")
     if act == "RAISE STOP":
-        if raise_covered(h):                        # 1.6.2: never an instruction the broker already carries
+        first = sale_first(h, False)
+        if raise_covered(h) and not first:          # 1.6.2: never an instruction the broker already carries
             return "HOLD", "Hold; the stop working at IBKR (%s) already covers the plan's %s on all %s - nothing to change." % (
                 fmt(h.get("broker_stop")), fmt(stop), shares)
-        return "HOLD", "Hold. %sRaise the stop to %s for all %s." % (first, fmt(stop), shares) if first else "Hold; raise the stop to %s for all %s." % (fmt(stop), shares)
+        return "HOLD", "Hold. %sThen the stop belongs at %s on all %s." % (first, fmt(stop), shares) if first else "Hold; raise the stop to %s for all %s." % (fmt(stop), shares)
     if act in ("REVIEW", "CHECK"):
         return "HOLD", "Hold; review today: the exit rule could not decide on its own."
     if act == "NO RULE":
         return "HOLD", "Hold; the Exit Plan has no rule for this holding."
-    return "HOLD", "Hold; stop %s." % fmt(stop) if stop else "Hold."
+    return "HOLD", ("Hold; stop %s." % fmt(stop) if stop else "Hold.") + (
+        " The stop orders at IBKR cover %s shares, and %s are held: check there which of them is meant." % (fmt(h["broker_cover"], 0), fmt(qty, 0)) if over_stopped(h) > 1e-6 else "")
 
 
 _CAUTION_CONFIRM = re.compile(r"^confirmation: qualified on (\d+) of the last (\d+) market session\(s\).* - would wait$")
@@ -2362,7 +2371,7 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
             return "WATCH" if p.get("paper_placed") else "BUY", "The buy order is working at IBKR (%s shares); nothing new to place.%s%s" % (
                 fmt(sum(q for _, q in p["placed"]), 0),
                 " The plan's checks under test say wait or not ready (%s)." % caution_text(p) if caution_text(p) else "",
-                paper_placed_text(p))
+                paper_placed_text(p) + cut_waits_text(p))
         if p.get("paper"):                                          # 1.19.0 [PAPER-MODE]
             return "WATCH", paper_text(p)
         if p.get("review_reason"):
@@ -2851,6 +2860,9 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                 # shares already held first (Codex P2 x2, #975).
                 "open_stops": {sym: stop_summary(cap, k) for sym, k in picks.items() if cap["stops"].get(k)},
                 "stop_doubts": {sym: doubts(k) for sym, k in picks.items() if doubts(k)},
+                # the most that the sales listed on a pick may sell: its stops and every order in doubt, or its limits
+                "listed_sales": {sym: max(sum(q for _px, q in cap["stops"].get(k, [])) + sum(q for _px, q, _why in doubts(k)), sum(q for _px, q in cap["limits"].get(k, []))) - (cap["positions"].get(k) or 0.0)
+                                 for sym, k in picks.items()},
                 # sales of a pick that no purchase and no holding explains: of more shares than are held
                 "bare_sales": {sym: rows for sym, k in picks.items() for rows in [[(w, px, q) for w, part in (("stop", "stops"), ("limit", "limits")) for px, q in cap[part].get(k, [])]]
                                if rows and sum(q for _w, _px, q in rows) > (cap["positions"].get(k) or 0.0) + 1e-6},
@@ -2874,8 +2886,11 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         h.pop("broker_unread", None)
         h.pop("broker_unsure", None)
         h.pop("open_doubts", None)
+        h.pop("broker_limits", None)
         if h["at_broker"]:
             h["broker_stop"], h["broker_cover"] = stop_cover(cap, key)
+            if cap["limits"].get(key):                              # 1.20.3
+                h["broker_limits"] = cap["limits"][key]
             if doubts(key):                                         # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242)
                 h["broker_unsure"] = doubts(key)
             h["broker_qty"] = cap["positions"][key]
@@ -2904,12 +2919,23 @@ def unsure_text(h: Dict[str, Any]) -> str:
     return exit_plan._unsure_words(rows)
 
 
-def sale_first(h: Dict[str, Any]) -> str:
-    """1.20.3 (pure): what stands before an instruction to sell a holding while another order may sell its shares; "" when there is none. The decision
-    to sell and its urgency stay."""
-    said = unsure_text(h)
-    return "First check at IBKR %s: whether it sells %s, whether it works and what is left of it - no share is sold twice. Then, for the shares that it does not sell: " % (
-        said, h["symbol"]) if said else ""
+def over_stopped(h: Dict[str, Any]) -> float:
+    """1.20.3 (pure): the shares that the confirmed stops of a holding would sell beyond what is held."""
+    return max(0.0, (h.get("broker_cover") or 0.0) - (h.get("qty") or 0.0)) if h.get("qty") else 0.0
+
+
+def sales_there(h: Dict[str, Any], limits: bool = True) -> str:
+    """1.20.3 (pure): the one answer to whether another instruction may be given on a holding: the orders at IBKR that sell its shares, or may sell them, and
+    that the holding's own stop does not explain - working sale limits, stops for more than is held, and every order in doubt. "" when there is none. limits=False: for what is no sale, where a target order beside the stop is nothing to check."""
+    return " and ".join(x for x in (open_sells_text({"open_sells": [("a sale limit at", px, q) for px, q in (h.get("broker_limits") or [] if limits else [])]}),
+                                    "stops for %s shares of the %s that are held" % (fmt(h["broker_cover"], 0), fmt(h["qty"], 0)) if over_stopped(h) > 1e-6 else "", unsure_text(h)) if x)
+
+
+def sale_first(h: Dict[str, Any], limits: bool = True) -> str:
+    """1.20.3 (pure): what stands before an instruction on a holding while another order may sell its shares; "" when there is none. The decision and its
+    urgency stay; what is asked for is a total, with what those orders sell counted in."""
+    said = sales_there(h, limits)
+    return "First check at IBKR %s: which share it sells, whether it works and what is left of it - no share is sold twice. " % said if said else ""
 
 
 def _unread_sale(rows: Optional[Sequence[Any]]) -> bool:
@@ -3126,7 +3152,7 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
     if owner_holding(h):                                            # 1.14.0 [OWNER-HOLD]
         oh = h["owner"]
         return [{"urgency": 2.7, "symbol": sym, "kind": "owner", "source": "Exit_Plan",
-                 "do": owner_hold_text(h, oh, True, oh["max_loss"]) + _also_listed(sym, unsure_text(h)),
+                 "do": owner_hold_text(h, oh, True, oh["max_loss"]) + _also_listed(sym, sales_there(h, False)),
                  "levels": "last %s · entry %s · loss limit %s (%g%%) · plan stop %s" % (
                      fmt(h.get("last")), fmt(h.get("entry")), fmt(owner_floor(h, oh["max_loss"])) or "-",
                      oh["max_loss"], fmt(stop)),
@@ -3138,7 +3164,7 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                  "why": h.get("why", "")}]
     if h.get("review_reason") and act != "NO RULE":
         return [{"urgency": 2.6, "symbol": sym, "kind": "verify", "source": "Exit_Plan",
-                 "do": "Verify %s at IBKR before acting: %s.%s" % (sym, h["review_reason"], _also_listed(sym, unsure_text(h))),
+                 "do": "Verify %s at IBKR before acting: %s.%s" % (sym, h["review_reason"], _also_listed(sym, sales_there(h, False))),
                  "levels": "research: %s shares · last %s · plan stop %s" % (fmt(qty, 0), fmt(h.get("last")), fmt(stop)),
                  "why": h.get("why", "")}]
 
@@ -3158,7 +3184,8 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         steps[-1]["kind"] = "verify"
         act = "HOLD"                                                # the share stays: its protection is checked as a hold's
     if act == "SELL":
-        step(0, "%sSell all %s of %s." % (sale_first(h), shares, sym), "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
+        step(0, "%sThen sell what is left of %s: %s in total, with what those orders sell counted in." % (sale_first(h), sym, shares) if sale_first(h) else
+             "Sell all %s of %s." % (shares, sym), "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
     elif act == "TAKE PROFIT":
         half = int(qty // 2) if qty else 0
         rest = "the %d shares that remain" % (qty - half) if half else "the shares that remain"
@@ -3168,7 +3195,9 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
             # one step, sized for what is left after the sale (Codex P1, #966): never "raise it for all N shares"
             do = "Sell half of %s (%s); then set the stop at %s for %s (broker stop now: %s)." % (
                 sym, "%d shares" % half if half else "half the position", fmt(stop), rest, fmt(bs) or "none read")
-        step(1, sale_first(h) + do, "last %s · next target %s" % (fmt(h.get("last")), fmt(h.get("target"))))
+        if sale_first(h):                                           # 1.20.3: the same sale as a total, after the check
+            do = sale_first(h) + do.replace("Sell half of %s (" % sym, "Then sell half of %s in total, with what those orders sell counted in (" % sym, 1)
+        step(1, do, "last %s · next target %s" % (fmt(h.get("last")), fmt(h.get("target"))))
     elif act == "RAISE STOP":
         cover = h.get("broker_cover")
         if raise_covered(h):
@@ -3269,7 +3298,7 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         elif bs < stop * (1 - tol_pct / 100.0):
             step(2.5, "The broker stop on %s (%s) is below the plan's stop (%s): raise it for all %s." % (
                 sym, fmt(bs), fmt(stop), shares), "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs)))
-    if state and qty and (h.get("broker_cover") or 0) > qty + 1e-6:      # 1.20.3: the Exit Plan's OVER COVERED, as something to do
+    if over_stopped(h) > 1e-6 and act not in ("SELL", "TAKE PROFIT"):      # 1.20.3: the Exit Plan's OVER COVERED, as something to do; a sale has said it already
         step(1.95, "The stop orders on %s at IBKR cover %s shares, and %s are held: a stop that fills on the other %s could open a short position. Check there which of them "
                    "is meant before anything is changed." % (sym, fmt(h["broker_cover"], 0), fmt(qty, 0), fmt(h["broker_cover"] - qty, 0)),
              "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs) or "price not read"))
@@ -3415,7 +3444,7 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
         o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))
         return {"urgency": 5 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "placed", "source": "Daily_Plan",
                 "do": "The buy order for %s is working at IBKR: %s shares at %s. %s%s%s" % (
-                    p["symbol"], fmt(o_qty, 0), o_px, placed_stop_text(p, o_qty),
+                    p["symbol"], fmt(o_qty, 0), o_px, placed_stop_text(p, o_qty) + cut_waits_text(p),
                     " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                         fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
                     _placed_caution(said) + paper_placed_text(p)),   # 1.17.0 [PLAN-CAUTION], 1.19.0
@@ -3564,7 +3593,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("placed_stop", None)
         p.pop("placed_stale", None)
         p.pop("placed_day", None)
-        for kk in ("placed_unsure", "maybe_placed", "stop_doubt", "bare_sale"):
+        for kk in ("placed_unsure", "maybe_placed", "stop_doubt", "bare_sale", "cut_waits"):
             p.pop(kk, None)
         if p["status"] == "OPEN" and (broker.get("maybe_buys") or {}).get(p["symbol"]) is not None:     # 1.20.3
             p["maybe_placed"] = "names it" if broker["maybe_buys"][p["symbol"]] else "names no share"
@@ -3594,6 +3623,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                 ex = order_excess(p["placed"], p.get("qty"))
                 if ex and k.get("paper"):                           # 1.19.0: a paper size changes no order at the broker
                     p["paper_excess"] = ex
+                elif ex and ((broker.get("listed_sales") or {}).get(p["symbol"]) or 0.0) > ex[1] + 1e-6:      # 1.20.3: cut now, the sales would sell more than is bought
+                    p["cut_waits"] = (ex[0], ex[1], broker["listed_sales"][p["symbol"]])
                 elif ex:
                     p["order_excess"] = ex
         p["stop_tol"] = k["stop_tol"]
