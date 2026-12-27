@@ -2365,7 +2365,11 @@ def test_l27_the_day_on_which_the_evidence_went_stands_whether_that_run_was_sett
     codes, t = _interrupted_run(monkeypatch, capsys, plans, bars, steps)
     assert codes == [0, 0, *(1 if k in red and k >= 48 else 0 for k in range(48, back + 1))]
     end = ("answers" if back <= 57 else "withdrawn", DAYS[min(back, 58)].isoformat(), DAYS[48].isoformat())
-    assert _MARKS(t) == [("absent", DAYS[48].isoformat(), DAYS[48].isoformat()), end], _MARKS(t)
+    marks = _MARKS(t)
+    assert (marks[0], marks[-1]) == (("absent", DAYS[48].isoformat(), DAYS[48].isoformat()), end), marks
+    assert {(e, since) for e, _day, since in marks[:-1]} == {("absent", DAYS[48].isoformat())} and (red or len(marks) == 2), marks      # more rows of one absence only where a run of it was stopped
+    ways = [json.loads(r["body"])["reached"] for r in t.ledger if r["row_kind"] == "evidence" and r["event"] == "absent" and r["source"] == r["way"] == "primary"]
+    assert ways == sorted(set(ways))                                          # each asks for more than the one before it
     assert L.verify([r for r in t.ledger if r["class"] == "of record"]) == []
 
 
@@ -2423,10 +2427,31 @@ def test_l27_only_the_class_that_was_stopped_is_marked_and_only_when_the_ledger_
     assert L.verify([r for r in t.ledger if r["class"] == "of record"]) == [] == L.verify([r for r in t.ledger if r["class"] == "rehearsal"])
 
 
-def test_l27_the_mark_does_not_ask_more_of_the_next_run_than_what_stands(monkeypatch, capsys):
-    """The stopped run's session is the 48th, and what stands ends on the 46th. The next run has KDO's prices to the 47th alone: it tells to there, and that answers."""
+@pytest.mark.parametrize("whole", [47, 48, 49])
+def test_l27_only_evidence_through_the_stopped_session_answers(monkeypatch, capsys, whole):
+    """The run of the 48th is stopped. The next one has KDO's prices to the 47th alone: they show nothing of the 48th. To the 48th they do."""
     plans, bars = _beyond(3, last=49)
-    codes, t = _interrupted_run(monkeypatch, capsys, plans, bars, [(26, 10 ** 6, ()), (46, 10 ** 6, ()), (48, 4, ()), (49, 10 ** 6, {DAYS[48].isoformat(), DAYS[49].isoformat()})])
-    assert codes == [0, 0, 1, 0] and END(t) == DAYS[47].isoformat()
-    assert [m[:2] for m in _MARKS(t)] == [("absent", DAYS[48].isoformat()), ("answers", DAYS[49].isoformat())]
+    away = {DAYS[k].isoformat() for k in range(whole + 1, 50)}
+    codes, t = _interrupted_run(monkeypatch, capsys, plans, bars, [(26, 10 ** 6, ()), (46, 10 ** 6, ()), (48, 4, ()), (49, 10 ** 6, away)])
+    assert codes == [0, 0, 1, 0]
+    assert [m[:2] for m in _MARKS(t)] == [("absent", DAYS[48].isoformat())] + [("answers", DAYS[49].isoformat())] * (whole >= 48)
 
+
+def test_l27_what_a_mark_asks_for():
+    """evidence_rows() by itself: the first day stands; an interruption asks for its own session; a later one, or a later look that finds the evidence missing, for more; the
+    same reading again writes nothing; without an interruption an absence asks once; and the end of the ten sessions comes before all of that."""
+    key, stand = ("name", "of record", "primary", "recommended", "2026-12-01", "KD1.US"), {"row_kind": "name", "class": "of record", "source": "primary", "way": "recommended",
+                                                                                           "decision_session": "2026-12-01", "symbol": "KD1.US", "session": "2026-12-04", "revision": 0, "event": "x", "body": "{}"}
+    assert L.stream_of(stand) == key
+    written = [stand]
+
+    def step(day, through=None, stopped=False, there=False):
+        new = L.evidence_rows(written, [] if there else [(key, "w")], day, through, stopped)
+        written.extend(new)
+        return [(r["event"], *(json.loads(r["body"]).get(k) for k in ("since", "reached", "interrupted"))) for r in new]
+    assert step("2026-12-07", "2026-12-07") == [("absent", "2026-12-07", "2026-12-07", None)] and step("2026-12-08", "2026-12-08") == []      # an ordinary absence is one row
+    assert step("2026-12-09", "2026-12-09", True) == [("absent", "2026-12-07", "2026-12-09", True)] and step("2026-12-09", "2026-12-09", True) == []
+    assert step("2026-12-10", "2026-12-08") == [] and step("2026-12-10", "2026-12-10") == [("absent", "2026-12-07", "2026-12-10", True)]
+    assert step("2026-12-11", "2026-12-11", there=True) == [("answers", "2026-12-07", "2026-12-11", None)]
+    assert step("2026-12-14", "2026-12-14") == [("absent", "2026-12-14", "2026-12-14", None)] and step("2026-12-15", "2026-12-15") == []      # a new absence knows nothing of the old interruption
+    assert step("2026-12-29", "2026-12-29", True) == [("withdrawn", "2026-12-14", "2026-12-29", None)] and step("2026-12-30", "2026-12-30", True) == []

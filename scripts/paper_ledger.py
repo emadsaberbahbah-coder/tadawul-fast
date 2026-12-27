@@ -606,12 +606,15 @@ def shut_streams(written: Sequence[Dict[str, Any]], last_day: str, through: str)
     return out
 
 
-def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, str]], last_day: str, through: Optional[str] = None) -> List[Dict[str, Any]]:
+def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, str]], last_day: str, through: Optional[str] = None, stopped: bool = False) -> List[Dict[str, Any]]:
     """What the ledger writes of streams whose evidence does not come any more as it was measured (ruling Q2 of 81057265): the measurement
     that stands is kept; its evidence is marked "absent" at once and, still away after WAIT sessions of the exchange, "withdrawn", for good.
     When it comes again within them - the stream is told as it stands, or told again as a revision - it "answers". Each is dated by the
     last session that is over (`last_day`), never by how far the prices of the run happen to reach (`through`; P1-2 of 1724b16a: a history
-    that was cut off at 6 November dated its own absence, and six answers, 6 November)."""
+    that was cut off at 6 November dated its own absence, and six answers, 6 November).
+    stopped: this run looked at none of it (interrupted()). An absence that such a run is part of asks for evidence through that session; and as long as
+    it goes on, a later session that was stopped too, or on which the evidence was looked at and still missing, asks for more: that is one row more of
+    the same absence, with its first day (P1 of ChatGPT's review of bc56c427: a history that ended before the stopped session answered, and the ten sessions began anew)."""
     far: Dict[Tuple[str, ...], str] = {}
     for r in written:
         if r["row_kind"] not in ("bound", "evidence"):
@@ -624,25 +627,28 @@ def evidence_rows(written: Sequence[Dict[str, Any]], held: Sequence[Tuple[Any, s
             event = "withdrawn"
         elif key not in now:
             event = "answers" if was["event"] == "absent" else ""
+        elif was["event"] == "answers":
+            event, was = "absent", dict(was, since=last_day)
         else:
-            event, was = ("absent", dict(was, since=last_day)) if was["event"] == "answers" else ("", was)
+            event = "absent" if was["event"] == "absent" and (stopped or was.get("interrupted")) and reached > was["reached"] else ""
         if event:
+            part = {"interrupted": True} if event == "absent" and (stopped or was.get("interrupted")) else {}
             ref = pf.row_id("O1", "evidence", *key, was["n"] + 1)
             name = key[0] == "name"
             row = {"ref": ref, "revision": 0, "row_kind": "evidence", "decision_session": key[4] if name else last_day, "session": last_day, "source": key[2],
                    "way": key[3], "symbol": key[5] or None if name else None, "event": event, "class": key[1],
-                   "body": _json({"stream": list(key), "why": now.get(key, "it is told as it stands, or as a revision"), "since": was["since"], "reached": reached, "n": was["n"] + 1})}
+                   "body": _json({"stream": list(key), "why": now.get(key, "it is told as it stands, or as a revision"), "since": was["since"], "reached": reached, "n": was["n"] + 1, **part})}
             out.append(dict(row, id=_id(row)))
     return out
 
 
 def interrupted(written: Sequence[Dict[str, Any]], last_day: str) -> List[Dict[str, Any]]:
     """What a run that ends without a choice of sources (Unsettled) leaves of each stream that stands (`written`: the rows of one class): that its evidence was not
-    looked at on this session, as an absence. A stream that was absent already keeps its first day, and one that has been away for too long is
+    looked at on this session, as an absence that only evidence through this session can end. A stream that was absent already keeps its first day, and one that has been away for too long is
     withdrawn, as on any evening; the next run that tells a stream says that it answers. P1-1 of ChatGPT's ruling on e9aebc11: the evidence of a portfolio went on
     the evening of such a run, no row said so, and the ten sessions began with the next run: "An interruption cannot restart a waiting period." """
     stands = dict.fromkeys(stream_of(r) for r in written if r["row_kind"] not in ("bound", "evidence"))
-    return evidence_rows(written, [(key, "the run of this session was not settled: its evidence was not looked at") for key in stands], last_day, "0")
+    return evidence_rows(written, [(key, "the run of this session was not settled: its evidence was not looked at") for key in stands], last_day, last_day, True)
 
 
 # --------------------------------------------------------------------------- the market's states

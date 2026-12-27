@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from tests.test_paper_ledger import BOUGHT, DAYS, GONE, L, NO_OPEN, PASSED, Tables, _cut, _on, _sealed
 
@@ -26,4 +28,6 @@ def test_first_absence(monkeypatch, capsys, cap, back):
         assert rc == 0 or (k == 57 and "not settled" in msg), msg
     marks = [(r["event"], r["session"]) for r in t.ledger
              if r["row_kind"] == "evidence" and r["source"] == r["way"] == "primary"]
-    assert marks == [("absent", DAYS[57].isoformat()), ("answers" if back == 66 else "withdrawn", DAYS[back].isoformat())]
+    # the review of bc56c427 allows more rows of the same absence, which ask for evidence through a later session; its first day and its end are as they were
+    assert (marks[0], marks[-1]) == (("absent", DAYS[57].isoformat()), ("answers" if back == 66 else "withdrawn", DAYS[back].isoformat())) and {e for e, _ in marks[:-1]} == {"absent"}
+    assert {json.loads(r["body"])["since"] for r in t.ledger if r["row_kind"] == "evidence" and r["source"] == r["way"] == "primary"} == {DAYS[57].isoformat()}
