@@ -1,4 +1,4 @@
-"""scripts/paper_portfolio.py 1.0.0: the executable paper portfolio of O1 (section O3). Invented symbols (KD...).
+"""scripts/paper_portfolio.py 1.0.1: the executable paper portfolio of O1 (section O3). Invented symbols (KD...).
 
   P1 the orders of a sealed receipt, and none of a technical one
   P2 fills: open under, at and over the limit; the low strictly under it; an open under the stop
@@ -584,3 +584,35 @@ def test_p13_a_split_is_of_whole_numbers():
     paid = next(r for r in got["rows"] if r["event"] == "split")
     assert paid["paid"] == 200.0 and paid["shares"] == 0 and got["cash"] == 100000.0 and got["exact"][DAYS[30].isoformat()] == Decimal(100000)
 
+
+
+# ---------------------------------------------------------------- P14: one position a security (1.0.1, the reviewer's case on ef1a6536)
+SPELT = ("QQA-B.US", "QQA.B.US")
+
+
+@pytest.mark.parametrize("first,then", [SPELT, SPELT[::-1]])
+def test_p14_a_security_that_is_held_is_not_bought_again_under_another_spelling(first, then):
+    """22 shares at 100 of 20,000, and on the next session 22 of the same security in other letters: it was 22 % where the line is 12 %."""
+    names = {s: name(flat()) for s in (*SPELT, "QQAB.US")}
+    lines = {"positions": 9, "name_pct": 12.0, "loss_pct": 1.5, "loss_all_pct": 8.0, "floor_pct": 10.0}
+    got = go([order(first, 22), order(then, 22, day=DAYS[26]), order("QQAB.US", 22, day=DAYS[26], rank=2)], names, capital=20000.0, through=DAYS[27], **lines)
+    assert [(e["symbol"], e["shares"]) for e in got["rows"] if e["event"] == "bought"] == [(first, 22), ("QQAB.US", 22)]      # another company of the same letters is another name
+    away = [r for r in got["rows"] if r["event"] == "turned_away"]
+    assert [(r["symbol"], r["session"], r["why"]) for r in away] == [(then, DAYS[26].isoformat(), "already held in this portfolio")]
+    assert got["whole"] and [r["overnight"]["largest_pct"] for r in got["rows"] if r["event"] == "close"][-1] < 12
+
+
+def test_p14_two_spellings_in_one_session_are_one_name_decided_twice():
+    names = {s: name(flat()) for s in (*SPELT, "QQAB.US")}
+    for first, then in (SPELT, SPELT[::-1]):
+        with pytest.raises(ValueError, match="twice"):
+            go([order(first), order(then, rank=2)], names)
+        both = go([order(first), order("QQAB.US", rank=2)], names)
+        assert [r["symbol"] for r in both["rows"] if r["event"] == "reserved"] == [first, "QQAB.US"]
+
+
+def test_p14_what_was_sold_may_come_back_under_either_spelling():
+    names = {s: name(flat(k26=(100, 100, 80, 85), k27=(85, 86, 84, 85), k28=(100, 101, 99, 100))) for s in SPELT}
+    got = go([order(SPELT[0]), order(SPELT[1], day=DAYS[28])], names, through=DAYS[29])
+    assert [(r["symbol"], r["event"]) for r in got["rows"] if r["event"] in ("bought", "stopped")] == [(SPELT[0], "bought"), (SPELT[0], "stopped"), (SPELT[1], "bought")]
+    assert [r["symbol"] for r in got["rows"] if r["event"] == "bought"] == list(SPELT)      # the rows keep the letters of the decision
