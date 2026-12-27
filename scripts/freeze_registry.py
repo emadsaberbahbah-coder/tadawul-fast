@@ -206,6 +206,8 @@ def pass_fault(p: Dict[str, Any], pair: Sequence[Dict[str, Any]], commits: Seque
     ends = [R._micros(of[w["run"]]["ended_at"]) for w in pair]
     # the runner's times of score v6's row are those of the rehearsal's beginning and one second (BETWEEN): the two passes have one moment each, not a clock read anew
     begun = [weekly["made_at"], of[weekly["run"]]["made_at"]], [own["made_at"], of[own["run"]]["made_at"]]
+    if any(R._micros(back) < R._micros(began) for began, back in begun):
+        return "its times are out of order"
     ran = max(*(R._micros(x) for x in begun[0]), *(R._micros(x) - BETWEEN for x in begun[1]))
     # BigQuery's times are of one clock, and the runner's of another: only between the two is there an allowance
     if not (ends[0] <= ends[1] <= end and ran <= made <= read and made - SKEW <= end <= read + SKEW and made >= ends[1] - SKEW):
@@ -339,7 +341,8 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     digest that the query found to be the body's - and the seals and the proofs as they are. So a body without a seal, a seal without a proof,
     a proof that was read after the open, two seals on two receipts, and a list that holds a security which the other list was proved for before
     (second_authority(); P1-1 of ChatGPT's review of 1596cfe6) are here what they are for the paper ledger. parts: the receipt of each list
-    that was decided; when they are two, both were made by the same code with the same settings."""
+    that was decided; beside: the other receipts that the day's word rests on, each by the kind that it was proved under. All were made by the same code with
+    the same settings. A technical receipt that a later one took the place of altogether is neither."""
     try:
         said = _text_of(row)
         day, short, rows, made = str(said["session"]), {}, [], {}
@@ -366,25 +369,28 @@ def receipt_of(row: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     if got is None:
         return None, "no rehearsal of %s counts: no body of it was sealed whole and read back before the open" % day
     of = {x: part["evidence"]["receipt_id"] for x, part in got["parts"].items()} or {"technical": got["evidence"]["receipt_id"]}      # of a technical day: the technical receipt
+    # a list without a decision has its word, OFF or technical, from the technical receipt that was proved; and one whose decision was refused for the other list's sake has a proved receipt too.
+    # They are no parts of the decision, and they are evidence of the day (P1-1 of ChatGPT's review of 4c8ff454: the freeze took a list that a technical receipt called OFF for one that is on)
+    seals = {k[len(R.REHEARSAL):]: doc["evidence"]["receipt_id"] for k, doc in R.sealed(rows, day).items() if k.startswith(R.REHEARSAL)}
+    beside = {k: rid for k, rid in seals.items() if k not in got["parts"] and (k in R.SOURCES or len(got["parts"]) < len(R.SOURCES))}
     first, days = made[next(iter(of.values()))], {x: got["sources"][x]["day"] for x in R.SOURCES}
-    if any(made_with(made[x]) != made_with(first) for x in of.values()):
+    if any(made_with(made[x]) != made_with(first) for x in (*of.values(), *beside.values())):
         return None, "the lists of %s were decided by receipts with other code or other settings" % day
-    return dict(made_with(first), session=day, parts={x: {"receipt_id": rid, "sha256": made[rid]["sha256"]} for x, rid in of.items()}, days=days, proved=proved,
-                evidence={x: dict({k: made[rid].get(k) for k in ("publication", "calendar_now")}, settled=(made[rid].get("settled") or {}).get(x), by=granted(said.get("marks") or [], day, x, rid, made[rid]["sha256"]))
+    said_by = lambda k, rid: {"receipt_id": rid, "sha256": made[rid]["sha256"], "by": granted(rows, day, R.REHEARSAL + k)}  # noqa: E731
+    return dict(made_with(first), session=day, beside={k: said_by(k, rid) for k, rid in beside.items()}, parts={x: {"receipt_id": rid, "sha256": made[rid]["sha256"]} for x, rid in of.items()}, days=days, proved=proved,
+                evidence={x: dict({k: made[rid].get(k) for k in ("publication", "calendar_now")}, settled=(made[rid].get("settled") or {}).get(x), by=granted(rows, day, R.REHEARSAL + x))
                           for x, rid in of.items() if x in R.SOURCES}), ""
 
 
-def granted(marks: Sequence[Dict[str, Any]], day: str, source: str, receipt_id: str, sha256: str) -> Optional[Dict[str, Any]]:
-    """PURE: what the proof that gave this list its authority says of the run that wrote it ("by": decision_receipt 1.0.6), or None: when it says nothing, or when
-    more than one proof can be the first. The first is the one that qualified - by the receipt's own rule, _read_at() - and was written before all others."""
-    mine = []
-    for m in marks:
-        if m["row_kind"] == "proof" and (m["kind"], m["receipt_id"], m["sha256"]) == (R.REHEARSAL + source, receipt_id, sha256):
-            at = R._micros(m["written_at"])
-            if R._read_at({"body": m.get("body"), "written_at": at}, day) is not None:
-                mine.append((at, str(m["body"])))
-    first = [body for at, body in mine if at == min(x[0] for x in mine)]
-    said = json.loads(first[0]).get("by") if len(first) == 1 else None
+def granted(rows: Sequence[Dict[str, Any]], day: str, kind: str) -> Optional[Dict[str, Any]]:
+    """PURE: what the proof that made this kind's receipt count says of the run that wrote it ("by": decision_receipt 1.0.6), or None: when it says nothing, or when
+    more than one proof can be the one. Which reading it was is the receipt's own word, _proved(): the first that qualified, by the time of the reading and
+    not by that of its row, and none from before the seal (P1-2 of ChatGPT's review of 4c8ff454)."""
+    proved, seal = R._proved(rows, day).get(kind), R.seal_of(rows, kind)
+    if proved is None or seal is None:
+        return None
+    mine = [r for r in rows if r["row_kind"] == "proof" and (r["session"], r["kind"], r["receipt_id"], r["sha256"]) == (day, kind, seal["receipt_id"], seal["sha256"]) and R._read_at(r, day) == proved[1]]
+    said = json.loads(mine[0]["body"]).get("by") if len(mine) == 1 else None
     return said if isinstance(said, dict) else None
 
 
@@ -395,6 +401,7 @@ def rests_on(r: Dict[str, Any], frozen: Dict[str, Any]) -> List[str]:
     frozen system bought where the rehearsal had decided NO BUY), and what was read after the receipt was built, until its proof (P1-1 of its review of
     d3cfbc1d). r["evidence"]: of each list that was decided, the record and the calendar of the receipt that decided it, which cut settled it
     ("settled") and whose run proved it ("by"). Asked are the receipt's own rules, once as in the rehearsal and once under `frozen`.
+    r["beside"]: the technical receipt, or that of a list that was refused, where the day's word rests on it: it too is proved by its own run.
     WHO GRANTED IT: the proof names the very receipt that it proves; a run that completed the seal of another one had evidence that is not in the store.
     ON WHICH CALENDAR: each reading of the run that granted the main list - the receipt's, the seal's and the proof's at least - is of the
     settings and the files to be frozen.
@@ -404,6 +411,13 @@ def rests_on(r: Dict[str, Any], frozen: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     day, plain = _dt.date.fromisoformat(r["session"]), {"status": "draft"}
     calendar_of = R.made_by({"producer": {"files": {f: (frozen.get("parents") or {}).get(f) for f in plan_publication.PRODUCERS["calendar_sync"]}, "settings": (frozen.get("settings") or {}).get("calendar_sync")}})
+    beside = r.get("beside") or {}
+    for k in sorted({*beside, *(["technical"] if "technical" in (r.get("parts") or {}) else [])}):      # no decision of a list, so no calendar and no cut are asked of it: only whose run proved it
+        own = beside.get(k) or {}
+        if not isinstance(own.get("by"), dict):
+            out.append("the %s receipt: no single first proof says whose run granted it" % k)
+        elif (own["by"].get("receipt_id"), own["by"].get("sha256")) != (own.get("receipt_id"), own.get("sha256")):
+            out.append("the %s receipt: it was granted by the run of another receipt" % k)
     for x in sorted(k for k in r.get("parts") or {} if k in R.SOURCES):
         held = (r.get("evidence") or {}).get(x) or {}
         record, since, by, chose = held.get("publication"), held.get("calendar_now"), held.get("by"), held.get("settled")

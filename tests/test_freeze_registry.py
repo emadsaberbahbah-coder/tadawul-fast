@@ -961,13 +961,13 @@ def test_f6_one_whole_rehearsal_and_each_reading_proved_by_itself(change):
 def test_f6_at_the_open_and_at_the_edge_of_what_the_clocks_may_differ():
     """A load that ended at the open is none of before it, also when the week's rows were last touched before and no further from it than the clocks may be. Five
     minutes exactly between two of the times are within what they may differ."""
-    near = {"weekly": {"made_at": "2026-12-28T14:27:59.000000Z"}, "v6": {"made_at": "2026-12-28T14:28:00.000000Z"}, "loaded": "2026-12-28T14:29:00.000000Z", "commit_weekly": {"ended_at": "2026-12-28T14:28:00.000000Z"},
+    near = {"weekly": {"made_at": "2026-12-28T14:27:59.000000Z"}, "v6": {"made_at": "2026-12-28T14:28:00.000000Z"}, "loaded": "2026-12-28T14:29:00.000000Z", "commit_weekly": {"ended_at": "2026-12-28T14:28:00.000000Z", "made_at": "2026-12-28T14:28:10.000000Z"},
             "pass": {"made": "2026-12-28T14:29:30.000000Z", "end": "2026-12-28T14:29:58.000000Z", "read": "2026-12-28T14:29:59.000000Z"}}
-    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000000Z"}) == ({}, _NOT_DONE + "its completion was not there before the entry opened")      # it is made a second after the read-back: at the open
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000000Z", "made_at": "2026-12-28T14:28:10.000000Z"}) == ({}, _NOT_DONE + "its completion was not there before the entry opened")      # it is made a second after the read-back: at the open
     near["pass"]["read"] = "2026-12-28T14:29:58.000000Z"
-    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000000Z"}) == (ARMS, "")      # the pass's load ends with the last of the two, never before it: one clock
-    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000001Z"}) == ({}, _NOT_DONE + "its times are out of order")
-    assert _NOT_WHOLE in _week(**near, commit_v6={"ended_at": "2026-12-28T14:30:00.000000Z"})[1]
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000000Z", "made_at": "2026-12-28T14:28:10.000000Z"}) == (ARMS, "")      # the pass's load ends with the last of the two, never before it: one clock
+    assert _week(**near, commit_v6={"ended_at": "2026-12-28T14:29:58.000001Z", "made_at": "2026-12-28T14:28:10.000000Z"}) == ({}, _NOT_DONE + "its times are out of order")
+    assert _NOT_WHOLE in _week(**near, commit_v6={"ended_at": "2026-12-28T14:30:00.000000Z", "made_at": "2026-12-28T14:28:10.000000Z"})[1]
     assert _week(commit_weekly={"ended_at": "2026-12-26T13:00:00.000000Z"}) == (ARMS, "") and _week(loaded="2026-12-26T13:00:00.000000Z") == (ARMS, "")
 
 
@@ -1229,7 +1229,8 @@ def test_f9_a_list_whose_page_was_not_read_and_a_receipt_without_a_calendar_have
         record["cut"]["sources"]["rebound_list"] = {"read": 0}
     assert _rested(unread, "rebound_list") == []
     assert _asked({"cut": _cut_of()}, None, ["primary"]) == []
-    one = {"session": "2026-12-28", "parts": {"technical": {}}, "evidence": {}}
+    own = {"receipt_id": "t", "sha256": "d" * 64}
+    one = {"session": "2026-12-28", "parts": {"technical": own}, "evidence": {}, "beside": {"technical": dict(own, by=dict(own, calendar=None))}}
     assert F.rests_on(one, FROZEN()) == []                                     # a technical receipt decides no list; without a calendar of its own the cut's is the last word
 
 
@@ -1411,23 +1412,33 @@ def test_f11_at_least_three_readings_and_every_one_of_the_frozen_calendar(n, odd
     assert ok or odd is not None or _asked(_whole(), on=["primary"], calendar=[good] * (n - 1) + [""]) != []
 
 
-def _mark(at, read="12:00", by="1", **kw):
-    """A proof's row as the query gives it."""
-    micros = lambda t: int(dt.datetime.fromisoformat("2026-12-28T%s:00+00:00" % t).timestamp() * 1e6)  # noqa: E731
-    body = {"job": "j", "read_at": "2026-12-28T%s:00Z" % read}
-    return dict({"row_kind": "proof", "kind": R.REHEARSAL + "primary", "receipt_id": "r", "sha256": "s", "written_at": micros(at), "body": json.dumps(dict(body, by={"receipt_id": by}) if by else body)}, **kw)
+def _first(*proofs):
+    """The rows of a whole rehearsal whose seals are of 12:01, with these proofs of the main list in the place of its own: (read, written, whose run; and what is otherwise)."""
+    rows = store_of(body_of(TWO[1])).data
+    k = R.REHEARSAL + "primary"
+    own = next(x for x in rows if x["row_kind"] == "proof" and x["kind"] == k)
+    at = lambda t: dt.datetime.fromisoformat("2026-12-28T%s:00+00:00" % t)  # noqa: E731
+    out = [x for x in rows if x is not own]
+    for read, wrote, by, *other in proofs:
+        body = {"job": "j", "read_at": "2026-12-28T%s:00Z" % read}
+        out.append(dict(own, **dict({"written_at": at(wrote), "body": json.dumps(dict(body, by={"receipt_id": by}) if by else body)}, **(other[0] if other else {}))))
+    return out
 
 
-@pytest.mark.parametrize("marks,by", [
-    ([], None), ([_mark("12:01")], "1"), ([_mark("12:05", by="2"), _mark("12:01")], "1"), ([_mark("12:01"), _mark("12:05", by="2")], "1"),
-    ([_mark("12:01", by=None), _mark("12:05", by="2")], None),               # the first one says nothing: a later one granted nothing
-    ([_mark("12:01"), _mark("12:01", by="2")], None), ([_mark("12:01"), _mark("12:01")], None),      # which was the first is not known
-    ([_mark("12:01", read="14:30"), _mark("12:05", by="2")], "2"),            # read at the open, or later than it was written: that one granted nothing
-    ([_mark("12:01", read="12:02"), _mark("12:05", by="2")], "2"), ([_mark("12:01", body="{}"), _mark("12:05", by="2")], "2"),
-    ([_mark("12:01", kind=R.REHEARSAL + "rebound_list"), _mark("12:05", by="2")], "2"), ([_mark("12:01", receipt_id="q"), _mark("12:05", by="2")], "2"),
-    ([_mark("12:01", sha256="q"), _mark("12:05", by="2")], "2"), ([_mark("12:01", row_kind="seal"), _mark("12:05", by="2")], "2"), ([_mark("12:01", kind="primary"), _mark("12:05", by="2")], "2")])
-def test_f11_the_first_proof_that_qualified_is_the_one_that_granted(marks, by):
-    got = F.granted(marks, "2026-12-28", "primary", "r", "s")
+@pytest.mark.parametrize("proofs,by", [
+    ([], None), ([("12:01", "12:01", "1")], "1"), ([("12:05", "12:05", "2"), ("12:01", "12:01", "1")], "1"), ([("12:01", "12:01", "1"), ("12:05", "12:05", "2")], "1"),
+    ([("12:02", "12:06", "1"), ("12:03", "12:03", "2")], "1"),               # by the reading, not by the row
+    ([("12:01", "12:01", None), ("12:05", "12:05", "2")], None),             # the first one says nothing: a later one granted nothing
+    ([("12:02", "12:02", "1"), ("12:02", "12:04", "2")], None), ([("12:02", "12:02", "1"), ("12:02", "12:02", "1")], None),      # one reading and two proofs: which it was is not known
+    ([("12:00", "12:00", "1"), ("12:05", "12:05", "2")], "2"),               # before the seal
+    ([("14:30", "14:31", "1"), ("12:05", "12:05", "2")], "2"), ([("12:04", "12:03", "1"), ("12:05", "12:05", "2")], "2"),      # at the open; later than its row
+    ([("12:01", "12:01", "1", {"body": "{}"}), ("12:05", "12:05", "2")], "2"), ([("12:01", "12:01", "1", {"receipt_id": "q"}), ("12:05", "12:05", "2")], "2"),
+    ([("12:01", "12:01", "1", {"sha256": "q"}), ("12:05", "12:05", "2")], "2"), ([("12:01", "12:01", "1", {"kind": "primary"}), ("12:05", "12:05", "2")], "2"),
+    ([("12:01", "12:01", "1", {"session": "2026-12-29"}), ("12:05", "12:05", "2")], "2"),
+    # one that is of another receipt, digest, kind or day is not a second proof of that reading
+    *[([("12:05", "12:05", "1", {k: "2026-12-29" if k == "session" else "primary" if k == "kind" else "q"}), ("12:05", "12:05", "2")], "2") for k in ("receipt_id", "sha256", "kind", "session")]])
+def test_f11_the_first_reading_that_qualified_is_the_one_that_granted(proofs, by):
+    got = F.granted(_first(*proofs), "2026-12-28", R.REHEARSAL + "primary")
     assert (got or {}).get("receipt_id") == by
 
 
@@ -1531,4 +1542,65 @@ def test_f11_the_second_that_score_v6_is_ahead_is_not_a_second_after_the_open(re
     t[F.PASSES][0], commits[2] = pass_row(*weeks, **at)
     t[F.COMPLETIONS] = [done_row(t[F.PASSES][0], commits[2], made="2026-12-28T14:29:59.800000Z")]
     assert F.arms_of(arms_asked(t), NOW, F.REPOSITORY) == ((ARMS, "") if not why else ({}, _NOT_DONE + why))
+
+
+# ---------------------------------------------------------------- F12: the receipts beside the decision (P1-1 of the review of 4c8ff454)
+def _day(primary, rebound, kind=None, minute=0, **settings):
+    """A receipt of 28 December with these two days."""
+    days = {"primary": primary, "rebound_list": rebound}
+    one = rec("2026-12-28", days=days)
+    one["settings"]["exit_plan"].update(settings)
+    doc = body_of(one, kind=kind or ("technical" if "technical" in days.values() else "economic"), built_at="2026-12-28T12:%02d:00+00:00" % minute)
+    for x, d in days.items():
+        doc["sources"][x]["faults"] = ["x"] if d == "technical" else []
+    return doc
+
+
+@pytest.mark.parametrize("first,second,beside", [
+    (("BUY", "NO BUY"), None, set()), (("technical", "technical"), None, {"technical"}), (("BUY", "technical"), None, {"technical"}), (("technical", "OFF"), None, {"technical"}),
+    (("technical", "OFF"), ("NO BUY", "OFF"), {"technical"}),                # the list that is off has its word from the first receipt
+    (("BUY", "OFF"), None, set()),                                            # and here from the one that decided
+    (("BUY", "technical"), ("BUY", "NO BUY"), set()), (("technical", "technical"), ("BUY", "NO BUY"), set()), (("technical", "technical"), ("BUY", "technical"), {"technical"})])
+def test_f12_the_receipts_that_the_days_word_rests_on(first, second, beside):
+    """A technical receipt that both lists' decisions came after contributes nothing, and is not asked."""
+    store = store_of(_day(*first))
+    if second:
+        store_of(_day(*second, minute=18), at="12:20", store=store, run_id="2")
+    got, why = F.receipt_of(asked(store.data, "2026-12-28")[0])
+    assert why == "" and set(got["beside"]) == beside and got["days"] == {k: v["day"] for k, v in R.decision_of(store.data, "2026-12-28", True)["sources"].items()}
+    for k, v in got["beside"].items():
+        assert (v["receipt_id"], v["sha256"]) == (v["by"]["receipt_id"], v["by"]["sha256"]) and v["by"]["receipt_id"] in {x["receipt_id"] for x in store.data if x["kind"] == R.REHEARSAL + k}
+
+
+@pytest.mark.parametrize("first,second,why", [
+    (("technical", "OFF"), ("NO BUY", "OFF"), "other code or other settings"), (("technical", "technical"), ("BUY", "NO BUY"), "")])
+def test_f12_a_receipt_beside_the_decision_has_its_code_and_settings(first, second, why):
+    store = store_of(_day(*first, TFB_EXIT_MAX_PCT="13"))
+    store_of(_day(*second, minute=18), at="12:20", store=store, run_id="2")
+    got, said = F.receipt_of(asked(store.data, "2026-12-28")[0])
+    assert (got is None) is bool(why) and why in said
+
+
+def test_f12_a_list_that_was_refused_for_the_other_ones_sake_is_beside_it_too():
+    """Both lists hold one security, and both were proved, by two receipts: the second one's day is technical by the receipt's rule. Its receipt is evidence of the day as well."""
+    pick = {"symbol": "QQA.US", "row": 2, "decision": "BUY", "original": {"Kind": "PICK", "Qty": "10"}}
+    rows, docs = [], {}
+    for n, (x, change) in enumerate((("primary", {}), ("rebound_list", {}))):
+        doc = _day("BUY", "NO BUY", minute=n) if x == "primary" else _day("NO BUY", "BUY", minute=n)
+        doc["sources"][x].update(bought=1, decisions=[pick])
+        docs[x] = doc
+        rows += [r for r in store_of(doc, at="12:0%d" % (n + 1), run_id=x).data if r["row_kind"] == "body" or r["kind"] == R.REHEARSAL + x]
+    got, why = F.receipt_of(asked(rows, "2026-12-28")[0])
+    assert why == "" and got["days"] == {"primary": "BUY", "rebound_list": "technical"} and set(got["parts"]) == {"primary"} and set(got["beside"]) == {"rebound_list"}
+    assert F.rests_on(got, FROZEN()) == []
+    got["beside"]["rebound_list"]["by"] = dict(got["beside"]["rebound_list"]["by"], receipt_id="another")
+    assert F.rests_on(got, FROZEN()) == ["the rebound_list receipt: it was granted by the run of another receipt"]
+
+
+@pytest.mark.parametrize("own,why", [
+    (None, _NOT_SAID), ({}, _NOT_SAID), ({"receipt_id": "t", "sha256": "s"}, _NOT_SAID), ({"receipt_id": "t", "sha256": "s", "by": {"receipt_id": "u", "sha256": "s"}}, _OTHER),
+    ({"receipt_id": "t", "sha256": "s", "by": {"receipt_id": "t", "sha256": "v"}}, _OTHER), ({"receipt_id": "t", "sha256": "s", "by": {"receipt_id": "t", "sha256": "s"}}, "")])
+def test_f12_a_technical_day_is_proved_by_its_own_run(own, why):
+    r_ = {"session": "2026-12-29", "parts": {"technical": {"receipt_id": "t", "sha256": "s"}}, "evidence": {}, "beside": {"technical": own} if own is not None else {}}
+    assert F.rests_on(r_, FROZEN()) == (["the technical receipt: " + why] if why else [])
 
