@@ -219,7 +219,7 @@ _FIRST_RE = re.compile(r"\s*(buy|sell)\b(?:\s+(\S*\d\S*))?", re.I)      # what a
 _DESC_RE = re.compile(r"\s*(?:buy|sell)\s+%s\s+([A-Z0-9]{1,6}(?:[ .\-/][A-Z])?(?:\.US)?)(?:\s+((?:%s)\b.*))?\s*" % (_NUMBER, _KIND), re.I)
 _TERMS_RE = re.compile(r"\s*(%s)\b(.*)" % _KIND, re.I)
 _TAIL_RE = re.compile(r"\s+\S.*?\s((?:%s)\b.*)" % _KIND, re.I)        # the terms behind a name that is none: the first kind that stands there
-_AT_ONCE_RE = re.compile(r"(?<![A-Z])(?:IOC|FOK)(?![A-Z])|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")      # it trades at once or not at all: nothing of it goes on working
+_AT_ONCE_RE = re.compile(r"IOC|FOK|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")      # it trades at once or not at all: nothing of it goes on working
 _WHOLE_TERM_RE = re.compile(r"GOOD[ -]TILL?[ -]CANCEL(?:L?ED)?|G T C|IMMEDIATE[ -]OR[ -]CANCEL|FILL[ -]OR[ -]KILL")
 _DURATION_WORDS = frozenset("DAY DAYS GTC GTD GTX GTT DTC IOC FOK EXT EXTENDED HOURS HRS RTH OUTSIDE REGULAR TRADING SESSION TODAY GOOD TILL TIL UNTIL DATE TIME THE AND".split())      # what can speak of a time in force
 _OVER = {"DAY": "it is a day order, and its session has closed since the capture",
@@ -423,10 +423,10 @@ def _terms(text: str, side: str = "") -> Dict[str, Any]:
     kind = _KINDS[re.sub(r"[^A-Z]", "", m.group(1).upper())] if m else ""
     rest = [w for w in re.split(r"[\s;]+|,(?!\d)", m.group(2) if m else text) if w]
     n = next((i for i, w in enumerate(rest) if not re.search(r"\d", w)), len(rest))
-    prices = [(_num(w) or None) if _NUMBER_RE.fullmatch(w) else None for w in rest[:n]] + [None for w in rest[n:] if re.search(r"\d", w)]
+    prices = [(_num(w) or None) if _NUMBER_RE.fullmatch(w) else None for w in rest[:n]]
     said = " ".join(rest[n:]).upper()
     words = set(re.split(r"[\s!-/:-@\[-`{-~]+", _WHOLE_TERM_RE.sub(" ", said))) - {""}      # "Good Till Cancelled", "G T C", "Immediate or Cancel" and "Fill or Kill" are terms
-    if words - _DURATION_WORDS - {side}:                            # a word of one letter, or of another script, is a word too
+    if words - _DURATION_WORDS - {side}:                            # a word of one letter, of another script, or with a digit in it is a word too
         prices = [None]                                             # another kind, a state, the other side, or any word that is no duration: "STP 90, MARKET"; "TRAILING STOP"; "STP 90, CANCELLED"; a sale's "STP 90, BUY"
     return {"kind": kind, "prices": None if None in prices or len(prices) > _PRICES.get(kind, 0) else prices,
             "force": "" if not said else "DAY" if said == "DAY" else "GTC" if _GTC_RE.fullmatch(said) else "?", "day": bool(re.search(r"(?<![A-Z+])DAY(?![A-Z+])", said)),
