@@ -172,3 +172,56 @@ def test_x6_the_saudi_refresh_reads_tadawul_s_open():
     live = dt.datetime(2026, 11, 29, 7, 30, tzinfo=UTC)                    # 10:30 Riyadh: Tadawul is trading
     dp.refresh_status(rows, {"1111.SR": {"price": 97.5, "quote_at": live}}, {}, {}, SUN, 7, "2026-11-29 10:30")
     assert rows[0]["Status Reason"] == "price 97.50 is inside the entry zone"       # read as it is, not less 3.00
+
+
+# ----------------------------------------------------------------------------- X6 (1.40.4 [WHOLE-TICKET]): the minimum is asked of what is published
+def _ticket(price, off, room, least=2000.0, session=0):
+    """One name at `price` dollars that goes ex-dividend by `off` on the plan's session, `room` SAR for it, a minimum of `least`."""
+    src = [SRC[0], ["X.US", "", "USD", "", str(price), ""]]
+    div = [["Symbol", "Ex-Div Date", "Days To ExDiv", "Amount", "Currency"], ["X.US", "", session, off, "USD"]] if off else []
+    q, cal = dp.read_qualified(board(qual=[qrow(1, "X.US", "Real Estate", 30, "")])), dp.read_calendar([], div)
+    nav = dp.decide(q, dp.read_sources([src]), cal, lots(), room, 5, K(picks=1, session_offset=0))["nav"]
+    got = dp.decide(dp.read_qualified(board(qual=[qrow(1, "X.US", "Real Estate", 30, "")])), dp.read_sources([src]), cal, lots(), room, 5,
+                    K(picks=1, session_offset=0, floor_pct=0.0, weight_pct=100.0, risk_pct=100.0, min_ticket=least, exdiv_pct=50.0, div_tax=False))
+    assert nav > room
+    return [(c["qty"], c["entry"], c["alloc_sar"]) for c in got["picks"]], {c["symbol"]: c["waiting"] for c in got["pipeline"]}
+
+
+def test_x6_the_minimum_ticket_is_asked_of_the_entry_that_is_published():
+    """The reviewer's case on ef1a6536: 2,250 SAR, 108 dollars less 2 on the session: five shares are 1,987.50 and not 2,025."""
+    picks, waits = _ticket(108, 2, 2250.0)
+    assert not picks and waits["X.US"].endswith("is below the minimum ticket in whole shares")
+    assert _ticket(108, 0, 2250.0)[0] == [(5, 108.0, 2025.0)]                              # without the dividend it passes
+    assert _ticket(106, 0, 2250.0)[0] == [] and _ticket(108, 2, 2250.0, least=1987.5)[0] == [(5, 106.0, 1987.5)]
+
+
+def test_x6_a_lower_entry_that_brings_the_ticket_to_the_minimum_passes():
+    """2,050 SAR at 140: three shares are 1,575; at 136, less the dividend of 4, four are 2,040 - and four at 136 is what is published."""
+    assert _ticket(140, 0, 2050.0)[0] == [] and _ticket(140, 4, 2050.0)[0] == [(4, 136.0, 2040.0)]
+
+
+@pytest.mark.parametrize("price,off,shares", [(80, 0, 10), (81.5, 1.5, 10), (40, 0, 20), (3.2, 0, 250), (33.6, 0.27, 24)])
+def test_x6_the_boundary_is_the_published_amount_to_the_cent(price, off, shares):
+    entry = round(price - off, 4)
+    worth = shares * entry * 3.75
+    room = worth + entry * 3.75 / 2
+    assert _ticket(price, off, room, least=worth)[0] == [(shares, pytest.approx(entry), pytest.approx(worth, abs=0.006))]
+    assert _ticket(price, off, room, least=worth + 0.01)[0] == []
+
+
+def test_x6_two_thousand_riyals_exactly_is_a_ticket():
+    """The setting's own number, in a currency in which it is a whole ticket: 20 shares at 100 riyals."""
+    src = [SRC[0], ["2222.SR", "", "SAR", "", "100.00", ""]]
+    for room, want in ((2000.0, [20]), (1999.99, [])):
+        got = dp.decide(dp.read_qualified(board(qual=[qrow(1, "2222.SR", "Energy", 30, "")])), dp.read_sources([src]), {}, lots(), room, 5,
+                        K(picks=1, ccy=["SAR"], floor_pct=0.0, weight_pct=100.0, risk_pct=100.0, min_ticket=2000.0))
+        assert [c["qty"] for c in got["picks"]] == want, room
+
+
+def test_x6_without_a_dividend_on_the_session_nothing_is_judged_otherwise():
+    for price in (11.55, 53.4, 108, 399.99):
+        for room in (1999.0, 2000.0, 2250.0, 9000.0):
+            a = _ticket(price, 0, room)[0]
+            whole = int(room // (price * 3.75)) * price * 3.75
+            assert bool(a) is (whole >= 2000.0 and room >= 2000.0)
+            assert _ticket(price, 1, room, session=5)[0] == a                              # one five days off leaves the entry alone

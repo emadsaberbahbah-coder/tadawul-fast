@@ -223,6 +223,22 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.40.4 (2026-12-27): A PICK IS A TICKET OF WHOLE SHARES [WHOLE-TICKET] (ChatGPT's review of ef1a6536).
+(a) A pick kept from the previous plan keeps its shares, or as many as its own size limit still allows. Where that was not one share the pick
+was published with a quantity of 0: a row that is no ticket, which the day's receipt refuses. It now waits and says so ("cash: kept from the
+previous plan, but its size limit of ... SAR is below one share"). It takes no part in the split of the cash either: counted in it, it made every
+share too small for a pick that then waited in its place. No name from outside the day's admitted ones takes its seat: that would be another
+rule of selection.
+(b) The minimum ticket (TFB_PLAN_MIN_TICKET_SAR) was tested on the shares that the source page's price buys, while the row is published at the
+entry, which is that price less a dividend that leaves it on the session. Five shares at 108 passed at 2,025 SAR and were published at 106 as
+1,987.50. It is now tested on what is published, shares_at(): the same shares at the same entry. That goes both ways: a ticket that a lower entry
+brings to the minimum passes. A name without a dividend on the session is judged as before.
+(c) One count of whole shares, whole_shares(), for every size. A sum that pays for its shares exactly bought one less wherever the machine's
+division fell under the whole number: 2,007.00 SAR at 267.60 dollars was one share, and no ticket.
+(d) The observed order (TFB_PLAN_RANKER = observe) is recorded at the source page's price while the commission test is off or observed. It is tested
+at that price again: under (b) it could hold a ticket of no share, or one under the minimum.
+No setting, limit, order or rule of selection changes. Rollback: git revert.
+
 1.40.3 (2026-12-25): A BLANK FORECAST IS NOT UNDER THE CAP [CAP-BLANK] (the owner's request of 25 Dec to look for faults that hide in good runs).
 The rule of 15 November - no new money for a name whose 12-month forecast is at the cap (TFB_PLAN_ROI_CAP, 34 %) - reads the main page's
 "Engine ROI % (12M)". The pages leave that cell empty when the stored return and the row's own price and forecast price disagree
@@ -1042,7 +1058,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.40.3"
+__version__ = "1.40.4"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -3068,13 +3084,28 @@ def pre_exdiv_amount(labels: str, quote_at: Optional[_dt.datetime], plan_date: O
     return float(m.group(1))
 
 
+def whole_shares(sar: float, price: float) -> int:
+    """1.40.4 [WHOLE-TICKET] PURE: the whole shares that `sar` riyals buy at `price` riyals each; none at no price. The one count of the plan's
+    sizing. A sum that pays for its shares exactly buys them: the machine's own division makes 2,007.00 at 1,003.50 one share."""
+    return max(0, int((sar + 1e-6) // price)) if price > 0 else 0
+
+
+def prior_shares(prior: Dict[str, Any], symbol: str) -> int:
+    """The previous plan's whole shares of a name; 0 when it has none, or none that can be read."""
+    try:
+        return int(float(prior.get(symbol) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], prior: Dict[str, Any],
                    deployable: float, cap: float, min_ticket: float,
                    caps: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """1.16.0 [KEEP-SIZE] (pure): the shares of each pick when a pick kept from the previous plan keeps that plan's
     shares. {"applies", "why", "qty": {symbol: shares}, "kept": [symbols], "wait": {symbol: (SAR left per new pick,
-    what it is below)}}. A kept pick takes the cap's shares when the cap allows fewer; the new picks share what is
-    left, each up to the cap; a new pick under one share or under the minimum ticket waits (the last one first).
+    what it is below)}}. A kept pick takes the cap's shares when the cap allows fewer, and waits when it allows none
+    (1.40.4); the new picks share what is left, each up to the cap; a new pick under one share or under the minimum
+    ticket waits (the last one first).
     1.27.0: `caps` = {symbol: its own cap} where a name's cap is under the plan's (the state rule's cut); None = `cap`
     for every name, value for value."""
     def px(p: Dict[str, Any]) -> float:
@@ -3084,35 +3115,36 @@ def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], p
         return min(cap, (caps or {}).get(p["symbol"], cap))
 
     def shares(p: Dict[str, Any]) -> int:
-        try:
-            return int(float(prior.get(p["symbol"]) or 0))
-        except (TypeError, ValueError):
-            return 0
+        return prior_shares(prior, p["symbol"])
 
     out: Dict[str, Any] = {"applies": False, "why": "", "qty": {}, "kept": [], "wait": {}}
     kept = [p for p in picks if shares(p) > 0 and px(p) > 0]
     if not kept:
         out["why"] = "no pick is kept from the previous plan"
         return out
-    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= own(p) + 1e-6 else int(own(p) // px(p))) for p in kept}
+    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= own(p) + 1e-6 else whole_shares(own(p), px(p))) for p in kept}
+    # 1.40.4 [WHOLE-TICKET]: a kept pick whose cap is now under one share has no ticket: it waits, and the others are decided without it
+    for p in [p for p in kept if not qty[p["symbol"]]]:
+        out["wait"][p["symbol"]] = (own(p), "one share")
+        kept.remove(p)
+        del qty[p["symbol"]]
     used = sum(qty[p["symbol"]] * px(p) for p in kept)
-    if used > deployable + 1e-6:
-        out["why"] = "the cash no longer covers the kept sizes"
+    if not kept or used > deployable + 1e-6:
+        out.update(why="the cash no longer covers the kept sizes" if kept else "no pick kept from the previous plan has room for one share", wait={})
         return out
-    new = [p for p in picks if p["symbol"] not in qty]
+    new = [p for p in picks if p["symbol"] not in qty and p["symbol"] not in out["wait"]]
     a = 0.0
     while new:
         a = min(cap, (deployable - used) / len(new))
         under = [p for p in new
-                 if px(p) <= 0 or int(min(a, own(p)) // px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
+                 if px(p) <= 0 or whole_shares(min(a, own(p)), px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
         if not under:
             break
         drop = under[-1]
-        out["wait"][drop["symbol"]] = (min(a, own(drop)), "one share" if px(drop) <= 0
-                                       or int(min(a, own(drop)) // px(drop)) <= 0 else "the minimum ticket")
+        out["wait"][drop["symbol"]] = (min(a, own(drop)), "the minimum ticket" if whole_shares(min(a, own(drop)), px(drop)) else "one share")
         new.remove(drop)
     for p in new:
-        qty[p["symbol"]] = int(min(a, own(p)) // px(p))
+        qty[p["symbol"]] = whole_shares(min(a, own(p)), px(p))
     out.update({"applies": True, "qty": qty, "kept": [p["symbol"] for p in kept]})
     return out
 
@@ -3522,22 +3554,26 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         said = planned_entry(p, cal.get(p["symbol"]) or {}, (sources.get(p["symbol"]) or {}).get("quote_at"), k)      # 1.39.0: the one rule, 1.15.0's own
         return said["entry"], said["word"]
 
-    def whole(p: Dict[str, Any], a: float) -> float:
-        """What `a` SAR buys of p in whole shares, in SAR."""
-        px = p["price"] * FX_TO_SAR[p["ccy"]]
-        return (a // px) * px
+    def shares_at(p: Dict[str, Any], a: float, source: bool = False) -> Tuple[int, float]:
+        """1.25.0 [COST] PURE: (the whole shares `a` SAR buys of p at its entry price, that price) - settle's sizing.
+        1.40.4: `source` = at the price of the source page instead, by which the observed arm is recorded."""
+        e = p["price"] if source else entry_of(p)[0]
+        return (whole_shares(a, e * FX_TO_SAR[p["ccy"]]) if e and e > 0 else 0), e
 
-    def shares_at(p: Dict[str, Any], a: float) -> Tuple[int, float]:
-        """1.25.0 [COST] PURE: (the whole shares `a` SAR buys of p at its entry price, that price) - settle's sizing."""
-        e = entry_of(p)[0]
-        return (int(a // (e * FX_TO_SAR[p["ccy"]])) if e and e > 0 else 0), e
+    def whole(p: Dict[str, Any], a: float, source: bool = False) -> float:
+        """What `a` SAR buys of p in whole shares, in SAR - at the entry that is published (1.40.4 [WHOLE-TICKET])."""
+        n, e = shares_at(p, a, source)
+        return n * e * FX_TO_SAR[p["ccy"]] if n else 0.0
 
-    def choose(names: Sequence[Dict[str, Any]], fee: Optional[bool] = None
+    ksm = k.get("keep_size", "off")
+
+    def choose(names: Sequence[Dict[str, Any]], fee: Optional[bool] = None, source: bool = False
                ) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], Tuple]], float, List[Dict[str, Any]]]:
         """1.13.0 [ARMS] PURE (changes no candidate): the names bought from `names` in their order - the picks count,
         the day's sector cap, the sector limit with holdings, then the cash - with (the picks, the names left out
         and why, SAR per pick, the names that passed the sector checks before the cash). One rule for the plan's
-        order and for the upside arm's, so the two differ by the order alone (audit of 28 Nov 2026, finding 04)."""
+        order and for the upside arm's, so the two differ by the order alone (audit of 28 Nov 2026, finding 04).
+        `source`: every ticket is counted at the source page's price (shares_at)."""
         fee = (costm == "on") if fee is None else fee                           # 1.25.0 [COST]
         chosen: List[Dict[str, Any]] = []
         left: List[Tuple[Dict[str, Any], Tuple]] = []
@@ -3558,29 +3594,38 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 chosen.append(c)
                 n_cut += 1 if c.get("ccy") in st_ccy else 0
         first = list(chosen)
+        # 1.40.4 [WHOLE-TICKET]: where a kept pick keeps its shares, one whose own limit is now under one share takes no part in the split: it can
+        # have no ticket at any split, and counted in it, it made the split too small for a pick that then waited in its place
+        for p in [p for p in chosen if ksm == "on" and prior_shares(k.get("prior_sizes") or {}, p["symbol"]) > 0
+                  and whole(p, cap_of(p), source) <= 0]:
+            left.append((p, ("limit", cap_of(p))))
+            chosen.remove(p)
         while chosen:
             a = min(max(cap_of(p) for p in chosen), deployable / len(chosen))
             # the ticket that is published is whole shares, so the minimum is tested on that amount
-            under = [p for p in chosen if whole(p, amt(p, a)) <= 0 or whole(p, amt(p, a)) < k["min_ticket"]]
-            if a < k["min_ticket"]:
+            under = [p for p in chosen if whole(p, amt(p, a), source) <= 0 or whole(p, amt(p, a), source) < k["min_ticket"] - 1e-6]
+            if a < k["min_ticket"] - 1e-6:
                 drop, what = chosen[-1], "the minimum ticket"
             elif under:
                 drop = under[-1]
-                what = "one share" if whole(drop, amt(drop, a)) <= 0 else "the minimum ticket in whole shares"
+                what = "one share" if whole(drop, amt(drop, a), source) <= 0 else "the minimum ticket in whole shares"
             else:
                 # 1.25.0 [COST]: the ticket's round-trip commission is tested as the minimum ticket is, on the shares
                 # the plan would publish at the entry price; the lowest-placed pick over the limit gives way
-                dear = [p for p in chosen if fee_over(*shares_at(p, amt(p, a)), p["ccy"], k)] if fee else []
+                dear = [p for p in chosen if fee_over(*shares_at(p, amt(p, a), source), p["ccy"], k)] if fee else []
                 if not dear:
                     break
                 drop = dear[-1]
-                n, e = shares_at(drop, amt(drop, a))
+                n, e = shares_at(drop, amt(drop, a), source)
                 left.append((drop, ("fee", round_trip_fee(n, e, k)[1], n)))
                 chosen.remove(drop)
                 continue
             left.append((drop, ("cash", amt(drop, a), what)))
             chosen.remove(drop)
         return chosen, left, (min(max(cap_of(p) for p in chosen), deployable / len(chosen)) if chosen else 0.0), first
+
+    def kept_words(sar: float) -> str:
+        return "cash: kept from the previous plan, but its size limit of %s SAR is below one share" % "{:,.0f}".format(sar)
 
     def why_not(c: Dict[str, Any], why: Tuple) -> str:
         if why[0] == "next":
@@ -3591,6 +3636,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         if why[0] == "held":
             return "sector limit with holdings (%s: %d held + %d picked; the limit is %d)" % (
                 why[1], why[2], why[3], held_max)
+        if why[0] == "limit":                                                   # 1.40.4 [WHOLE-TICKET]
+            return kept_words(why[1])
         if why[0] == "fee":                                                     # 1.25.0 [COST]
             return "cost: the round-trip commission would be %.2f%% of a %d-share ticket (limit %s%%)" % (
                 why[1], why[2], fmt(k.get("cost_max_pct", 0.35)))
@@ -3600,17 +3647,16 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     # included - Codex P2 on #1112) and records what it would buy, so the two arms can be paid for alike
     arm: List[Dict[str, Any]] = []
     if rmode == "observe":
-        b_picks, _left, b_alloc, _first = choose(sorted(cands, key=by_upside))
+        plain = costm != "on"                       # 1.40.4: chosen and counted at the price at which it is recorded, or it holds a ticket that no test saw
+        b_picks, _left, b_alloc, _first = choose(sorted(cands, key=by_upside), source=plain)
         for c in b_picks:
             # 1.25.0 [COST] (Codex P2 on #1146): with the commission test on, the arm records the ticket that test
             # read - the shares at the entry price - so it holds no ticket the test would have refused (an
             # ex-dividend entry buys more shares than the source price does). Off and observe record as 1.13.0 did.
-            qty, at = (shares_at(c, amt(c, b_alloc)) if costm == "on"
-                       else (int(amt(c, b_alloc) // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
+            qty, at = shares_at(c, amt(c, b_alloc), plain)
             arm.append({"symbol": c["symbol"], "qty": qty, "entry": at})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
                                "checks)" % (qty, fmt(at)))
-    ksm = k.get("keep_size", "off")
 
     def settle(names: Sequence[Dict[str, Any]], fee: Optional[bool] = None) -> Tuple:
         """1.18.0 PURE (writes no label, changes no candidate): the selection of `names`, each name's entry, the
@@ -3621,7 +3667,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         picks_, left_, alloc_, first_ = choose(names, fee)
         priced_ = {c["symbol"]: entry_of(c) for c in first_}
         entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
-        sized_ = {p["symbol"]: int(amt(p, alloc_) // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
+        sized_ = {p["symbol"]: shares_at(p, amt(p, alloc_))[0] for p in picks_}
         ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"],
                               {c["symbol"]: cap_of(c) for c in first_} if (st_cut or stop_by) else None)
                if ksm in ("observe", "on") else None)
@@ -3723,6 +3769,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
 
         def wait_words(sym: str) -> str:
             left_sar, what = ks["wait"][sym]
+            if prior_shares(k.get("prior_sizes") or {}, sym) > 0:                    # 1.40.4: a kept pick, whose own limit left it no share
+                return kept_words(left_sar)
             return "cash: the kept picks hold their size; %s SAR is left for a new pick, below %s" % (
                 "{:,.0f}".format(left_sar), what)
 
@@ -3735,7 +3783,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             picks = [c for c in first if c["symbol"] in ks["qty"]]
             sized = dict(ks["qty"])
             # a name the equal split left out for cash is now sized or waits for the kept picks; other reasons stay
-            left = [(c, why) for c, why in left if why[0] not in ("cash", "fee")] + [
+            left = [(c, why) for c, why in left if why[0] not in ("cash", "fee", "limit")] + [
                 (c, ("keep", wait_words(c["symbol"]))) for c in first if c["symbol"] in ks["wait"]]
         else:
             for c in first:
