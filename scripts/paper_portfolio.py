@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """The executable paper portfolio: what the sealed decisions would have done with cash of their own. PURE; OBSERVE ONLY.
 
+v1.0.1 (2026-12-27) - ONE POSITION A SECURITY. The registry's line is "One position a name. A name that is held is not bought again", and
+the portfolio asked it of the letters: QQA-B.US was held, QQA.B.US was bought beside it on the next session, and the largest position was
+told as 11 % of the equity while that one security was 22 % (ChatGPT's review of ef1a6536). What is held, and what one source decides
+twice for a session, is now asked of the security (core/symbols/security.py, the rule that the plan and the receipt have). The prices, the
+rows and their ids keep the letters of the decision; a portfolio without two spellings of one security is told as before, row for row.
+
 v1.0.0 (2026-12-23) - WHY: config/operating_registry_v1.json (O1, section O3) asks for a portfolio that executes on paper what
 the system decided before each session, with its own cash, positions, reservations and the whole life of an exit. The paper
 book's arm A stays as it is for comparability; it decides a session's cash with that session's later prices.
@@ -46,10 +52,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.symbols.security import security_key  # noqa: E402 - the shared rule: one word for every spelling of one security
 from scripts import exit_replay as xr  # noqa: E402
 from scripts import us_sessions  # noqa: E402
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 SOURCES = ("primary", "rebound_list")
 LIQUIDITY_DAYS = 20
 RULES = {"slip": 0.002, "keep": 0.7, "cancel": 0.03, "floor_pct": 10.0, "share_of_volume": 0.001, "open_only": False,
@@ -336,9 +343,9 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
     mine: Dict[str, List[Dict[str, Any]]] = {}
     seen = set()
     for o in sorted((o for o in orders if o["source"] == source), key=lambda o: (o["session"], o["rank"], o["symbol"])):
-        if (o["session"], o["symbol"]) in seen:
+        if (o["session"], security_key(o["symbol"])) in seen:
             raise ValueError("one source decided one name twice for a session")
-        seen.add((o["session"], o["symbol"]))
+        seen.add((o["session"], security_key(o["symbol"])))
         mine.setdefault(o["session"], []).append(o)
     out: List[Dict[str, Any]] = []
     values: Dict[str, float] = {}
@@ -376,7 +383,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
         nonlocal cash, held, worth, best, over                             # 1 what the last close knew
         known = {"worth": worth, "capital": start, "room": cash - worth * D(x["floor_pct"]) / 100, "places": len(held), "exposure": sum((D(p.shares) * D(p.last) for p in held), Decimal(0)),
                  "risk": sum((_loss(p.shares, p.last, p.stop, x, 1) for p in held if p.stop is not None), Decimal(0)), "drawdown": best - (worth - start)}
-        names = {p.order["symbol"] for p in held}
+        names = {security_key(p.order["symbol"]) for p in held}            # 1.0.1: one position a security, however a decision spells it
         todays: List[Tuple[Position, Optional[xr.Row]]] = []
         for p in held:                                                     # 2 what the open brings to the holdings
             if s in both.get(p.order["symbol"], ()):
@@ -425,7 +432,7 @@ def _run(source: str, orders: Sequence[Dict[str, Any]], market: Market, capital:
                 say(s, o, "withdrawn", why="by the plan before the open", at=o["withdrawn"])
                 continue
             why = ("the pilot has ended" if over else "the drawdown is at the line of the pause" if x["suspend_dd_pct"] is not None and
-                   known["drawdown"] >= D(x["suspend_dd_pct"]) * start / 100 else "already held in this portfolio" if o["symbol"] in names else
+                   known["drawdown"] >= D(x["suspend_dd_pct"]) * start / 100 else "already held in this portfolio" if security_key(o["symbol"]) in names else
                    "a position has no working stop" if bare and (x["loss_all_pct"] is not None or x["terminate_dd_pct"] is not None) else "")
             if why:
                 say(s, o, "turned_away", why=why, recommended=o["qty"])

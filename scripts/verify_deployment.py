@@ -789,7 +789,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("plan_publication", "1.1.3", "the plan's publication record"),   # 2026-12-23: 1.1.0 the forecast record and the calendar's health are part of a cut
     # 2026-12-27: 1.0.5 -> 1.0.6 (a proof names the run that grants it and each reading of the calendar; a list names the cut that settled it).
     ("decision_receipt", "1.0.6", "the day's decision receipt"),   # 2026-12-23: 1.0.2 missing evidence of the selection is no decision
-    ("paper_portfolio", "1.0.0", "the executable paper portfolio (O1)"),
+    ("paper_portfolio", "1.0.1", "the executable paper portfolio (O1)"),
     ("paper_ledger", "1.0.0", "what became of every sealed decision (O1)"),
     ("freeze_registry", "1.0.0", "the freeze of the operating registry (O1)"),
     ("plan_archive", "1.1.1", "plan archive"),
