@@ -1,6 +1,51 @@
 /**
- * 28_Plan_Of_Record.gs -- TFB Plan of Record v1.0.2 (2026-11-29)
+ * 28_Plan_Of_Record.gs -- TFB Plan of Record v1.0.3 (2026-12-28)
  * ============================================================================
+ * v1.0.3 (2026-12-28) -- [FEED-GUARD] AN ENGINE TICKET NEVER READS AS AN ORDER,
+ * AND NO DECISION THAT IS NO LONGER TODAY'S IS SHOWN (POR_ONE_WORD, as v1.0.2).
+ * WHY (owner, Mon 28 Dec 2026 10:37 Riyadh: "make any healthy check, audit,
+ * scanning, review"; the reviewer's ruling of that day): that morning this page
+ * listed the engine's sized ticket of a name with the status WAITING and the
+ * cockpit's note 'INVEST ...' while the Today Action Plan held that name back;
+ * and row 3 took a decision time ahead of the clock, or of yesterday evening,
+ * for today's. WHAT (gate on):
+ *  - the decisions are read once a refresh, to the last filled row. PURE
+ *    porFeed_ calls them valid only when the table has at most 400 rows, every
+ *    row carries a usable symbol, one of the plan's five words and one and the
+ *    same Riyadh time to the minute, no stock stands twice under any spelling,
+ *    no BUY or SELL says of itself that it is no real order or was withdrawn,
+ *    the time is not ahead of the clock (2 minutes of grace), is of today's Riyadh day and younger than FDC_STALE_H (6 hours when not
+ *    set: one limit for this page and 31_Final_Decision_Column 1.7.0; a test
+ *    holds the two files to one verdict), and the workbook's own clock can be
+ *    read. Anything else is DECISION UNAVAILABLE - CHECK ACTION PLAN.
+ *  - the checked table is copied, as text, to a hidden tab of this file
+ *    (_Plan_Of_Record_Check). One cell there compares the copy with
+ *    Final_Decisions cell by cell, and NOW() with the end of the validity. The
+ *    copy, its name and that end are one write, so two refreshes at the same
+ *    time leave what now stands or nothing. A tab of that name that is not this
+ *    file's own (its first cell is not the whole of POR_CHECK_MARK) is never
+ *    touched: the page then says so and names no order.
+ *  - row 3 is a formula that shows its orders only while that cell says CURRENT
+ *    and the copy is the one the line was written from; so a purchase that the
+ *    plan withdraws under its old time, any other change, and the end of the
+ *    validity take the orders off the row with no script running. Until that
+ *    formula stands, the row says that the page is being written. A paper
+ *    purchase of the plan is named as what it is.
+ *  - a new last column, PLAN'S DECISION, beside each ticket of the session of
+ *    the decisions' day: the plan's own word for that name, by the same
+ *    guarded lookup - 'PAPER PURCHASE - NO REAL ORDER - ...', 'RESEARCH ONLY
+ *    - HELD BACK BY PLAN - <decision>: <reason>', the plan's BUY / SELL / HOLD
+ *    in its own words, or DECISION UNAVAILABLE. A ticket that is EXECUTED or
+ *    PARTIAL keeps the plan's plain word: its Status says what happened.
+ * The ledger, the locks, every status and every one of the 18 columns of the
+ * page are unchanged: the column and the formula are presentation.
+ * Functions added: 19 (porStampMs_, porSecurity_, porFeed_, porCopy_, porId_, porQ_,
+ * porEndMin_, porColLetter_, porBlock_, porCheckFormula_, porGuard_, porWhyNot_,
+ * porOrdersOff_, porDecisionFormula_, porDecisionCells_, porShownNum_,
+ * porStaleH_, porOwnTab_, porCheck_).
+ * Changed: porReadFinal_ (to its end, as shown),
+ * porOrdersLine_ (the feed's verdict), porRenderPage_ (row 3, the column).
+ *
  * v1.0.2 (2026-11-29) -- [ONE-WORD] THIS PAGE NAMES ITSELF THE ENGINE'S LOCK
  * (POR_ONE_WORD, default on). WHY (owner, Sun 29 Nov 2026 14:50 Riyadh: "there
  * is recommdadtions of 2 investable symboles I need all pages to be
@@ -173,13 +218,30 @@
  * trade. ES5, ASCII. Functions: 62, all new (prefix por). Removed: 0.
  * (v1.0.1: 66 functions, 4 added, all prefixed por.)
  * (v1.0.2: 70 functions, 4 added, all prefixed por.)
+ * (v1.0.3: 89 functions, 19 added, all prefixed por.)
  * ============================================================================
  */
 
-var POR_VERSION = '1.0.2';
+var POR_VERSION = '1.0.3';
 var POR_ONE_WORD_PROP = 'POR_ONE_WORD';   // v1.0.2: on (default) | 0 / off / false / no = the v1.0.1 page
 var POR_FINAL_SHEET = 'Final_Decisions';  // v1.0.2: the Today Action Plan's one decision per stock
 var POR_FINAL_MAX_H = 6;                  // v1.0.2: older decisions are not shown as today's orders (as FDC_STALE_H)
+var POR_STALE_PROP = 'FDC_STALE_H';        // v1.0.3 [FEED-GUARD]: the one limit of both pages (31_Final_Decision_Column's property; POR_FINAL_MAX_H when not set)
+var POR_FINAL_ROWS = 400;                 // v1.0.3: the decisions table is read to its end; a longer one is not shown
+var POR_FINAL_COLS = 26;                  // v1.0.3: ($A:$Z)
+var POR_DECISIONS = ['SELL', 'BUY', 'HOLD', 'WATCH', 'DO NOT INVEST'];   // v1.0.3: the plan's five words; another word is no decision
+var POR_CHECK_SHEET = '_Plan_Of_Record_Check';   // v1.0.3: this file's own hidden tab: the decisions as the refresh checked them, and whether they still stand
+// v1.0.3: the whole first cell of that tab: no other tab of that name is touched
+var POR_CHECK_MARK = '28_Plan_Of_Record check tab [tfb-own-tab 28 9e3a60f7d18c] - Final_Decisions as the last refresh checked it. A2 says whether it still stands; Plan_Of_Record reads it from here. Not for editing.';
+var POR_CHECK_TOP = 4;                    // v1.0.3: its row of the table's header (the table's row r is its row r + 3)
+var POR_FUTURE_TOL_MIN = 2;               // v1.0.3: a time this far ahead of the clock is still the present minute
+var POR_UNAVAILABLE = 'DECISION UNAVAILABLE \u2014 CHECK ACTION PLAN';
+var POR_PAPER = 'PAPER PURCHASE \u2014 NO REAL ORDER';
+var POR_RESEARCH = 'RESEARCH ONLY \u2014 HELD BACK BY PLAN';
+var POR_PAPER_MARK = 'PAPER BUY - no real order';   // scripts/today_action_plan.py's own words in 'Do today'
+var POR_OFF_MARK = 'No order';             // v1.0.3: how the plan's own words begin when a run has withdrawn an order
+var POR_SUFFIXES = ' SR L DE PA AS BR MI MC LS IR SW CO ST HE OL VI AT WA PR IS HK SI AX NZ T KS KQ KL JK BK TW NS BO SS SZ TO V SA MX TA QA AE KW EG ';   // v1.0.3: one suffix a market
+var POR_DECISION_HEAD = 'PLAN\'S DECISION';
 var POR_MODE_PROP = 'POR_MODE';           // off (default) | observe | on
 var POR_VALIDITY_PROP = 'POR_VALIDITY';   // feed (default) | session
 var POR_ALIAS_PROP = 'POR_IBKR_ALIASES';  // 'INDV.US=SUPN, ...' (TFB symbol = IBKR symbol); empty default
@@ -1072,50 +1134,279 @@ function porRiyadhStampMs_(text) {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +m[5]) : null;
 }
 
-/** v1.0.2: the orders line from Final_Decisions values (header in the first row; columns by name), each order in the
- * plan's own words ('Do today'; Codex P1 on #1121: Qty is the whole position on a SELL row). A table without a
- * decision time, or older than POR_FINAL_MAX_H hours at nowMs, is not shown as today's orders (Codex P2 on #1121). PURE. */
-function porOrdersLine_(vals, nowMs) {
+/** v1.0.3 [FEED-GUARD]: 'yyyy-MM-dd HH:mm' Riyadh (UTC+3), the plan's own form and no other -> epoch ms; null unless the text is
+ * exactly such a real minute (a date value, a word, seconds, 2026-13-40 or 25:61 are not). PURE. */
+function porStampMs_(text) {
+  var t = String(text === null || text === undefined ? '' : text).replace(/^\s+|\s+$/g, '');
+  var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(t);
+  if (!m) return null;
+  var ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +m[5]), back = new Date(ms + 3 * 3600000).toISOString();
+  return back.slice(0, 10) === m[1] + '-' + m[2] + '-' + m[3] && back.slice(11, 16) === m[4] + ':' + m[5] ? ms : null;
+}
+
+/** v1.0.3 [FEED-GUARD]: the one name of a security, for the spellings that this page takes; '' = any other, and the table is not
+ * shown: the rule and the words of file 31's fdcSecurity_ (a test holds both to core/symbols/security.py). PURE. */
+function porSecurity_(symbol) {
+  var s = String(symbol === null || symbol === undefined ? '' : symbol).toUpperCase().replace(/^\s+|\s+$/g, '');
+  var m = /^([A-Z0-9][A-Z0-9\-.\/]*?)(?:\.([A-Z]+))?$/.exec(s), t, venue;
+  if (!m) return '';
+  t = m[1]; venue = m[2] || '';
+  if (venue && venue !== 'US' && POR_SUFFIXES.indexOf(' ' + venue + ' ') >= 0) return /^[A-Z0-9][A-Z0-9\-.]*$/.test(t) ? t.replace(/\./g, '-') + '.' + venue : '';
+  if (venue && venue !== 'US') { t = s; if (!/\.(?:[ABDEGHIJKMOPQRSUWXYZ]|WS|UN|WT|RT)$/.test(t)) return ''; }
+  if (venue !== 'US' && !/^[A-Z][A-Z0-9]{0,4}(?:[.\-\/][A-Z]{1,3})?$/.test(t)) return '';
+  return /^[A-Z0-9]+(?:[.\-\/][A-Z0-9]+)*$/.test(t) ? t.replace(/[.\/]/g, '-') + '.US' : '';
+}
+
+/** v1.0.3 [FEED-GUARD]: the whole decisions table, as the sheet shows it -> {ok, state, why, at, ageH, untilMs, rows, cols, count, n};
+ * the same verdict as 31_Final_Decision_Column's fdcFeed_, whose words describe it (a test holds the two to one verdict). ok only
+ * for 'valid'; else missing, too_long, malformed, mixed, duplicate, contradiction, future, other_day, expired. PURE. */
+function porFeed_(vals, nowMs, maxH) {
+  var out = {ok: false, state: 'missing', why: 'no decisions table in columns A:C', at: '', ageH: null, untilMs: null, rows: 0, cols: 0, count: 0, n: 0};
+  var trim = function (v) { return String(v === null || v === undefined ? '' : v).replace(/^\s+|\s+$/g, ''); };
+  var day_ = function (ms) { return new Date(ms + 3 * 3600000).toISOString().slice(0, 10); };
   vals = vals || [];
+  var head = vals[0] || [], iT = -1, c, r;
+  for (c = 0; c < head.length; c++) if (trim(head[c]) === 'Decided At (Riyadh)' && iT < 0) iT = c;
+  if (trim(head[0]) !== 'Symbol' || trim(head[1]) !== 'Decision' || iT < 0) return out;
+  if (trim(head[2]) !== 'Do today') { out.why = 'column C of the decisions table is not Do today'; return out; }
+  if (iT + 1 > POR_FINAL_COLS) { out.why = 'the decision time stands beyond column Z'; return out; }
+  out.cols = Math.min(head.length, POR_FINAL_COLS);
+  var seen = {}, bad = '';
+  for (r = 0; r < vals.length; r++) {
+    var row = vals[r] || [], sym = trim(row[0]).toUpperCase(), t = trim(row[iT]), dec = trim(row[1]).toUpperCase();
+    for (c = 0; c < 3; c++) if (String(row[c] === null || row[c] === undefined ? '' : row[c]) !== '') { out.count++; out.rows = r + 1; }
+    for (c = 0; c < out.cols && !bad; c++) if (/^[=']/.test(String(row[c]))) bad = 'malformed|a cell of the decisions is no plain text (row ' + (r + 1) + ')';
+    if (!r || (!sym && !dec && !trim(row[2]))) continue;
+    var key = porSecurity_(sym);
+    out.n++;
+    if (out.n === 1) out.at = t;
+    if (bad) continue;
+    if (!key) { bad = 'malformed|a row of the decisions has no usable symbol (row ' + (r + 1) + ')'; continue; }
+    if (porStampMs_(t) === null) bad = 'malformed|a decision time is not a Riyadh time (row ' + (r + 1) + ')';
+    else if (t !== out.at) bad = 'mixed|the rows carry more than one decision time';
+    else if (seen.hasOwnProperty(key)) bad = 'duplicate|a stock stands twice in the decisions (row ' + (r + 1) + ')';
+    else if (POR_DECISIONS.indexOf(dec) < 0) bad = 'malformed|a decision is none of the plan\'s five words (row ' + (r + 1) + ')';
+    else if ((dec === 'BUY' || dec === 'SELL') && (trim(row[2]).toLowerCase().indexOf(POR_PAPER_MARK.toLowerCase()) >= 0 ||
+             trim(row[2]).toLowerCase().indexOf(POR_OFF_MARK.toLowerCase()) === 0)) {
+      bad = 'contradiction|an order whose own words say that it is no real order (row ' + (r + 1) + ')';
+    }
+    seen[key] = true;
+  }
+  if (!out.n) { out.why = 'no decision rows'; return out; }
+  if (vals.length > POR_FINAL_ROWS) { out.state = 'too_long'; out.why = 'the decisions table is longer than ' + POR_FINAL_ROWS + ' rows'; return out; }
+  if (bad) { out.state = bad.split('|')[0]; out.why = bad.split('|')[1]; return out; }
+  var ms = porStampMs_(out.at), day = day_(ms);
+  out.ageH = (nowMs - ms) / 3600000;
+  if (ms > nowMs + POR_FUTURE_TOL_MIN * 60000) { out.state = 'future'; out.why = 'the decision time ' + out.at + ' is ahead of the clock'; return out; }
+  if (day !== day_(nowMs)) { out.state = 'other_day'; out.why = 'the decisions are of ' + day + ', not of today'; return out; }
+  out.untilMs = Math.min(ms + maxH * 3600000, Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10) + 1, -3, 0));
+  if (nowMs >= out.untilMs) { out.state = 'expired'; out.why = 'the decisions of ' + out.at + ' are ' + (Math.round(out.ageH * 10) / 10) + ' h old (limit ' + maxH + ' h)'; return out; }
+  out.ok = true; out.state = 'valid'; out.why = '';
+  return out;
+}
+
+/** v1.0.3: the checked cells of the table, each as the text the sheet shows. PURE. */
+function porCopy_(vals, feed) {
+  var out = [];
+  for (var r = 0; r < feed.rows; r++) {
+    var row = [];
+    for (var c = 0; c < feed.cols; c++) { var v = (vals[r] || [])[c]; row.push(String(v === null || v === undefined ? '' : v)); }
+    out.push(row);
+  }
+  return out;
+}
+
+/** v1.0.3: the name of one checked table (fdcId_ of file 31): it ties a text to the table that it was written from. PURE. */
+function porId_(copy) {
+  var s = JSON.stringify(copy), a = 7, b = 11;
+  for (var i = 0; i < s.length; i++) { var ch = s.charCodeAt(i); a = (a * 65599 + ch) % 268435399; b = (b * 69069 + ch) % 268435367; }
+  return ('0000000' + a.toString(16)).slice(-7) + ('0000000' + b.toString(16)).slice(-7);
+}
+
+/** v1.0.3: a text inside a sheet formula's double quotes. PURE. */
+function porQ_(s) { return String(s === null || s === undefined ? '' : s).replace(/"/g, '""'); }
+
+/** v1.0.3: an instant in whole minutes of the sheet's own clock (NOW() * 1440 there, read a sixteenth of a second early) from its wall clock ({y, mo, d, h, mi, s},
+ * porWall_), cut down: the end of a validity is never later on the sheet than in the script. PURE. */
+function porEndMin_(wall) {
+  return Math.floor(Date.UTC(wall.y, wall.mo - 1, wall.d, wall.h, wall.mi, wall.s) / 60000 + 25569 * 1440 + 1e-6);
+}
+
+/** v1.0.3: 1 -> A, 27 -> AA. PURE. */
+function porColLetter_(n) {
+  var s = '';
+  for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
+  return s;
+}
+
+/** v1.0.3 [FEED-GUARD]: what the check tab holds from its row 3 on, WRITTEN IN ONE CALL: a head row - the name of the copy, its
+ * time, the end of its validity in minutes of the sheet's clock, its extent 'rows x columns / filled cells of A:C' - and the copy itself. A refresh takes no
+ * lock while it writes, and two can write at the same time: the name can so never stand over the other one's copy (the
+ * reviewer's second finding of 28 Dec: a withdrawn purchase stayed in row 3 after two overlapping refreshes). PURE. */
+function porBlock_(copy, id, feed, endMin) {
+  var head = [id, feed.at, String(endMin), feed.rows + 'x' + feed.cols + '/' + feed.count];
+  while (head.length < feed.cols) head.push('');
+  return [head].concat(copy);
+}
+
+/** v1.0.3 [FEED-GUARD]: the one test of the check tab: "CURRENT" only while NOW() is before the end that stands with the copy, the
+ * copy has the extent that this test compares, columns A:C of the live table hold as many filled cells as were checked, and every
+ * checked cell still reads letter for letter the same there; anything else, also a tab that no longer answers, is "WITHHELD"
+ * until a refresh has checked again. The same text as fdcCheckFormula_ writes, for this file's own tab. PURE. */
+function porCheckFormula_(feed) {
+  var last = porColLetter_(feed.cols), live = POR_FINAL_SHEET + '!$A$1:$' + last + '$' + feed.rows;
+  var copy = POR_CHECK_SHEET + '!$A$' + POR_CHECK_TOP + ':$' + last + '$' + (POR_CHECK_TOP + feed.rows - 1);
+  return '=IF(IFERROR(OR(NOW()*1440+0.001>=VALUE(' + POR_CHECK_SHEET + '!$C$3),' + POR_CHECK_SHEET + '!$D$3<>"' + feed.rows + 'x' + feed.cols + '/' + feed.count + '",COUNTA(' + POR_FINAL_SHEET + '!$A:$C)<>' + feed.count + ',SUMPRODUCT(--EXACT(TO_TEXT(' + live + '),' + copy + '))<>' + feed.rows * feed.cols +
+    '),TRUE),"WITHHELD","CURRENT")';
+}
+
+/** v1.0.3 [FEED-GUARD]: what row 3 and every PLAN'S DECISION cell test for themselves - TRUE means do not show: the check tab does
+ * not say CURRENT, or it holds another table than the one this text was written from. A tab that is gone counts as TRUE. PURE. */
+function porGuard_(id) {
+  return 'IFERROR(OR(' + POR_CHECK_SHEET + '!$A$2<>"CURRENT",' + POR_CHECK_SHEET + '!$A$3<>"' + porQ_(id) + '"),TRUE)';
+}
+
+/** v1.0.3: why the decisions are not shown. PURE. */
+function porWhyNot_(feed) { return feed.state === 'missing' ? POR_FINAL_SHEET + ' not read: ' + feed.why : feed.why; }
+
+/** v1.0.3: row 3 while the decisions are not today's: no order is named. PURE. */
+function porOrdersOff_(why) {
+  return 'TODAY\'S ORDERS: ' + POR_UNAVAILABLE + ' (' + why + ') - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+}
+
+/** v1.0.3 [FEED-GUARD]: the PLAN'S DECISION cell of a ticket row (its own Symbol in column 5 and Status in column 13,
+ * looked up in range = the checked copy, columns A:C). guard = porGuard_ ('' = the decisions are not current now: the plain text of
+ * why). The states, in this order: not current -> UNAVAILABLE; no row -> UNAVAILABLE; the plan's paper purchase -> PAPER;
+ * held back by the plan (WATCH / DO NOT INVEST) while the ticket is not EXECUTED or PARTIAL -> RESEARCH; else the plan's
+ * own '<Decision> - <Do today>'. PURE. */
+function porDecisionFormula_(guard, why, at, range) {
+  if (!guard) return '="' + porQ_(POR_UNAVAILABLE + ' (' + why + ')') + '"';
+  var key = 'TRIM(INDIRECT("R"&ROW()&"C5",FALSE))', st = 'TRIM(INDIRECT("R"&ROW()&"C13",FALSE))', src = range;
+  var d = 'VLOOKUP(' + key + ',' + src + ',2,FALSE)', t = 'VLOOKUP(' + key + ',' + src + ',3,FALSE)';
+  var shown = 'IF(AND(OR(' + d + '="WATCH",' + d + '="DO NOT INVEST"),NOT(OR(' + st + '="EXECUTED",' + st + '="PARTIAL"))),"' +
+      POR_RESEARCH + ' \u2014 "&' + d + '&": "&' + t + ',' + d + '&" \u2014 "&' + t + ')';
+  shown = 'IF(AND(' + d + '="WATCH",ISNUMBER(SEARCH("' + POR_PAPER_MARK + '",' + t + '))),"' + POR_PAPER + ' \u2014 "&' + t + ',' + shown + ')';
+  return '=IF(' + guard + ',"' + porQ_(POR_UNAVAILABLE + ' (the decisions of ' + at + ' are no longer current)') + '",IFERROR(' + shown +
+      ',"' + POR_UNAVAILABLE + ' (not on ' + POR_FINAL_SHEET + ': no order)"))';
+}
+
+/** v1.0.3 [FEED-GUARD]: the PLAN'S DECISION column of the page -> [header, cell of each listed ticket row ...]. rows = [{day:
+ * the ticket's session date 'yyyy-MM-dd', status}]. A ticket of the session of the decisions' day gets the guarded lookup;
+ * a ticket of another session that can still be acted on (WAITING, OPEN, NOT EXECUTABLE, PARTIAL) is told that there is
+ * no decision of its day; a closed one is left empty. PURE. */
+function porDecisionCells_(feed, guard, rows, range) {
+  var why = porWhyNot_(feed), day = feed.ok ? feed.at.slice(0, 10) : '';
+  var head = POR_DECISION_HEAD + ' \u00b7 ' + (feed.ok && guard ? 'Today Action Plan ' + feed.at + ' \u00b7 shown until ' +
+      new Date(feed.untilMs + 3 * 3600000).toISOString().slice(11, 16) + ' Riyadh' : POR_UNAVAILABLE + ' (' + why + ')');
+  var out = [head];
+  for (var i = 0; i < rows.length; i++) {
+    var live = /^(WAITING|OPEN|NOT EXECUTABLE|PARTIAL)$/.test(String(rows[i].status));
+    if (feed.ok && guard && rows[i].day === day) out.push(porDecisionFormula_(guard, '', feed.at, range));
+    else if (!live) out.push('');
+    else out.push(porDecisionFormula_('', feed.ok && guard ? 'the decisions are of ' + day + ', this session is of ' + rows[i].day : why, ''));
+  }
+  return out;
+}
+
+/** v1.0.3: a number as the sheet shows it ('5,002' -> 5002; the rule of file 31's fdcNum_), or null for any other text. PURE. */
+function porShownNum_(text) {
+  var t = String(text === null || text === undefined ? '' : text).replace(/^\s+|\s+$/g, '');
+  return /^-?(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$/.test(t) ? parseFloat(t.replace(/,/g, '')) : null;
+}
+
+/** v1.0.2: the orders line from Final_Decisions values (header in the first row; columns by name), each order in the
+ * plan's own words ('Do today'; Codex P1 on #1121: Qty is the whole position on a SELL row). v1.0.3 [FEED-GUARD]: a table
+ * that porFeed_ does not call valid at nowMs - missing, malformed, mixed, duplicate, future, another day, expired - is not
+ * shown as today's orders and names none (Codex P2 on #1121 was the age alone); a paper purchase is named as one. PURE. */
+function porOrdersLine_(vals, nowMs, maxH) {
+  vals = vals || [];
+  var feed = porFeed_(vals, nowMs, maxH || POR_FINAL_MAX_H);
+  if (!feed.ok) return porOrdersOff_(porWhyNot_(feed));
   var head = vals[0] || [], at = {};
   for (var c = 0; c < head.length; c++) { var h = String(head[c] === null || head[c] === undefined ? '' : head[c]).replace(/^\s+|\s+$/g, ''); if (h && !at.hasOwnProperty(h)) at[h] = c; }
-  if (!at.hasOwnProperty('Symbol') || !at.hasOwnProperty('Decision')) {
-    return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' not read - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
-  }
   var get = function (row, name) { var v = at.hasOwnProperty(name) ? row[at[name]] : ''; return String(v === null || v === undefined ? '' : v).replace(/^\s+|\s+$/g, ''); };
-  var buy = [], sell = [], when = '';
+  var buy = [], sell = [], paper = [];
   for (var r = 1; r < vals.length; r++) {
     var row = vals[r] || [], sym = get(row, 'Symbol').toUpperCase(), dec = get(row, 'Decision').toUpperCase();
     if (!sym || /\s/.test(sym)) continue;
-    if (!when) when = get(row, 'Decided At (Riyadh)');
+    if (dec === 'WATCH' && get(row, 'Do today').toLowerCase().indexOf(POR_PAPER_MARK.toLowerCase()) >= 0) paper.push(sym);   // v1.0.3
     if (dec !== 'BUY' && dec !== 'SELL') continue;
     var todo = get(row, 'Do today').replace(/\.\s*$/, ''), txt = sym;
     if (todo) txt = sym + ' - ' + todo;
     else if (dec === 'BUY') {
-      var qty = parseFloat(get(row, 'Qty')), stop = parseFloat(get(row, 'Stop')), lim = get(row, 'Limit');
-      txt = sym + (isFinite(qty) && qty > 0 ? ' ' + qty : '') + (lim ? ' at ' + lim : '') + (isFinite(stop) && stop > 0 ? ', stop ' + stop.toFixed(2) : '');
+      var qty = porShownNum_(get(row, 'Qty')), stop = porShownNum_(get(row, 'Stop')), lim = get(row, 'Limit');
+      txt = sym + (qty !== null && qty > 0 ? ' ' + qty : '') + (lim ? ' at ' + lim : '') + (stop !== null && stop > 0 ? ', stop ' + stop.toFixed(2) : '');
     }
     (dec === 'BUY' ? buy : sell).push(txt);
   }
-  var atMs = porRiyadhStampMs_(when);
-  if (atMs === null) return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' has no decision time - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
-  var ageH = (nowMs - atMs) / 3600000;
-  if (!(ageH <= POR_FINAL_MAX_H)) {
-    return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' of ' + when + ' is ' + (Math.round(ageH * 10) / 10) + ' h old - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
-  }
-  return 'TODAY\'S ORDERS come from Today_Action_Plan (' + POR_FINAL_SHEET + ' ' + when + '): BUY ' + (buy.length ? buy.join(' | ') : 'none') +
-    ' \u00b7 SELL ' + (sell.length ? sell.join(' | ') : 'none') + '. This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.';
+  return 'TODAY\'S ORDERS come from Today_Action_Plan (' + POR_FINAL_SHEET + ' ' + feed.at + '): BUY ' + (buy.length ? buy.join(' | ') : 'none') +
+    ' \u00b7 SELL ' + (sell.length ? sell.join(' | ') : 'none') + (paper.length ? ' \u00b7 ' + POR_PAPER + ': ' + paper.join(', ') : '') +
+    '. This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.';
 }
 
-/** v1.0.2: Final_Decisions as values ([] when the tab is missing, empty or unreadable). */
+/** v1.0.2: Final_Decisions as the sheet shows it, to its last filled row ([] when the tab is missing, empty or unreadable).
+ * v1.0.3: read once a refresh; one row more than the limit, so that a longer table is seen. */
 function porReadFinal_(ss) {
   try {
     var sh = ss.getSheetByName(POR_FINAL_SHEET);
     if (!sh || sh.getLastRow() < 1) return [];
-    return sh.getRange(1, 1, Math.min(sh.getLastRow(), 400), Math.min(Math.max(sh.getLastColumn(), 1), 13)).getValues();
+    return sh.getRange(1, 1, Math.min(sh.getLastRow(), POR_FINAL_ROWS + 1), Math.min(Math.max(sh.getLastColumn(), 1), POR_FINAL_COLS)).getDisplayValues();
   } catch (e) {
     return [];
   }
+}
+
+/** v1.0.3 [FEED-GUARD]: hours after which decisions are old: FDC_STALE_H (1 to 48), as the FINAL DECISION column, else POR_FINAL_MAX_H. */
+function porStaleH_() {
+  var v = parseFloat(porProp_(POR_STALE_PROP));
+  return (v >= 1 && v <= 48) ? v : POR_FINAL_MAX_H;
+}
+
+/** v1.0.3 [FEED-GUARD]: whether a tab of the check tab's name is this file's own: its first cell IS the whole of POR_CHECK_MARK, to the
+ * letter. Any other tab is never written, resized or cleared (the reviewer, 28 Dec); a quite empty one may be taken. */
+function porOwnTab_(sh) {
+  try { return sh.getRange(1, 1).getDisplayValues()[0][0] === POR_CHECK_MARK; } catch (e) { return false; }
+}
+
+/** v1.0.3 [FEED-GUARD] I/O: puts the checked table on the check tab -> {guard, range}, or null while the decisions are not to be shown
+ * (feed then says why). An unknown clock of the workbook shows nothing. The tab says WITHHELD from the first write to the last, so
+ * a refresh that is cut short leaves nothing on show; a table that stands there already is left alone. */
+function porCheck_(ss, vals, feed) {
+  var sh = null, end = null, empty = false;
+  var no = function (state, why) { feed.ok = false; feed.state = state; feed.why = why; return null; };
+  try { sh = ss.getSheetByName(POR_CHECK_SHEET); } catch (e0) { sh = null; }
+  try { empty = !!sh && sh.getLastRow() === 0; } catch (e4) { empty = false; }
+  if (sh && !empty && !porOwnTab_(sh)) {
+    if (feed.ok) no('unchecked', 'the workbook has a tab ' + POR_CHECK_SHEET + ' that is not this file\'s: rename or remove it');
+    return null;
+  }
+  if (feed.ok) {
+    try {
+      var tz = porStr_(ss.getSpreadsheetTimeZone()), wall = tz ? porWall_(feed.untilMs, tz) : null;
+      if (wall) end = porEndMin_(wall);
+    } catch (e1) { end = null; }
+    if (end === null) no('clock', 'the workbook\'s own clock could not be read');
+  }
+  if (!feed.ok) {
+    try { if (sh && porOwnTab_(sh)) sh.getRange(2, 1).setValue('WITHHELD'); } catch (e2) {}
+    return null;
+  }
+  var copy = porCopy_(vals, feed), id = porId_(copy), test = porCheckFormula_(feed), block = porBlock_(copy, id, feed, end);
+  try {
+    if (!sh) { sh = ss.insertSheet(POR_CHECK_SHEET); sh.hideSheet(); }
+    if (!porOwnTab_(sh)) sh.getRange(1, 1).setValue(POR_CHECK_MARK);   // new, or quite empty: before anything else
+    sh = porSheet_(ss, POR_CHECK_SHEET, POR_CHECK_TOP + feed.rows, Math.max(feed.cols, 4), true);   // its size: nothing when it fits
+    var now = sh.getRange(2, 1, 2, 4).getDisplayValues();
+    if (sh.getRange(2, 1).getFormula() !== test || now[0][0] !== 'CURRENT' || now[1].join('|') !== block[0].slice(0, 4).join('|')) {
+      sh.getRange(2, 1).setValue('WITHHELD'); SpreadsheetApp.flush();
+      sh.getRange(POR_CHECK_TOP - 1, 1, sh.getMaxRows() - POR_CHECK_TOP + 2, sh.getMaxColumns()).setNumberFormat('@').clearContent();
+      sh.getRange(POR_CHECK_TOP - 1, 1, feed.rows + 1, feed.cols).setValues(block); SpreadsheetApp.flush();   // the name and its copy: one write
+      sh.getRange(2, 1).setFormula(test);
+    }
+  } catch (e3) {
+    return no('unchecked', 'the checked copy of the decisions could not be written');
+  }
+  return {guard: porGuard_(id), range: POR_CHECK_SHEET + '!$A$' + POR_CHECK_TOP + ':$C$' + (POR_CHECK_TOP + feed.rows - 1)};
 }
 
 /** The visible page from the ledger rows. */
@@ -1133,7 +1424,10 @@ function porRenderPage_(ss, built, ctx) {
       ' | feed ' + porFeedText_(ctx.feed) + ' | plans ' + s.plans +
       ' | tickets ' + s.tickets + ' | executed ' + s.executed + ' | open ' + s.open + ' | waiting ' + s.waiting +
       ' | missing stops ' + s.missingStops + ' | ' + ctx.orders.note));
-  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss), ctx.nowMs)));   // v1.0.2: row 3, today's orders
+  // v1.0.3 [FEED-GUARD]: one reading of the decisions for the whole page, checked and copied before anything is written here
+  var maxH = porStaleH_(), fin = one ? porReadFinal_(ss) : [], feed = one ? porFeed_(fin, ctx.nowMs, maxH) : null, check = one ? porCheck_(ss, fin, feed) : null, tix = [];
+  // v1.0.2: row 3, today's orders. v1.0.3: its first text names none; the orders come with the formula that guards them, below
+  if (one) out.push(line(porOrdersOff_(check ? 'this page is being written' : porWhyNot_(feed))));
   out.push(line('A plan is the tickets of the last EXECUTABLE cockpit render before its market opens; once the market is open it never changes until the close. ' +
       'The live board below may re-rank intraday (quotes older than 15 minutes while a market trades are deferred); that never changes this plan. ' +
       'Not a licensed financial adviser; you decide and execute every trade.'));
@@ -1155,6 +1449,7 @@ function porRenderPage_(ss, built, ctx) {
       porFmt_(r[L.tp1], 2), porFmt_(r[L.tp2], 2), r[L.status], r[L.statusreason], executed,
       r[L.ibkrprotection], r[L.liveboard], String(r[L.cockpitnote]).slice(0, 160)]);
     colors.push(r[L.status]);
+    tix.push({day: porStr_(r[L.sessiondate]).slice(0, 10), status: r[L.status]});
   }
   if (out.length === first) out.push(line(one ? 'No engine lock in the last 36 hours: no EXECUTABLE cockpit render with tickets - the engine sized nothing; today\'s orders are in row 3.' :
       'No locked plan in the last 36 hours: no EXECUTABLE cockpit render with tickets.'));
@@ -1165,13 +1460,23 @@ function porRenderPage_(ss, built, ctx) {
       '. It is research until a new plan locks; this page changes only when a plan locks, fills or expires.'));
   out.push(line('Known limits: exchange holidays and half days are not modelled; fills appear after they reach My_Portfolio; ' +
       'the board is read every 15 minutes, so an unlogged render replaced within that window is not seen.'));
-  var sh = porSheet_(ss, POR_PAGE_SHEET, out.length, width, false);
-  sh.getRange(1, 1, sh.getMaxRows(), width).clearContent();
-  sh.getRange(1, 1, sh.getMaxRows(), width).setBackground(null);
+  var full = one ? width + 1 : width;   // v1.0.3: one more column, PLAN'S DECISION, outside the page's own 18
+  var sh = porSheet_(ss, POR_PAGE_SHEET, out.length, full, false);
+  sh.getRange(1, 1, sh.getMaxRows(), full).clearContent();
+  sh.getRange(1, 1, sh.getMaxRows(), full).setBackground(null);
   sh.getRange(1, 1, out.length, width).setValues(out);
   sh.getRange(1, 1, 1, width).setFontWeight('bold');
   if (one) sh.getRange(3, 1, 1, width).setFontWeight('bold');   // v1.0.2: today's orders
-  sh.getRange(first, 1, 1, width).setFontWeight('bold').setBackground('#1f3864').setFontColor('#ffffff');
+  if (one) {   // v1.0.3 [FEED-GUARD]: row 3 and the column carry the test themselves; the 18 columns above are as they were
+    var guard = check ? check.guard : '';
+    if (guard) sh.getRange(3, 1).setFormula('=IF(' + guard + ',"' + porQ_(porOrdersOff_('the decisions of ' + feed.at + ' are no longer current')) + '","' + porQ_(porOrdersLine_(fin, ctx.nowMs, maxH)) + '")');
+    var dec = porDecisionCells_(feed, guard, tix, check ? check.range : '');
+    sh.getRange(first, full).setValue(dec[0]);
+    for (var q = 1; q < dec.length; q++) {
+      if (dec[q]) sh.getRange(first + q, full).setFormula(dec[q]);
+    }
+  }
+  sh.getRange(first, 1, 1, full).setFontWeight('bold').setBackground('#1f3864').setFontColor('#ffffff');
   if (colors.length) {
     sh.getRange(first + 1, 9, colors.length, 1).setNumberFormat('#,##0');
     sh.getRange(first + 1, 10, colors.length, 3).setNumberFormat('0.00');

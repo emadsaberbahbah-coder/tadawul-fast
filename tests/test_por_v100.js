@@ -12,7 +12,17 @@
  * with the cockpit's own DT10_SELECTED_HEADERS read out of apps_script/16_Decision_Top10.gs, and the feed clock
  * is compared with the cockpit's own dt10UvParse_ run from that file.
  * Sections:
- *   T0  the file compiles, version, ES5 / ASCII lint, function inventory (65 since v1.0.1, prefix por)
+ *   T0  the file compiles, version, ES5 / ASCII lint, function inventory (89 since v1.0.3, prefix por)
+ *   T15 v1.0.3 [FEED-GUARD]: the decisions table is shown only as one current decision of today (missing, malformed, mixed,
+ *       duplicate, future, another day, expired = DECISION UNAVAILABLE and no order named); row 3 and the new last column
+ *       PLAN'S DECISION carry the test themselves and leave the page at the end of the validity WITHOUT another refresh; the
+ *       states are told apart (paper purchase, held back by the plan, the plan's own word, no row; an executed ticket keeps
+ *       the plan's plain word); the 18 columns of the page and the ledger are unchanged; the same verdict as file 31
+ *   T16 v1.0.3, the reviewer's findings of 28 Dec: a purchase withdrawn under the same time and any other changed cell leave
+ *       the page without a refresh; the whole table is checked and only the checked copy is looked up; a refresh that is cut at
+ *       any write leaves no order; one limit with the FINAL DECISION column; an unknown clock shows nothing
+ *   T17 v1.0.3, his findings on a8d289dc: two refreshes that write at the same time, in every order of their writes on the
+ *       check tab, show what now stands or nothing; a tab of that name of somebody else is left as it is; 5,002 is 5002
  *   T14 v1.0.2 [ONE-WORD] (POR_ONE_WORD, default on): the title names the engine's lock, row 3 lists today's orders
  *       from Final_Decisions in the plan's own words (Do today; Codex P1 on #1121), an old or undated table is not shown
  *       as today's (Codex P2), the empty-lock line says the engine sized nothing; off = the v1.0.1
@@ -39,7 +49,7 @@
  *       read in getSpreadsheetTimeZone); a ledger whose times Sheets turned into Dates keeps the
  *       lock-time quantity; a header without Shares fails closed (no write); missing My_Portfolio / capture reader
  *       degrade to notes; two refreshes are identical
- *   T9  only _Plan_Of_Record, Plan_Of_Record and POR_HOLDINGS_SNAPSHOT are ever written; porSelfTest writes
+ *   T9  only _Plan_Of_Record, Plan_Of_Record, _Plan_Of_Record_Check and POR_HOLDINGS_SNAPSHOT are ever written; porSelfTest writes
  *       nothing; triggers install and remove
  *   T10 board capture (Codex on #898): an unlogged pre-open render ('SelLog: unchanged') re-locks the plan with
  *       its own run and shares; a logged board is read once; the plan outlives the board after the open
@@ -67,7 +77,7 @@ const SRC = fs.readFileSync(SRC_PATH, 'utf8');
 const COCKPIT = fs.readFileSync(path.join(ROOT, 'apps_script', '16_Decision_Top10.gs'), 'utf8');
 const FIX = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'por_board_2026-11-02.json'), 'utf8'));
 const PROTECTED = ['_Selection_Log', 'My_Portfolio', '_Status', 'Top_10_Investments', 'Portfolio_Decision'];
-const OWN = ['_Plan_Of_Record', 'Plan_Of_Record'];
+const OWN = ['_Plan_Of_Record', 'Plan_Of_Record', '_Plan_Of_Record_Check'];   // v1.0.3: the hidden check tab
 /* A pre-open release of run 41445971593 in the release grammar (scripts/release_decision_feed.py
  * RELEASE_VALUE_RE), constructed: anchor 15:37 so that it expires at the real 23:37, issued 16:48. */
 const FEED_B = 'EXECUTABLE | run=41445971593 | 2026-11-02 15:37:12+03:00 | issued=2026-11-02T16:48:00+03:00 | ' +
@@ -76,7 +86,9 @@ const FEED_B = 'EXECUTABLE | run=41445971593 | 2026-11-02 15:37:12+03:00 | issue
 
 let passed = 0, failed = 0;
 const DIGEST = [];
+let mutantFrom = null;   // v1.0.3: a mutant is dead at its first failed section; the rest of the battery is not run for it
 function test(name, fn) {
+  if (mutantFrom !== null && failed > mutantFrom) return;
   try { fn(); passed++; console.log('PASS ' + name); }
   catch (e) { failed++; console.log('FAIL ' + name + '\n  ' + String(e && e.stack || e).split('\n').slice(0, 6).join('\n  ')); }
 }
@@ -135,6 +147,26 @@ function formatDate(date, tz, pattern) {
   return out;
 }
 
+/* v1.0.3 [FEED-GUARD]: what a cell of the world shows at nowMs, by the sheet's own arithmetic (tests/sheet_formula_eval.js): a
+ * formula is evaluated then, with NOW() on the workbook's own clock; any other cell is its value. */
+const { FErr, fEval } = require('./sheet_formula_eval.js');
+function shownAt(world, name, r, c, nowMs) {
+  const p = fmtParts(nowMs, world.clockTz);   // the workbook's clock, also where the script could not read it
+  const env = { sheet: name, row: r, col: c, shift: 0, nowMs,
+    nowSerial: Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) / 86400000 + 25569,
+    lastRow: n => { const sh = world.sheets[n]; if (!sh) throw new FErr('#REF!'); return sh.getLastRow(); },
+    read: (n, rr, cc) => {
+      const sh = world.sheets[n]; if (!sh) throw new FErr('#REF!');
+      const f = sh.formulas[rr + ':' + cc];
+      if (f) return fEval(f, Object.assign({}, env, { sheet: n, row: rr, col: cc }));
+      const v = (sh.cells[rr - 1] || [])[cc - 1];
+      return v === undefined || v === null ? '' : v;
+    } };
+  const sh = world.sheets[name], f = sh && sh.formulas[r + ':' + c];
+  if (!f) { const v = sh ? (sh.cells[r - 1] || [])[c - 1] : ''; return v === undefined || v === null ? '' : v; }
+  try { return fEval(f, env); } catch (e) { if (e instanceof FErr) return e.message; throw e; }
+}
+
 class Rng {
   constructor(sheet, r, c, nr, nc) { Object.assign(this, {sheet, r, c, nr, nc}); }
   getValues() {
@@ -150,18 +182,38 @@ class Rng {
     }
     return out;
   }
+  // v1.0.3: the text the sheet shows
+  getDisplayValues() { return this.getValues().map((row, i) => row.map((v, j) => { if (this.sheet.formulas[(this.r + i) + ':' + (this.c + j)]) v = shownAt(this.sheet.world, this.sheet.name, this.r + i, this.c + j, this.sheet.world.nowMs); return v instanceof Date ? v.toISOString() : v === true ? 'TRUE' : v === false ? 'FALSE' : String(v); })); }
   setValues(vals) {
     if (vals.length !== this.nr || vals.some(row => row.length !== this.nc)) throw new Error('setValues dimension mismatch on ' + this.sheet.name);
     if (this.r - 1 + this.nr > this.sheet.maxRows || this.c - 1 + this.nc > this.sheet.maxCols) throw new Error('setValues beyond the grid on ' + this.sheet.name);
     for (let i = 0; i < this.nr; i++) {
       const ri = this.r - 1 + i;
       while (this.sheet.cells.length <= ri) this.sheet.cells.push([]);
-      for (let j = 0; j < this.nc; j++) this.sheet.cells[ri][this.c - 1 + j] = vals[i][j];
+      for (let j = 0; j < this.nc; j++) { this.sheet.cells[ri][this.c - 1 + j] = vals[i][j]; delete this.sheet.formulas[(this.r + i) + ':' + (this.c + j)]; }
     }
     this.sheet.log('setValues', this.r, this.c, this.nr, this.nc);
     return this;
   }
+  // v1.0.3 [FEED-GUARD]: a formula is kept beside the cell, and the cell holds what the sheet would show when it was written
+  setValue(v) {
+    if (this.r > this.sheet.maxRows || this.c > this.sheet.maxCols) throw new Error('setValue beyond the grid on ' + this.sheet.name);
+    while (this.sheet.cells.length < this.r) this.sheet.cells.push([]);
+    this.sheet.cells[this.r - 1][this.c - 1] = v; delete this.sheet.formulas[this.r + ':' + this.c];
+    this.sheet.log('setValue', this.r, this.c);
+    return this;
+  }
+  setFormula(f) {
+    if (this.r > this.sheet.maxRows || this.c > this.sheet.maxCols) throw new Error('setFormula beyond the grid on ' + this.sheet.name);
+    while (this.sheet.cells.length < this.r) this.sheet.cells.push([]);
+    this.sheet.formulas[this.r + ':' + this.c] = f;
+    this.sheet.cells[this.r - 1][this.c - 1] = shownAt(this.sheet.world, this.sheet.name, this.r, this.c, this.sheet.world.nowMs);
+    this.sheet.log('setFormula', this.r, this.c);
+    return this;
+  }
+  getFormula() { return this.sheet.formulas[this.r + ':' + this.c] || ''; }
   clearContent() {
+    for (let i = 0; i < this.nr; i++) for (let j = 0; j < this.nc; j++) delete this.sheet.formulas[(this.r + i) + ':' + (this.c + j)];
     for (let i = 0; i < this.nr; i++) {
       const row = this.sheet.cells[this.r - 1 + i];
       if (!row) continue;
@@ -179,7 +231,7 @@ class Sheet {
   constructor(name, rows, world, maxRows, maxCols) {
     this.name = name; this.world = world; this.cells = rows ? rows.map(r => r.slice()) : [];
     this.maxRows = maxRows || Math.max(this.cells.length, 1); this.maxCols = maxCols || Math.max(1, ...this.cells.map(r => r.length));
-    this.hidden = false; this.frozen = 0; this.bg = {}; this.nf = {};
+    this.hidden = false; this.frozen = 0; this.bg = {}; this.nf = {}; this.formulas = {};
   }
   log(op, ...args) { this.world.writes.push([this.name, op].concat(args)); }
   getName() { return this.name; }
@@ -201,7 +253,7 @@ class Sheet {
   hideSheet() { this.log('hideSheet'); this.hidden = true; }
 }
 function makeWorld(opts) {
-  const world = {writes: [], propWrites: [], sheets: {}, props: Object.assign({}, opts.props || {}), cache: {}, triggers: [], logs: [],
+  const world = {clockTz: opts.sheetTz || 'Asia/Riyadh', writes: [], propWrites: [], sheets: {}, props: Object.assign({}, opts.props || {}), cache: {}, triggers: [], logs: [],
     failReads: opts.failReads || [], lockCalls: [], lockHeld: false, lockBusy: !!opts.lockBusy};
   const add = (name, rows) => { world.sheets[name] = new Sheet(name, rows, world); };
   if (opts.log !== null) add('_Selection_Log', opts.log || buildLog(FIX.renders));
@@ -231,6 +283,7 @@ function makeDateClass(nowMs) {
   return D;
 }
 function load(src, world, nowMs, capture) {
+  world.nowMs = nowMs;   // v1.0.3: the moment a formula is written at
   const ctx = {
     console: {log: () => {}}, Math, JSON, String, Number, Object, Array, RegExp, Error, isFinite, isNaN, parseInt, parseFloat,
     Date: makeDateClass(nowMs),
@@ -246,7 +299,7 @@ function load(src, world, nowMs, capture) {
       deleteTrigger: t => { world.triggers = world.triggers.filter(x => x !== t); },
       newTrigger: h => ({timeBased: () => ({everyMinutes: n => ({create: () => { const t = {h, n, getHandlerFunction: () => h}; world.triggers.push(t); return t; }})})})
     },
-    SpreadsheetApp: {getActiveSpreadsheet: () => world.ss},
+    SpreadsheetApp: {getActiveSpreadsheet: () => world.ss, flush: () => {}},
     LockService: {getScriptLock: () => ({tryLock: ms => { world.lockCalls.push('try:' + ms); if (world.lockBusy) return false; world.lockHeld = true; return true; },
                                            releaseLock: () => { world.lockCalls.push('release'); world.lockHeld = false; }})}
   };
@@ -362,7 +415,7 @@ function battery(src, label) {
     const board = buildBoard(FIX.renders[6], 'SelLog: +6');
     const on = refresh({src, now: AFTER_CLOSE, props: ON, board, extraSheets: [FIN]});
     const P = page(on.world);
-    ok(/^ENGINE TICKET LOCK - the engine's own tickets, locked per market session \(research, not today's orders; Plan of Record v1\.0\.2\)$/.test(P[0][0]), 'title');
+    ok(/^ENGINE TICKET LOCK - the engine's own tickets, locked per market session \(research, not today's orders; Plan of Record v1\.0\.3\)$/.test(P[0][0]), 'title');
     // Codex P1 on #1121: each order in the plan's own words (a TAKE PROFIT sells half, never the whole Qty); a BUY with
     // no Do today falls back to shares, limit and stop
     eq(P[2][0], 'TODAY\'S ORDERS come from Today_Action_Plan (Final_Decisions 2026-11-03 01:30): BUY BBB.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 | ' +
@@ -371,7 +424,8 @@ function battery(src, label) {
     const off = refresh({src, now: AFTER_CLOSE, props: Object.assign({POR_ONE_WORD: ' Off '}, ON), board, extraSheets: [FIN]});
     const Q = page(off.world);
     ok(/^TODAY'S PLAN OF RECORD - the plan you can act on/.test(Q[0][0]), 'off: the v1.0.1 title');
-    eq(JSON.stringify(P.slice(3).map(r => r.join('|'))), JSON.stringify(Q.slice(2).map(r => r.join('|'))), 'every other row the same');
+    eq(JSON.stringify(P.slice(3).map(r => r.slice(0, 18).join('|'))), JSON.stringify(Q.slice(2).map(r => r.join('|'))), 'every other row the same in the page\'s own 18 columns');
+    eq(off.world.sheets.Plan_Of_Record.maxCols, 18, 'off: no nineteenth column'); eq(on.world.sheets.Plan_Of_Record.maxCols, 19, 'on: the PLAN\'S DECISION column (v1.0.3)');
     eq(JSON.stringify(ledger(on.world)), JSON.stringify(ledger(off.world)), 'the ledger the same');
     ok(on.world.writes.every(w => w[0] !== 'Final_Decisions'), 'Final_Decisions only read');
     // an empty lock: the line says the engine sized nothing
@@ -381,18 +435,275 @@ function battery(src, label) {
     const ctx = load(src, makeWorld({}), AFTER_CLOSE);
     for (const v of [null, undefined, '', 'on', 'yes', '1']) eq(ctx.porOneWordOn_(v), true, String(v));
     for (const v of ['0', 'off', ' OFF ', 'false', 'no']) eq(ctx.porOneWordOn_(v), false, v);
-    eq(ctx.porOrdersLine_([]), 'TODAY\'S ORDERS: Final_Decisions not read - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.');
+    const OFF = why => 'TODAY\'S ORDERS: DECISION UNAVAILABLE — CHECK ACTION PLAN (' + why + ') - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+    eq(ctx.porOrdersLine_([], AFTER_CLOSE), OFF('Final_Decisions not read: no decisions table in columns A:C'));
     ok(/: BUY none · SELL none\. /.test(ctx.porOrdersLine_([FIN.rows[0], FIN.rows[4]], AFTER_CLOSE)), 'no order');
     // Codex P2 on #1121: an old or undated table is never shown as today's orders
-    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000 - 10 * 60000), P[2][0], 'six hours old: still today\'s');
-    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000), 'TODAY\'S ORDERS: Final_Decisions of 2026-11-03 01:30 is 6.2 h old - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', 'stale');
-    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE - 3600000).indexOf('TODAY\'S ORDERS come from'), 0, 'a clock a little behind the table is not stale');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000 - 11 * 60000), P[2][0], 'a minute under six hours: still today\'s');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000 - 10 * 60000), OFF('the decisions of 2026-11-03 01:30 are 6 h old (limit 6 h)'), 'six hours: the end (v1.0.3, as the sheet\'s own guard)');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000), OFF('the decisions of 2026-11-03 01:30 are 6.2 h old (limit 6 h)'), 'stale');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE - 12 * 60000).indexOf('TODAY\'S ORDERS come from'), 0, 'a clock two minutes behind the table is the same minute');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE - 3600000), OFF('the decision time 2026-11-03 01:30 is ahead of the clock'), 'v1.0.3: a time ahead of the clock is not today\'s orders');
     const undated = FIN.rows.map((r, i) => i ? r.slice(0, 11).concat(['', r[12]]) : r);
-    eq(ctx.porOrdersLine_(undated, AFTER_CLOSE), 'TODAY\'S ORDERS: Final_Decisions has no decision time - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', 'undated');
+    eq(ctx.porOrdersLine_(undated, AFTER_CLOSE), OFF('a decision time is not a Riyadh time (row 2)'), 'undated');
     eq(ctx.porRiyadhStampMs_('2026-11-03 01:30'), Date.UTC(2026, 10, 2, 22, 30), 'Riyadh is UTC+3');
     eq(ctx.porRiyadhStampMs_('n/a'), null, 'no time');
-    ok(/^TODAY'S ORDERS: Final_Decisions of 2026-11-03 01:30 is \d+(\.\d)? h old/.test(E[2][0]), 'the empty-lock page five days on: the old table is not today\'s');
+    eq(E[2][0], OFF('the decisions are of 2026-11-03, not of today'), 'the empty-lock page five days on: the old table is not today\'s');
     eq(JSON.stringify(ctx.porReadFinal_({getSheetByName: () => { throw new Error('x'); }})), '[]', 'a read fault is no line');
+  });
+
+  test(label + 'T15 v1.0.3 feed guard: one current decision of today or DECISION UNAVAILABLE; row 3 and PLAN\'S DECISION leave the page by themselves; the states told apart', () => {
+    const U = 'DECISION UNAVAILABLE — CHECK ACTION PLAN';
+    const HEAD = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'];
+    const HELD = 'Not today\'s pick: evidence rule not met.', BUY = 'Buy 5 shares with a limit between 1.00 and 2.00; place the stop at 0.90.';
+    const PAPER = sym => sym + ': PAPER BUY - no real order: 30 shares, limit 67.32 - 70.09, stop 62.24 are recorded and measured as if bought.';
+    const at16 = T('2026-11-02 16:00'), until = T('2026-11-02 21:40');   // the US session of 2 Nov opens 17:30 Riyadh: six tickets WAITING
+    const waiting = extra => refresh({src, now: at16, props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, extraSheets: extra || []});
+    const base = waiting();
+    const syms = ledger(base.world).map(r => r.Symbol);   // the fixture's six names, in the plan's order - never spelled here
+    eq(syms.length, 6);
+    const fin = (stamp, rows) => ({name: 'Final_Decisions', rows: [HEAD].concat(rows.map(x => [x[0], x[1], x[2], '', '', '', '', '', 'Daily Plan', '', 'none', x[3] || stamp, '1.20.3']))});
+    const plan = () => [[syms[0], 'WATCH', HELD], [syms[1], 'WATCH', PAPER(syms[1])], [syms[2], 'BUY', BUY], [syms[3], 'DO NOT INVEST', 'Do not invest: its report is in 2 days.'],
+      [syms[4], 'HOLD', 'Hold; stop 1.00.']];   // the sixth ticket has no row
+    const w = waiting([fin('2026-11-02 15:40', plan())]);
+    const P = page(w.world), sh = w.world.sheets.Plan_Of_Record, hdr = P.findIndex(r => r[0] === 'Session');
+    const rowOf = (world, sym) => { const Pg = page(world), h = Pg.findIndex(r => r[0] === 'Session'); return Pg.findIndex((r, i) => i > h && r[4] === sym) + 1; };
+    const cell = (world, sym, ms) => shownAt(world, 'Plan_Of_Record', rowOf(world, sym), 19, ms === undefined ? world.nowMs : ms);
+    // the column and row 3 at the refresh
+    eq(P[hdr].length, 19); eq(P[hdr][18], 'PLAN\'S DECISION · Today Action Plan 2026-11-02 15:40 · shown until 21:40 Riyadh', 'the header names the end');
+    eq(JSON.stringify(P[hdr].slice(0, 18)), JSON.stringify(page(base.world)[hdr].slice(0, 18)), 'the page\'s own header is as it was');
+    eq(cell(w.world, syms[0]), 'RESEARCH ONLY — HELD BACK BY PLAN — WATCH: ' + HELD, 'a ticket the plan holds back');
+    eq(cell(w.world, syms[1]), 'PAPER PURCHASE — NO REAL ORDER — ' + PAPER(syms[1]), 'the plan\'s paper purchase is not a research ticket');
+    eq(cell(w.world, syms[2]), 'BUY — ' + BUY, 'the plan\'s buy in its own words');
+    eq(cell(w.world, syms[3]), 'RESEARCH ONLY — HELD BACK BY PLAN — DO NOT INVEST: Do not invest: its report is in 2 days.');
+    eq(cell(w.world, syms[4]), 'HOLD — Hold; stop 1.00.'); eq(cell(w.world, syms[5]), U + ' (not on Final_Decisions: no order)', 'a ticket without a row');
+    eq(P[2][0], 'TODAY\'S ORDERS come from Today_Action_Plan (Final_Decisions 2026-11-02 15:40): BUY ' + syms[2] + ' - ' + BUY.replace(/\.$/, '') + ' · SELL none · PAPER PURCHASE — NO REAL ORDER: ' + syms[1] +
+       '. This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.', 'row 3 names the paper purchase as one');
+    ok(/^=IF\(IFERROR\(OR\(_Plan_Of_Record_Check!\$A\$2<>"CURRENT",_Plan_Of_Record_Check!\$A\$3<>"[0-9a-f]{14}"\),TRUE\),"/.test(sh.formulas['3:1']), 'row 3 is its own guard: ' + String(sh.formulas['3:1']).slice(0, 120));
+    // presentation only: the 18 columns of the page and the ledger are those of a world without the decisions
+    eq(JSON.stringify(P.slice(3).map(r => r.slice(0, 18))), JSON.stringify(page(base.world).slice(3).map(r => r.slice(0, 18))), 'every ticket cell, status and note as the engine locked them');
+    eq(JSON.stringify(ledger(w.world)), JSON.stringify(ledger(base.world)), 'the ledger the same'); eq(JSON.stringify(ledgerCells(w.world)), JSON.stringify(ledgerCells(base.world)));
+    ok(w.world.writes.every(x => x[0] !== 'Final_Decisions'), 'Final_Decisions only read');
+    ok(bySym(ledger(w.world))[syms[0]].Status === 'WAITING' && P[rowOf(w.world, syms[0]) - 1][12] === 'WAITING', 'the status stays the engine\'s');
+    // WITHOUT another refresh: one minute before the end everything stands, at the end nothing of the day is shown
+    const gone = U + ' (the decisions of 2026-11-02 15:40 are no longer current)';
+    ok(/^RESEARCH ONLY/.test(cell(w.world, syms[0], until - 60000)) && /^BUY — /.test(cell(w.world, syms[2], until - 60000)) && /: BUY /.test(shownAt(w.world, 'Plan_Of_Record', 3, 1, until - 60000)), 'still shown at 21:39');
+    for (const sym of syms) eq(cell(w.world, sym, until), gone, 'at 21:40, with no script run: ' + sym);
+    const off3 = 'TODAY\'S ORDERS: ' + gone + ' - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+    eq(shownAt(w.world, 'Plan_Of_Record', 3, 1, until), off3, 'row 3 names no order');
+    ok(shownAt(w.world, 'Plan_Of_Record', 3, 1, until).indexOf(syms[2]) < 0, 'not the buy');
+    // midnight Riyadh ends the day before the six hours do; a workbook on another clock ends at the same instant
+    const late = refresh({src, now: T('2026-11-02 23:00'), props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, extraSheets: [fin('2026-11-02 22:30', plan())]});
+    ok(/shown until 00:00 Riyadh$/.test(page(late.world)[hdr][18]), 'until midnight: ' + page(late.world)[hdr][18]);
+    ok(/^BUY — /.test(cell(late.world, syms[2], T('2026-11-02 23:59'))) && cell(late.world, syms[2], T('2026-11-03 0:00')) === U + ' (the decisions of 2026-11-02 22:30 are no longer current)', '00:00 Riyadh');
+    const ny = refresh({src, now: at16, props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, sheetTz: 'America/New_York', extraSheets: [fin('2026-11-02 15:40', plan())]});
+    ok(/^BUY — /.test(cell(ny.world, syms[2], until - 60000)) && cell(ny.world, syms[2], until) === gone, 'the end is an instant, whatever the workbook\'s time zone');
+    // decisions rewritten since the refresh are not shown until a refresh has checked them; a removed tab is not an error
+    const fd = w.world.sheets.Final_Decisions;
+    for (let r = 1; r < fd.cells.length; r++) fd.cells[r][11] = '2026-11-02 15:55';
+    eq(cell(w.world, syms[2]), gone, 'a new table that no refresh has checked'); eq(shownAt(w.world, 'Plan_Of_Record', 3, 1, at16), off3);
+    delete w.world.sheets.Final_Decisions;
+    eq(cell(w.world, syms[2]), gone, 'the tab removed: unavailable, never an error'); eq(shownAt(w.world, 'Plan_Of_Record', 3, 1, at16), off3);
+    // a table that is not one current decision of today: every state names no order
+    const mixed = plan(); mixed[1] = mixed[1].concat(['2026-11-02 15:10']);
+    for (const [sheet, why] of [
+      [fin('2026-11-02 10:00', plan()), 'the decisions of 2026-11-02 10:00 are 6 h old (limit 6 h)'],
+      [fin('2026-11-01 23:50', plan()), 'the decisions are of 2026-11-01, not of today'],
+      [fin('2026-11-02 16:03', plan()), 'the decision time 2026-11-02 16:03 is ahead of the clock'],
+      [fin('at noon', plan()), 'a decision time is not a Riyadh time (row 2)'],
+      [fin('2026-11-02 15:40', mixed), 'the rows carry more than one decision time'],
+      [fin('2026-11-02 15:40', plan().concat([[syms[2], 'SELL', 'Sell all.']])), 'a stock stands twice in the decisions (row 7)']]) {
+      const x = waiting([sheet]), X = page(x.world);
+      eq(X[2][0], 'TODAY\'S ORDERS: ' + U + ' (' + why + ') - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', why);
+      ok(!x.world.sheets.Plan_Of_Record.formulas['3:1'], 'a plain text: ' + why);
+      eq(X[hdr][18], 'PLAN\'S DECISION · ' + U + ' (' + why + ')');
+      for (const sym of syms) eq(cell(x.world, sym), U + ' (' + why + ')', why + ': ' + sym);
+      ok(syms.every(sym => X[2][0].indexOf(sym) < 0), 'no name in row 3: ' + why);
+      eq(JSON.stringify(X.slice(3).map(r => r.slice(0, 18))), JSON.stringify(page(base.world).slice(3).map(r => r.slice(0, 18))), 'the 18 columns unchanged: ' + why);
+    }
+    eq(page(base.world)[hdr][18], 'PLAN\'S DECISION · ' + U + ' (Final_Decisions not read: no decisions table in columns A:C)', 'no tab');
+    eq(cell(base.world, syms[0]), U + ' (Final_Decisions not read: no decisions table in columns A:C)');
+    ok(/^BUY — /.test(cell(waiting([fin('2026-11-02 16:02', plan())]).world, syms[2])), 'two minutes ahead is the same minute on another clock');
+    ok(/^BUY — /.test(cell(waiting([fin('2026-11-02 10:01', plan())]).world, syms[2])), 'a minute under six hours');
+    // an executed ticket keeps the plan's plain word; a ticket of another session is not given today's decision
+    const done = refresh({src, now: T('2026-11-02 19:00'), props: SES, feed: FIX.feeds.afternoon_executable,
+      extraSheets: [fin('2026-11-02 18:50', syms.map(sym => [sym, 'WATCH', HELD]))]});
+    const L = bySym(ledger(done.world)), ex = syms.filter(sym => L[sym].Status === 'EXECUTED'), open = syms.filter(sym => L[sym].Status === 'OPEN');
+    ok(ex.length > 0 && open.length > 0, 'the fixture has both: ' + syms.map(sym => L[sym].Status).join(','));
+    for (const sym of ex) eq(cell(done.world, sym), 'WATCH — ' + HELD, 'executed: its Status says what happened, the plan\'s word stays plain');
+    for (const sym of open) eq(cell(done.world, sym), 'RESEARCH ONLY — HELD BACK BY PLAN — WATCH: ' + HELD, 'not executed: research');
+    const next = refresh({src, now: AFTER_CLOSE, props: ON, extraSheets: [fin('2026-11-03 01:30', plan())]});   // the session of 2 Nov is closed, the decisions are of 3 Nov
+    const N = page(next.world), nh = N.findIndex(r => r[0] === 'Session');
+    ok(/^PLAN'S DECISION · Today Action Plan 2026-11-03 01:30/.test(N[nh][18]), N[nh][18]);
+    for (let i = nh + 1; i < N.length && N[i][4]; i++) eq(N[i][18] === undefined ? '' : N[i][18], '', 'a closed ticket of another session carries no decision of today: row ' + (i + 1));
+    const feedDay = refresh({src, now: T('2026-11-03 9:00'), props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, log: logTo(T('2026-11-02 9:00')),
+      extraSheets: [fin('2026-11-03 08:50', plan())]});
+    const F = bySym(ledger(feedDay.world));
+    for (const sym of syms.filter(x => F[x] && /^(WAITING|OPEN|NOT EXECUTABLE|PARTIAL)$/.test(F[x].Status) && F[x]['Session Date'] !== '2026-11-03')) {
+      eq(cell(feedDay.world, sym), U + ' (the decisions are of 2026-11-03, this session is of ' + F[sym]['Session Date'] + ')', 'a live ticket of another session');
+    }
+    // the pure rules, and the same verdict and the same guard as 31_Final_Decision_Column
+    const c = load(src, makeWorld({}), at16), fdc = {};
+    vm.createContext(fdc); vm.runInContext(fs.readFileSync(path.join(ROOT, 'apps_script', '31_Final_Decision_Column.gs'), 'utf8'), fdc);
+    const tables = [fin('2026-11-02 15:40', plan()).rows, fin('2026-11-02 10:00', plan()).rows, fin('2026-11-02 10:01', plan()).rows, fin('2026-11-01 23:50', plan()).rows,
+      fin('2026-11-02 16:02', plan()).rows, fin('2026-11-02 16:03', plan()).rows, fin('at noon', plan()).rows, fin('2026-11-02 15:40', mixed).rows,
+      fin('2026-11-02 15:40', plan().concat([[syms[2], 'SELL', 'x']])).rows, [], [HEAD], [HEAD.map((h, i) => i === 2 ? 'Why' : h), ['QQA.US', 'BUY', 'x']],
+      fin('2026-11-02 15:40', plan()).rows.map(r => r.map((v, i) => i === 11 && v !== 'Decided At (Riyadh)' ? new Date(at16) : v))];
+    const long = fin('2026-11-02 15:40', plan()).rows; while (long.length < 401) long.push(['QQX' + long.length + '.US', 'HOLD', 'Hold.', '', '', '', '', '', 'x', '', 'none', '2026-11-02 15:40', '1']);
+    const odd = (k, row) => fin('2026-11-02 15:40', plan().map((r, i) => i === k ? row : r)).rows;
+    tables.push(long, long.slice(0, 400), odd(2, [syms[2], 'BUY', PAPER(syms[2])]), odd(2, [syms[2], 'STRONG BUY', BUY]), odd(2, [syms[2], 'BUY', '=1+1']), odd(2, ['', 'BUY', BUY]), odd(2, ['', '', BUY]), odd(2, ['QQA B', 'HOLD', 'x']), odd(2, ['--', 'HOLD', 'x']), odd(2, [syms[2], 'SELL', 'No order: withdrawn.']), odd(2, [syms[1].replace('.US', ''), 'HOLD', 'x']), odd(2, ['', '', '']), fin('2026-11-02 15:40:10', plan()).rows);
+    for (const tb of tables) for (const now of [at16, until - 1, until, T('2026-11-03 0:00')]) {
+      eq(JSON.stringify(c.porFeed_(tb, now, 6)), JSON.stringify(fdc.fdcFeed_(tb, now, 6)), 'one verdict in both files');
+    }
+    const good = c.porFeed_(tables[0], at16, 6);
+    eq(good.state, 'valid'); eq(good.untilMs, until); eq(good.rows, 6); eq(good.cols, 13); eq(good.count, 18, 'the filled cells of A:C');
+    const mine = x => x.split('_Decision_Check').join('_Plan_Of_Record_Check');   // each file has its own tab
+    const cp = c.porCopy_(tables[0], good); eq(JSON.stringify(cp), JSON.stringify(fdc.fdcCopy_(tables[0], good))); eq(c.porId_(cp), fdc.fdcId_(cp), 'one name of a table');
+    eq(c.porCheckFormula_(good), mine(fdc.fdcCheckFormula_(good)), 'one test in both files'); eq(JSON.stringify(c.porBlock_(cp, 'ab12', good, 7)), JSON.stringify(fdc.fdcBlock_(cp, 'ab12', good, 7)), 'one block in both files'); eq(c.porGuard_('ab12'), mine(fdc.fdcGuard_('ab12', false)), 'one guard in both files');
+    eq(c.porEndMin_({y: 2026, mo: 11, d: 2, h: 21, mi: 40, s: 0}), fdc.fdcEndMin_(until, 180), 'the same minute of the sheet\'s clock'); eq(c.porEndMin_({y: 2026, mo: 11, d: 2, h: 21, mi: 40, s: 59}), fdc.fdcEndMin_(until, 180), 'cut down');
+    eq(c.porStampMs_('2026-11-02 15:40'), T('2026-11-02 15:40')); for (const bad of ['', '2026-11-31 10:00', '2026-11-02 24:00', '15:40', '2026-11-02 15:40:00', '2026-11-02 15:40:99', '2026-11-02T15:40', null]) eq(c.porStampMs_(bad), null, String(bad));
+    eq(c.porQ_('a "b"'), 'a ""b""'); eq(c.POR_PAPER_MARK, fdc.FDC.PAPER_MARK); eq(c.POR_UNAVAILABLE, fdc.FDC.UNAVAILABLE); eq(c.POR_PAPER, fdc.FDC.PAPER); eq(c.POR_RESEARCH, fdc.FDC.RESEARCH);
+    ok(fs.readFileSync(path.join(ROOT, 'scripts', 'today_action_plan.py'), 'utf8').indexOf(c.POR_PAPER_MARK) > 0, 'the words the plan writes');
+    DIGEST.push(JSON.stringify([P[hdr][18], P[2][0].length, good.untilMs]));
+  });
+
+  test(label + 'T16 v1.0.3 withdrawn under the same time, a longer table, a refresh cut short, one limit, an unknown clock', () => {
+    const U = 'DECISION UNAVAILABLE — CHECK ACTION PLAN', HELD = 'Not today\'s pick.', BUY = 'Buy 99 shares with a limit between 1.00 and 2.00; place the stop at 0.90.';
+    const HEAD = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'];
+    const at16 = T('2026-11-02 16:00'), at = '2026-11-02 15:40';
+    const run = (rows, more) => refresh(Object.assign({src, now: at16, props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, extraSheets: [{name: 'Final_Decisions', rows}]}, more || {}));
+    const syms = ledger(run([HEAD]).world).map(r => r.Symbol);
+    const table = () => [HEAD.slice()].concat(syms.map((sym, i) => i === 2 ? [sym, 'BUY', BUY, 99, '1.00 - 2.00', 0.9, 400, 'r', 'Daily Plan', '', 'none', at, '1'] : [sym, 'WATCH', HELD, '', '', '', '', 'r', 'Daily Plan', '', 'none', at, '1']));
+    const again = (world, now, wrap) => { const c = load(src, world, now || at16); if (wrap) wrap(c); return c.porRefresh(); };
+    const three = (world, ms) => String(shownAt(world, 'Plan_Of_Record', 3, 1, ms === undefined ? world.nowMs : ms));
+    const cells = (world, ms) => { const pg = world.sheets.Plan_Of_Record; if (!pg || !pg.getLastRow()) return []; const P = page(world), h = P.findIndex(r => r[0] === 'Session'); return h < 0 ? [] : syms.map(sym => String(shownAt(world, 'Plan_Of_Record', P.findIndex((r, i) => i > h && r[4] === sym) + 1, 19, ms === undefined ? world.nowMs : ms))); };
+    const nothing = (world, why, ms) => {
+      ok(syms.every(sym => three(world, ms).indexOf(sym) < 0), why + ': row 3 reads ' + three(world, ms));
+      for (const x of cells(world, ms)) ok(x === '' || x.indexOf(U) === 0, why + ': a cell reads ' + x);
+    };
+    const whole = world => ok(three(world).indexOf(': BUY ' + syms[2] + ' - Buy 99 shares') > 0 && /^BUY — Buy 99/.test(cells(world)[2]), 'as checked: ' + three(world));
+    // P1-1: what retired_buys() writes, with the time that stood there; then one changed cell at a time
+    const w = run(table()).world; whole(w); ok(w.sheets._Plan_Of_Record_Check.hidden, 'the check tab is hidden');
+    const fd = w.sheets.Final_Decisions.cells; fd[3][1] = 'WATCH'; fd[3][2] = 'No order: this BUY was decided by an earlier run, before new buys were kept on paper or before today\'s page was built.'; for (const c of [3, 4, 5, 6]) fd[3][c] = '';
+    nothing(w, 'withdrawn under the same time'); again(w);
+    ok(/: BUY none · SELL none/.test(three(w)) && /^RESEARCH ONLY — HELD BACK BY PLAN — WATCH: No order/.test(cells(w)[2]), 'the next refresh says what the plan says now: ' + three(w));
+    for (const [r, c, v] of [[3, 0, 'QQZ.US'], [3, 1, 'SELL'], [3, 2, 'Buy 98 shares.'], [3, 3, 98], [3, 4, '1.00 - 2.01'], [3, 5, 0.91], [3, 7, 'R'], [1, 11, '2026-11-02 15:41'], [7, 0, 'QQN.US'], [400, 0, 'QQN.US']]) {
+      const x = run(table()).world; whole(x); const g = x.sheets.Final_Decisions; while (g.cells.length <= r) g.cells.push([]); g.maxRows = Math.max(g.maxRows, r + 1); g.cells[r][c] = v;
+      nothing(x, 'cell ' + (r + 1) + ':' + (c + 1) + ' = ' + v);
+    }
+    // P1-2: a row that no check would see
+    const long = (last) => { const t = table(); while (t.length < 401) t.push(['QQX' + t.length + '.US', 'HOLD', 'Hold.', '', '', '', '', '', 'x', '', 'none', at, '1']); t[400] = last; return t; };
+    for (const last of [[syms[0], 'BUY', BUY, 1, '', '', '', '', 'x', '', 'none', '2026-11-01 15:40', '1'], [syms[2], 'SELL', 'Sell all.', 1, '', '', '', '', 'x', '', 'none', at, '1']]) {
+      const x = run(long(last)).world; nothing(x, 'row 401'); ok(three(x).indexOf('the decisions table is longer than 400 rows') > 0, three(x));
+    }
+    whole(run(long(null).slice(0, 400)).world);
+    const paper = table(); paper[3][2] = syms[2] + ': PAPER BUY - no real order: 99 shares'; const px = run(paper).world; nothing(px, 'an order that says it is none'); ok(three(px).indexOf('no real order (row 4)') > 0, three(px));
+    // P1-3: cut at any write of the page or of the check tab, on a first page and on one that shows an order; read a day later too
+    for (const fresh of [true, false]) for (let n = 1, done = false; !done; n++) {
+      const x = fresh ? makeWorld({props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, extraSheets: [{name: 'Final_Decisions', rows: table()}]}) : run(table()).world;
+      if (!fresh) x.sheets.Final_Decisions.cells[3][2] = 'Buy 98 shares.';
+      let k = 0; const cut = x.writes.push; x.writes.push = function (e) { if (e[0] !== '_Plan_Of_Record' && /^(setValues|setValue|setFormula|clearContent)$/.test(e[1]) && ++k === n) throw new Error('cut'); return cut.call(this, e); };
+      try { again(x); done = k < n; } catch (e) { if (e.message !== 'cut') throw e; }
+      x.writes.push = cut;
+      if (done) { ok(n > 6, 'every write was cut once: ' + n); break; }
+      const line = three(x); ok(fresh || line.indexOf(syms[2] + ' - Buy 99') < 0, 'the order of the table before, cut at write ' + n + ': ' + line);
+      nothing(x, 'a day after a cut at write ' + n, at16 + 86400000);
+      if (x.sheets.Plan_Of_Record && !x.sheets.Plan_Of_Record.formulas['3:1']) ok(syms.every(sym => line.indexOf(sym) < 0), 'no order as plain text: ' + line);
+    }
+    // P1-4: one limit with the FINAL DECISION column, and no guess at an unknown clock
+    const H1 = {props: Object.assign({FDC_STALE_H: '1'}, SES)}, old = table(); for (let i = 1; i < old.length; i++) old[i][11] = '2026-11-02 14:55';
+    const hx = run(old, H1).world; nothing(hx, 'FDC_STALE_H = 1'); ok(three(hx).indexOf('are 1.1 h old (limit 1 h)') > 0, three(hx)); whole(run(old).world);
+    const h2 = run(table(), H1).world; whole(h2); nothing(h2, 'an hour after 15:40', T('2026-11-02 16:40'));
+    for (const v of ['0', '49', 'x', '']) { const q = run(old, {props: Object.assign({FDC_STALE_H: v}, SES)}).world; whole(q); }
+    for (const how of ['throws', 'empty']) {
+      const x = run(table(), {sheetTz: 'Etc/UTC', beforeRun: world => { world.ss.getSpreadsheetTimeZone = () => { if (how === 'throws') throw new Error('service'); return ''; }; }});
+      nothing(x.world, 'clock ' + how); nothing(x.world, 'clock ' + how + ', two hours after the end', T('2026-11-02 23:40'));
+      ok(three(x.world).indexOf('the workbook\'s own clock could not be read') > 0, three(x.world));
+    }
+    // the copy touched by hand is written again; the same table is not
+    const t = run(table()).world; t.sheets._Plan_Of_Record_Check.cells[6][2] = 'Buy 990 shares.'; nothing(t, 'the copy was edited'); again(t); whole(t);
+    const n0 = t.writes.length; again(t); ok(t.writes.slice(n0).every(e => e[0] !== '_Plan_Of_Record_Check'), 'nothing is written there again'); whole(t);
+    DIGEST.push('T16');
+  });
+
+  test(label + 'T17 v1.0.3 two refreshes at the same time, rows that are no decision, a tab of somebody else, a size shown with a comma', () => {
+    const U = 'DECISION UNAVAILABLE — CHECK ACTION PLAN', BUY = 'Buy 99 shares with a limit between 1.00 and 2.00; place the stop at 0.90.', CK = '_Plan_Of_Record_Check';
+    const HEAD = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'];
+    const at16 = T('2026-11-02 16:00'), at = '2026-11-02 15:40';
+    const run = (rows, more) => refresh(Object.assign({src, now: at16, props: SES, feed: FIX.feeds.stale, portfolio: FIX.portfolio_before, extraSheets: [{name: 'Final_Decisions', rows}]}, more || {}));
+    const syms = ledger(run([HEAD]).world).map(r => r.Symbol), three = w => String(shownAt(w, 'Plan_Of_Record', 3, 1, w.nowMs));
+    const row = (sym, dec, todo, qty) => [sym, dec, todo, qty, dec === 'BUY' ? '1.00 - 2.00' : '', dec === 'BUY' ? 0.9 : '', '', 'r', 'Daily Plan', '', 'none', at, '1'];
+    const none = syms.map(sym => row(sym, 'WATCH', 'Not today\'s pick.', '')), bought = none.map((r, i) => i === 2 ? row(syms[2], 'BUY', BUY, 99) : r);
+    const T0 = [HEAD].concat(none.map((r, i) => i === 1 ? row(syms[1], 'HOLD', 'Hold.', 5) : r)), T1 = [HEAD].concat(bought), T2 = [HEAD].concat(none);
+    const more = [HEAD].concat(none, [row('QQN.US', 'BUY', 'Buy 7 shares.', 7)]);   // the same rows and one more
+    // what one refresh writes on the check tab and in row 3, on a page that shows T0
+    const record = (rows) => {
+      const w = run(T0).world, ops = []; w.sheets.Final_Decisions.cells = rows.map(r => r.slice());
+      for (const name of [CK, 'Plan_Of_Record']) {
+        const sh = w.sheets[name], real = sh.getRange.bind(sh);
+        sh.getRange = (r, c, nr, nc) => { const g = real(r, c, nr, nc); for (const m of ['setValue', 'setValues', 'setFormula', 'clearContent']) { const f = g[m].bind(g); g[m] = a => { ops.push({name, m, at: [r, c, nr, nc], a: a === undefined ? a : JSON.parse(JSON.stringify(a))}); return f(a); }; } return g; };
+      }
+      load(src, w, at16).porRefresh();
+      return {tab: ops.filter(o => o.name === CK), page: ops.filter(o => o.name !== CK), line: three(w)};
+    };
+    const mixes = (a, b) => { const out = []; const go = (i, j, m) => { if (i === a.length && j === b.length) { out.push(m); return; } if (i < a.length) go(i + 1, j, m.concat([a[i]])); if (j < b.length) go(i, j + 1, m.concat([b[j]])); }; go(0, 0, []); return out; };
+    const R = {T1: record(T1), T2: record(T2), more: record(more)};
+    ok(R.T1.line.indexOf(syms[2] + ' - Buy 99') > 0 && /: BUY none /.test(R.T2.line) && R.more.line.indexOf('QQN.US - Buy 7') > 0, 'each by itself');
+    for (const [x, y, now] of [['T1', 'T2', T2], ['more', 'T2', T2], ['T2', 'T1', T1], ['T2', 'more', more]]) {   // x read the table before it changed, y after; the table reads as y saw it
+      const all = mixes(R[x].tab, R[y].tab); ok(all.length >= 70, 'orders of the two runs\' writes: ' + all.length);
+      const w = run(T0).world; w.sheets.Final_Decisions.cells = now.map(r => r.slice()); const tab = w.sheets[CK]; tab.maxRows = 60; const c0 = tab.cells.map(r => r.slice()), f0 = Object.assign({}, tab.formulas); let shown = 0;
+      const put = o => { const g = w.sheets[o.name].getRange(o.at[0], o.at[1], o.at[2] === undefined ? 1 : Math.min(o.at[2], 60 - o.at[0]), o.at[3]); g[o.m](o.a); };
+      for (const last of [x, y]) {
+        for (const o of R[last === x ? y : x].page.concat(R[last].page)) { if (o.at[0] + (o.at[2] || 1) - 1 > w.sheets.Plan_Of_Record.maxRows) w.sheets.Plan_Of_Record.maxRows = 200; put(o); }
+        for (const m of all) {
+          tab.cells = c0.map(r => r.slice()); tab.formulas = Object.assign({}, f0); m.forEach(put);
+          const line = three(w); if (line === R[y].line) shown++; else ok(line.indexOf(U) > 0 && syms.concat(['QQN.US']).every(sym => line.indexOf(sym) < 0), x + ' and ' + y + ', ' + last + ' wrote the page last: ' + line);
+        }
+      }
+      ok(shown > 0, 'and what stands now is shown when its writer came last');
+    }
+    // P1-2: a row without a usable symbol, a withdrawn order that still says BUY, one share under two spellings; and rows below the table
+    const nothing = (w, why) => ok(three(w).indexOf(U) > 0 && syms.concat(['QQA-B', 'QQA.B', 'QQAB']).every(sym => three(w).indexOf(sym) < 0), why + ': ' + three(w));
+    const retired = /^OLD_BUY = "(.*)"$/m.exec(fs.readFileSync(path.join(ROOT, 'scripts', 'today_action_plan.py'), 'utf8'))[1]; ok(retired.indexOf('No order') === 0, retired);
+    const with_ = (...r) => [HEAD].concat(bought, r);
+    for (const [why, rows, state] of [['a BUY without a symbol', with_(row('', 'BUY', 'Buy 7 shares.', 7)), 'no usable symbol'], ['blanks for a symbol', with_(row('   ', 'BUY', 'Buy 7 shares.', 7)), 'no usable symbol'],
+      ['an instruction alone', with_(['', '', 'Buy 7 shares.']), 'no usable symbol'], ['a symbol with a space', with_(row('QQA B', 'BUY', 'Buy 7 shares.', 7)), 'no usable symbol'], ['an exchange before it', with_(row('NYSE:QQA', 'BUY', 'Buy 7 shares.', 7), row('QQA.US', 'SELL', 'Sell all.', 7)), 'no usable symbol'],
+      ['a second suffix of the exchange', with_(row('QQA.N', 'BUY', 'Buy 7 shares.', 7), row('QQA.US', 'SELL', 'Sell all.', 7)), 'no usable symbol'], ['a Saudi number alone', with_(row('2222', 'BUY', 'Buy 7 shares.', 7), row('2222.SR', 'SELL', 'Sell all.', 7)), 'no usable symbol'],
+      ['a withdrawn BUY', [HEAD].concat(none, [row('QQA.US', 'BUY', retired, '')]), 'no real order'], ['a withdrawn SELL', [HEAD].concat(none, [row('QQA.US', 'SELL', retired, '')]), 'no real order'],
+      ['two spellings', with_(row('QQA-B.US', 'BUY', 'Buy 7 shares.', 7), row('QQA.B.US', 'WATCH', 'x', '')), 'stands twice'], ['with and without .US', with_(row('QQA-B', 'BUY', 'Buy 7 shares.', 7), row('QQA/B.US', 'HOLD', 'x', '')), 'stands twice']]) {
+      const w = run(rows).world; nothing(w, why); ok(three(w).indexOf(state) > 0, why + ': ' + three(w));
+    }
+    const apart = run(with_(row('QQA-B.US', 'BUY', 'Buy 7 shares.', 7), row('QQAB.US', 'WATCH', 'x', ''))).world; ok(three(apart).indexOf('QQA-B.US - Buy 7 shares') > 0, 'QQAB is another company: ' + three(apart));
+    for (const [r, k] of [[8, 1], [8, 2], [300, 1], [900, 2]]) {   // a decision or an instruction without a symbol, put below the table after the refresh
+      const w = run(T1).world, g = w.sheets.Final_Decisions; ok(three(w).indexOf(syms[2] + ' - Buy 99') > 0); while (g.cells.length < r) g.cells.push([]); g.maxRows = Math.max(g.maxRows, r); g.cells[r - 1][k] = 'BUY'; nothing(w, 'row ' + r + ', column ' + (k + 1));
+    }
+    // a tab of that name that is not this file's - this file's own words at its head do not make it so: not written, not resized, not
+    // cleared; nothing is shown, with the reason. A quite empty one is taken, and marked before anything else is written there
+    const MARK = load(src, makeWorld({}), at16).POR_CHECK_MARK;
+    for (const mineOwn of [[['my notes', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], ['=x', 'keep']], [['28_Plan_Of_Record.gs upgrade notes'], [''], [''], ['KEEP THIS']], [[MARK + ' copy'], ['CURRENT']], [[MARK.toLowerCase()]], [[''], ['', 'x']]]) {
+      const f = run(T1, {extraSheets: [{name: 'Final_Decisions', rows: T1}, {name: CK, rows: mineOwn}]}).world;
+      ok(f.writes.every(e => e[0] !== CK), 'nothing was written there'); eq(JSON.stringify(f.sheets[CK].cells), JSON.stringify(mineOwn));
+      ok(three(f).indexOf(U + ' (the workbook has a tab ' + CK + ' that is not this file\'s: rename or remove it)') > 0 && three(f).indexOf(syms[2]) < 0, three(f));
+      f.sheets.Final_Decisions.cells = [[]]; load(src, f, at16).porRefresh(); eq(JSON.stringify(f.sheets[CK].cells), JSON.stringify(mineOwn), 'nor when there is no table'); ok(f.writes.every(e => e[0] !== CK));
+      f.sheets.Final_Decisions.cells = T1.map(r => r.slice()); f.sheets.Final_Decisions.maxCols = 13; f.sheets.Final_Decisions.maxRows = 60; delete f.sheets[CK]; load(src, f, at16).porRefresh(); ok(three(f).indexOf(syms[2] + ' - Buy 99') > 0, 'when that tab is gone the file makes its own: ' + three(f));
+    }
+    const blank = run([HEAD], {extraSheets: [{name: 'Final_Decisions', rows: [HEAD]}, {name: CK, rows: [['', ''], ['', '']]}]}).world; ok(blank.writes.every(e => e[0] !== CK), 'an empty tab is not touched without a valid table');
+    blank.sheets.Final_Decisions.cells = T1.map(r => r.slice()); const n1 = blank.writes.length; load(src, blank, at16).porRefresh();
+    ok(three(blank).indexOf(syms[2] + ' - Buy 99') > 0, 'an empty tab of that name is taken: ' + three(blank)); eq(blank.sheets[CK].cells[0][0], MARK);
+    eq(JSON.stringify(blank.writes.slice(n1).filter(e => e[0] === CK)[0]), JSON.stringify([CK, 'setValue', 1, 1]), 'marked before anything else');
+    // a size in the sheet's own form, for an order without its own words: 5,002 shares, never 5
+    const c = load(src, makeWorld({}), at16);
+    for (const [t, v] of [['5,002', 5002], ['5002', 5002], [' 1,234,567.5 ', 1234567.5], ['-3', -3], ['', null], ['-', null], ['5 002', null], ['5x', null], ['5,2', null], ['1,5', null], ['5,0021', null], ['1234,567', null], [',5', null], ['12,345', 12345], ['1e3', null], [null, null]]) eq(c.porShownNum_(t), v, String(t));
+    const bare = [HEAD].concat(none.map((r, i) => i === 2 ? row(syms[2], 'BUY', '', '5,002') : r)); bare[3][5] = '1,000.50';
+    ok(three(run(bare).world).indexOf(': BUY ' + syms[2] + ' 5002 at 1.00 - 2.00, stop 1000.50 ·') > 0, three(run(bare).world));
+    // the end of the validity, to the second, at every minute of two days: never an order at the minute itself (the reviewer: 07:15 on 3 Nov, 20:20 on 29 Nov)
+    const w0 = run(T1).world, ck = w0.sheets[CK];
+    for (const day of [Date.UTC(2026, 10, 2, 21, 0), Date.UTC(2026, 10, 28, 21, 0)]) for (let m = 0; m < 1440; m++) {
+      const ms = day + m * 60000, p = {y: 1970, mo: 1, d: 1, h: 0, mi: 0, s: 0}, local = new Date(ms + 3 * 3600000);
+      Object.assign(p, {y: local.getUTCFullYear(), mo: local.getUTCMonth() + 1, d: local.getUTCDate(), h: local.getUTCHours(), mi: local.getUTCMinutes()}); ck.cells[2][2] = String(c.porEndMin_(p));
+      eq(shownAt(w0, CK, 2, 1, ms), 'WITHHELD', 'at the end ' + new Date(ms).toISOString()); if (m % 60 === 0) eq(shownAt(w0, CK, 2, 1, ms - 1000), 'CURRENT', 'a second before ' + new Date(ms).toISOString());
+    }
+    DIGEST.push('T17');
   });
 
   test(label + 'T13 v1.0.1 render priority: off = v1.0.0; on = no refresh beside a decision render; claim TTL 360 s; check and claim under the script lock', () => {
@@ -485,16 +796,16 @@ function battery(src, label) {
   });
 
 
-  test(label + 'T0 compiles, version, ES5 / ASCII, 70 functions prefixed por', () => {
+  test(label + 'T0 compiles, version, ES5 / ASCII, 89 functions prefixed por', () => {
     const ctx = load(src, makeWorld({}), AFTER_CLOSE);
-    eq(ctx.POR_VERSION, '1.0.2', 'version');
+    eq(ctx.POR_VERSION, '1.0.3', 'version');
     ok(!/[^\x00-\x7e]/.test(src.replace(/\r/g, '')), 'ASCII only');
     ok(!/=>|\blet\s|\bconst\s|`|\.startsWith\(|\.includes\(|Object\.assign|\.padStart\(/.test(src), 'ES5 only');
     const fns = src.match(/^function [A-Za-z0-9_]+/mg) || [];
-    eq(fns.length, 70, 'function count (62 + 4 in v1.0.1 + 4 in v1.0.2)');
+    eq(fns.length, 89, 'function count (62 + 4 in v1.0.1 + 4 in v1.0.2 + 19 in v1.0.3)');
     ok(fns.every(f => /^function por/.test(f)), 'prefix por');
     ok(/Functions: 62, all new \(prefix por\)/.test(src) && /v1\.0\.1: 66 functions, 4 added, all prefixed por/.test(src) &&
-       /v1\.0\.2: 70 functions, 4 added, all prefixed por/.test(src), 'header inventory');
+       /v1\.0\.2: 70 functions, 4 added, all prefixed por/.test(src) && /v1\.0\.3: 89 functions, 19 added, all prefixed por/.test(src), 'header inventory');
   });
 
   test(label + 'T1 gates: off by default, junk and faults are off; observe = ledger + snapshot; on = page', () => {
@@ -558,7 +869,7 @@ function battery(src, label) {
     eq([s.plans, s.tickets, s.executed, s.open, s.waiting, s.missingStops].join(','), '1,6,4,0,0,1', 'summary');
     const P = page(world);
     ok(/^ENGINE TICKET LOCK - the engine's own tickets/.test(P[0][0]), 'title (v1.0.2)');
-    ok(/^TODAY'S ORDERS: Final_Decisions not read/.test(P[2][0]), 'row 3 (v1.0.2): no Final_Decisions in this world');
+    ok(/^TODAY'S ORDERS: DECISION UNAVAILABLE — CHECK ACTION PLAN \(Final_Decisions not read: no decisions table in columns A:C\)/.test(P[2][0]), 'row 3 (v1.0.2, v1.0.3): no Final_Decisions in this world');
     ok(P[1][0].indexOf('executed 4') > 0 && P[1][0].indexOf('missing stops 1') > 0 && P[1][0].indexOf('validity feed') > 0, 'status line');
     ok(P[1][0].indexOf('feed NOT_ACTIONABLE(FINAL_PUBLICATION) (run 41445971593)') > 0, 'feed in the status line');
     const hdr = P.findIndex(r => r[0] === 'Session');
@@ -706,7 +1017,7 @@ function battery(src, label) {
     eq(JSON.stringify(page(a.world)), JSON.stringify(page(b2.world)), 'deterministic page');
     const again = load(src, a.world, AFTER_CLOSE); again.porRefresh();
     eq(JSON.stringify(page(a.world)), JSON.stringify(page(b2.world)), 'idempotent on the same workbook (ledger and snapshot carried)');
-    ok(a.world.sheets.Plan_Of_Record.maxRows <= page(a.world).length + 5 && a.world.sheets.Plan_Of_Record.maxCols === 18, 'page grid trimmed to its content');
+    ok(a.world.sheets.Plan_Of_Record.maxRows <= page(a.world).length + 5 && a.world.sheets.Plan_Of_Record.maxCols === 19, 'page grid trimmed to its content (18 columns and PLAN\'S DECISION)');
   });
 
   test(label + 'T9 only its own two sheets and POR_HOLDINGS_SNAPSHOT are written; self test writes nothing; triggers', () => {
@@ -719,7 +1030,7 @@ function battery(src, label) {
     const w0 = world.writes.length, p0 = world.propWrites.length;
     const st = ctx.porSelfTest();
     eq(world.writes.length, w0, 'self test writes no cell'); eq(world.propWrites.length, p0, 'self test writes no property');
-    ok(st[0] === 'Plan of Record 1.0.2', 'self test title');
+    ok(st[0] === 'Plan of Record 1.0.3', 'self test title');
     ok(st.some(l => /^plan US\|2026-11-02 locked 2026-11-02 08:49 pre-open run 41363258387 tickets 6 \(log\)$/.test(l)), 'self test plan line');
     ok(st.some(l => /^snapshot: 2026-11-03 01:40$/.test(l)) && st.some(l => /^board: board 11-02 23:42 is in the log$/.test(l)), 'self test notes ' + st.join(' / '));
     eq(ctx.porInstallTrigger(), 'installed porRefreshTrigger every 15 min');
@@ -909,8 +1220,44 @@ const MUTANTS = [
   ['v1.0.1 lock never released', "    try { lock.releaseLock(); } catch (eR) {}\n  }\n}", "  }\n}"],
   ['v1.0.1 lock fault runs the refresh', "    return 'the script lock is unavailable';", "    lock = {releaseLock: function () {}};"],
   ['v1.0.1 gate-off path takes the lock', "  var skip = prio ? porPriorityGate_(porNow_()) : (porClaim_(POR_RUN_TTL_S) ? '' : 'another refresh is running');", "  var skip = porPriorityGate_(porNow_());"],
-  ['v1.0.2 orders row dropped', "  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss), ctx.nowMs)));   // v1.0.2: row 3, today's orders", ""],
-  ['v1.0.2 freshness ignored', "  if (!(ageH <= POR_FINAL_MAX_H)) {", "  if (false) {"],
+  ['v1.0.2 orders row dropped', "porQ_(porOrdersLine_(fin, ctx.nowMs, maxH))", "''"],
+  ['v1.0.3 expiry ignored', "  if (nowMs >= out.untilMs) { out.state = 'expired';", "  if (false) { out.state = 'expired';"],
+  ['v1.0.3 a time ahead of the clock accepted', "  if (ms > nowMs + POR_FUTURE_TOL_MIN * 60000) { out.state = 'future';", "  if (false) { out.state = 'future';"],
+  ['v1.0.3 another day accepted', "  if (day !== day_(nowMs)) { out.state = 'other_day';", "  if (false) { out.state = 'other_day';"],
+  ['v1.0.3 mixed times accepted', "    else if (t !== out.at) bad = 'mixed|", "    else if (false) bad = 'mixed|"],
+  ['v1.0.3 a stock twice accepted', "    else if (seen.hasOwnProperty(key)) bad = 'duplicate|", "    else if (false) bad = 'duplicate|"],
+  ['v1.0.3 midnight does not end the day', "  out.untilMs = Math.min(ms + maxH * 3600000, Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10) + 1, -3, 0));", "  out.untilMs = ms + maxH * 3600000;"],
+  ['v1.0.3 the check forgets the clock', "OR(NOW()*1440+0.001>=VALUE(' + POR_CHECK_SHEET + '!$C$3),'", "OR(FALSE,'"],
+  ['v1.0.3 the check forgets the extent', " + POR_CHECK_SHEET + '!$D$3<>\"' + feed.rows + 'x' + feed.cols + '/' + feed.count + '\",COUNTA('", " + 'COUNTA('"],
+  ['v1.0.3 the name apart from its copy', "      sh.getRange(POR_CHECK_TOP - 1, 1, feed.rows + 1, feed.cols).setValues(block);", "      sh.getRange(POR_CHECK_TOP - 1, 1, 1, feed.cols).setValues([block[0]]); sh.getRange(POR_CHECK_TOP, 1, feed.rows, feed.cols).setValues(copy);"],
+  ['v1.0.3 a row without a symbol passed over', "    if (!r || (!sym && !dec && !trim(row[2]))) continue;", "    if (!r || !sym) continue;"],
+  ['v1.0.3 a symbol with a space accepted', "    if (!key) { bad = 'malformed|a row", "    if (!sym) { bad = 'malformed|a row"],
+  ['v1.0.3 two spellings are two stocks', "    var key = porSecurity_(sym);", "    var key = porSecurity_(sym) && sym;"],
+  ['v1.0.3 QQAB is QQA-B', "? t.replace(/[.\\/]/g, '-') + '.US' : '';", "? t.replace(/[-.\\/]/g, '') + '.US' : '';"],
+  ['v1.0.3 a withdrawn order still an order', "indexOf(POR_OFF_MARK.toLowerCase()) === 0)", "indexOf(POR_OFF_MARK.toLowerCase()) === -2)"],
+  ['v1.0.3 rows below seen by their symbol alone', "COUNTA(' + POR_FINAL_SHEET + '!$A:$C)<>' + feed.count", "COUNTA(' + POR_FINAL_SHEET + '!$A:$A)<>' + feed.rows"],
+  ['v1.0.3 a tab of somebody else taken', "  if (sh && !empty && !porOwnTab_(sh)) {", "  if (false) {"],
+  ['v1.0.3 the head of the mark is enough', ".getDisplayValues()[0][0] === POR_CHECK_MARK;", ".getDisplayValues()[0][0].indexOf('28_Plan_Of_Record') === 0;"],
+  ['v1.0.3 a verdict written on a tab without the mark', "    try { if (sh && porOwnTab_(sh)) sh.getRange(2, 1)", "    try { if (sh) sh.getRange(2, 1)"],
+  ['v1.0.3 5,2 read as 52', "  return /^-?(\\d+|\\d{1,3}(,\\d{3})+)(\\.\\d+)?$/.test(t)", "  return /^-?[\\d,]+(\\.\\d+)?$/.test(t)"],
+  ['v1.0.3 the end without a margin', "OR(NOW()*1440+0.001>=", "OR(NOW()*1440>="],
+  ['v1.0.3 5,002 shares read as 5', "      var qty = porShownNum_(get(row, 'Qty'))", "      var qty = parseFloat(get(row, 'Qty'))"],
+  ['v1.0.3 the check forgets the content', ",SUMPRODUCT(--EXACT(TO_TEXT(' + live + '),' + copy + '))<>' + feed.rows * feed.cols +", "' +"],
+  ['v1.0.3 the check forgets a new row', "COUNTA(' + POR_FINAL_SHEET + '!$A:$C)<>' + feed.count + ',", ""],
+  ['v1.0.3 the guard forgets which table', "'!$A$3<>\"' + porQ_(id) + '\"),TRUE)'", "'!$A$3=\"\"),TRUE)'"],
+  ['v1.0.3 row 3 not guarded', "    if (guard) sh.getRange(3, 1).setFormula(", "    if (false) sh.getRange(3, 1).setFormula("],
+  ['v1.0.3 the order written before its guard', "porOrdersOff_(check ? 'this page is being written' : porWhyNot_(feed))", "porOrdersLine_(fin, ctx.nowMs, maxH)"],
+  ['v1.0.3 a longer table shown', "  if (vals.length > POR_FINAL_ROWS) {", "  if (false) {"],
+  ['v1.0.3 only 400 rows read', "Math.min(sh.getLastRow(), POR_FINAL_ROWS + 1)", "Math.min(sh.getLastRow(), POR_FINAL_ROWS)"],
+  ['v1.0.3 an order that says it is none shown', "    else if ((dec === 'BUY' || dec === 'SELL') &&", "    else if (false &&"],
+  ['v1.0.3 a limit of its own', "  return (v >= 1 && v <= 48) ? v : POR_FINAL_MAX_H;", "  return POR_FINAL_MAX_H;"],
+  ['v1.0.3 an unknown clock guessed', "    } catch (e1) { end = null; }", "    } catch (e1) { end = porEndMin_(porWall_(feed.untilMs, POR_TZ)); }"],
+  ['v1.0.3 a copy that was edited left', " || now[0][0] !== 'CURRENT'", ""],
+  ['v1.0.3 decision column dropped', "      if (dec[q]) sh.getRange(first + q, full).setFormula(dec[q]);", ""],
+  ['v1.0.3 an executed ticket called research', "NOT(OR(' + st + '=\"EXECUTED\",' + st + '=\"PARTIAL\"))),\"' +", "TRUE),\"' +"],
+  ['v1.0.3 paper purchase not named', "    if (dec === 'WATCH' && get(row, 'Do today').toLowerCase().indexOf(POR_PAPER_MARK.toLowerCase()) >= 0) paper.push(sym);   // v1.0.3", ""],
+  ['v1.0.3 paper purchase read as research', "  shown = 'IF(AND(' + d + '=\"WATCH\",ISNUMBER(SEARCH(\"' + POR_PAPER_MARK", "  shown = 'IF(AND(' + d + '=\"NEVER\",ISNUMBER(SEARCH(\"' + POR_PAPER_MARK"],
+  ['v1.0.3 a ticket of another session given today\'s decision', "    if (feed.ok && guard && rows[i].day === day) out.push(", "    if (feed.ok && guard) out.push("],
   ['v1.0.2 undated table shown', "  if (atMs === null) return", "  if (false) return"],
   ['v1.0.2 Qty used for a sale', "    if (todo) txt = sym + ' - ' + todo;", "    if (todo && dec === 'BUY') txt = sym + ' - ' + todo;"],
   ['v1.0.2 gate always on', "  return !/^\\s*(0|off|false|no)\\s*$/i.test(String(raw === null || raw === undefined ? '' : raw));", "  return true;"]
@@ -921,8 +1268,8 @@ for (const [name, from, to] of MUTANTS) {
     const mutated = SRC.replace(from, to);
     const before = failed, beforePassed = passed;
     const silent = console.log;
-    console.log = () => {};
-    try { battery(mutated, 'mutant '); } finally { console.log = silent; }
+    console.log = () => {}; mutantFrom = before;
+    try { battery(mutated, 'mutant '); } finally { console.log = silent; mutantFrom = null; }
     const killed = failed > before;
     failed = before; passed = beforePassed;
     DIGEST.length = 0;
