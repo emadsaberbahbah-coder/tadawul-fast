@@ -29,6 +29,11 @@
  *              step sells; an order or shares of a purchase that are there already. Never 'place a stop' then, and no
  *              all-clear: only the plan's two plain sentences ask for nothing (its warning about too many stops was
  *              swallowed here before).
+ *            - a step is repeated only beside the facts that it was decided on: the IBKR capture of this build has to be the
+ *              one that Today_Action_Plan names for these decisions (dp2PlanSaw_), and the position and the stop that the
+ *              step speaks of have to be there (dp2StepClash_). Else its words, its size and its price are left out, the
+ *              decision stays, and the page says what has moved. The last look before an e-mail asks the same capture and
+ *              its age again.
  *            - every text and number that rests on the decisions is a formula that shows it only while 31's check tab
  *              (_Decision_Check) says CURRENT and holds the very copy that this build has read (fdcGuards_): the chips, the
  *              lines of TODAY'S DECISIONS with their counts, a seat's status, Alloc SAR, Buy qty, Risk SAR and gain of a
@@ -50,7 +55,7 @@
  *          changes. Added: dp2SecKey_, dp2FinRow_, dp2FinLit_, dp2FinLive_, dp2FinT_, dp2FinN_, dp2FinQuiet_, dp2FinLoose_,
  *          dp2FinOffRule_, dp2FinInk_, dp2FinStill_, dp2Put_, dp2FinalVerdict_,
  *          dp2OrderName_, dp2BrokerKey_, dp2OrderTerms_, dp2OrderCount_, dp2OrderDoubt_, dp2BrokerRows_, dp2PosBracket_,
- *          dp2Said_, dp2CaptureWhy_, dp2FinBroker_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
+ *          dp2Said_, dp2Amount_, dp2CaptureWhy_, dp2PlanSaw_, dp2BookId_, dp2StepClash_, dp2FinBroker_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
  *   1.4.17: [INCEPTION-TWR] THE RETURN SINCE INCEPTION IS THE BROKER'S FIGURE OF ITS LAST DAY, NOT ONE TYPED IN OCTOBER
  *          (found in the review of the owner's workbook of 25 Dec 2026). The tile RETURN (TWR) of Portfolio_Decision_v2
  *          shows two figures: the return since the first day of _IBKR_NAV_History, computed from that tab, and
@@ -2754,12 +2759,27 @@ function dp2BrokerRows_(orders) {
   rows.forEach(function (a, i) { if (!a.why && rows.some(function (b, j) { return i !== j && !two(a, b); })) a.why = 'another row may be the same order'; });
   return rows;
 }
+/* PURE (v1.4.18): an amount or a signed count of the capture: undefined = nothing is stated, null = no number (never 0). */
+function dp2Amount_(v) {
+  if (v === null || v === undefined || (typeof v === 'string' && !v.trim())) return undefined;
+  var t = typeof v === 'number' ? v : (typeof v === 'string' && /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(v.trim().replace(/,/g, '')) ? Number(v.trim().replace(/,/g, '')) : NaN);
+  return isFinite(t) ? t : null;
+}
+/* v1.4.18: the IBKR capture on which the plan of these decisions stands ('yyyy-MM-dd HH:mm' Riyadh), as its own page says it; '' = it cannot be told
+ * (another run's page, a plan without a capture). */
+function dp2PlanSaw_(at) {
+  var sh = dp2Sheet_('Today_Action_Plan', false), n = sh ? Math.min(400, sh.getLastRow()) : 0, built = '', saw = '';
+  if (n) sh.getRange(1, 1, n, 1).getValues().forEach(function (r) {
+    var t = dp2Str_(r[0]), b = /^Built (\d{4}-\d\d-\d\d \d\d:\d\d) Riyadh\b/.exec(t), c = /^B\. HOLDINGS \(\d+\) - broker stops from the IBKR capture of (\d{4}-\d\d-\d\d \d\d:\d\d) Riyadh$/.exec(t);
+    if (b && !built) built = b[1]; if (c && !saw) saw = c[1];
+  });
+  return built && built === at ? saw : '';
+}
 /* PURE (v1.4.18): why the capture is no evidence of the broker's side now; '' = it is. The envelope as scripts/ibkr_capture.py parse() asks for it: its
  * schema, a time with its zone that is not ahead of the clock and is that of its file, a balance in USD, a list of positions and a list of orders ([] is
  * one, a missing one is none). The ages as exit_plan.py broker_evidence(): 30 h, and 2.5 h while the US market is open (a holiday counts as open). */
 function dp2CaptureWhy_(cap, nowMs) {
-  var obj = function (x) { return !!x && typeof x === 'object' && !Array.isArray(x); }, num = function (v) {
-    var t = typeof v === 'number' ? v : (typeof v === 'string' && /^\s*[+-]?\d[\d,]*(\.\d+)?\s*$/.test(v) ? Number(v.replace(/,/g, '')) : NaN); return isFinite(t) ? t : null; };
+  var obj = function (x) { return !!x && typeof x === 'object' && !Array.isArray(x); }, num = dp2Amount_;
   if (!obj(cap) || cap.ok !== true) return 'no capture: ' + (dp2Str_(cap && cap.reason) || 'none was read');
   var j = cap.json, bal = null;
   if (!obj(j) || j.schema !== 'tfb.ibkr-capture/v1') return 'the schema of the capture is not recognised';
@@ -2767,10 +2787,10 @@ function dp2CaptureWhy_(cap, nowMs) {
   if (isNaN(at) || new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDate() !== +m[3]) return 'the time of the capture cannot be read';
   if (at - nowMs > 300000) return 'the time of the capture is in the future';
   if (cap.createdMs !== null && cap.createdMs !== undefined && !(Math.abs(at - cap.createdMs) <= 600000)) return 'the time of the capture is not that of its file';
-  var rows = obj(j.balances) && Array.isArray(j.balances.balances) ? j.balances.balances.filter(obj) : [], ccy = function (b) { return dp2Str_(b.currency).toUpperCase(); };
-  if (rows.some(function (b) { return ccy(b) !== 'USD' && ccy(b) !== 'BASE' && Math.abs(num(b.cash_balance) || 0) > 0.005; })) return 'the capture holds cash in another currency';
+  var rows = obj(j.balances) && Array.isArray(j.balances.balances) ? j.balances.balances.filter(obj) : [], ccy = function (b) { return typeof b.currency === 'string' ? b.currency.toUpperCase() : '?'; };
+  if (rows.some(function (b) { var cash = num(b.cash_balance); return ccy(b) !== 'USD' && ccy(b) !== 'BASE' && !(cash === undefined || (cash !== null && Math.abs(cash) <= 0.005)); })) return 'the capture holds cash in another currency';
   ['BASE', 'USD'].forEach(function (c) { rows.forEach(function (b) { if (ccy(b) === c) bal = b; }); });
-  if (!bal || (num(bal.cash_balance) === null && num(bal.settled_cash) === null)) return 'the capture has no USD balance';
+  if (!bal || (typeof num(bal.cash_balance) !== 'number' && typeof num(bal.settled_cash) !== 'number')) return 'the capture has no USD balance';
   if (!obj(j.positions) || !Array.isArray(j.positions.positions)) return 'the capture has no list of positions';
   if (!obj(j.orders) || !Array.isArray(j.orders.orders)) return 'the capture has no list of orders';
   var age = (nowMs - at) / 3600000, ny = Utilities.formatDate(new Date(nowMs), 'America/New_York', 'yyyy-MM-dd HH:mm'), day = new Date(ny.slice(0, 10) + 'T00:00:00Z').getUTCDay();
@@ -2787,48 +2807,86 @@ function dp2PosBracket_(ib, sym) {
   var root = function (t) { return dp2Str_(t).trim().toUpperCase().replace(/^.*:\s*/, '').split(/[ .\-\/]/)[0]; };
   (/\.SR$/i.test(dp2Str_(sym).trim()) ? [] : ib.sales).forEach(function (r) {
     var mine = us && r.key === key;
-    if (mine && r.side === 'SELL' && (r.over || !r.why)) own.push({ symbol: key, side: 'SELL', type: r.type, qty: r.qty, price: r.price, status: r.status, placed: r.placed, remaining: r.over ? 0 : r.qty, working: !r.over });
+    if (mine && r.side === 'SELL' && (r.over || !r.why)) own.push({ symbol: key, side: 'SELL', type: r.type, qty: r.qty, price: r.price, status: r.over ? r.status : r.status.replace(/[\s_-]/g, ''), placed: r.placed, remaining: r.over ? 0 : r.qty, working: !r.over });
     else if (r.over || r.side === 'BUY' || (r.key && !mine && (us || root(r.key) !== root(sym)))) return;
     else doubt.push(mine ? 'the order on ' + r.name + ' proves no working sale (' + (r.side ? r.why : 'its row does not say one side') + ')' : 'an order on ' + (r.name || 'an unnamed share') + ' may be of this holding');
   });
   var br = dp2BracketFor_(own, key), held = us && ib.held ? ib.held[key] : 0, there = ib.there && ib.there.hasOwnProperty(key) ? ib.there[key] : 0;
+  var odd = us ? (ib.odd || []).filter(function (n) { return !n || root(n) === root(key); }) : [];   // a position that is not read cannot prove that there is none
+  if (odd.length) doubt.push('a position there on ' + (odd[0] || 'an unnamed share') + ' may be of it');
   if (held > 0 && ib.there && !(Math.abs(there - held) <= 1e-6)) doubt.push('IBKR lists ' + (there === null ? 'no readable number of' : dp2Fmt_(there)) + ' shares of it, the ledger ' + dp2Fmt_(held));
   if (held > 0 && br.stopQty > held + 1e-6) doubt.push('the stop orders there cover ' + dp2Fmt_(br.stopQty) + ' shares, and ' + dp2Fmt_(held) + ' are held');
   br.doubt = doubt.filter(function (t, i) { return doubt.indexOf(t) === i; }).join('; ');
-  br.there = us && ib.there ? there : undefined;
+  br.there = us && ib.there ? there : undefined; br.odd = odd.length ? ['a position there on ' + (odd[0] || 'an unnamed share') + ' may be it already'] : [];
   return br;
+}
+/* PURE (v1.4.18): where the plan's words for a security and what this page itself reads of it do not go together -> { clash: the step rests on other facts
+ * and is not to be repeated, doubt: it may stand, after a check }. r = the plan's row, held = the shares of the ledger, br = dp2PosBracket_. */
+function dp2StepClash_(r, held, br) {
+  var t = dp2Str_(r.todo), num = function (re) { var m = re.exec(t); return m ? Number(m[1].replace(/,/g, '')) : null; }, sh = dp2Fmt_, hold = r.decision === 'HOLD', out = { clash: '', doubt: '' };
+  if (!(held > 0) || br.doubt) return out;
+  // the position that the step counts on: the whole of it in the Qty of a holding or of a full sale, what is sold and what remains in a half sale
+  var rest = num(/\b(?:rest \(|(?:on|for) the )([\d,]+(?:\.\d+)?) shares(?:\)| that remain)/), whole = r.qty === null || r.qty === undefined ? null : (hold || !/\bhalf\b/i.test(t) ? r.qty : (rest === null ? null : r.qty + rest));
+  if (whole === null ? !hold && /\bhalf\b/i.test(t) : Math.abs(whole - held) > 1e-6) { out.clash = 'the plan counted on ' + (whole === null ? 'a position it does not name' : sh(whole) + ' shares') + ', and ' + sh(held) + ' are held'; return out; }
+  if (!r.stop || dp2FinalNoStop_(r)) return out;
+  if (!hold) {   // a half sale names the stop that it has seen, or keeps one
+    var now = /\(broker stop now: (none read|[\d,]+(?:\.\d+)?)\)/.exec(t), was = now && now[1] !== 'none read' ? Number(now[1].replace(/,/g, '')) : null;
+    if (now ? (was === null ? br.stop !== null : br.stop === null || Math.abs(was - br.stop) > 0.005) : /\bkeep a stop at\b/i.test(t) && (br.stop === null || br.stop < r.stop * 0.99)) {
+      out.clash = 'the plan counted on ' + (now && was === null ? 'no stop' : 'a stop at ' + sh(now ? was : r.stop, 2)) + ' there, and ' + (br.stop === null ? 'none is' : 'one at ' + sh(br.stop, 2) + ' is') + ' there now'; }
+    return out;
+  }
+  var open = held - br.stopQty, other = num(/\bfor the other ([\d,]+(?:\.\d+)?)\b/), full = open <= 1e-6 && br.stop !== null;
+  var named = num(/\b(?:the broker stop on [^ ]+ |the stop working at IBKR )\(?([\d,]+(?:\.\d+)?)/i);   // the price that the plan has read there
+  var asks = /\b(?:place|raise|add)\b[^.;]{0,40}\b(?:stop|one|it)\b|\bthe stop belongs at\b/i.test(t);
+  if (asks && full && br.stop >= r.stop - 0.005) out.clash = 'a stop at ' + sh(br.stop, 2) + ' works there on all ' + sh(held) + ' shares';
+  else if (named !== null && (br.stop === null || Math.abs(named - br.stop) > 0.005 || open > 1e-6)) out.clash = 'the plan read a stop at ' + sh(named, 2) + ' there on all of them, and it is ' + (br.stop === null ? 'gone' : sh(br.stop, 2) + ' on ' + sh(br.stopQty) + ' now');
+  else if ((/\bplace\b/i.test(t) && br.stopQty > 0) || (other !== null && Math.abs(other - open) > 1e-6)) out.clash = 'the stops there cover ' + sh(br.stopQty) + ' of the ' + sh(held) + ' shares now';
+  else if (!asks && open > 1e-6 && dp2FinalAction_('', r) === null) out.doubt = 'the stops there cover ' + sh(br.stopQty) + ' of the ' + sh(held) + ' shares, and the plan asks for none';
+  else if (!asks && full && br.stop < r.stop * 0.99 && dp2FinalAction_('', r) === null) out.doubt = 'the stop there is ' + sh(br.stop, 2) + ', more than 1% under the ' + sh(r.stop, 2) + ' of the plan, and the plan asks for no change';
+  return out;
 }
 /* v1.4.18: the decisions of a build beside the broker's side, which only a capture proves while they are on (never the _IBKR_* tabs): where it is not
  * known, or an order may already sell or buy the security, the plan's words for it start with the verification - on every surface, since each of
- * them shows these words; a holding that the plan leaves alone then has a line of its own. */
+ * them shows these words; a holding that the plan leaves alone then has a line of its own. A step that was decided on another capture than the one that this
+ * page reads, or on other shares or stops, is not repeated at all: its size, its price and its words are the plan's to give again. */
 function dp2FinBroker_(fin, ib, lots) {
   if (!fin || !fin.on) return fin;
-  var bad = dp2CaptureWhy_(ib.cap, Date.now()), key;
-  ib.ordersKnown = !bad; ib.unknownWhy = bad; ib.sales = bad ? [] : dp2BrokerRows_(ib.cap.json.orders.orders); ib.there = bad ? null : {}; ib.held = {};
+  var bad = dp2CaptureWhy_(ib.cap, Date.now()), key, mine = '', saw = '', other = '';
+  ib.ordersKnown = !bad; ib.unknownWhy = bad; ib.sales = bad ? [] : dp2BrokerRows_(ib.cap.json.orders.orders); ib.there = bad ? null : {}; ib.odd = []; ib.held = {};
+  fin.book = dp2BookId_(ib.cap, bad);
   if (!bad) ib.cap.json.positions.positions.forEach(function (p) {
-    var q = p ? p.position : null, n = typeof q === 'number' ? q : (typeof q === 'string' && /^\s*-?\d[\d,]*(\.\d+)?\s*$/.test(q) ? Number(q.replace(/,/g, '')) : NaN);
-    key = p ? dp2BrokerKey_(dp2Said_(p.contract_description)) : ''; if (key) ib.there[key] = isFinite(n) && ib.there[key] !== null ? (ib.there[key] || 0) + n : null;
+    var name = p && typeof p.contract_description === 'string' ? p.contract_description.trim() : '', n = dp2Amount_(p ? p.position : null); key = dp2BrokerKey_(name);
+    if (key) ib.there[key] = typeof n === 'number' && ib.there[key] !== null ? (ib.there[key] || 0) + n : null;
+    else if (n !== 0 && n !== undefined) ib.odd.push(/^[A-Z0-9]+(?:[ .\-\/][A-Z0-9]+)*$/i.test(name) ? name.toUpperCase() : '');
   });
   for (var i = 0; i < lots.length; i++) { key = dp2SecKey_(lots[i].symbol); if (key && lots[i].shares > 0) ib.held[key] = (ib.held[key] || 0) + lots[i].shares; }
+  if (!bad && fin.ok) {
+    mine = Utilities.formatDate(new Date(Date.parse(ib.cap.json.captured_at.trim())), DP2.TZ, 'yyyy-MM-dd HH:mm'); saw = dp2PlanSaw_(fin.at);
+    if (saw !== mine) other = 'this page reads the IBKR capture of ' + mine + ', the plan ' + (saw ? 'that of ' + saw : 'names none');
+  }
   for (var k in fin.rows) if (fin.rows.hasOwnProperty(k) && !/\.SR$/i.test(k)) {
-    var r = fin.rows[k], why = '', c = {};
+    var r = fin.rows[k], why = '', c = {}, br = dp2PosBracket_(ib, k), step = { clash: '', doubt: '' };
     if (r.decision === 'BUY') { if (!/^The buy order is working at IBKR \(/.test(r.todo)) {
-      var has = dp2PosBracket_(ib, k).there;
       why = ib.sales.filter(function (o) { return !o.over && (!o.key || o.key === dp2SecKey_(k)); }).map(function (o) { return 'an order on ' + (o.name || 'an unnamed share') + (o.side === 'SELL' ? ' may sell it' : ' may already buy it'); }).concat(
-        has === undefined || has === 0 ? [] : ['IBKR lists ' + (has === null ? 'an unreadable number of' : dp2Fmt_(has)) + ' shares of it already']).filter(function (t, n, all) { return all.indexOf(t) === n; }).join('; ');
+        br.there === undefined || br.there === 0 ? [] : ['IBKR lists ' + (br.there === null ? 'an unreadable number of' : dp2Fmt_(br.there)) + ' shares of it already'], br.odd || []).filter(function (t, n, all) { return all.indexOf(t) === n; }).join('; ');
     } }
     else if (r.decision === 'SELL' || r.decision === 'HOLD') {
-      var br = dp2PosBracket_(ib, k); why = br.doubt;
+      why = br.doubt; if (!bad) step = dp2StepClash_(r, ib.held[dp2SecKey_(k)], br);
       if (r.decision === 'SELL' && br.tpQty > 0 && !/^First check at IBKR\b.*\ba sale limit at /.test(r.todo)) why += (why ? '; ' : '') + 'a sale limit at ' + dp2Fmt_(br.tp, 2) + ' for ' + dp2Fmt_(br.tpQty) + ' shares works there';
       if (r.decision === 'SELL' && br.there !== undefined && !/IBKR lists/.test(why) && !(r.qty <= br.there + 1e-6)) why += (why ? '; ' : '') + 'the step sells ' + dp2Fmt_(r.qty) + ' shares, and IBKR lists ' + dp2Fmt_(br.there);
+      if (step.doubt) why += (why ? '; ' : '') + step.doubt;
     } else continue;
     if (bad) why = 'its orders are not known here: ' + bad;
-    if (!why || (/^(Hold\. )?Verify\b/.test(r.todo) && dp2FinalVerifyOnly_(r))) continue;   // the plan's own words start with it
+    var gone = other || step.clash;
+    if (!gone && (!why || (/^(Hold\. )?Verify\b/.test(r.todo) && dp2FinalVerifyOnly_(r)))) continue;   // the plan's own words start with it
     for (var f in r) if (r.hasOwnProperty(f)) c[f] = r[f];
-    c.todo = DP2_FIN_VERIFY + ' (' + why + '). Then: ' + r.todo; fin.rows[k] = c;
+    if (gone) { c.qty = null; c.cost = null; c.limit = ''; }
+    c.todo = DP2_FIN_VERIFY + ' (' + [gone, why].filter(function (x) { return !!x; }).join('; ') + '). ' + (gone ? 'The plan\'s step rests on other facts and is not repeated here: see Today_Action_Plan after its next run.' : 'Then: ' + r.todo); fin.rows[k] = c;
   }
   return fin;
 }
+/* PURE (v1.4.18): the name of the broker's side as a build or a last look has it: the whole capture, or why there is none. */
+function dp2BookId_(cap, bad) { return bad ? 'none: ' + bad.replace(/[\d.]+ h old/, 'h old') : dp2Str_(cap.name) + ' ' + JSON.stringify(cap.json); }
 function dp2BracketFor_(orders, symbolKey) {
   var tp = null, stop = null, lastTp = null, lastStop = null, statuses = [], placed = '', active = 0, replaced = 0, stopQty = 0, tpQty = 0, stops = [];
   for (var i = 0; i < orders.length; i++) {
@@ -3330,15 +3388,18 @@ function dp2FinInk_(sh, fin, ranges, bold) {
   sh.setConditionalFormatRules(sh.getConditionalFormatRules().concat([(bold ? rule : rule.setBold(false)).setRanges(ranges).build()]));
 }
 /* v1.4.18: the last look before an e-mail of a final SELL: the table, read again, is valid and the very one that this build read; file
- * 31's check tab is its own, says CURRENT by its own formula and holds that copy; and the validity has not ended while this was read. */
+ * 31's check tab is its own, says CURRENT by its own formula and holds that copy; the broker's side is the one of the build, by the whole
+ * capture and by its age; and the validity has not ended while this was read. */
 function dp2FinStill_(fin) {
   if (!dp2FinLive_(fin)) return false;
   try {
+    var cap = typeof pdIbkrLatestCapture_ === 'function' ? pdIbkrLatestCapture_(Date.now()) : null, now;
     var ss = dp2Ss_(), src = fdcReadSource_(ss), sh = ss.getSheetByName(FDC.CHECK);
     if (src.feed.ok !== true || fdcId_(fdcCopy_(src.vals, src.feed)) !== fin.id || !sh || !fdcOwnTab_(sh)) return false;
     var tab = sh.getRange(2, 1, 2, 1).getDisplayValues();
     if (tab[0][0] !== 'CURRENT' || tab[1][0] !== fin.id || sh.getRange(2, 1).getFormula() !== fdcCheckFormula_(src.feed)) return false;
-    return Date.now() < src.feed.untilMs;   // the clock last, after every read
+    now = Date.now();   // the clock last, after every read
+    return now < src.feed.untilMs && dp2BookId_(cap, dp2CaptureWhy_(cap, now)) === fin.book;
   } catch (e) { return false; }
 }
 /* PURE: what a page shows for one symbol -> { text, kind, row }. Off: the page's own text, unchanged. */
@@ -5276,7 +5337,7 @@ function buildPortfolioDecisionV2() {
       // v1.4.18 [FEED-GUARD]: this page's own stop is analysis and asks for nothing; every holding falls back to the same words
       var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') : (br.doubt ? br.doubt + ' \u2014 verify first' : !known ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
       dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, known, br.lastStop, x ? x.stop : null,
-          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
+          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row) || dp2Str_(fc.row.todo).indexOf(DP2_FIN_VERIFY) === 0, planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
     }
     sigKinds.push(fin.on && fc.kind ? fc.kind : sig.kind);
     trows.push([l.symbol, dp2Str_(l.name) + ' · ' + dp2Str_(m2.sector || '') + ' · ' + (l.holdingDays !== null ? l.holdingDays + ' d' : '') + (m2.rsi !== null && m2.rsi !== undefined ? ' · RSI ' + Math.round(m2.rsi) : '') + dp2ReturnNameTxt_(l, lfx, dp2ReturnColOn_()), spark, l.shares, cost, last, l.mvSar, navSar ? l.mvSar / navSar : null, dp2LotReturn_(l, lfx, dp2ReturnColOn_()), (!ib.ordersKnown && br.n > 0 ? (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + '\n(UNVERIFIED — stale/undated snapshot)' : (br.tp ? dp2Fmt_(br.tp, 2) : '—') + ' / ' + (br.stop ? dp2Fmt_(br.stop, 2) : '—') + (br.active === 0 && (br.lastTp || br.lastStop) ? '\n(last ' + (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + ' not working)' : (br.state === 'partial' ? (br.stop ? '\nno active TP' : '\nNO ACTIVE STOP' + (br.lastStop ? ' (last ' + dp2Fmt_(br.lastStop, 2) + ')' : '')) : (tpPct !== null ? '\nTP ' + dp2Pct_(tpPct, 1) : '')))), dynTxt, engTxt, ostat, decision]);

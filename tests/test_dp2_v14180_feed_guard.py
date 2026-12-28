@@ -28,7 +28,7 @@ def test_dp2_v14180_feed_guard_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 30/30"), result.stdout[-2000:]
+    assert result.stdout.rstrip().endswith("PASS 32/32"), result.stdout[-2000:]
 
 
 def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order():
@@ -206,7 +206,8 @@ def test_the_page_never_takes_an_order_for_more_than_ibkr_capture_does():
 
 def test_a_capture_that_ibkr_capture_does_not_read_is_none_for_the_page():
     """dp2CaptureWhy_ against parse(): the schema, the time and its zone, the time of the file, the balances and the two lists. A capture that
-    the reader refuses proves nothing on the page either, and one that it reads is read (beside the ages, which are the page's own test)."""
+    the reader refuses proves nothing on the page either, and one that it reads is read (beside the ages, which are the page's own test), but
+    for an amount in another currency that is no number: the reader takes it for nothing, the page does not."""
     import copy
     import datetime as dt
 
@@ -237,7 +238,8 @@ def test_a_capture_that_ibkr_capture_does_not_read_is_none_for_the_page():
         but(["schema"], v)
     for v in (None, [], {}, "x", {"balances": None}, {"balances": {}}, {"balances": []}, {"balances": [{"currency": "EUR", "cash_balance": 5}]}, {"balances": [{"currency": "USD"}]}, {"balances": [{"currency": "usd", "settled_cash": "1,000.5"}]},
               {"balances": [{"currency": "BASE", "cash_balance": 5}]}, {"balances": [{"currency": "USD", "cash_balance": 5}, {"currency": "EUR", "cash_balance": 0.004}]}, {"balances": [{"currency": "USD", "cash_balance": 5}, {"currency": "SAR", "cash_balance": "-7"}]},
-              {"balances": [{"currency": "USD", "cash_balance": "x"}]}, {"balances": [{"currency": "USD", "cash_balance": True}]}):
+              {"balances": [{"currency": "USD", "cash_balance": "x"}]}, {"balances": [{"currency": "USD", "cash_balance": True}]}, *({"balances": [{"currency": "USD", "cash_balance": 5}, {"currency": c, "cash_balance": q}]} for c in ("EUR", ["USD"], None, " USD")
+                                                                                            for q in (".25", "1e3", "2.", "+7", "-.5", 0, "", None, "0.001", "1e-9", "1,0,0")), {"balances": [{"currency": ["USD"], "cash_balance": 5}]}, {"balances": [{"currency": "USD", "cash_balance": ".5"}]}):
         but(["balances"], v)
     for part in ("positions", "orders"):
         but([part], None, True)
@@ -246,7 +248,7 @@ def test_a_capture_that_ibkr_capture_does_not_read_is_none_for_the_page():
             but([part], v)
             but([part, part], v)
     now = dt.datetime(2026, 11, 2, 6, 24, tzinfo=dt.timezone.utc)
-    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:d=>new Date(d.getTime()-5*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:(d,z)=>new Date(d.getTime()+(/York/.test(z)?-5:3)*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
             "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
             "console.log(JSON.stringify(%s.map(([j,t])=>c.dp2CaptureWhy_(vm.runInContext('('+JSON.stringify({ok:true,json:j,createdMs:t})+')',c),%d))));" % (json.dumps(cases), int(now.timestamp() * 1000)))
     done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=60)
@@ -277,8 +279,8 @@ def test_where_the_plan_would_ask_to_check_first_the_page_does():
             for i, orders in enumerate(drawn_orders(150, 2_500))]
     steps = [("ZQA-B.US", "SELL", "Sell all 50 shares.", 50), ("ZQA.US", "HOLD", "Hold; stop 15.00.", 50), ("ZQAB.US", "BUY", "Buy 5 shares with a limit between 1.00 and 2.00; place the stop at 0.50.", 5)]
     now = dt.datetime(2026, 11, 2, 6, 24, tzinfo=dt.timezone.utc)
-    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:d=>new Date(d.getTime()-5*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
-            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);vm.runInContext('Date.now=()=>%d',c);const steps=%s;"
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:(d,z)=>new Date(d.getTime()+(/York/.test(z)?-5:3)*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
+            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);vm.runInContext('Date.now=()=>%d;dp2PlanSaw_=()=>\"2026-11-02 09:00\"',c);const steps=%s;"
             "const out=%s.map(j=>{const rows={};steps.forEach(([s,d,t,q])=>{rows[s]={decision:d,todo:t,qty:q};});"
             "const fin=c.dp2FinBroker_({on:true,ok:true,rows},{cap:{ok:true,json:j,createdMs:null}},[{symbol:'ZQA/B',shares:20},{symbol:'ZQA-B.US',shares:30},{symbol:'ZQA',shares:50}]);"
             "return steps.map(([s,d,t])=>{const w=fin.rows[s].todo;return w===t?0:w.indexOf('VERIFY AT IBKR FIRST (')===0&&w.endsWith('). Then: '+t)?1:2;});});"
@@ -299,6 +301,78 @@ def test_where_the_plan_would_ask_to_check_first_the_page_does():
             assert said != 2 and (said == 1 or not first), (steps[n][:2], capture["orders"], capture["positions"])
             asked[n], free[n] = asked[n] + said, free[n] + (said == 0)
     assert min(asked) > 1_000 and min(free) > 1_000, (asked, free)
+
+
+def test_a_step_of_the_plan_is_not_repeated_once_the_facts_have_moved():
+    """Two captures around one decision. The words are the plan's own - _holding_decision() and holding_steps() on what the first capture
+    shows - and the page reads the second one, in which the position, the stops, or both have moved. If the plan itself would now say
+    something else, the page may not repeat the old words: with the second capture's own time never, and as a second line of defence neither
+    when the two carry one time."""
+    import datetime as dt
+
+    from scripts import ibkr_capture as cap
+    from scripts import today_action_plan as tap
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    now = dt.datetime(2026, 11, 2, 6, 24, tzinfo=dt.timezone.utc)
+
+    def capture(held, stops):
+        orders = [{"order_id": 800 + n, "order_status": "NEW", "order_type": "STOP", "side": "SELL", "total_shares_qty": q, "remaining_shares_qty": q,
+                   "primary_description": "Sell %d ZQA" % q, "secondary_description": "STP %.2f, GTC" % px} for n, (q, px) in enumerate(stops)]
+        return {"schema": cap.SCHEMA, "captured_at": "2026-11-02T06:00:00Z", "balances": {"balances": [{"currency": "USD", "cash_balance": 1.0}]},
+                "positions": {"positions": [{"contract_description": "ZQA", "position": held}] if held else []}, "orders": {"orders": orders}}
+
+    def words(act, held, stops):
+        h = {"symbol": "ZQA.US", "qty": held, "action": act, "stop": 15.0, "last": 20.0, "target": 25.0}
+        tap.apply_capture([h], {"is_today": True, "picks": []}, cap.parse(capture(held, stops), None, now), 30.0, now)
+        dec, do = tap._holding_decision(h)
+        steps = tap.holding_steps(h, 1.0)
+        return dec, " ".join(s["do"] for s in steps) if steps else do, tap.sale_quantity(h, dec)
+    states = [(held, stops) for held in (50, 40, 49, 25) for stops in ([], [(held, 15.0)], [(held, 12.0)], [(held // 2, 15.0)], [(held - 10, 15.0)], [(20, 15.0), (held - 20, 15.0)], [(held, 14.9)], [(held, 16.0)])]
+    cases = []
+    for act in ("HOLD", "RAISE STOP", "SELL", "TAKE PROFIT"):
+        for one in states:
+            for two in states:
+                first, second = words(act, *one), words(act, *two)
+                cases.append([[first[0], first[1], first[2]], capture(*two), two[0], first == second])
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:(d,z)=>new Date(d.getTime()+(/York/.test(z)?-5:3)*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
+            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);vm.runInContext('Date.now=()=>%d;var saw;dp2PlanSaw_=()=>saw',c);"
+            "console.log(JSON.stringify(%s.map(([[d,t,q],j,held])=>['2026-11-02 08:00','2026-11-02 09:00'].map(s=>{c.saw=s;"
+            "return c.dp2FinBroker_({on:true,ok:true,rows:{'ZQA.US':{decision:d,todo:t,qty:q,stop:15}}},{cap:{ok:true,json:j,createdMs:null}},[{symbol:'ZQA',shares:held}]).rows['ZQA.US'].todo;}))));") % (int(now.timestamp() * 1000), json.dumps(cases))
+    done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=240)
+    assert done.returncode == 0, done.stderr[-2000:]
+    kept = moved = 0
+    for ((dec, said, _qty), book, held, same), (newer, one_time) in zip(cases, json.loads(done.stdout)):
+        assert newer.startswith("VERIFY AT IBKR FIRST (") and said not in newer, (dec, said, newer)
+        if same:
+            kept += one_time == said
+        else:
+            moved += 1
+            assert one_time != said, (dec, said, held, book["orders"]["orders"])
+    assert kept > 60 and moved > 2_000, (kept, moved)
+
+
+def test_the_plans_page_names_its_run_and_its_capture_as_the_page_reads_them():
+    """dp2PlanSaw_ binds a step to the capture that the plan has read. It reads two lines of Today_Action_Plan; here they are written by the plan's own
+    format strings, and the page finds the capture for that run, and for no other."""
+    import re as regex
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    source = (ROOT / "scripts" / "today_action_plan.py").read_text(encoding="utf-8")
+    built = regex.search(r'pg\.full\("(Built %s Riyadh )', source).group(1)
+    head, tail = regex.search(r'pg\.full\("(B\. HOLDINGS \(%d\)%s)" % \(len\(d\["holdings"\]\), "( - broker stops from the IBKR capture of %s Riyadh)" % broker\["at"\]', source).groups()
+    lines = [["TODAY ACTION PLAN - Mon 2 Nov 2026"], [built % "2026-11-02 09:00" + "\u00b7 today_action_plan"], [""], [head % (5, tail % "2026-11-02 08:41")], ["Symbol"]]
+    bare = lines[:3] + [[head % (5, "")]]
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}}};vm.createContext(c);vm.runInContext(fs.readFileSync('apps_script/27_Decision_Pages_v2.gs','utf8'),c);"
+            "const say=(rows,at)=>{c.dp2Sheet_=()=>rows&&{getLastRow:()=>rows.length,getRange:()=>({getValues:()=>rows})};return c.dp2PlanSaw_(at);};"
+            "const [a,b]=%s;console.log(JSON.stringify([say(a,'2026-11-02 09:00'),say(a,'2026-11-02 08:21'),say(b,'2026-11-02 09:00'),say(null,'2026-11-02 09:00')]));") % json.dumps([lines, bare])
+    done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert json.loads(done.stdout) == ["2026-11-02 08:41", "", "", ""]
 
 
 def test_only_the_plans_two_plain_sentences_ask_for_nothing():
