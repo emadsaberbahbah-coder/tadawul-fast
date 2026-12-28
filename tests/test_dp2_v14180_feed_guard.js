@@ -28,6 +28,12 @@
  *   C16 the stop cell falls back to the same words for every holding, with a stop of record, without one, without a row; this
  *       page's own stop never asks for anything
  *   C17 a page BUILT without the decisions reads as one whose decisions have ended: chip, tiles, list, count of open sales
+ *   The reviewer's findings on 701f3809 (28 Dec 2026):
+ *   C18 one security in several rows: one instruction in ACTIONS TODAY and in the e-mail, one ticket on the seats, whatever the
+ *       spellings; the lots keep their own analysis
+ *   C19 one protective stop covers its shares once: the same words for two lots under one spelling and under two
+ *   C20 a decision is given to a proven identity only: a class of one letter, never a longer one under another sign (the grid
+ *       against core/symbols/security.py stands in tests/test_dp2_v14180_feed_guard.py); no step is left out in silence
  *   C11 mutants
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
@@ -341,7 +347,7 @@ function dropped() {   // a live history of the invented holding: about 20 until
 }
 function makeEnv(source, opts) {
   opts = opts || {};
-  const b = { top10: clone(FIX.top10), kv: clone(FIX.status_kv) };
+  const b = { top10: clone(opts.top10 || FIX.top10), kv: clone(FIX.status_kv) };
   const book = opts.book || makeBook();
   if (!opts.book) {
     book.clock = { ms: opts.now || NOW };
@@ -349,7 +355,7 @@ function makeEnv(source, opts) {
     book.load('_Status', statusGrid(b.kv));
     book.load('Portfolio_Decision', pdGrid(FIX.pd));
     book.load('S1_Gate', s1Grid(FIX.s1));
-    book.load('_Portfolio_CostBasis', ledgerGrid(FIX.ledger));
+    book.load('_Portfolio_CostBasis', ledgerGrid(opts.ledger || FIX.ledger));
     book.load('My_Portfolio', mpGrid(FIX.my_portfolio));
     book.load('Global_Markets', gmGrid(FIX.global_markets_status));
     book.load('Performance_Log', perfGrid(FIX.performance_log));
@@ -375,7 +381,7 @@ function makeEnv(source, opts) {
     HtmlService: { createHtmlOutput() { throw new Error('no html in the harness'); } },
     ScriptApp: { getProjectTriggers() { return []; } }
   };
-  ctx.pdIbkrLatestCapture_ = () => clone(FIX.ibkr_capture);
+  ctx.pdIbkrLatestCapture_ = () => clone(opts.capture || FIX.ibkr_capture);
   vm.createContext(ctx);
   if (opts.fdc !== null) vm.runInContext(opts.fdc || FDC_SRC, ctx, { filename: '31_Final_Decision_Column.gs' });
   vm.runInContext(source, ctx, { filename: '27_Decision_Pages_v2.gs' });
@@ -400,7 +406,7 @@ try { let s = NEW; for (const [cur, prev] of EDITS) { eq(s.split(cur).length - 1
 function checkOracle() {
   ok(OLD !== null, 'the hunks reverse'); eq(sha256(OLD), V14170_SHA256, 'v1.4.17 SHA-256'); eq(HISTORY.V14170_SHA256, V14170_SHA256, 'history pin');
   eq(sha256(HISTORY.v14170Source(NEW)), V14170_SHA256, 'history chain'); eq(sha256(HISTORY.v14160Source(NEW)), HISTORY.V14160_SHA256, 'the older harnesses chain through it');
-  eq(EDITS.length, 57, 'hunks'); eq(HISTORY.EDITS_V14180.length, 57, 'history reads the same hunks');
+  eq(EDITS.length, 66, 'hunks'); eq(HISTORY.EDITS_V14180.length, 66, 'history reads the same hunks');
   ok(/ \* Version: 1\.4\.18 \(2026-12-28\)/.test(NEW) && /var DP2_VERSION = '1\.4\.18';/.test(NEW), 'version lockstep');
   ok(NEW.indexOf(' *   1.4.18: [FEED-GUARD]') > 0 && NEW.indexOf(' *   1.4.17: [INCEPTION-TWR]') > NEW.indexOf(' *   1.4.18: [FEED-GUARD]'), 'the new WHY block is first');
   new vm.Script(NEW, { filename: '27_Decision_Pages_v2.gs' }); new vm.Script(OLD, { filename: 'old.gs' });
@@ -411,13 +417,13 @@ function checkOracle() {
   deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
   const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
   const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
-  eq(added.length, 226, 'lines new or changed');
+  eq(added.length, 251, 'lines new or changed');
   let nonAscii = 0;
   for (const l of added) {
     if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
     ok(!/=>|\blet\s|\bconst\s|`/.test(l.replace(/^ \*.*/, '')), 'ES5 only: ' + l.slice(0, 80));
   }
-  eq(nonAscii, 2, 'two changed lines carry the dash that they had');
+  eq(nonAscii, 3, 'three changed lines carry the dash that they had');
   ok(!/DP2_FINAL_MAX_H'/.test(NEW), 'the old limit is read by nothing');
 }
 
@@ -788,8 +794,64 @@ function checkBuiltWithout(src) {
   }
 }
 
+/* C18 */
+const twoLots = (a, b) => { const l = clone(FIX.ledger), at = l.lots.findIndex(x => x[0] === H2), base = l.lots[at];
+  const lot = (sym, day) => { const x = base.slice(); x[0] = sym; x[4] = day; x[6] = 25; x[7] = 500; x[10] = 1968.75; x[11] = 93.75; x[13] = 93.75; return x; };
+  l.lots.splice(at, 1, lot(a, '2026-10-16'), lot(b, '2026-10-19')); return l; };
+const stopFor = qty => { const c = clone(FIX.ibkr_capture), o = c.json.orders.orders.find(x => /ZQA/.test(x.primary_description)); o.primary_description = 'SELL ' + qty + ' ZQA STP 15.00'; o.total_shares_qty = o.remaining_shares_qty = qty; return c; };
+function checkOnce(src) {
+  let one = null;
+  for (const [a, b] of [['ZQA.US', 'ZQA.US'], ['ZQA.US', 'ZQA'], ['ZQA', 'ZQA.US'], ['ZQA', 'zqa']]) {
+    const env = build(src, 'pd', { final: saleB(), fetch: dropped(), ledger: twoLots(a, b) }), p = env.page(PDV), n = a + ' and ' + b;
+    const acts = words(p).filter(x => /^\d\. .*\(Today Action Plan\)/.test(x)); eq(acts.length, 1, n + ': one instruction: ' + JSON.stringify(acts));
+    const rows = lineOf(p, /^zqa(\.us)?$/i).filter(k => /:1$/.test(k)).map(k => k.split(':')[0]); eq(rows.length, 2, n + ': both lots stay'); for (const r of rows) ok(/^FINAL: SELL \(Today Action Plan\) \u00b7 v2 rule: /.test(p[r + ':16'].t), n + ': each with its own rule as analysis');
+    eq(env.mails.length, 1, n + ': one e-mail'); const text = env.mails[0][0].body; eq(text.split('Sell all 50 sh at the market.').length, 2, n + ': the instruction stands once in it'); eq(text.split('it is given once, not for each lot').length, 2, n); eq(text.split('SIGNAL: ').length, 3, n + ': the analysis of both lots');
+    eq((env.mails[0][0].htmlBody.match(/Sell all 50 sh at the market\./g) || []).length, 1, n + ', html');
+    const open = lineOf(p, /^SELL NOW signals open$/)[0].split(':')[0]; eq(p[open + ':14'].t, a.toUpperCase(), n + ': counted once');
+  }
+  // two seats of one security: one ticket
+  const buy = sym => table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 18.00.', 50, '', 18), row(sym, 'BUY', 'Buy 222 sh, limit 33.30.', 222, '33.30', 31.3, 27722)]);
+  const seats = (a, b) => { const t = clone(FIX.top10), c = col(t.seat_headers, 'Symbol'); t.seats[1][c] = a; t.seats[2][c] = b; return t; };
+  for (const [a, b] of [['ZQD.US', 'ZQD'], ['ZQD', 'ZQD.US'], ['ZQD.US', 'ZQD.US'], ['ZQD-B.US', 'ZQD/B']]) {
+    const p = build(src, 't10', { final: buy(a), top10: seats(a, b) }).page(T10), n = a + ' and ' + b;
+    eq(Object.keys(p).filter(k => p[k].t === 222).length, 1, n + ': the shares once'); eq(Object.keys(p).filter(k => p[k].t === 27722).length, 1, n + ': the cost once');
+    const second = lineOf(p, /^one order for this security: it stands on the seat of ZQD/); eq(second.length, 1, n + ': the other seat says where'); ok(words(p).some(x => /^BUY 1 TODAY$/.test(x)), n + ': one purchase');
+  }
+}
+
+/* C19 */
+function checkCover(src) {
+  const held = table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 15.00.', 50, '', 15)]);
+  const view = (a, b, qty) => { const p = build(src, 'pd', { final: held, fetch: dropped(), ledger: twoLots(a, b), capture: stopFor(qty) }).page(PDV);
+    return lineOf(p, /^zqa(\.us)?$/i).filter(k => /:1$/.test(k)).map(k => k.split(':')[0]).map(r => [p[r + ':12'].t, p[r + ':15'].t, p[r + ':16'].t]).concat([words(p).filter(x => /quantity$|^\d\. |lot\(s\)|^pass$/.test(x)).map(x => x.replace(/ZQA(\.US)?/gi, 'ZQA'))]); };
+  const same = view('ZQA.US', 'ZQA.US', 25); eq(same.length, 3, 'two lots');
+  for (const v of same.slice(0, 2)) ok(/broker 15\.00 on 25 of 50 sh only/.test(v[0]), 'one stop for 25 of 50: ' + v[0]);
+  for (const [a, b] of [['ZQA.US', 'ZQA'], ['ZQA', 'ZQA.US']]) deq(view(a, b, 25), same, a + ' and ' + b + ': as under one spelling');
+  const full = view('ZQA.US', 'ZQA', 50); for (const v of full.slice(0, 2)) ok(/broker 15\.00 \u2014 in place/.test(v[0]), 'a stop for all 50: ' + v[0]); deq(full, view('ZQA.US', 'ZQA.US', 50));
+}
+
+/* C20 */
+function checkProven(src) {
+  const c = makeEnv(src, {}).ctx, k = c.dp2SecKey_;
+  for (const [a, b] of [['ZQA', 'ZQA.US'], ['zqa.us', ' ZQA '], ['ZQA/B', 'ZQA-B.US'], ['ZQA.B', 'ZQA-B.US'], ['ZQA/B.US', 'ZQA.B.US'], ['2222.SR', '2222.sr']]) ok(k(a) && k(a) === k(b), a + ' is ' + b);
+  for (const [a, b] of [['ZQA/WS', 'ZQA-WS.US'], ['ZQA/AA.US', 'ZQA-AA.US'], ['ZQAB.US', 'ZQA-B.US'], ['ZQA.L', 'ZQA.US'], ['ZQA.L', 'ZQA-L.US'], ['ZQA', 'ZQB']]) ok(k(a) !== k(b), a + ' is not ' + b);
+  for (const x of ['', ' ', null, 'NYSE:ZQA', 'ZQA US', '2222']) eq(k(x), '', 'matched to nothing: ' + x);
+  ok(k('ZQA/WS') === 'ZQA/WS' && k('ZQA-WS.US') === 'ZQA-WS.US', 'a longer class is itself');
+  for (const [mine, plans] of [['ZQA/WS', 'ZQA-WS.US'], ['ZQA/AA.US', 'ZQA-AA.US']]) {
+    const l = clone(FIX.ledger); l.lots.find(x => x[0] === H2)[0] = mine;
+    const env = build(src, 'pd', { final: saleB().map((r, i) => (i === 2 ? [plans].concat(r.slice(1)) : r)), fetch: { fetch: u => dropped().fetch(u.replace(/chart\/[^?]*/, 'chart/ZQA')) }, ledger: l }), p = env.page(PDV);
+    eq(env.mails.length, 0, mine + ': no e-mail with the sale of ' + plans); ok(words(p).some(x => x.indexOf('SELL ' + plans + ' (Today Action Plan)') > 0 && /No holding of this page carries this symbol/.test(x)), plans + ': its sale is shown apart');
+  }
+  // six and more sales that no holding carries: none goes missing in silence, and the notice is guarded as they are
+  const many = n => table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 18.00.', 50, '', 18)].concat(Array.from({ length: n }, (_, i) => row('ZQ' + 'KLMNOPQRST'[i] + '.US', 'SELL', 'Sell all ' + (i + 1) + ' sh.', i + 1))));
+  for (const [n, told] of [[4, null], [5, null], [6, 1], [9, 4]]) {
+    const env = build(src, 'pd', { final: many(n) }), lines = words(env.page(PDV)).filter(x => /^\d\. /.test(x)), note = lines.filter(x => /more step\(s\) of the Today Action Plan do not fit here/.test(x));
+    eq(note.length, told === null ? 0 : 1, n + ' sales'); if (told !== null) { eq(note[0].slice(0, 5), '6. ' + told + ' ', n + ' sales: ' + note[0]); setCell(env.book, TAB, 2, 4, 1); ok(!words(env.page(PDV)).some(x => /more step\(s\)/.test(x)), 'guarded'); }
+  }
+}
+
 const CHECKS = [['C1', checkOff], ['C2', checkStanding], ['C3', checkEnds], ['C3b', checkElsewhere], ['C4', checkReported], ['C5', checkWrites], ['C5b', checkCut], ['C6', checkInvalid], ['C7', checkNumbers], ['C8', checkMail], ['C9', checkQuiet], ['C10', checkPure],
-  ['C12', checkHeadings], ['C13', checkInstruction], ['C14', checkSpelling], ['C15', checkLastLook], ['C16', checkStopCell], ['C17', checkBuiltWithout]];
+  ['C12', checkHeadings], ['C13', checkInstruction], ['C14', checkSpelling], ['C15', checkLastLook], ['C16', checkStopCell], ['C17', checkBuiltWithout], ['C18', checkOnce], ['C19', checkCover], ['C20', checkProven]];
 
 /* the pages as another program reads them (values only), for tests/test_dp2_v14180_feed_guard.py: DP2_PAGES=1 */
 if (process.env.DP2_PAGES) {
@@ -808,9 +870,10 @@ const NAMES = {
   C6: 'no table, no file 31, an older one, a foreign check tab, eight kinds of invalid tables: no decision, and the reason', C7: 'numbers with a thousands comma; no number out of 5,2', C8: 'the SELL e-mail: held back without using the cooldown when the table is not the build\'s any more',
   C9: 'the plan asks for nothing: said once, guarded; a holding without a row is named', C10: 'the pure helpers',
   C12: 'a heading twice: no decision, not another one', C13: 'an order without its instruction; the e-mail has the plan\'s words or none', C14: 'one security under two spellings; a class share is another; an unmatched step is shown',
-  C15: 'the last look before the e-mail, nine ways', C16: 'the stop cell falls back to the same words for every holding', C17: 'a page built without the decisions reads as one whose decisions have ended'
+  C15: 'the last look before the e-mail, nine ways', C16: 'the stop cell falls back to the same words for every holding', C17: 'a page built without the decisions reads as one whose decisions have ended',
+  C18: 'one security in several rows: one instruction, one ticket', C19: 'one protective stop covers its shares once', C20: 'a decision goes to a proven identity only; no step is left out in silence'
 };
-function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 57 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
+function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 66 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
 const digest = () => sha256(JSON.stringify([tableA(), tableB()].map(t => { const e = build(NEW, 'both', { final: t }); return [PDV, T10, CHECK].map(n => e.sheet(n)._state().cells); })));
 const d0 = digest();
 battery('');
@@ -831,7 +894,7 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the last column of ALL QUALIFIED without a guard', [["dp2FinT_(fin, 'FINAL: ' + (pickPl.rows", "dp2Str_('FINAL: ' + (pickPl.rows"]], ['C5']],
   ['the Exit signal without a guard', [['decision = dp2FinT_(fin, fc.text, fc.off);', 'decision = fc.text;']], ['C5']],
   ['the stop of record without a guard', [['dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF', 'dynTxt = true ? (fc.row && fc.row.stop ? dp2Fmt_(fc.row.stop, 2) + \' stop of record\' : ownStop) : !dp2FinLive_(fin) ? DP2_FIN_OFF']], ['C5']],
-  ['the plan\'s actions without a guard', [['if (fAct) { fAct.fin = true; actions.push(fAct); }', 'if (fAct) actions.push(fAct);']], ['C5']],
+  ['the plan\'s actions without a guard', [['acted[posOf(l.symbol)] = true; fAct.fin = true; actions.push(fAct);', 'acted[posOf(l.symbol)] = true; actions.push(fAct);']], ['C5']],
   ['"asks for no action" without a guard', [['actions.push({ p: 2, fin: true, t: dp2FinQuiet_(', 'actions.push({ p: 2, t: dp2FinQuiet_('], ['!actions.some(function (a) { return a.fin; })', '!actions.some(function (a) { return a.fin || /SELL|raise/.test(a.t); })']], ['C4']],
   ['no line when nothing is asked', [['if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; }))', 'if (false)']], ['C9']],
   ['a holding without a row is not named', [["(miss.length ? ' It has no decision for ' + miss.join(', ') + '.' : '')", "''"]], ['C9']],
@@ -860,7 +923,15 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the decision by the spelling', [["var hit = fin.ok ? dp2FinRow_(fin, sym) : null, r = hit ? hit.row : null;", "var r = fin.ok ? (fin.rows[dp2Str_(sym).trim().toUpperCase()] || null) : null;"]], ['C14']],
   ['the seats by the spelling', [["s = dp2SecKey_(seats[i]['Symbol']); if (s) seated[s] = true;", "s = dp2Str_(seats[i]['Symbol']).trim().toUpperCase(); if (s) seated[s] = true;"], ["seated.hasOwnProperty(s)) continue;", 'seated.hasOwnProperty(k)) continue;']], ['C14']],
   ['the places by the spelling', [["if (!q.hasOwnProperty(s)) { out.by[k]", 'if (!q.hasOwnProperty(k)) { out.by[k]']], ['C14']],
-  ['every class share is the common one', [["return typeof fdcSecurity_ === 'function' ? fdcSecurity_(sym) :", "return typeof fdcSecurity_ === 'function' ? fdcSecurity_(sym).replace(/-[A-Z]\\.US$/, '.US') :"]], ['C14']],
+  ['every class share is the common one', [['(-[A-Z])?\\.US$/.test(k) ? k : s);', '(-[A-Z])?\\.US$/.test(k) ? k.replace(/-[A-Z]\\.US$/, ".US") : s);']], ['C14', 'C20']],
+  ['a possible double is taken for the same security', [["return !k ? '' : (k === s || /^[A-Z][A-Z0-9]{0,4}(-[A-Z])?\\.US$/.test(k) ? k : s);", 'return k;']], ['C20']],
+  ['an instruction for each spelling', [['if (fAct && !acted[posOf(l.symbol)]) {', 'if (fAct) {']], ['C18']],
+  ['the instruction for each lot in the e-mail', [['if (items[i].finalOn && told[pos]) L.action', 'if (false) L.action']], ['C18']],
+  ['the ticket on every seat', [["tfr.decision === 'BUY' && ordered.hasOwnProperty(oKey)) {", "tfr.decision === 'BUY' && false) {"]], ['C18']],
+  ['the ticket on every seat of another spelling', [['var oKey = dp2SecKey_(sym) || sym;', 'var oKey = sym;']], ['C18']],
+  ['a position for each spelling', [['return fin.on ? (dp2SecKey_(sy) || sy) : sy; }', 'return sy; }']], ['C19', 'C18']],
+  ['the cover of a stop for each spelling', [['ck = posOf(lc.symbol), bq = dp2BracketFor_(ib.orders, dp2YahooKey_(spelt[ck]));', 'ck = lc.symbol, bq = dp2BracketFor_(ib.orders, dp2YahooKey_(ck));']], ['C19']],
+  ['the sixth step goes missing', [['  if (hid) actions.splice(', '  if (false) actions.splice(']], ['C20']],
   ['a sale of an unmatched holding is left out', [['actions = actions.concat(dp2FinLoose_(', '[].concat(dp2FinLoose_(']], ['C14']],
   ['this page\'s own stop asks for a raise', [["+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) :", "+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (x && x.stop > brokerStop ? ' \\u2191 raise' : '') :"]], ['C16']],
   ['a holding without a stop of record keeps its own words', [["dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(", "!(fc.row && fc.row.stop) ? ownStop : dp2FinT_(fin, dp2StopOfRecordText_("]], ['C16']],
