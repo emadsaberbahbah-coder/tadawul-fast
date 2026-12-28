@@ -28,7 +28,7 @@ def test_dp2_v14180_feed_guard_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 24/24"), result.stdout[-2000:]
+    assert result.stdout.rstrip().endswith("PASS 26/26"), result.stdout[-2000:]
 
 
 def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order():
@@ -58,6 +58,66 @@ def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order(
     assert "DECISION UNAVAILABLE" in " ".join(c for r in pages["ended"]["pd"] for c in r)
     holdings = [{"symbol": s, "action": "HOLD", "stop": 14.0, "broker_stop": None} for s in pages["hold"]]
     assert tap.align_holdings(holdings, {"read": False}, held, 1.0) == []
+
+
+def test_the_plan_finds_its_order_on_the_v2_page_whatever_the_seats_are_called():
+    """read_top10_v2 takes the last row of a name as its seat, and align() looks a pick up under the plan's own spelling. The one ticket
+    of a purchase has to survive both: with two seats of a security, under any spelling, and after the plan has withdrawn the purchase
+    (the page still shows the earlier order: the hard warning and its late-copy reading have to come)."""
+    from scripts import today_action_plan as tap
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=300,
+                            env={**os.environ, "DP2_PAGES": "1"})
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    cases = json.loads(result.stdout)["tickets"]
+    assert len(cases) == 9
+    unread = {"read": False, "seats": {}}
+    for case in cases:
+        sym, said = case["plan"], (case["plan"], case["listed"])
+        page, gone = tap.read_top10_v2(case["standing"]), tap.read_top10_v2(case["ended"])
+        assert page["read"] and page["mirror"], said
+        assert [s for s, y in page["seats"].items() if y["ticket"] or y["shares"]] == [sym], said
+        assert (page["seats"][sym]["ticket"], page["seats"][sym]["shares"]) == (27722.0, 222.0), said
+        assert [s for s in page["seats"] if s.startswith("ZQD")] == [sym], said          # no second name of it for Final_Decisions
+        pick = {"symbol": sym, "status": "OPEN", "qty": 222}
+        stands = tap.align({"is_today": True, "picks": [pick], "pipeline": []}, unread, page)
+        assert [(a["symbol"], a["level"], a["copy"]) for a in stands] == [(sym, "soft", [tap.V2_TAB])], said
+        withdrawn = tap.align({"is_today": True, "picks": [], "pipeline": []}, unread, page)
+        assert [(a["symbol"], a["level"], a["late_copy"]) for a in withdrawn] == [(sym, "hard", True)], said
+        assert "DO NOT BUY from %s" % tap.V2_TAB in withdrawn[0]["reading"], said
+        assert list(gone["seats"]) == list(page["seats"]) and not any(y["ticket"] or y["shares"] for y in gone["seats"].values()), said
+        assert tap.align({"is_today": True, "picks": [], "pipeline": []}, unread, gone) == [], said
+
+
+def test_the_brokers_name_of_a_security_is_the_one_that_ibkr_capture_reads():
+    """dp2BrokerKey_ gives an order of the capture to a holding. It may prove less than scripts/ibkr_capture.py security_of() (then the
+    page asks to verify), never something else: its QQA.L is the class L, and what it calls by one name is one security there."""
+    from core.symbols.security import security_key
+    from scripts.ibkr_capture import security_of
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    tickers = ["ZQA", "ZQAB", "Q", "QQ1", "ZQABC", "ZQABCD", "NG", "PL", "LINK", "BTC", "GC", "EUR", "DJI", "2222", "0440", "US", "NYSE"]
+    tails = [""] + [sign + c for sign in "-./ " for c in ("A", "B", "C", "F", "K", "L", "N", "P", "V", "X", "AA", "WS", "PR", "PR A", "US", "SR", "TO", "HK")]
+    names = sorted({t + a + b for t in tickers for a in tails for b in ("", ".US", " US", "-US", " ", ".")} | {"", "AN ORDER", "ZQA  B", "ZQA--B", "^ZQA", "ZQA=F"})
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}}};vm.createContext(c);"
+            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
+            "console.log(JSON.stringify(%s.map(w=>[c.dp2BrokerKey_(w),c.dp2SecKey_(w)])));" % json.dumps(names))
+    done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    said = {w: (a, b) for w, (a, b) in zip(names, json.loads(done.stdout))}
+    proven = {w: a for w, (a, _) in said.items() if a}
+    assert all(said[w][0] == "ZQA-B.US" for w in ("ZQA B", "ZQA.B", "ZQA-B", "ZQA/B", "ZQA.B.US")) and said["ZQA.L"][0] == "ZQA-L.US"
+    assert not any(said[w][0] for w in ("", "AN ORDER", "ZQA WS", "ZQA PR A", "ZQA.TO", "2222.SR", "ZQA  B", "ZQA--B", "^ZQA", "ZQA=F"))
+    wrong = {w: (a, security_of(w)) for w, a in proven.items() if security_key(a) != security_of(w)}
+    assert not wrong, dict(list(wrong.items())[:12])
+    crossed = {(w, b): (security_of(w), security_key(b)) for w, a in proven.items() for b, (_, k) in said.items() if a == k and security_of(w) != security_key(b)}
+    assert not crossed, dict(list(crossed.items())[:12])
+    assert len(names) > 5_000 and len(proven) > 400, (len(names), len(proven))
 
 
 @pytest.mark.parametrize("files", [("31_Final_Decision_Column.gs", "27_Decision_Pages_v2.gs"), ("27_Decision_Pages_v2.gs",)], ids=["with file 31", "without file 31"])

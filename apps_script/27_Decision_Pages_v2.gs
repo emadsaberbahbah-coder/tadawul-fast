@@ -15,7 +15,10 @@
  *              BUY or a SELL without its instruction, or a number that is none withholds the whole table.
  *            - a decision belongs to a SECURITY (dp2SecKey_, a proven identity only): QQA and QQA.US are one share, QQA-B.US
  *              is another. Its lots are one position (shares, protective orders), and it has one instruction in ACTIONS TODAY
- *              and in an e-mail and one ticket on the seats, however many rows carry it. A sale of a holding that this page
+ *              and in an e-mail and one ticket on the seats, however many rows carry it: on its last seat, under the plan's own
+ *              spelling, as today_action_plan reads this page back. The broker's orders are given to a position by their whole
+ *              name (dp2BrokerKey_: its QQA B, QQA.B and QQA-B are QQA-B.US); one that may be the holding's and is not proven
+ *              asks to verify, never to place a stop. A sale of a holding that this page
  *              cannot match to a row of its own is shown as such, and steps that do not fit into the five lines are counted.
  *            - every text and number that rests on the decisions is a formula that shows it only while 31's check tab
  *              (_Decision_Check) says CURRENT and holds the very copy that this build has read (fdcGuards_): the chips, the
@@ -36,7 +39,8 @@
  *              none, never this page's own order.
  *          With DP2_FINAL = off the pages are the 1.4.17 ones, cell for cell. No seat, size, gate, stop, ledger or status
  *          changes. Added: dp2SecKey_, dp2FinRow_, dp2FinLit_, dp2FinLive_, dp2FinT_, dp2FinN_, dp2FinQuiet_, dp2FinLoose_,
- *          dp2FinOffRule_, dp2FinInk_, dp2FinStill_, dp2Put_, dp2FinalVerdict_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
+ *          dp2FinOffRule_, dp2FinInk_, dp2FinStill_, dp2Put_, dp2FinalVerdict_,
+ *          dp2OrderName_, dp2BrokerKey_, dp2PosBracket_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
  *   1.4.17: [INCEPTION-TWR] THE RETURN SINCE INCEPTION IS THE BROKER'S FIGURE OF ITS LAST DAY, NOT ONE TYPED IN OCTOBER
  *          (found in the review of the owner's workbook of 25 Dec 2026). The tile RETURN (TWR) of Portfolio_Decision_v2
  *          shows two figures: the return since the first day of _IBKR_NAV_History, computed from that tab, and
@@ -2623,7 +2627,7 @@ function dp2IbkrOverlayCapture_(out) {
     var px = null;
     if (/STOP/.test(typ)) { var mstp = /STP\s+(?:LMT\s+)?([\d,]*\.?\d+)/i.exec(sdsc); px = mstp ? dp2Num_(mstp[1].replace(/,/g, '')) : null; }
     else px = dp2Num_(o.limit_price);
-    mapped.push({ symbol: mo ? mo[2].toUpperCase() : '', side: dp2Str_(o.side).toUpperCase() || (mo ? mo[1].toUpperCase() : ''), type: typ, qty: dp2CoverQty_(o, coverRem), total: dp2Num_(o.total_shares_qty), price: px, status: dp2Str_(o.order_status).toUpperCase(), placed: dp2Str_(o.order_time), remaining: dp2Num_(o.remaining_shares_qty), working: true });
+    mapped.push({ symbol: mo ? mo[2].toUpperCase() : '', named: dp2OrderName_(pdsc), side: dp2Str_(o.side).toUpperCase() || (mo ? mo[1].toUpperCase() : ''), type: typ, qty: dp2CoverQty_(o, coverRem), total: dp2Num_(o.total_shares_qty), price: px, status: dp2Str_(o.order_status).toUpperCase(), placed: dp2Str_(o.order_time), remaining: dp2Num_(o.remaining_shares_qty), working: true });
   }
   out.account = acct; out.orders = mapped;
   out.tabs.account = true; out.tabs.orders = true;
@@ -2648,6 +2652,37 @@ function dp2OrderActive_(status) {
   if (/CANCEL|REPLACED|INACTIVE|REJECT|EXPIRED/.test(st)) return false;
   if (st === 'FILLED') return false;
   return /NEW|SUBMITTED|PRESUBMITTED|PENDING_SUBMIT|WORKING|PARTIALLY/.test(st);
+}
+/* PURE (v1.4.18): the whole name of the security in an order's description ('Sell 25 ZQA B STP 15.00' -> 'ZQA B'); '' = none is read. */
+function dp2OrderName_(text) {
+  var m = /^\s*(?:buy|sell)\s+[\d,.]+\s+(\S.*?)(?:\s+(?:STP|STOP|LMT|LIMIT|MKT|MARKET)\b.*)?\s*$/i.exec(dp2Str_(text));
+  return m ? m[1].replace(/\s+/g, ' ').toUpperCase() : '';
+}
+/* PURE (v1.4.18): the security that the BROKER calls by a name, in the words of dp2SecKey_; '' = not proven. As scripts/ibkr_capture.py
+ * security_of() reads it: a US ticker, with a class of one letter behind a space, a dot, a dash or a stroke - its QQA.L is the class L,
+ * never London. Held to that function by a test. */
+function dp2BrokerKey_(name) {
+  var m = /^([A-Z][A-Z0-9]{0,4})(?:[ .\-\/]([A-Z]))?(?:\.US)?$/.exec(dp2Str_(name).trim().toUpperCase());
+  return m ? m[1] + (m[2] ? '-' + m[2] : '') + '.US' : '';
+}
+/* PURE (v1.4.18): the broker's sell orders of one position -> dp2BracketFor_ of those that are proven to be its own, and doubt = the names
+ * of the live ones that may be its own and are not proven (the same ticker with a class or an exchange that is not read, or no readable
+ * name at all). An order that is proven to be of another security is neither. */
+function dp2PosBracket_(orders, sym) {
+  var key = dp2SecKey_(sym), us = /^[A-Z][A-Z0-9]{0,4}(-[A-Z])?\.US$/.test(key), own = [], doubt = [];
+  var root = function (t) { return dp2Str_(t).trim().toUpperCase().replace(/^.*:\s*/, '').split(/[ .\-\/]/)[0]; };
+  for (var i = 0; i < orders.length; i++) {
+    var o = orders[i], side = dp2Str_(o.side).trim().toUpperCase(), st = dp2Str_(o.status).toUpperCase();
+    if (side === 'BUY') continue;
+    var name = dp2Str_(o.named === undefined ? o.symbol : o.named).trim(), k = dp2BrokerKey_(name);
+    if (us && k && k !== key) continue;
+    if (us && k && side === 'SELL') { own.push({ symbol: key, side: 'SELL', type: o.type, qty: o.qty, price: o.price, status: o.status, placed: o.placed, remaining: o.remaining, working: o.working }); continue; }
+    var over = /CANCEL|INACTIVE|REJECT|EXPIRED/.test(st) || st === 'FILLED' || (/REPLACED/.test(st) && !(o.working === true && typeof o.remaining === 'number' && o.remaining > 0));
+    if (!over && (!name || root(name) === root(sym)) && doubt.indexOf(name || 'an unnamed share') < 0) doubt.push(name || 'an unnamed share');
+  }
+  var br = dp2BracketFor_(own, key);
+  br.doubt = doubt.join(', ');
+  return br;
 }
 function dp2BracketFor_(orders, symbolKey) {
   var tp = null, stop = null, lastTp = null, lastStop = null, statuses = [], placed = '', active = 0, replaced = 0, stopQty = 0, tpQty = 0, stops = [];
@@ -3165,10 +3200,10 @@ function dp2FinalCell_(fin, sym, ownText) {
   var own = dp2Str_(ownText);
   if (!fin || !fin.on) return { text: own, kind: null, row: null, off: own };
   var off = 'FINAL: ' + DP2_FIN_OFF + ' \u00b7 v2 rule: ' + own;   // v1.4.18: when the decisions no longer stand ('FINAL', so that the plan does not take the v2 rule for an order)
-  var hit = fin.ok ? dp2FinRow_(fin, sym) : null, r = hit ? hit.row : null;   // v1.4.18: by the security, not by the spelling
+  var hit = fin.ok ? dp2FinRow_(fin, sym) : null, r = hit ? hit.row : null;   // v1.4.18: by the security, not by the spelling; sym = as the table spells it
   if (!r) return { text: 'FINAL: n/a (' + (fin.ok ? 'not on ' + DP2_FINAL_SHEET : fin.why) + ') \u00b7 v2 rule: ' + own, kind: 'grey', row: null, off: off };
   var kind = (r.decision === 'SELL' || r.decision === 'DO NOT INVEST') ? 'red' : (r.decision === 'BUY' ? 'green' : (r.decision === 'HOLD' ? 'navy' : 'amber'));
-  return { text: 'FINAL: ' + r.decision + ' (Today Action Plan) \u00b7 v2 rule: ' + own, kind: kind, row: r, off: off };
+  return { text: 'FINAL: ' + r.decision + ' (Today Action Plan) \u00b7 v2 rule: ' + own, kind: kind, row: r, off: off, sym: hit.sym };
 }
 /* PURE (1.4.3 [STOP-OF-RECORD]): the 'Dyn stop' cell of a holding whose final row carries a stop.
  * recStop: the stop of record; last: the price; brokerStop: the working stop (null = none or unknown); known: the broker
@@ -3189,6 +3224,7 @@ function dp2StopOfRecordText_(recStop, last, brokerStop, known, lastStop, v2Stop
     else if (cov.planHolds === true && !verify) line2 += ' \u2014 accepted by the plan (' + dp2PctPlain_((1 - brokerStop / recStop) * 100, 1) + ' under the stop of record)';   // 1.4.4
     else line2 += verify ? ' below the stop of record \u2014 verify first' : ' \u2191 raise to ' + rec;
   }
+  else if (cov.doubt) line2 = 'a broker order on ' + cov.doubt + ' may be of this holding \u2014 verify first';   // v1.4.18
   else if (!known) line2 = 'broker orders not read';
   else if (lastStop) line2 = 'broker ' + dp2Fmt_(lastStop, 2) + ' not working \u2014 ' + (verify ? 'verify first' : 'place ' + rec);
   else if (cov.noStopAsked === true) line2 = 'no broker stop \u2014 none asked (cash offer, manual sale)';   // v1.4.11 [OFFER-STOP]
@@ -3912,14 +3948,16 @@ function dp2ExitLine_(it, fx) {
   return { head: it.symbol + ' — ' + (it.name || '') + ' · ' + dp2Fmt_(it.qty) + ' × ' + dp2Fmt_(it.entry, 2) + ' → last ' + dp2Fmt_(lastPx, 2) + (pnl !== null ? ' (' + dp2Signed_(pnl) + ' SAR unrealized)' : '') + (x ? '' : ' · no price history'), signal: s.text + (it.rotation ? ' · SWITCH candidate' : ''), why: why, action: action };
 }
 function dp2ExitSendMail_(items, fx, to, fin) {   // v1.4.18: fin = the final decisions of the build
-  var told = {}, once = function (list) { return fin && fin.on ? list.filter(function (t, n) { return list.indexOf(t) === n; }) : list; };
+  var told = {}, once = function (list) {   // v1.4.18: a security once in the subject, whatever its lots are called
+    var had = {}; return !(fin && fin.on) ? list : list.filter(function (it) { var k = dp2SecKey_(it.symbol) || it.symbol, is = had.hasOwnProperty(k); had[k] = true; return !is; });
+  };
   if (!to) throw new Error('no recipient — set Script Property ' + DP2X.PROP_ALERT_TO);
   var sells = items.filter(function (it) { return it.sig.alert; });
-  var subject = 'TFB exit alert — ' + (sells.length ? once(sells.map(function (it) { return it.symbol + ' ' + (it.sig.code === 'STOP_HIT' ? 'STOP HIT' : (it.sig.code === 'EXIT_LATCHED' ? 'RULE EXIT ' + it.sig.latched.date + ' not acted' : 'SELL NOW')); })).join(', ') : items.map(function (it) { return it.symbol + ' ' + (it.sig.staleBars ? 'stale bars — verify' : (it.rotation ? 'switch candidate' : (it.sig.code === 'STOP_NEAR' ? 'stop near' : (it.sig.code === 'NO_BROKER_STOP' ? 'no broker stop' : (it.sig.code === 'STOP_PARTIAL' ? 'stop covers part of the lot' : (it.sig.code === 'RAISE_STOP' ? 'raise stop' : 'advisory')))))); }).join(', ')) + ' · ' + dp2Today_();
+  var subject = 'TFB exit alert — ' + (sells.length ? once(sells).map(function (it) { return it.symbol + ' ' + (it.sig.code === 'STOP_HIT' ? 'STOP HIT' : (it.sig.code === 'EXIT_LATCHED' ? 'RULE EXIT ' + it.sig.latched.date + ' not acted' : 'SELL NOW')); }).join(', ') : items.map(function (it) { return it.symbol + ' ' + (it.sig.staleBars ? 'stale bars — verify' : (it.rotation ? 'switch candidate' : (it.sig.code === 'STOP_NEAR' ? 'stop near' : (it.sig.code === 'NO_BROKER_STOP' ? 'no broker stop' : (it.sig.code === 'STOP_PARTIAL' ? 'stop covers part of the lot' : (it.sig.code === 'RAISE_STOP' ? 'raise stop' : 'advisory')))))); }).join(', ')) + ' · ' + dp2Today_();
   var text = [], html = ['<div style="font-family:Arial,sans-serif;font-size:13px;color:#14202b">', '<p><b>Decision Pages v2 ' + DP2_VERSION + '</b> · dynamic exit signals · ' + dp2Today_() + ' Riyadh</p>'];
   for (var i = 0; i < items.length; i++) {
     var L = dp2ExitLine_(items[i], fx), pos = dp2SecKey_(items[i].symbol) || items[i].symbol;
-    if (items[i].finalOn && told[pos]) L.action = 'The instruction above is for the whole position of this security (' + told[pos] + '): it is given once, not for each lot.';   // v1.4.18
+    if (items[i].finalOn && told[pos]) L.action = 'See the single instruction above for this security (' + told[pos] + '). Do not repeat it for this lot.';   // v1.4.18
     told[pos] = told[pos] || items[i].symbol;
     var red = items[i].sig.alert;
     text.push(L.head, '  SIGNAL: ' + L.signal, '  WHY: ' + L.why, '  DO: ' + L.action, '');
@@ -4963,17 +5001,19 @@ function buildPortfolioDecisionV2() {
   // v1.2.12: the ledger may hold several lots per symbol — stop coverage is judged on the POSITION (sum of the lots'
   // shares) and the alert state is keyed per lot (symbol@entry#n)
   // v1.4.18: with the final decisions on a position is a security, whatever its lots are called: its shares, its lots and its protective
-  // orders are counted once (dp2SecKey_); the orders are looked up under the first spelling of the ledger
-  var posOf = function (sy) { return fin.on ? (dp2SecKey_(sy) || sy) : sy; }, spelt = {}, acted = {};
+  // orders are counted once (dp2SecKey_). Its orders are those whose own name is proven to be it (dp2PosBracket_); one that may be it and is
+  // not proven leaves the broker's side unknown: verify, never place.
+  var bracketOf = function (sy) { return fin.on ? dp2PosBracket_(ib.orders, sy) : dp2BracketFor_(ib.orders, dp2YahooKey_(sy)); };
+  var posOf = function (sy) { return fin.on ? (dp2SecKey_(sy) || sy) : sy; }, acted = {};
   var sharesBySym = {}, lotSeq = {}, lotsBySym = {};
-  for (var sb = 0; sb < eq.length; sb++) { var pk = posOf(eq[sb].symbol); spelt[pk] = spelt[pk] || eq[sb].symbol; sharesBySym[pk] = (sharesBySym[pk] || 0) + (eq[sb].shares || 0); lotsBySym[pk] = (lotsBySym[pk] || 0) + 1; }
+  for (var sb = 0; sb < eq.length; sb++) { var pk = posOf(eq[sb].symbol); sharesBySym[pk] = (sharesBySym[pk] || 0) + (eq[sb].shares || 0); lotsBySym[pk] = (lotsBySym[pk] || 0) + 1; }
   // v1.2.13 (review finding): the position's active stop quantity is ALLOCATED to the lots oldest-first, so the uncovered
   // shares are instructed once in total (never once per lot) and each lot knows its own covered quantity
   var lotCover = {}, coverLeft = {};
   (function () {
     var order = eq.slice().sort(function (a1, b1) { var da = dp2DateStr_(a1.buyDate), db = dp2DateStr_(b1.buyDate); return da < db ? -1 : (da > db ? 1 : 0); });
     for (var ci = 0; ci < order.length; ci++) {
-      var lc = order[ci], ck = posOf(lc.symbol), bq = dp2BracketFor_(ib.orders, dp2YahooKey_(spelt[ck]));
+      var lc = order[ci], ck = posOf(lc.symbol), bq = bracketOf(lc.symbol);
       if (!ib.ordersKnown) { lotCover[lc.symbol + '|' + ci] = null; continue; }
       if (coverLeft[ck] === undefined) coverLeft[ck] = bq.stopQty || 0;
       var cov = Math.min(lc.shares || 0, coverLeft[ck]); coverLeft[ck] -= cov;
@@ -4982,8 +5022,7 @@ function buildPortfolioDecisionV2() {
   })();
   for (i = 0; i < eq.length; i++) {
     var l = eq[i], m2 = l.mp || {};
-    var key = dp2YahooKey_(spelt[posOf(l.symbol)]);
-    var br = dp2BracketFor_(ib.orders, key);
+    var br = bracketOf(l.symbol), known = ib.ordersKnown && !br.doubt;   // v1.4.18
     brackets[l.symbol] = br;
     var cost = l.shares ? (l.costBasis / l.shares) : l.buyPrice;
     var lfx = l.fx || fx;
@@ -5008,15 +5047,15 @@ function buildPortfolioDecisionV2() {
     if (xb && xb.source) xSources[xb.source] = true;
     if (x && x.lastDate > xBarsAsOf) xBarsAsOf = x.lastDate;
     var brokerWorking = ib.ordersKnown && br.active > 0;
-    var brokerStop = ib.ordersKnown ? br.stop : null;   // active-status orders only (v1.2.2), from a fresh dated snapshot only (v1.2.5)
-    var brokerTp = ib.ordersKnown ? br.tp : null;
+    var brokerStop = known ? br.stop : null;   // active-status orders only (v1.2.2), from a fresh dated snapshot only (v1.2.5)
+    var brokerTp = known ? br.tp : null;
     var posShares = sharesBySym[posOf(l.symbol)] || l.shares, lotOfMany = (lotsBySym[posOf(l.symbol)] || 1) > 1;
     var lotKeyBase = l.symbol + '@' + (entryDate || 'na'); lotSeq[lotKeyBase] = (lotSeq[lotKeyBase] || 0) + 1; var lotKey = lotKeyBase + (lotSeq[lotKeyBase] > 1 ? '#' + lotSeq[lotKeyBase] : '');
     // v1.2.13: acknowledgements are keyed by LOT; a symbol-level acknowledgement is honoured only when the symbol has one lot
     var ackDate = exitAck[lotKey] || (!lotOfMany ? (exitAck[l.symbol] || null) : null);
-    var lotCov = ib.ordersKnown ? (l.__cover !== undefined ? l.__cover : Math.min(l.shares || 0, br.stopQty || 0)) : null;   // this lot's share of the position's active stop quantity
-    var stopForLot = (ib.ordersKnown && brokerStop && lotCov !== null && lotCov > 0) ? brokerStop : null;
-    var sig = dp2ExitSignal_(x, { tp: brokerTp, stop: stopForLot, known: ib.ordersKnown, stopQty: lotCov, shares: l.shares, stops: br.stops, lotOfMany: lotOfMany }, l.price, ackDate);
+    var lotCov = known ? (l.__cover !== undefined ? l.__cover : Math.min(l.shares || 0, br.stopQty || 0)) : null;   // this lot's share of the position's active stop quantity
+    var stopForLot = (known && brokerStop && lotCov !== null && lotCov > 0) ? brokerStop : null;
+    var sig = dp2ExitSignal_(x, { tp: brokerTp, stop: stopForLot, known: known, stopQty: lotCov, shares: l.shares, stops: br.stops, lotOfMany: lotOfMany }, l.price, ackDate);
     if (xb && xb.stale && x) { sig.staleBars = true; if (sig.alert) { sig.alert = false; sig.advisory = true; sig.kind = 'amber'; sig.text += ' · STALE BARS (' + dp2Str_(xb.fetched) + ') — verify the quote before acting'; } }
     var last = (x && x.last) ? x.last : l.price;
     var tpPct = (br.tp && last) ? (br.tp / last - 1) * 100 : null;
@@ -5031,7 +5070,8 @@ function buildPortfolioDecisionV2() {
     if (xMiss) engTxt = dp2ExitAnchorWhy_(xMiss);   // v1.2.33 [EXIT-SANITY]
     else if (xDiv && x) engTxt += ' \u00b7 dividend-adjusted (' + xDiv.applied.map(dp2ExitDivTxt_).join(', ') + ')';
     var ostat;
-    if (!ib.ordersKnown && br.n > 0) { ostat = 'UNVERIFIED — ' + ib.unknownWhy + ' · last listed: ' + br.statuses.join(', ') + ' → paste a fresh connector read'; }
+    if (br.doubt) ostat = 'VERIFY at the broker: an order on ' + br.doubt + ' may be of this holding' + (br.n ? ' \u00b7 matched: ' + br.statuses.join(', ') : '');   // v1.4.18
+    else if (!ib.ordersKnown && br.n > 0) { ostat = 'UNVERIFIED — ' + ib.unknownWhy + ' · last listed: ' + br.statuses.join(', ') + ' → paste a fresh connector read'; }
     else if (br.state === 'working' && posShares && br.stopQty > 0 && br.stopQty < posShares - 1e-9) { ostat = 'working since ' + br.placed + ' — stop covers ' + dp2Fmt_(br.stopQty) + ' of the position\'s ' + dp2Fmt_(posShares) + ' sh (partial' + (lotOfMany ? '; this lot ' + dp2Fmt_(l.shares) + ' sh, covered ' + dp2Fmt_(lotCov || 0) : '') + ')'; }   // v1.2.11/12/13
     else if (br.state === 'working') { ostat = 'working since ' + br.placed; workingBrackets++; }
     else if (br.state === 'replaced') { ostat = 'REPLACED — no working successor listed → verify at the broker'; actions.push({ p: 1, t: l.symbol + ' bracket: IBKR lists the ' + dp2Fmt_(br.lastTp, 2) + ' / ' + dp2Fmt_(br.lastStop, 2) + ' pair as REPLACED with no working successor. If nothing is working, ' + dp2Fmt_(l.mvSar) + ' SAR is unprotected — verify before the next US open' + (x ? '; the rule\'s stop is ' + dp2Fmt_(x.stop, 2) : '') + '.' }); }
@@ -5041,7 +5081,7 @@ function buildPortfolioDecisionV2() {
     var actLen0 = actions.length;   // v1.4.0 [ONE-DECISION]: the page's own exit lines below are analysis when the final decision is on
     // actions from the exit signal
     var item = { symbol: l.symbol, lotKey: lotKey, name: l.name, qty: l.shares, entry: cost, entryDate: entryDate, x: x, sig: sig, brokerStop: brokerStop, brokerTp: brokerTp, fx: lfx, mvSar: l.mvSar, source: xb ? xb.source : '', barsAsOf: x ? x.lastDate : '' };
-    item.ctl = { stop: stopForLot, known: ib.ordersKnown, covered: lotCov, shares: l.shares };   // v1.4.14 [STOP-CONTROL]: what this lot's signal was given
+    item.ctl = { stop: stopForLot, known: known, covered: lotCov, shares: l.shares };   // v1.4.14 [STOP-CONTROL]: what this lot's signal was given
     exitItems.push(item);
     if (sig.staleBars && (sig.code === 'STOP_HIT' || sig.code === 'SELL_NOW' || sig.code === 'EXIT_LATCHED')) {
       // v1.2.12 (review finding): on stale bars the PAGE carries the same verify-only wording as the mail — never a SELL
@@ -5087,9 +5127,9 @@ function buildPortfolioDecisionV2() {
       else { sig.alert = false; sig.advisory = false; }
       var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct && !acted[posOf(l.symbol)]) { acted[posOf(l.symbol)] = true; fAct.fin = true; actions.push(fAct); }   // v1.4.18: one instruction a security, whatever its lots
       // v1.4.18 [FEED-GUARD]: this page's own stop is analysis and asks for nothing; every holding falls back to the same words
-      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') : (!ib.ordersKnown ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
-      dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, ib.ordersKnown, br.lastStop, x ? x.stop : null,
-          { covered: ib.ordersKnown ? br.stopQty : null, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
+      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') : (br.doubt ? 'a broker order on ' + br.doubt + ' may be of this holding \u2014 verify first' : !known ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
+      dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, known, br.lastStop, x ? x.stop : null,
+          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
     }
     sigKinds.push(fin.on && fc.kind ? fc.kind : sig.kind);
     trows.push([l.symbol, dp2Str_(l.name) + ' · ' + dp2Str_(m2.sector || '') + ' · ' + (l.holdingDays !== null ? l.holdingDays + ' d' : '') + (m2.rsi !== null && m2.rsi !== undefined ? ' · RSI ' + Math.round(m2.rsi) : '') + dp2ReturnNameTxt_(l, lfx, dp2ReturnColOn_()), spark, l.shares, cost, last, l.mvSar, navSar ? l.mvSar / navSar : null, dp2LotReturn_(l, lfx, dp2ReturnColOn_()), (!ib.ordersKnown && br.n > 0 ? (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + '\n(UNVERIFIED — stale/undated snapshot)' : (br.tp ? dp2Fmt_(br.tp, 2) : '—') + ' / ' + (br.stop ? dp2Fmt_(br.stop, 2) : '—') + (br.active === 0 && (br.lastTp || br.lastStop) ? '\n(last ' + (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + ' not working)' : (br.state === 'partial' ? (br.stop ? '\nno active TP' : '\nNO ACTIVE STOP' + (br.lastStop ? ' (last ' + dp2Fmt_(br.lastStop, 2) + ')' : '')) : (tpPct !== null ? '\nTP ' + dp2Pct_(tpPct, 1) : '')))), dynTxt, engTxt, ostat, decision]);
@@ -5284,7 +5324,7 @@ function buildTop10V2() {
   var row = 1;
   var pickPl = dp2PickPlaceOn_() ? dp2PickPlaces_(fin, seats, qualified) : { on: false, by: {}, rows: {} };   // v1.4.15 [PICK-PLACE]
   var today = dp2FinalToday_(fin, pickPl.by);   // v1.4.1 [TODAY]
-  var unav = fin.on && !fin.ok, ordered = {};   // v1.4.18 [FEED-GUARD]: a page built without the decisions reads as one whose decisions have ended
+  var unav = fin.on && !fin.ok;   // v1.4.18 [FEED-GUARD]: a page built without the decisions reads as one whose decisions have ended
   if (today || unav) dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', today ? dp2FinT_(fin, today.chip, 'DECISION UNAVAILABLE') : 'DECISION UNAVAILABLE', today ? today.kind : 'grey', 'feed ' + state + ' \u00b7 run ' + (feed.run || 'n/a') + ' \u00b7 cockpit ' + (t.lastRun || 'n/a'));
   else
   dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', state, chipKind, 'run ' + (feed.run || 'n/a') + ' · epoch ' + (t.epoch || 'n/a') + ' · cockpit ' + (t.lastRun || 'n/a'));
@@ -5372,11 +5412,12 @@ function buildTop10V2() {
   var sCl = [];   // v1.2.31: each seat's class (dp2SeatClass_)
   var secSeats = {};
   var qmap = {};
-  var seatFresh = 0, seatSources = {};
+  var seatFresh = 0, seatSources = {}, lastSeat = {};
+  for (i = 0; i < seats.length; i++) lastSeat[dp2SecKey_(seats[i]['Symbol'])] = i;   // v1.4.18: where a security stands last in the table
   for (i = 0; i < qualified.length; i++) qmap[dp2Str_(qualified[i]['Symbol']).trim()] = qualified[i];
   for (i = 0; i < seats.length; i++) {
     var s = seats[i];
-    var sym = dp2Str_(s['Symbol']).trim(), sec = dp2Str_(s['Sector']);
+    var sym = dp2Str_(s['Symbol']).trim(), sec = dp2Str_(s['Sector']), called = sym;   // v1.4.18: called = the name that the plan has for it
     var qrow = qmap[sym] || {};
     secSeats[sec] = (secSeats[sec] || 0) + 1;
     var price = dp2Num_(s['Price']);
@@ -5430,9 +5471,10 @@ function buildTop10V2() {
     var fFlag = '';   // v1.4.18 [FEED-GUARD]: the flag that rests on the decision
     if (fin.on) {   // v1.4.0 [ONE-DECISION]
       var tfc = dp2FinalCell_(fin, sym, stability), tfr = tfc.row;
-      var oKey = dp2SecKey_(sym) || sym;
-      if (tfr && tfr.decision === 'BUY' && ordered.hasOwnProperty(oKey)) { shares = null; allocSar = null; fFlag = 'one order for this security: it stands on the seat of ' + ordered[oKey] + ' above'; }   // v1.4.18: never the whole ticket twice
-      else if (tfr && tfr.decision === 'BUY') { ordered[oKey] = sym + ' (rank ' + dp2Str_(s['Rank']) + ')'; shares = tfr.qty; allocSar = tfr.cost; fFlag = 'the Today Action Plan\'s order: ' + tfr.todo; }
+      if (tfc.sym) called = tfc.sym;   // v1.4.18: the plan reads this page back by its own spelling
+      if (tfr && tfr.decision === 'BUY' && lastSeat[dp2SecKey_(sym)] !== i) { shares = null; allocSar = null; fFlag = 'one order for this security: it stands on its last seat, below'; }   // v1.4.18: never the whole ticket twice; the plan reads this page back and takes the last row of a symbol
+      else if (tfr && tfr.decision === 'BUY' && !(tfr.qty > 0 && tfr.cost > 0)) { shares = null; allocSar = null; fFlag = 'the Today Action Plan\'s order (its size is on that page): ' + tfr.todo; }
+      else if (tfr && tfr.decision === 'BUY') { shares = tfr.qty; allocSar = tfr.cost; fFlag = 'the Today Action Plan\'s order: ' + tfr.todo; }
       else { if (shares !== null) fFlag = 'engine sizing ' + dp2Fmt_(shares) + ' sh / ' + dp2Fmt_(allocSar) + ' SAR \u2014 analysis, not today\'s order'; shares = null; allocSar = null; }
       riskSar = (stop0 !== null && shares !== null && fxUse !== null) ? shares * (entry - stop0) * fxUse : null;
       gain3 = (allocSar !== null && roi3 !== null) ? allocSar * roi3 / 100 : null;
@@ -5441,7 +5483,7 @@ function buildTop10V2() {
     if (pvWhy && shares !== null && !fin.on) flags.unshift('preview \u00b7 not a ticket');   // v1.4.1: on, only a final BUY carries a quantity   // v1.2.32: a sized seat on a page that cannot be acted on
     sRisk.push(riskSar); sState.push(ar ? ar.state : (isPlan ? '' : 'GRACE'));
     var fText = (fFlag ? [fFlag] : []).concat(flags).join(' \u00b7 ');
-    sRows.push([dp2Num_(s['Rank']) !== null ? dp2Num_(s['Rank']) : '—', sym + ' · ' + dp2Str_(s['Name']) + '\n' + sec + ' · ' + dp2Str_(s['Market']), dp2SparkFormula_(sym), stability, entry !== null ? dp2Fmt_(entry, 2) + ' ' + ccy : '—', allocSar !== null ? dp2FinN_(fin, allocSar, isPlan ? '\u2014' : '') : (isPlan ? '—' : ''), shares !== null ? dp2FinN_(fin, shares, isPlan ? '\u2014' : '') : (isPlan ? '—' : ''), stop0 !== null ? dp2Fmt_(stop0, 2) + ' (' + dp2Pct_((stop0 / entry - 1) * 100, 1) + ')\nATR ' + dp2Fmt_(xatr, 2) : 'n/a', riskSar !== null ? dp2FinN_(fin, riskSar, '\u2014') : '—', gain3 !== null ? dp2FinN_(fin, gain3, '\u2014') : '—', roi3 !== null ? roi3 / 100 : null, roi12 !== null ? roi12 / 100 : null, dp2Fmt_(dp2Num_(s['Rel']), 1) + ' · ' + dp2Fmt_(dp2Num_(s['DQ']), 0) + ' · ' + dp2Fmt_(dp2Num_(s['Sm Score']), 1), fFlag ? dp2FinT_(fin, fText, flags.join(' \u00b7 ')) : fText]);
+    sRows.push([dp2Num_(s['Rank']) !== null ? dp2Num_(s['Rank']) : '—', called + ' · ' + dp2Str_(s['Name']) + (called !== sym ? ' (listed here as ' + sym + ')' : '') + '\n' + sec + ' · ' + dp2Str_(s['Market']), dp2SparkFormula_(sym), stability, entry !== null ? dp2Fmt_(entry, 2) + ' ' + ccy : '—', allocSar !== null ? dp2FinN_(fin, allocSar, isPlan ? '\u2014' : '') : (isPlan ? '—' : ''), shares !== null ? dp2FinN_(fin, shares, isPlan ? '\u2014' : '') : (isPlan ? '—' : ''), stop0 !== null ? dp2Fmt_(stop0, 2) + ' (' + dp2Pct_((stop0 / entry - 1) * 100, 1) + ')\nATR ' + dp2Fmt_(xatr, 2) : 'n/a', riskSar !== null ? dp2FinN_(fin, riskSar, '\u2014') : '—', gain3 !== null ? dp2FinN_(fin, gain3, '\u2014') : '—', roi3 !== null ? roi3 / 100 : null, roi12 !== null ? roi12 / 100 : null, dp2Fmt_(dp2Num_(s['Rel']), 1) + ' · ' + dp2Fmt_(dp2Num_(s['DQ']), 0) + ' · ' + dp2Fmt_(dp2Num_(s['Sm Score']), 1), fFlag ? dp2FinT_(fin, fText, flags.join(' \u00b7 ')) : fText]);
   }
   var seatTop = row;
   row = dp2Table_(sh, row, sHdr, sRows, { spans: sSp, align: ['r', 'l', 'c', 'l', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'l'], fmt: ['0', '', '', '', '', '#,##0', '#,##0', '', '#,##0', '#,##0', '0.0%', '0.0%', '', ''], wrap: [false, true, false, true, false, false, false, true, false, false, false, false, false, true], rowHeight: 36 });

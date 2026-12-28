@@ -34,6 +34,11 @@
  *   C19 one protective stop covers its shares once: the same words for two lots under one spelling and under two
  *   C20 a decision is given to a proven identity only: a class of one letter, never a longer one under another sign (the grid
  *       against core/symbols/security.py stands in tests/test_dp2_v14180_feed_guard.py); no step is left out in silence
+ *   The reviewer's findings on 8effb2b7 (28 Dec 2026):
+ *   C21 the broker's orders by a proven name: a class behind a space, a dot, a dash or a stroke, in any order of the ledger's rows,
+ *       for a part, after the end, without file 31; another security's order is never credited; a doubtful one asks to verify
+ *   C22 the one ticket stands on the last seat of its security under the plan's own spelling (what the plan reads back is tested
+ *       with its own reader in tests/test_dp2_v14180_feed_guard.py)
  *   C11 mutants
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
@@ -406,24 +411,24 @@ try { let s = NEW; for (const [cur, prev] of EDITS) { eq(s.split(cur).length - 1
 function checkOracle() {
   ok(OLD !== null, 'the hunks reverse'); eq(sha256(OLD), V14170_SHA256, 'v1.4.17 SHA-256'); eq(HISTORY.V14170_SHA256, V14170_SHA256, 'history pin');
   eq(sha256(HISTORY.v14170Source(NEW)), V14170_SHA256, 'history chain'); eq(sha256(HISTORY.v14160Source(NEW)), HISTORY.V14160_SHA256, 'the older harnesses chain through it');
-  eq(EDITS.length, 66, 'hunks'); eq(HISTORY.EDITS_V14180.length, 66, 'history reads the same hunks');
+  eq(EDITS.length, 81, 'hunks'); eq(HISTORY.EDITS_V14180.length, 81, 'history reads the same hunks');
   ok(/ \* Version: 1\.4\.18 \(2026-12-28\)/.test(NEW) && /var DP2_VERSION = '1\.4\.18';/.test(NEW), 'version lockstep');
   ok(NEW.indexOf(' *   1.4.18: [FEED-GUARD]') > 0 && NEW.indexOf(' *   1.4.17: [INCEPTION-TWR]') > NEW.indexOf(' *   1.4.18: [FEED-GUARD]'), 'the new WHY block is first');
   new vm.Script(NEW, { filename: '27_Decision_Pages_v2.gs' }); new vm.Script(OLD, { filename: 'old.gs' });
   const fns = s => (s.match(/^function\s+([A-Za-z_$][\w$]*)/mg) || []).map(x => x.slice(9)).sort(), a = fns(OLD), b = fns(NEW);
-  deq(b.filter(x => a.indexOf(x) < 0), ['dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2Put_', 'dp2SecKey_'], 'added');
+  deq(b.filter(x => a.indexOf(x) < 0), ['dp2BrokerKey_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2OrderName_', 'dp2PosBracket_', 'dp2Put_', 'dp2SecKey_'], 'added');
   deq(a.filter(x => b.indexOf(x) < 0), ['dp2FinalAgeH_', 'dp2FinalState_'], 'removed');
   // the names of files 27 and 31 do not meet
   deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
   const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
   const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
-  eq(added.length, 253, 'lines new or changed');
+  eq(added.length, 306, 'lines new or changed');
   let nonAscii = 0;
   for (const l of added) {
     if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
     ok(!/=>|\blet\s|\bconst\s|`/.test(l.replace(/^ \*.*/, '')), 'ES5 only: ' + l.slice(0, 80));
   }
-  eq(nonAscii, 3, 'three changed lines carry the dash that they had');
+  eq(nonAscii, 4, 'four changed lines carry the dash that they had');
   ok(!/DP2_FINAL_MAX_H'/.test(NEW), 'the old limit is read by nothing');
 }
 
@@ -620,7 +625,7 @@ function checkNumbers(src) {
   }
   // a BUY whose quantity is left empty: the plan's words, no size, and never the engine's size as today's
   const e = tableA(); e[3][3] = ''; e[3][6] = ''; const empty = build(src, 't10', { final: e }).page(T10);
-  ok(/^the Today Action Plan's order: /.test(empty[at + ':15'].t) && !/engine sizing/.test(empty[at + ':15'].t), empty[at + ':15'].t); eq(empty[at + ':8'].t, DASH);
+  ok(/^the Today Action Plan's order \(its size is on that page\): /.test(empty[at + ':15'].t) && !/engine sizing/.test(empty[at + ':15'].t), empty[at + ':15'].t); eq(empty[at + ':8'].t, DASH);
 }
 
 /* C8 */
@@ -715,7 +720,7 @@ function checkSpelling(src) {
   // the pages of both spellings are the same, but for the spelling itself
   for (const f of [bare, s => s.toLowerCase(), s => ' ' + s + ' ']) {
     const a = build(src, 'both', { final: tableA() }), b = build(src, 'both', { final: respell(tableA(), f) });
-    const strip = v => { const o = {}; for (const k of Object.keys(v)) o[k] = typeof v[k].t === 'string' ? Object.assign({}, v[k], { t: /^(TODAY|SELL|BUY|HOLD|WATCH|DO NOT)/.test(v[k].t) ? v[k].t.replace(/\.US\b/g, '') : v[k].t }) : v[k]; return o; };
+    const strip = v => { const o = {}; for (const k of Object.keys(v)) o[k] = typeof v[k].t === 'string' ? Object.assign({}, v[k], { t: /^(TODAY|SELL|BUY|HOLD|WATCH|DO NOT)/.test(v[k].t) || /^3\d:2$/.test(k) ? v[k].t.replace(/ \(listed here as [^)]*\)/, '').replace(/\.US\b/g, '') : v[k].t }) : v[k]; return o; };
     for (const n of [PDV, T10]) deq(strip(b.page(n)), strip(a.page(n)), n + ' under another spelling');
   }
   // a class share is another company's paper: its sale is no sale of the holding, and it is not swallowed either
@@ -805,7 +810,7 @@ function checkOnce(src) {
     const env = build(src, 'pd', { final: saleB(), fetch: dropped(), ledger: twoLots(a, b) }), p = env.page(PDV), n = a + ' and ' + b;
     const acts = words(p).filter(x => /^\d\. .*\(Today Action Plan\)/.test(x)); eq(acts.length, 1, n + ': one instruction: ' + JSON.stringify(acts));
     const rows = lineOf(p, /^zqa(\.us)?$/i).filter(k => /:1$/.test(k)).map(k => k.split(':')[0]); eq(rows.length, 2, n + ': both lots stay'); for (const r of rows) ok(/^FINAL: SELL \(Today Action Plan\) \u00b7 v2 rule: /.test(p[r + ':16'].t), n + ': each with its own rule as analysis');
-    eq(env.mails.length, 1, n + ': one e-mail'); const text = env.mails[0][0].body; eq(text.split('Sell all 50 sh at the market.').length, 2, n + ': the instruction stands once in it'); eq(text.split('it is given once, not for each lot').length, 2, n); eq(text.split('SIGNAL: ').length, 3, n + ': the analysis of both lots');
+    eq(env.mails.length, 1, n + ': one e-mail'); const text = env.mails[0][0].body; eq(text.split('Sell all 50 sh at the market.').length, 2, n + ': the instruction stands once in it'); eq(text.split('See the single instruction above for this security (ZQA').length, 2, n); ok(!/ZQA.*ZQA/.test(env.mails[0][0].subject), n + ': once in the subject: ' + env.mails[0][0].subject); eq(text.split('SIGNAL: ').length, 3, n + ': the analysis of both lots');
     eq((env.mails[0][0].htmlBody.match(/Sell all 50 sh at the market\./g) || []).length, 1, n + ', html');
     const open = lineOf(p, /^SELL NOW signals open$/)[0].split(':')[0]; eq(p[open + ':14'].t, a.toUpperCase(), n + ': counted once');
   }
@@ -815,7 +820,8 @@ function checkOnce(src) {
   for (const [a, b] of [['ZQD.US', 'ZQD'], ['ZQD', 'ZQD.US'], ['ZQD.US', 'ZQD.US'], ['ZQD-B.US', 'ZQD/B']]) {
     const p = build(src, 't10', { final: buy(a), top10: seats(a, b) }).page(T10), n = a + ' and ' + b;
     eq(Object.keys(p).filter(k => p[k].t === 222).length, 1, n + ': the shares once'); eq(Object.keys(p).filter(k => p[k].t === 27722).length, 1, n + ': the cost once');
-    const second = lineOf(p, /^one order for this security: it stands on the seat of ZQD/); eq(second.length, 1, n + ': the other seat says where'); ok(words(p).some(x => /^BUY 1 TODAY$/.test(x)), n + ': one purchase');
+    const second = lineOf(p, /^one order for this security: it stands on its last seat, below/); eq(second.length, 1, n + ': the other seat says where'); ok(words(p).some(x => /^BUY 1 TODAY$/.test(x)), n + ': one purchase');
+    const at = +Object.keys(p).filter(k => p[k].t === 222)[0].split(':')[0]; ok(+second[0].split(':')[0] < at, n + ': on the last of its seats'); ok(String(p[at + ':2'].t).indexOf(a + ' \u00b7 ') === 0, n + ': under the plan\'s spelling: ' + p[at + ':2'].t); eq(/listed here as/.test(p[at + ':2'].t), a !== b, n + ': the page\'s own beside it');
   }
 }
 
@@ -852,8 +858,59 @@ function checkProven(src) {
   }
 }
 
+/* C21 */
+const brokerSays = (name, qty, extra) => { const c = clone(FIX.ibkr_capture), o = c.json.orders.orders.find(x => /ZQA/.test(x.primary_description)); o.primary_description = name === null ? 'an order' : 'SELL ' + qty + ' ' + name + ' STP 15.00'; o.total_shares_qty = o.remaining_shares_qty = qty; Object.assign(o, extra || {}); return c; };
+function stopsOf(src, a, b, broker, plans, o) {   // the stop cell, the order status and the whole page of two lots of 25
+  const rows = plans.map(s => row(s, 'HOLD', 'Hold; stop 15.00.', 25, '', 15));
+  const env = build(src, 'pd', Object.assign({ final: table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14)].concat(rows)), fetch: dropped(), ledger: twoLots(a, b), capture: broker }, o || {}));
+  const at = () => { const p = env.page(PDV); return Object.keys(p).filter(k => /:1$/.test(k) && (p[k].t === a || p[k].t === b) && /^2[0-9]:|^3[0-9]:/.test(k)).map(k => k.split(':')[0]).map(r => ({ who: p[r + ':1'].t, stop: p[r + ':12'].t, orders: p[r + ':15'].t, exit: p[r + ':16'].t })); };
+  return { env, now: at(), later: () => { env.book.clock.ms = NOON + 1000; return at(); }, all: () => words(env.page(PDV)) };
+}
+const PLACE = /\bplace \d|raise to|no broker stop/;
+function checkBroker(src) {
+  const ledger = ['ZQA-B.US', 'ZQA.B.US', 'ZQA/B.US', 'ZQA-B', 'ZQA.B', 'ZQA/B'], broker = ['ZQA B', 'ZQA.B', 'ZQA-B', 'ZQA/B', 'ZQA B.US'];
+  for (let i = 0; i < ledger.length; i++) for (let j = 0; j < broker.length; j++) {
+    const a = ledger[i], b = ledger[(i + 1 + j) % ledger.length], n = a + ', ' + b + ' and ' + broker[j] + ' at the broker';
+    for (const [x, y] of [[a, b], [b, a]]) for (const [qty, say] of [[50, 'broker 15.00 \u2014 in place'], [25, 'broker 15.00 on 25 of 50 sh only']]) {
+      const v = stopsOf(src, x, y, brokerSays(broker[j], qty), ['ZQA-B.US']); eq(v.now.length, 2, n);
+      for (const r of v.now) ok(r.stop.indexOf(say) > 0 && !PLACE.test(r.stop), n + ', ' + qty + ': ' + r.stop);
+      if (j === 0) for (const r of v.later()) ok(new RegExp('\nbroker 15\\.00' + (qty === 25 ? ' on 25 of 50 sh only' : '') + '$').test(r.stop) && !PLACE.test(r.stop), n + ', ended: ' + r.stop);
+    }
+  }
+  // without file 31 a class after a dot may be an exchange: to verify, never to place; the other spellings are matched all the same
+  for (const [a, b, sure] of [['ZQA-B.US', 'ZQA/B', true], ['ZQA/B', 'ZQA-B.US', true], ['ZQA.B', 'ZQA.B', false]]) for (const r of stopsOf(src, a, b, brokerSays('ZQA B', 25), ['ZQA-B.US'], { fdc: null }).now) {
+    ok(!PLACE.test(r.stop) && (sure ? /broker 15\.00 on 25 of 50 sh only$/ : /a broker order on ZQA B may be of this holding \u2014 verify first$/).test(r.stop), a + ' and ' + b + ' without file 31: ' + r.stop);
+  }
+  // an order of another security covers nothing
+  for (const [mine, other] of [['ZQA.US', 'ZQA B'], ['ZQA-B.US', 'ZQA'], ['ZQA.US', 'ZQAB'], ['ZQA-B.US', 'ZQA.C']]) for (const r of stopsOf(src, mine, mine, brokerSays(other, 50), [mine]).now) ok(/no broker stop \u2014 place 15\.00/.test(r.stop) && /^no orders in/.test(r.orders), mine + ' beside an order on ' + other + ': ' + r.stop);
+  // London and the class L: the broker's QQA.L is the class, and whether it is London's nobody has proven
+  for (const [a, b] of [['ZQA.L', 'ZQA.L.US'], ['ZQA.L.US', 'ZQA.L']]) for (const r of stopsOf(src, a, b, brokerSays('ZQA.L', 25), ['ZQA.L', 'ZQA.L.US']).now) {
+    if (r.who === 'ZQA.L.US') ok(/broker 15\.00 \u2014 in place/.test(r.stop), 'the class: ' + r.stop); else ok(/a broker order on ZQA\.L may be of this holding \u2014 verify first/.test(r.stop) && !PLACE.test(r.stop) && /^VERIFY at the broker/.test(r.orders), 'London: ' + r.stop + ' | ' + r.orders);
+  }
+  // a name that is not read, or none: to verify first, on every holding that it may be of; not when the order is over, and not a purchase
+  for (const [name, says] of [['ZQA WS', 'ZQA WS'], ['ZQA PR A', 'ZQA PR A'], ['ZQA TRAIL', 'ZQA TRAIL'], [null, 'an unnamed share']]) {
+    const v = stopsOf(src, 'ZQA.US', 'ZQA', brokerSays(name, 50), ['ZQA.US']);
+    for (const r of v.now) { ok(r.stop.indexOf('a broker order on ' + says + ' may be of this holding \u2014 verify first') > 0 && !PLACE.test(r.stop), says + ': ' + r.stop); ok(r.orders.indexOf('VERIFY at the broker: an order on ' + says) === 0, r.orders); ok(!/place \d|raise/i.test(r.exit), r.exit); }
+    for (const r of v.later()) ok(/verify first$/.test(r.stop) && !PLACE.test(r.stop), says + ', ended: ' + r.stop);
+    for (const over of [{ order_status: 'CANCELLED' }, { order_status: 'FILLED' }, { side: 'BUY' }]) for (const r of stopsOf(src, 'ZQA.US', 'ZQA', brokerSays(name, 50, over), ['ZQA.US']).now) ok(/no broker stop \u2014 place 15\.00/.test(r.stop), says + ', ' + JSON.stringify(over) + ': ' + r.stop);
+  }
+  // a proven stop beside a doubtful order: verify, whatever the proven one covers
+  const c = brokerSays('ZQA', 25); c.json.orders.orders.push(Object.assign({}, c.json.orders.orders.find(x => /ZQA/.test(x.primary_description)), { primary_description: 'SELL 25 ZQA WS STP 14.00' }));
+  for (const r of stopsOf(src, 'ZQA.US', 'ZQA', c, ['ZQA.US']).now) ok(/ZQA WS may be of this holding \u2014 verify first/.test(r.stop) && !PLACE.test(r.stop) && /matched: SUBMITTED/.test(r.orders), r.stop + ' | ' + r.orders);
+}
+
+/* C22 */
+function checkTicketSeat(src) {
+  const buy = (sym, qty, cost) => table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 18.00.', 50, '', 18), row(sym, 'BUY', 'Buy 222 sh, limit 33.30.', qty, '33.30', 31.3, cost)]);
+  const t = clone(FIX.top10), c = col(t.seat_headers, 'Symbol'); t.seats[1][c] = 'ZQD';
+  const p = build(src, 't10', { final: buy('ZQD.US', 222, 27722), top10: t }).page(T10), at = Object.keys(p).filter(k => p[k].t === 222)[0].split(':')[0];
+  ok(/^ZQD\.US \u00b7 .* \(listed here as ZQD\)\n/.test(p[at + ':2'].t), p[at + ':2'].t);
+  // a purchase without its size or its cost: the words, and no half of a ticket
+  for (const [q, k] of [[222, ''], ['', 27722], [0, 27722], [222, 0]]) { const v = build(src, 't10', { final: buy('ZQD.US', q, k), top10: t }).page(T10); eq(Object.keys(v).filter(x => v[x].t === 222 || v[x].t === 27722).length, 0, 'no half ticket: ' + q + ' / ' + k); eq(lineOf(v, /^the Today Action Plan's order \(its size is on that page\): Buy 222 sh/).length, 1); }
+}
+
 const CHECKS = [['C1', checkOff], ['C2', checkStanding], ['C3', checkEnds], ['C3b', checkElsewhere], ['C4', checkReported], ['C5', checkWrites], ['C5b', checkCut], ['C6', checkInvalid], ['C7', checkNumbers], ['C8', checkMail], ['C9', checkQuiet], ['C10', checkPure],
-  ['C12', checkHeadings], ['C13', checkInstruction], ['C14', checkSpelling], ['C15', checkLastLook], ['C16', checkStopCell], ['C17', checkBuiltWithout], ['C18', checkOnce], ['C19', checkCover], ['C20', checkProven]];
+  ['C12', checkHeadings], ['C13', checkInstruction], ['C14', checkSpelling], ['C15', checkLastLook], ['C16', checkStopCell], ['C17', checkBuiltWithout], ['C18', checkOnce], ['C19', checkCover], ['C20', checkProven], ['C21', checkBroker], ['C22', checkTicketSeat]];
 
 /* the pages as another program reads them (values only), for tests/test_dp2_v14180_feed_guard.py: DP2_PAGES=1 */
 if (process.env.DP2_PAGES) {
@@ -861,7 +918,14 @@ if (process.env.DP2_PAGES) {
   const env = build(NEW, 'both', { final: tableB().map((r, i) => (i === 2 ? row(H2, 'HOLD', 'Hold; stop 14.13.', 6312, '', 14.13) : r)), fetch: dropped() });
   const both = () => ({ pd: grid(env.sheet(PDV)), t10: grid(env.sheet(T10)) }), standing = both();
   setCell(env.book, TAB, 2, 4, 1);
-  console.log(JSON.stringify({ standing, ended: both(), hold: [H1, H2], buy: S2, seats: [S1, S2] }));
+  const ended = both(), tickets = [];
+  for (const [plan, a, b] of [['ZQD.US', 'ZQD.US', 'ZQD'], ['ZQD.US', 'ZQD', 'ZQD.US'], ['ZQD', 'ZQD.US', 'ZQD'], ['ZQD.US', 'ZQD.US', 'ZQD.US'], ['ZQD.US', 'ZQD', 'ZQD'], ['ZQD.US', 'ZQD', null], ['ZQD.US', null, 'zqd'], ['ZQD-B.US', 'ZQD/B', 'ZQD-B'], ['ZQD/B', 'ZQD-B.US', null]]) {
+    const t = clone(FIX.top10), c = col(t.seat_headers, 'Symbol'); if (a) t.seats[1][c] = a; if (b) t.seats[2][c] = b;
+    const e = build(NEW, 't10', { final: table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 18.00.', 50, '', 18), row(plan, 'BUY', 'Buy 222 sh, limit 33.30.', 222, '33.30', 31.3, 27722)]), top10: t });
+    const now = grid(e.sheet(T10)); e.book.clock.ms = NOON + 1000; tickets.push({ plan, listed: [a, b], standing: now, ended: grid(e.sheet(T10)) });
+  }
+  const out = Buffer.from(JSON.stringify({ standing, ended, hold: [H1, H2], buy: S2, seats: [S1, S2], tickets }) + '\n');
+  for (let at = 0; at < out.length;) at += fs.writeSync(1, out, at);   // whole, before the exit: a pipe holds 64 kB
   process.exit(0);
 }
 
@@ -873,9 +937,10 @@ const NAMES = {
   C9: 'the plan asks for nothing: said once, guarded; a holding without a row is named', C10: 'the pure helpers',
   C12: 'a heading twice: no decision, not another one', C13: 'an order without its instruction; the e-mail has the plan\'s words or none', C14: 'one security under two spellings; a class share is another; an unmatched step is shown',
   C15: 'the last look before the e-mail, nine ways', C16: 'the stop cell falls back to the same words for every holding', C17: 'a page built without the decisions reads as one whose decisions have ended',
-  C18: 'one security in several rows: one instruction, one ticket', C19: 'one protective stop covers its shares once', C20: 'a decision goes to a proven identity only; no step is left out in silence'
+  C18: 'one security in several rows: one instruction, one ticket', C19: 'one protective stop covers its shares once', C20: 'a decision goes to a proven identity only; no step is left out in silence',
+  C21: 'the broker\'s orders by a proven name; a doubtful one asks to verify', C22: 'the one ticket on the last seat, under the plan\'s spelling'
 };
-function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 66 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
+function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 81 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
 const digest = () => sha256(JSON.stringify([tableA(), tableB()].map(t => { const e = build(NEW, 'both', { final: t }); return [PDV, T10, CHECK].map(n => e.sheet(n)._state().cells); })));
 const d0 = digest();
 battery('');
@@ -929,11 +994,20 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['a possible double is taken for the same security', [["return !k ? '' : (k === s || /^[A-Z][A-Z0-9]{0,4}(-[A-Z])?\\.US$/.test(k) ? k : s);", 'return k;']], ['C20']],
   ['an instruction for each spelling', [['if (fAct && !acted[posOf(l.symbol)]) {', 'if (fAct) {']], ['C18']],
   ['the instruction for each lot in the e-mail', [['if (items[i].finalOn && told[pos]) L.action', 'if (false) L.action']], ['C18']],
-  ['the ticket on every seat', [["tfr.decision === 'BUY' && ordered.hasOwnProperty(oKey)) {", "tfr.decision === 'BUY' && false) {"]], ['C18']],
-  ['the ticket on every seat of another spelling', [['var oKey = dp2SecKey_(sym) || sym;', 'var oKey = sym;']], ['C18']],
+  ['the ticket on every seat', [["tfr.decision === 'BUY' && lastSeat[dp2SecKey_(sym)] !== i) {", "tfr.decision === 'BUY' && false) {"]], ['C18']],
+  ['the ticket on every seat of another spelling', [["lastSeat[dp2SecKey_(seats[i]['Symbol'])] = i;", "lastSeat[dp2Str_(seats[i]['Symbol'])] = i;"], ["lastSeat[dp2SecKey_(sym)] !== i", 'lastSeat[sym] !== i']], ['C18']],
+  ['half a ticket', [['&& !(tfr.qty > 0 && tfr.cost > 0)) {', '&& false) {']], ['C22', 'C7']],
+  ['the seat under the page\'s own spelling', [['if (tfc.sym) called = tfc.sym;', '']], ['C18', 'C22']],
+  ['the broker\'s first word is the name', [["name = dp2Str_(o.named === undefined ? o.symbol : o.named).trim()", 'name = dp2Str_(o.symbol).trim()']], ['C21']],
+  ['a doubtful order is no order', [['doubt.indexOf(name || \'an unnamed share\') < 0) doubt.push(', 'false) doubt.push(']], ['C21']],
+  ['a finished order is a doubt', [['if (!over && (!name', 'if ((!name']], ['C21']],
+  ['an order of another class is a doubt', [['if (us && k && k !== key) continue;', '']], ['C21']],
+  ['a doubt leaves the broker\'s side known', [['known = ib.ordersKnown && !br.doubt;', 'known = ib.ordersKnown;']], ['C21']],
+  ['the subject names every lot', [['once(sells).map(', 'sells.map(']], ['C18']],
   ['a position for each spelling', [['return fin.on ? (dp2SecKey_(sy) || sy) : sy; }', 'return sy; }']], ['C19', 'C18']],
   ['the words of the fallback hide how little a stop covers', [["(br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on '", "(false ? ' on '"]], ['C19']],
-  ['the cover of a stop for each spelling', [['ck = posOf(lc.symbol), bq = dp2BracketFor_(ib.orders, dp2YahooKey_(spelt[ck]));', 'ck = lc.symbol, bq = dp2BracketFor_(ib.orders, dp2YahooKey_(ck));']], ['C19']],
+  ['the cover of a stop for each spelling', [['ck = posOf(lc.symbol), bq = bracketOf(lc.symbol);', 'ck = lc.symbol, bq = bracketOf(lc.symbol);']], ['C19']],
+  ['the orders by the spelling of the ledger', [['return fin.on ? dp2PosBracket_(ib.orders, sy) : dp2BracketFor_(', 'return dp2BracketFor_(']], ['C21']],
   ['the sixth step goes missing', [['  if (hid) actions.splice(', '  if (false) actions.splice(']], ['C20']],
   ['a sale of an unmatched holding is left out', [['actions = actions.concat(dp2FinLoose_(', '[].concat(dp2FinLoose_(']], ['C14']],
   ['this page\'s own stop asks for a raise', [["+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) +", "+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (x && x.stop > brokerStop ? ' \\u2191 raise' : '') +"]], ['C16']],
