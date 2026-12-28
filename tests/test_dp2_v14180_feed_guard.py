@@ -28,7 +28,7 @@ def test_dp2_v14180_feed_guard_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 28/28"), result.stdout[-2000:]
+    assert result.stdout.rstrip().endswith("PASS 30/30"), result.stdout[-2000:]
 
 
 def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order():
@@ -120,20 +120,11 @@ def test_the_brokers_name_of_a_security_is_the_one_that_ibkr_capture_reads():
     assert len(names) > 5_000 and len(proven) > 400, (len(names), len(proven))
 
 
-def test_the_page_never_takes_an_order_for_more_than_ibkr_capture_does():
-    """dp2BrokerRows_ and dp2PosBracket_ against parse(), _look_alike(), by_security() and sale_doubt() of scripts/ibkr_capture.py, over
-    captures of one to three rows whose fields are drawn from plain and from odd words. Where the page has no doubt, the reader has none
-    either, and both see the same stops and limits, at once and ten days later. Where the page asks to verify it may ask for more."""
-    import datetime as dt
+def drawn_orders(seed, each):
+    """Lists of one to three orders as a capture has them, drawn from plain and from odd words, lists, other types and texts with a line break."""
     import random
 
-    from core.symbols.security import security_key
-    from scripts import ibkr_capture as cap
-
-    node = node_binary()
-    if node is None:
-        pytest.skip("node is not installed")
-    draw = random.Random(149)
+    draw = random.Random(seed)
 
     def pick(plain, odd, rate):
         return draw.choice(odd) if draw.random() < rate else draw.choice(plain)
@@ -143,34 +134,49 @@ def test_the_page_never_takes_an_order_for_more_than_ibkr_capture_does():
         n, px = draw.choice([25, 50, 1250]), draw.choice(["15.00", "14.5", "1,015.00"])
         words = {"STOP": "%s %s" % (draw.choice(["STP", "Stop"]), px), "LIMIT": "%s %s" % (draw.choice(["Limit", "LMT"]), px), "STOP LIMIT": "STP LMT %s 14.00" % px}[kind]
         name = pick(["ZQA B", "ZQA B", "ZQA.B", "ZQA-B", "ZQA/B", "ZQA B.US", "ZQA", "ZQA.US", "ZQAB"], ["ZQA WS", "?", "", "ZQA PR A", "ZQA.C", "2222", "ZQA.", "THE ZQA"], rate)
-        side = pick(["SELL"], ["BUY", "", None, "Sell ", "SHORT", True], rate)
+        side = pick(["SELL"], ["BUY", "", None, "Sell ", "SHORT", True, ["SELL"]], rate)
         text = "%s %s %s" % (pick(["Sell", "SELL"], ["Buy", "Sold", "Bought", "Short", ""], rate), pick([str(n), format(n, ",")], ["40", "5,0", "", str(n) + ".0"], rate), name)
         if draw.random() < 0.4:
             text += " " + pick([words], ["STP 17.00", "TRAIL 3", words + " IOC", words + " GTC", "MARKET", "STP"], rate)
         o = {"order_status": pick(["NEW", "SUBMITTED", "REPLACED", "Pre-Submitted", "PARTIALLY_FILLED", "WORKING"],
-                                  ["PENDING_CANCEL", "PENDING_SUBMIT", "", None, "CANCELLED", "FILLED", "NOT_WORKING", "INACTIVE", "Api Cancelled", "NEW?"], rate),
-             "order_type": pick([kind, kind.replace("STOP", "STP").replace("LIMIT", "LMT"), kind.replace(" ", "_")], ["", None, "TRAIL", "MARKET", "STOP", "LIMIT"], rate),
-             "side": side, "primary_description": text,
+                                  ["PENDING_CANCEL", "PENDING_SUBMIT", "", None, "CANCELLED", "FILLED", "NOT_WORKING", "INACTIVE", "Api Cancelled", "NEW?", ["NEW"], 1], rate),
+             "order_type": pick([kind, kind.replace("STOP", "STP").replace("LIMIT", "LMT"), kind.replace(" ", "_")], ["", None, "TRAIL", "MARKET", "STOP", "LIMIT", ["STP"], {"kind": "STP"}], rate),
+             "side": side, "primary_description": pick([text], [[text], text.replace(" ", "\n", 1), text + "\n", text.replace(" ", "\u00a0"), 7, None], rate / 4),
              "secondary_description": pick(["%s, GTC" % words, "%s GTC" % words, "GTC", "%s, Good Till Canceled" % words],
-                                           ["%s, Day" % words, words, "", None, "%s, CANCELLED" % words, "STP 90, GTC", "GTC IOC", "%s, MARKET, GTC" % words, "%s, Good Till Date" % words], rate),
-             "total_shares_qty": pick([n, str(n)], [None, "", 0, 60, True, "5,0", -n], rate),
-             "remaining_shares_qty": pick([n, str(n)], [None, "", 0, 60, 10, "x"], rate), "order_time": "2026-11-02T06:00:00Z"}
+                                           ["%s, Day" % words, words, "", None, "%s, CANCELLED" % words, "STP 90, GTC", "GTC IOC", "%s, MARKET, GTC" % words, "%s, Good Till Date" % words, [words, "GTC"], "%s\nGTC" % words, "%s, GTC\n" % words, "%s\rGTC" % words, True], rate),
+             "total_shares_qty": pick([n, str(n)], [None, "", 0, 60, True, "5,0", -n, [n], {}], rate),
+             "remaining_shares_qty": pick([n, str(n)], [None, "", 0, 60, 10, "x", [n], str(n) + "\n0"], rate), "order_time": "2026-11-02T06:00:00Z"}
         if draw.random() < 0.6:
             o["cum_shares_qty"] = pick([0, "0"], [10, 60, "", None, n], rate)
         if kind != "STOP" and draw.random() < 0.7:
-            o["limit_price"] = pick(["14.00" if kind == "STOP LIMIT" else px, "14" if kind == "STOP LIMIT" else px], ["13", 0, "5,5", -1, ""], rate)
+            o["limit_price"] = pick(["14.00" if kind == "STOP LIMIT" else px, "14" if kind == "STOP LIMIT" else px], ["13", 0, "5,5", -1, "", [px], True], rate)
         elif draw.random() < 0.2:
             o["limit_price"] = pick([None, "", 0], ["14"], rate)
-        for field, rate_of, values in (("order_id", 0.85, [808, 809, "0808", 810, 811, 0]), ("perm_id", 0.3, [7, 8, "7"]), ("permanent_id", 0.1, [7, 9]), ("client_id", 0.3, [0, 3])):
+        for field, rate_of, values in (("order_id", 0.85, [808, 809, "0808", 810, 811, 0] + ([[809], True, "8 08", 809.5] if rate else [])), ("perm_id", 0.3, [7, 8, "7"]), ("permanent_id", 0.1, [7, 9]), ("client_id", 0.3, [0, 3] + ([[3]] if rate else []))):
             if draw.random() < rate_of:
                 o[field] = draw.choice(values)
         return {k: v for k, v in o.items() if not (v is None and draw.random() < 0.5)}
 
-    captures = [[order(rate) for _ in range(draw.choice([1, 1, 2, 3]))] for rate in (0.0, 0.03, 0.08, 0.2) for _ in range(6_000)]
+    return [[order(rate) for _ in range(draw.choice([1, 1, 2, 3]))] for rate in (0.0, 0.03, 0.08, 0.2) for _ in range(each)]
+
+
+def test_the_page_never_takes_an_order_for_more_than_ibkr_capture_does():
+    """dp2BrokerRows_ and dp2PosBracket_ against parse(), _look_alike(), by_security() and sale_doubt() of scripts/ibkr_capture.py, over
+    captures of one to three rows whose fields are drawn from plain and from odd words, lists, other types and texts with a line break. Where the page has no doubt, the reader has none
+    either, and both see the same stops and limits, at once and ten days later. Where the page asks to verify it may ask for more."""
+    import datetime as dt
+
+    from core.symbols.security import security_key
+    from scripts import ibkr_capture as cap
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    captures = drawn_orders(149, 6_000)
     holdings = ["ZQA-B.US", "ZQA/B", "ZQA.US", "ZQA"]
     code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}}};vm.createContext(c);"
             "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
-            "const out=%s.map(os=>{const rows=c.dp2BrokerRows_(os.map(o=>({raw:o,placed:''})));return %s.map(h=>{const b=c.dp2PosBracket_(rows,h);return [b.doubt,b.stop,b.stopQty,b.tp,b.tpQty];});});"
+            "const out=%s.map(os=>{const ib={sales:c.dp2BrokerRows_(os),held:{},there:null};return %s.map(h=>{const b=c.dp2PosBracket_(ib,h);return [b.doubt,b.stop,b.stopQty,b.tp,b.tpQty];});});"
             "const text=Buffer.from(JSON.stringify(out));for(let at=0;at<text.length;)at+=fs.writeSync(1,text,at);") % (json.dumps(captures), json.dumps(holdings))
     done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=240)
     assert done.returncode == 0, done.stderr[-2000:]
@@ -196,6 +202,132 @@ def test_the_page_never_takes_an_order_for_more_than_ibkr_capture_does():
                 limits = whole["limits"].get(key) or []                  # a price of None: the reader takes a limit from its own field alone
                 assert sum(q for _, q in limits) == tp_qty and (any(px in (tp, None) for px, _ in limits) if limits else tp is None), (holding, orders, limits, tp, tp_qty)
     assert covered > 20_000 and asked > 20_000 and clean > 60_000, (covered, asked, clean)
+
+
+def test_a_capture_that_ibkr_capture_does_not_read_is_none_for_the_page():
+    """dp2CaptureWhy_ against parse(): the schema, the time and its zone, the time of the file, the balances and the two lists. A capture that
+    the reader refuses proves nothing on the page either, and one that it reads is read (beside the ages, which are the page's own test)."""
+    import copy
+    import datetime as dt
+
+    from scripts import ibkr_capture as cap
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    plain = {"schema": cap.SCHEMA, "captured_at": "2026-11-02T05:41:00Z", "balances": {"balances": [{"currency": "USD", "cash_balance": 1.0, "settled_cash": 1.0}]},
+             "positions": {"positions": [{"contract_description": "ZQA", "position": 50}]}, "orders": {"orders": []}}
+    minute = int(dt.datetime(2026, 11, 2, 5, 41, tzinfo=dt.timezone.utc).timestamp() * 1000)
+    cases = [(plain, None), (plain, minute + 599_000), (plain, minute + 601_000), (plain, minute - 601_000), (None, None), ([], None), ("x", None)]
+
+    def but(path, value, drop=False):
+        c = copy.deepcopy(plain)
+        at = c
+        for k in path[:-1]:
+            at = at[k]
+        if drop:
+            del at[path[-1]]
+        else:
+            at[path[-1]] = value
+        cases.append((c, None))
+    for t in ("2026-11-02T05:41:00+00:00", "2026-11-02T08:41:00+03:00", "2026-11-02T05:41:00.123456789Z", "2026-11-02T06:28:00Z", "2026-11-02T06:30:00Z", "2026-11-02T07:41:00Z", "2026-11-02T05:41:00", "2026-11-02 05:41:00Z",
+              "2026-02-30T05:41:00Z", "2026-13-02T05:41:00Z", "2026-11-02T25:41:00Z", "2026-11-02T05:61:00Z", "2026-11-02T05:41Z", "2026-11-02T05:41:00z", "2026-11-02T05:41:00+0300", " 2026-11-02T05:41:00Z ", "", "x", None, 0, minute, [plain["captured_at"]], True):
+        but(["captured_at"], t)
+    for v in ("tfb.ibkr-capture/v2", "", None, 1, [cap.SCHEMA]):
+        but(["schema"], v)
+    for v in (None, [], {}, "x", {"balances": None}, {"balances": {}}, {"balances": []}, {"balances": [{"currency": "EUR", "cash_balance": 5}]}, {"balances": [{"currency": "USD"}]}, {"balances": [{"currency": "usd", "settled_cash": "1,000.5"}]},
+              {"balances": [{"currency": "BASE", "cash_balance": 5}]}, {"balances": [{"currency": "USD", "cash_balance": 5}, {"currency": "EUR", "cash_balance": 0.004}]}, {"balances": [{"currency": "USD", "cash_balance": 5}, {"currency": "SAR", "cash_balance": "-7"}]},
+              {"balances": [{"currency": "USD", "cash_balance": "x"}]}, {"balances": [{"currency": "USD", "cash_balance": True}]}):
+        but(["balances"], v)
+    for part in ("positions", "orders"):
+        but([part], None, True)
+        but([part, part], None, True)
+        for v in (None, [], {}, "x", 0):
+            but([part], v)
+            but([part, part], v)
+    now = dt.datetime(2026, 11, 2, 6, 24, tzinfo=dt.timezone.utc)
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:d=>new Date(d.getTime()-5*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
+            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
+            "console.log(JSON.stringify(%s.map(([j,t])=>c.dp2CaptureWhy_(vm.runInContext('('+JSON.stringify({ok:true,json:j,createdMs:t})+')',c),%d))));" % (json.dumps(cases), int(now.timestamp() * 1000)))
+    done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    read = refused = 0
+    for (capture, created), why in zip(cases, json.loads(done.stdout)):
+        ours = cap.parse(capture, None if created is None else dt.datetime.fromtimestamp(created / 1000, dt.timezone.utc), now)
+        assert ours["ok"] == (why == ""), (capture, created, ours["reason"], why)
+        read, refused = read + (why == ""), refused + (why != "")
+    assert read >= 8 and refused >= 45, (read, refused)
+
+
+def test_where_the_plan_would_ask_to_check_first_the_page_does():
+    """A capture may be newer than the decisions. Here the plan's own functions judge the drawn captures - apply_capture(), sales_there() and the
+    shares at IBKR for a holding, the orders and shares that touch a pick - and wherever they find something to check before a sale, a hold or a
+    purchase, dp2FinBroker_ has put the verification before that step."""
+    import datetime as dt
+
+    from scripts import ibkr_capture as cap
+    from scripts import today_action_plan as tap
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    places = [[["ZQA B", 50], ["ZQA", 50]], [["ZQA B", 50], ["ZQA", 50]], [["ZQA B", 50], ["ZQA", 50]], [["ZQA B", 25], ["ZQA B", 25], ["ZQA", 50.0]], [["ZQA B", 40], ["ZQA", "50"]], [["ZQA", 50]], [["ZQA B", 50], ["ZQA", 0]], [["ZQA B", 50], ["ZQA", 50], ["ZQAB", 5]]]
+    sent = [{"schema": cap.SCHEMA, "captured_at": "2026-11-02T06:00:00Z", "balances": {"balances": [{"currency": "USD", "cash_balance": 1.0}]},
+             "positions": {"positions": [{"contract_description": n, "position": q} for n, q in places[i % len(places)]]}, "orders": {"orders": orders if i % 9 else []}}
+            for i, orders in enumerate(drawn_orders(150, 2_500))]
+    steps = [("ZQA-B.US", "SELL", "Sell all 50 shares.", 50), ("ZQA.US", "HOLD", "Hold; stop 15.00.", 50), ("ZQAB.US", "BUY", "Buy 5 shares with a limit between 1.00 and 2.00; place the stop at 0.50.", 5)]
+    now = dt.datetime(2026, 11, 2, 6, 24, tzinfo=dt.timezone.utc)
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:d=>new Date(d.getTime()-5*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
+            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);vm.runInContext('Date.now=()=>%d',c);const steps=%s;"
+            "const out=%s.map(j=>{const rows={};steps.forEach(([s,d,t,q])=>{rows[s]={decision:d,todo:t,qty:q};});"
+            "const fin=c.dp2FinBroker_({on:true,ok:true,rows},{cap:{ok:true,json:j,createdMs:null}},[{symbol:'ZQA/B',shares:20},{symbol:'ZQA-B.US',shares:30},{symbol:'ZQA',shares:50}]);"
+            "return steps.map(([s,d,t])=>{const w=fin.rows[s].todo;return w===t?0:w.indexOf('VERIFY AT IBKR FIRST (')===0&&w.endsWith('). Then: '+t)?1:2;});});"
+            "console.log(JSON.stringify(out));") % (int(now.timestamp() * 1000), json.dumps(steps), json.dumps(sent))
+    done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=240)
+    assert done.returncode == 0, done.stderr[-2000:]
+    asked, free = [0, 0, 0], [0, 0, 0]
+    for capture, page in zip(sent, json.loads(done.stdout)):
+        read = cap.parse(capture, None, now)
+        assert read["ok"], read["reason"]
+        held = [{"symbol": s, "qty": 50, "action": d, "stop": 15.0} for s, d, _t, _q in steps[:2]]
+        seen = tap.apply_capture(held, {"is_today": True, "picks": [{"symbol": "ZQAB.US", "status": "OPEN", "qty": 5}]}, read, 30.0, now)
+        assert seen["used"]
+        checks = [bool(not h["at_broker"] or abs(h["broker_qty"] - 50) > 1e-6 or tap.sales_there(h, h["action"] == "SELL")) for h in held]
+        checks.append(bool("ZQAB.US" in seen["open_orders"] or seen["maybe_buys"].get("ZQAB.US") is not None or seen["unsure_buys"].get("ZQAB.US") or seen["stop_doubts"].get("ZQAB.US")
+                           or seen["bare_sales"].get("ZQAB.US") or seen["listed_sales"].get("ZQAB.US", 0) > 0 or read["positions"].get("ZQAB.US")))
+        for n, (first, said) in enumerate(zip(checks, page)):
+            assert said != 2 and (said == 1 or not first), (steps[n][:2], capture["orders"], capture["positions"])
+            asked[n], free[n] = asked[n] + said, free[n] + (said == 0)
+    assert min(asked) > 1_000 and min(free) > 1_000, (asked, free)
+
+
+def test_only_the_plans_two_plain_sentences_ask_for_nothing():
+    """The page says that the plan asks for no action on a holding only when dp2FinalAction_ knows the plan's words as one of two plain
+    sentences. Here the words come from the plan's own _holding_decision(), for every action, cover, limit and doubt."""
+    from scripts import today_action_plan as tap
+
+    node = node_binary()
+    if node is None:
+        pytest.skip("node is not installed")
+    said = {}
+    for act in ("HOLD", "RAISE STOP", "SELL", "TAKE PROFIT", "REVIEW", "NO RULE"):
+        for qty in (50, 1):
+            for cover, at in ((None, None), (0, None), (25, 15.0), (50, 15.0), (50, 15.02), (100, 15.0), (100, 15.02)):
+                for limits in ([], [(22.0, 50.0)]):
+                    for unsure in ([], [(14.0, 25.0, "its status reads PENDING_CANCEL")]):
+                        h = {"symbol": "ZQA.US", "action": act, "qty": qty, "stop": 1015.0 if act == "RAISE STOP" and qty == 1 else 15.0, "broker_cover": cover, "broker_stop": at if qty > 1 or at is None else 1015.02,
+                             "broker_limits": limits, "broker_unsure": unsure}
+                        dec, words = tap._holding_decision(h)
+                        quiet = dec == "HOLD" and (act == "HOLD" and tap.over_stopped(h) == 0 or act == "RAISE STOP" and tap.raise_covered(h) and not tap.sale_first(h, False))
+                        said[(dec, words)] = said.get((dec, words), quiet)
+                        assert said[(dec, words)] == quiet, words
+    code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}}};vm.createContext(c);vm.runInContext(fs.readFileSync('apps_script/27_Decision_Pages_v2.gs','utf8'),c);"
+            "console.log(JSON.stringify(%s.map(([d,t])=>c.dp2FinalAction_('ZQA.US',{decision:d,todo:t})===null)));" % json.dumps(list(said)))
+    done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    wrong = [(words, quiet) for ((_, words), quiet), null in zip(said.items(), json.loads(done.stdout)) if quiet != null]
+    assert not wrong, wrong[:6]
+    assert sum(said.values()) >= 3 and len(said) >= 25, (sum(said.values()), len(said))
 
 
 @pytest.mark.parametrize("files", [("31_Final_Decision_Column.gs", "27_Decision_Pages_v2.gs"), ("27_Decision_Pages_v2.gs",)], ids=["with file 31", "without file 31"])
