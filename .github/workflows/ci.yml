@@ -4,6 +4,8 @@
 # ============================================================================
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
+# v1.1.239: lean-unit timeout-minutes 30 -> 45. The list grew: 19 to 25 minutes on 27 Dec, and on 28 Dec one slow runner was cut at 30.2 minutes with no test
+# failed (run 52203542246), so the required verdict went red on a clock, as in 1.1.233. No test, step or verdict changes.
 # v1.1.238: run tests/test_calendar_attempts.py and the reviewer's tests/test_attempt_review_0ee57970.py, _b30e26fd.py, _eaf15b1a.py, _ef43203f.py and _3b824b62.py with them (scripts/run_calendar_sync.py 1.3.7,
 # scripts/plan_publication.py 1.1.2, scripts/daily_plan.py 1.40.1, scripts/decision_receipt.py 1.0.5).
 # v1.1.237: run tests/test_dividend_evidence.py and the reviewer's tests/test_dividend_review_10c21c5a.py, _5bdf9f08.py, _577ef970.py, _d5b16476.py, _4872a6e5.py, _47d06934.py, _b989a776.py and _334dd86e.py with them (scripts/daily_plan.py 1.40.0 [DIVIDEND-EVIDENCE], scripts/run_calendar_sync.py 1.3.6,
@@ -2291,7 +2293,7 @@ jobs:
   lean-unit:
     name: 🧪 Decision-layer suites (lean)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30   # v1.1.233: 20 cut the job with every test passed when a runner took 19 minutes over the pytest list
+    timeout-minutes: 45   # v1.1.239: 30 cut a slow runner; v1.1.233: 20 cut the job with every test passed when a runner took 19 minutes over the pytest list
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
