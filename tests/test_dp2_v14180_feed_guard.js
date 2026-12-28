@@ -417,7 +417,7 @@ function checkOracle() {
   deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
   const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
   const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
-  eq(added.length, 251, 'lines new or changed');
+  eq(added.length, 253, 'lines new or changed');
   let nonAscii = 0;
   for (const l of added) {
     if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
@@ -822,12 +822,14 @@ function checkOnce(src) {
 /* C19 */
 function checkCover(src) {
   const held = table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 15.00.', 50, '', 15)]);
-  const view = (a, b, qty) => { const p = build(src, 'pd', { final: held, fetch: dropped(), ledger: twoLots(a, b), capture: stopFor(qty) }).page(PDV);
+  const view = (a, b, qty, fdc) => { const p = build(src, 'pd', { final: held, fdc, fetch: dropped(), ledger: twoLots(a, b), capture: stopFor(qty) }).page(PDV);
     return lineOf(p, /^zqa(\.us)?$/i).filter(k => /:1$/.test(k)).map(k => k.split(':')[0]).map(r => [p[r + ':12'].t, p[r + ':15'].t, p[r + ':16'].t]).concat([words(p).filter(x => /quantity$|^\d\. |lot\(s\)|^pass$/.test(x)).map(x => x.replace(/ZQA(\.US)?/gi, 'ZQA'))]); };
   const same = view('ZQA.US', 'ZQA.US', 25); eq(same.length, 3, 'two lots');
   for (const v of same.slice(0, 2)) ok(/broker 15\.00 on 25 of 50 sh only/.test(v[0]), 'one stop for 25 of 50: ' + v[0]);
   for (const [a, b] of [['ZQA.US', 'ZQA'], ['ZQA', 'ZQA.US']]) deq(view(a, b, 25), same, a + ' and ' + b + ': as under one spelling');
   const full = view('ZQA.US', 'ZQA', 50); for (const v of full.slice(0, 2)) ok(/broker 15\.00 \u2014 in place/.test(v[0]), 'a stop for all 50: ' + v[0]); deq(full, view('ZQA.US', 'ZQA.US', 50));
+  // without file 31 no decision is shown, and the lots are one position all the same
+  const bareOne = view('ZQA.US', 'ZQA.US', 25, null); for (const v of bareOne.slice(0, 2)) ok(/^DECISION UNAVAILABLE .*\n.* v2 rule, analysis\nbroker 15\.00 on 25 of 50 sh only$/s.test(v[0]), 'the fact stays: ' + v[0]); for (const [a, b] of [['ZQA.US', 'ZQA'], ['ZQA', 'ZQA.US']]) deq(view(a, b, 25, null), bareOne, a + ' and ' + b + ', without file 31');
 }
 
 /* C20 */
@@ -895,7 +897,7 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the Exit signal without a guard', [['decision = dp2FinT_(fin, fc.text, fc.off);', 'decision = fc.text;']], ['C5']],
   ['the stop of record without a guard', [['dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF', 'dynTxt = true ? (fc.row && fc.row.stop ? dp2Fmt_(fc.row.stop, 2) + \' stop of record\' : ownStop) : !dp2FinLive_(fin) ? DP2_FIN_OFF']], ['C5']],
   ['the plan\'s actions without a guard', [['acted[posOf(l.symbol)] = true; fAct.fin = true; actions.push(fAct);', 'acted[posOf(l.symbol)] = true; actions.push(fAct);']], ['C5']],
-  ['"asks for no action" without a guard', [['actions.push({ p: 2, fin: true, t: dp2FinQuiet_(', 'actions.push({ p: 2, t: dp2FinQuiet_('], ['!actions.some(function (a) { return a.fin; })', '!actions.some(function (a) { return a.fin || /SELL|raise/.test(a.t); })']], ['C4']],
+  ['"asks for no action" without a guard', [['actions.push({ p: 2, fin: true, quiet: true, t: dp2FinQuiet_(', 'actions.push({ p: 2, t: dp2FinQuiet_('], ['!actions.some(function (a) { return a.fin; })', '!actions.some(function (a) { return a.fin || /SELL|raise/.test(a.t); })']], ['C4']],
   ['no line when nothing is asked', [['if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; }))', 'if (false)']], ['C9']],
   ['a holding without a row is not named', [["(miss.length ? ' It has no decision for ' + miss.join(', ') + '.' : '')", "''"]], ['C9']],
   ['the open sales without a guard', [["dp2FinT_(fin, (function () { var n = [];", "dp2FinT_(null, (function () { var n = [];"]], ['C4']],
@@ -930,10 +932,11 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the ticket on every seat', [["tfr.decision === 'BUY' && ordered.hasOwnProperty(oKey)) {", "tfr.decision === 'BUY' && false) {"]], ['C18']],
   ['the ticket on every seat of another spelling', [['var oKey = dp2SecKey_(sym) || sym;', 'var oKey = sym;']], ['C18']],
   ['a position for each spelling', [['return fin.on ? (dp2SecKey_(sy) || sy) : sy; }', 'return sy; }']], ['C19', 'C18']],
+  ['the words of the fallback hide how little a stop covers', [["(br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on '", "(false ? ' on '"]], ['C19']],
   ['the cover of a stop for each spelling', [['ck = posOf(lc.symbol), bq = dp2BracketFor_(ib.orders, dp2YahooKey_(spelt[ck]));', 'ck = lc.symbol, bq = dp2BracketFor_(ib.orders, dp2YahooKey_(ck));']], ['C19']],
   ['the sixth step goes missing', [['  if (hid) actions.splice(', '  if (false) actions.splice(']], ['C20']],
   ['a sale of an unmatched holding is left out', [['actions = actions.concat(dp2FinLoose_(', '[].concat(dp2FinLoose_(']], ['C14']],
-  ['this page\'s own stop asks for a raise', [["+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) :", "+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (x && x.stop > brokerStop ? ' \\u2191 raise' : '') :"]], ['C16']],
+  ['this page\'s own stop asks for a raise', [["+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) +", "+ ') v2 rule, analysis' : '\\u2014') + '\\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (x && x.stop > brokerStop ? ' \\u2191 raise' : '') +"]], ['C16']],
   ['a holding without a stop of record keeps its own words', [["dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(", "!(fc.row && fc.row.stop) ? ownStop : dp2FinT_(fin, dp2StopOfRecordText_("]], ['C16']],
   ['no open sales when nothing is known', [["fin.on && !dp2FinLive_(fin) ? 'DECISION UNAVAILABLE' : dp2FinT_(fin, (function ()", 'dp2FinT_(fin, (function ()']], ['C17']],
   ['the chip of the engine when there is no decision', [['if (today || unav) dp2Header_(', 'if (today) dp2Header_(']], ['C17']],

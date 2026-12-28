@@ -3031,9 +3031,11 @@ function dp2FinalOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_(DP2
 /* PURE (v1.4.18): the one name of a security, by which a decision is given to a row; '' = a spelling that is matched to nothing. File
  * 31's fdcSecurity_ tells possible doubles, which is wider than being the same: two spellings are one security here only when it is
  * proven - a US ticker with .US or without, and its class of ONE letter after a dash, a dot or a stroke (QQA/B is QQA-B.US). Any
- * other spelling, a longer class too (QQA/WS, QQA-WS.US), is matched to itself alone. Held to core/symbols/security.py by a test. */
+ * other spelling, a longer class too (QQA/WS, QQA-WS.US), is matched to itself alone. Held to core/symbols/security.py by a test.
+ * Without file 31 (no decision is shown then, but the lots of a position are still counted together) a class after a dot is not read. */
 function dp2SecKey_(sym) {
-  var s = dp2Str_(sym).trim().toUpperCase(), k = typeof fdcSecurity_ === 'function' ? fdcSecurity_(s) : s;
+  var s = dp2Str_(sym).trim().toUpperCase(), m = /^([A-Z][A-Z0-9]{0,4})(?:[-\/]([A-Z]))?(?:\.US)?$/.exec(s);
+  var k = typeof fdcSecurity_ === 'function' ? fdcSecurity_(s) : (m ? m[1] + (m[2] ? '-' + m[2] : '') + '.US' : s);
   return !k ? '' : (k === s || /^[A-Z][A-Z0-9]{0,4}(-[A-Z])?\.US$/.test(k) ? k : s);
 }
 /* PURE: Final_Decisions values, checked before by file 31 (fdcFeed_) -> { ok, at 'yyyy-MM-dd HH:mm', why, rows: { SYMBOL: { decision,
@@ -5085,7 +5087,7 @@ function buildPortfolioDecisionV2() {
       else { sig.alert = false; sig.advisory = false; }
       var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct && !acted[posOf(l.symbol)]) { acted[posOf(l.symbol)] = true; fAct.fin = true; actions.push(fAct); }   // v1.4.18: one instruction a security, whatever its lots
       // v1.4.18 [FEED-GUARD]: this page's own stop is analysis and asks for nothing; every holding falls back to the same words
-      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) : (!ib.ordersKnown ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
+      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') : (!ib.ordersKnown ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
       dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, ib.ordersKnown, br.lastStop, x ? x.stop : null,
           { covered: ib.ordersKnown ? br.stopQty : null, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
     }
@@ -5096,7 +5098,7 @@ function buildPortfolioDecisionV2() {
   var unfundedAct = dp2UnfundedAction_(alloc);
   if (unfundedAct && !fin.on) actions.push(unfundedAct);   // v1.4.0: funding plans are the Top 10 page's analysis
   actions = actions.concat(dp2FinLoose_(fin, exitItems.map(function (it) { return it.symbol; }), fi.map(function (f) { return f.symbol; })));   // v1.4.18 [FEED-GUARD]
-  if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; })) actions.push({ p: 2, fin: true, t: dp2FinQuiet_(fin, exitItems.map(function (it) { return it.symbol; })) });   // v1.4.18 [FEED-GUARD]: that nothing is asked is a decision too
+  if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; })) actions.push({ p: 2, fin: true, quiet: true, t: dp2FinQuiet_(fin, exitItems.map(function (it) { return it.symbol; })) });   // v1.4.18 [FEED-GUARD]: that nothing is asked is a decision too
   if (fin.on && !fin.ok) actions.unshift({ p: 0, t: 'Final decisions not available (' + fin.why + '): take orders from the Today_Action_Plan page only; nothing on this page is an order.' });   // v1.4.0
   for (i = 0; i < fi.length; i++) {
     var f = fi[i];
@@ -5176,7 +5178,7 @@ function buildPortfolioDecisionV2() {
   row = dp2Section_(sh, row, 1, 9, 'ACTIONS TODAY — what is actually asked of the operator', 'Generated from the rules on this page; at most five.');
   dp2Section_(sh, row - 2, 10, 16, 'LIMITS AND GATES', 'Pass / fail against the panel caps and the chain.');
   var actTop = row;
-  var maxA = Math.min(5, actions.length), hid = actions.slice(maxA).filter(function (a) { return a.fin; }).length;
+  var maxA = Math.min(5, actions.length), hid = actions.slice(maxA).filter(function (a) { return a.fin && !a.quiet; }).length;
   if (hid) actions.splice(maxA++, 0, { p: 9, fin: true, t: hid + ' more step(s) of the Today Action Plan do not fit here: read all of them on its page.' });   // v1.4.18: a step is never left out in silence
   for (i = 0; i < maxA; i++) { dp2Line_(sh, row + i, actions[i].fin ? dp2FinT_(fin, (i + 1) + '. ' + actions[i].t, (i + 1) + '. ' + DP2_FIN_OFF + ' (the decisions of ' + fin.at + ' are no longer current)') : (i + 1) + '. ' + actions[i].t, { c1: 1, c2: 9, size: 9.5, color: DP2C.ink, bg: DP2C.surface, height: 44 }); }
   var maxEq = 0; for (var s2 in secMap) if (secMap.hasOwnProperty(s2)) maxEq = Math.max(maxEq, secMap[s2]);

@@ -60,7 +60,8 @@ def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order(
     assert tap.align_holdings(holdings, {"read": False}, held, 1.0) == []
 
 
-def test_a_decision_goes_from_one_spelling_to_another_only_where_core_symbols_security_says_the_same():
+@pytest.mark.parametrize("files", [("31_Final_Decision_Column.gs", "27_Decision_Pages_v2.gs"), ("27_Decision_Pages_v2.gs",)], ids=["with file 31", "without file 31"])
+def test_a_decision_goes_from_one_spelling_to_another_only_where_core_symbols_security_says_the_same(files):
     """dp2SecKey_ gives a decision to a row that spells the security another way. File 31's fdcSecurity_ only tells possible doubles
     (it may be too wide); here every pair of spellings that is taken for one security must be one by security_key() too."""
     from core.symbols.normalize import EXCHANGE_SUFFIXES
@@ -70,14 +71,16 @@ def test_a_decision_goes_from_one_spelling_to_another_only_where_core_symbols_se
     if node is None:
         pytest.skip("node is not installed")
     same = [("ZQA", "ZQA.US"), ("zqa", "ZQA.US"), ("ZQA/B", "ZQA-B.US"), ("ZQA/B.US", "ZQA-B.US"), ("ZQA.B", "ZQA-B"), ("ZQA.B.US", "ZQA/B")]
+    if len(files) == 1:
+        same = same[:4]                      # a class after a dot may be an exchange: file 31 has the list
     other = [("ZQA/WS", "ZQA-WS.US"), ("ZQA/AA.US", "ZQA-AA.US"), ("ZQAB.US", "ZQA-B.US"), ("ZQA.L", "ZQA-L.US"), ("ZQA", "ZQA-B")]
     tickers = ["ZQA", "ZQAB", "Q", "QQ1", "ZQABC", "ZQABCD", "NG", "PL", "LINK", "BTC", "GC", "EUR", "DJI", "2222", "0440", "US", "NYSE"]
     classes = ["", *(sign + c for sign in "-./ " for c in ("A", "B", "C", "F", "K", "L", "N", "P", "V", "X", "AA", "WS", "WT", "RT", "UN", "PR", "PRC", "USD", "US", "EUR", "BTC"))]
     venues = ["", ".US", ".PRC", ".INDX", ".CC", ".IS", ".LS", ".X", ".PK", ".STOCK", ".ETF", "=F", *sorted(EXCHANGE_SUFFIXES)]
     words = sorted({w for pair in same + other for w in pair} | {b + t + c + v for b in ("", "NYSE:", "LSE:", "COMM:", "^") for t in tickers for c in classes for v in venues})
     code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}}};vm.createContext(c);"
-            "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
-            "console.log(JSON.stringify(%s.map(w=>c.dp2SecKey_(w))));" % json.dumps(words))
+            "for(const f of %s)vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
+            "console.log(JSON.stringify(%s.map(w=>c.dp2SecKey_(w))));" % (json.dumps(files), json.dumps(words)))
     done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     said = dict(zip(words, json.loads(done.stdout)))
@@ -90,4 +93,4 @@ def test_a_decision_goes_from_one_spelling_to_another_only_where_core_symbols_se
     crossed = {k: v for k, v in groups.items() if len(v) > 1}
     wrong = {k: {w: security_key(w) for w in v} for k, v in crossed.items() if len({security_key(w) for w in v}) > 1}
     assert not wrong, dict(list(wrong.items())[:12])
-    assert len(words) > 50_000 and len(crossed) > 60 and sum(map(len, crossed.values())) > 250, (len(words), len(crossed), sum(map(len, crossed.values())))
+    assert len(words) > 50_000 and len(crossed) > 60 and sum(map(len, crossed.values())) > 150, (len(words), len(crossed), sum(map(len, crossed.values())))
