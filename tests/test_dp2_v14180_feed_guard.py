@@ -28,7 +28,7 @@ def test_dp2_v14180_feed_guard_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 15/15"), result.stdout[-2000:]
+    assert result.stdout.rstrip().endswith("PASS 21/21"), result.stdout[-2000:]
 
 
 def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order():

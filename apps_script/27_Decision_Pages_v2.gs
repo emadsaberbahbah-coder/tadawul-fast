@@ -10,7 +10,11 @@
  *          the next build, whatever the table said meanwhile. Now:
  *            - the decisions are read and checked by 31_Final_Decision_Column 1.7.0 itself (fdcReadSource_, fdcFeed_): one
  *              rule for every page, no copy of it here. Without that file, or with an older one, the pages say so and name
- *              no decision. PASTE FILE 31 FIRST. Its limit FDC_STALE_H counts; DP2_FINAL_MAX_H is no longer read.
+ *              no decision. PASTE FILE 31 FIRST. Its limit FDC_STALE_H counts; DP2_FINAL_MAX_H is no longer read. On top of
+ *              it: Symbol, Decision and Do today are the columns A:C that it checks, and a heading that is read here twice, a
+ *              BUY or a SELL without its instruction, or a number that is none withholds the whole table.
+ *            - a decision belongs to a SECURITY (fdcSecurity_): QQA and QQA.US are one share, QQA-B.US is another. A sale of
+ *              a holding that this page cannot match to a row of its own is shown as such, never passed over.
  *            - every text and number that rests on the decisions is a formula that shows it only while 31's check tab
  *              (_Decision_Check) says CURRENT and holds the very copy that this build has read (fdcGuards_): the chips, the
  *              lines of TODAY'S DECISIONS with their counts, a seat's status, Alloc SAR, Buy qty, Risk SAR and gain of a
@@ -21,11 +25,16 @@
  *              rule, the seats, the engine's sizing as analysis, the broker's orders.
  *            - the colours go with the words: one rule of the page greys every cell that reads UNAVAILABLE, a second one the
  *              cells whose colour alone said BUY or SELL.
- *            - a SELL e-mail goes out only when the table, read again inside the alert lock right before sending, is still
- *              the one of the build and still valid; one that is held back uses up no cooldown.
+ *            - this page's own stop is analysis and asks for nothing while the final decisions are on; every holding falls
+ *              back to the same words, with a stop of record, without one, or without a row. A page that is BUILT without the
+ *              decisions reads as one whose decisions have ended (chip, engine tile, ALL QUALIFIED, SELL NOW signals open).
+ *            - a SELL e-mail goes out only when the table, read again inside the alert lock right before the sending, is
+ *              still valid and the one of the build, file 31's check tab holds that copy and says CURRENT, and the clock
+ *              after those reads is before its end; one that is held back uses up no cooldown. It carries the plan's words or
+ *              none, never this page's own order.
  *          With DP2_FINAL = off the pages are the 1.4.17 ones, cell for cell. No seat, size, gate, stop, ledger or status
- *          changes. Added: dp2FinLit_, dp2FinLive_, dp2FinT_, dp2FinN_, dp2FinQuiet_, dp2FinOffRule_, dp2FinInk_,
- *          dp2FinStill_, dp2Put_, dp2FinalVerdict_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
+ *          changes. Added: dp2SecKey_, dp2FinRow_, dp2FinLit_, dp2FinLive_, dp2FinT_, dp2FinN_, dp2FinQuiet_, dp2FinLoose_,
+ *          dp2FinOffRule_, dp2FinInk_, dp2FinStill_, dp2Put_, dp2FinalVerdict_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
  *   1.4.17: [INCEPTION-TWR] THE RETURN SINCE INCEPTION IS THE BROKER'S FIGURE OF ITS LAST DAY, NOT ONE TYPED IN OCTOBER
  *          (found in the review of the owner's workbook of 25 Dec 2026). The tile RETURN (TWR) of Portfolio_Decision_v2
  *          shows two figures: the return since the first day of _IBKR_NAV_History, computed from that tab, and
@@ -1791,7 +1800,7 @@ function dp2Tiles_(sh, row, tiles) {
     var box = dp2Range_(sh, row, c, c + 1, 3);
     dp2Box_(box);
     var l = dp2Range_(sh, row, c, c + 1).merge(); l.setNumberFormat('@').setValue(dp2Str_(t.label).toUpperCase()).setFontSize(8).setFontColor(DP2C.ink2).setHorizontalAlignment('left');
-    var v = dp2Range_(sh, row + 1, c, c + 1).merge(); if (t.fin) dp2FinInk_(sh, t.fin, [v]); v.setNumberFormat('@').setValue(t.value).setFontSize(16).setFontWeight('bold').setFontColor(t.color || DP2C.ink).setHorizontalAlignment('left');
+    var v = dp2Range_(sh, row + 1, c, c + 1).merge(); if (t.fin) dp2FinInk_(sh, t.fin, [v], true); v.setNumberFormat('@').setValue(t.value).setFontSize(16).setFontWeight('bold').setFontColor(t.color || DP2C.ink).setHorizontalAlignment('left');
     var s = dp2Range_(sh, row + 2, c, c + 1).merge(); dp2Put_(s, t.sub || '').setFontSize(8).setFontColor(DP2C.ink2).setWrap(true).setHorizontalAlignment('left');
     c += 2;
   }
@@ -3017,29 +3026,49 @@ function dp2StatusShortCore_(raw) {
   return line + ' (full status line in this cell\'s note)';
 }
 function dp2FinalOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_(DP2_FINAL_PROP)).trim()); }
-/* PURE: Final_Decisions values -> { ok, at 'yyyy-MM-dd HH:mm', rows: { SYMBOL: { decision, todo, qty, limit, stop, cost,
- * differs } } }. The header row is found by name; a row with a decision outside DP2_FINAL_DECISIONS is skipped. v1.4.18: the
- * values are the shown ones, checked before by file 31 (fdcFeed_); a number is read by its fdcNum_ (5,002 yes, 5,2 no). */
+/* PURE (v1.4.18): the one name of a security (file 31's fdcSecurity_: QQA and QQA.US are one share, QQA-B.US is another); '' = a
+ * spelling that is matched to nothing. Without file 31 the pages name no decision, whatever this says. */
+function dp2SecKey_(sym) { return typeof fdcSecurity_ === 'function' ? fdcSecurity_(sym) : dp2Str_(sym).trim().toUpperCase(); }
+/* PURE: Final_Decisions values, checked before by file 31 (fdcFeed_) -> { ok, at 'yyyy-MM-dd HH:mm', why, rows: { SYMBOL: { decision,
+ * todo, qty, limit, stop, cost, differs } } }, SYMBOL as the table spells it. v1.4.18 [FEED-GUARD]: the headings stand in the first
+ * row, Symbol / Decision / Do today in the very columns A:C that file 31 checks; ok is false (why says it, no row is given) when a
+ * heading that is read here stands twice, a stock stands twice under any spelling, a BUY or a SELL carries no instruction, or a
+ * number is none (fdcNum_: 5,002 is one, 5,2 is not). A row with a decision outside DP2_FINAL_DECISIONS is skipped. */
 function dp2FinalFromValues_(vals) {
-  var out = { ok: false, at: '', rows: {} }, hdr = -1, col = {}, r, c;
-  vals = vals || [];
-  for (r = 0; r < vals.length && hdr < 0; r++) {
-    var names = {};
-    for (c = 0; c < (vals[r] || []).length; c++) names[dp2Str_(vals[r][c]).trim()] = c;
-    if (names.hasOwnProperty('Symbol') && names.hasOwnProperty('Decision') && names.hasOwnProperty('Do today')) { hdr = r; col = names; }
+  var out = { ok: false, at: '', rows: {}, why: DP2_FINAL_SHEET + ' has no decisions table' }, col = {}, seen = {}, c, r, k;
+  var read = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Analysis differs on', 'Decided At (Riyadh)'], head = (vals || [])[0] || [];
+  var no = function (why) { out.ok = false; out.at = ''; out.rows = {}; out.why = why; return out; };
+  for (c = 0; c < head.length; c++) {
+    k = dp2Str_(head[c]).trim();
+    if (read.indexOf(k) < 0) continue;
+    if (col.hasOwnProperty(k)) return no('the heading ' + k + ' stands twice in ' + DP2_FINAL_SHEET);
+    col[k] = c;
   }
-  if (hdr < 0) return out;
-  out.ok = true;
-  var get = function (row, name) { return col.hasOwnProperty(name) ? row[col[name]] : ''; }, num = typeof fdcNum_ === 'function' ? fdcNum_ : dp2Num_;
-  for (r = hdr + 1; r < vals.length; r++) {
-    var row = vals[r] || [], sym = dp2Str_(get(row, 'Symbol')).trim().toUpperCase(), dec = dp2Str_(get(row, 'Decision')).trim().toUpperCase();
-    if (!sym) continue;
-    if (DP2_FINAL_DECISIONS.indexOf(dec) < 0) continue;
-    out.rows[sym] = { decision: dec, todo: dp2Str_(get(row, 'Do today')), qty: num(get(row, 'Qty')), limit: dp2Str_(get(row, 'Limit')),
-      stop: num(get(row, 'Stop')), cost: num(get(row, 'Cost SAR')), differs: dp2Str_(get(row, 'Analysis differs on')) };
+  if (col['Symbol'] !== 0 || col['Decision'] !== 1 || col['Do today'] !== 2 || !col.hasOwnProperty('Decided At (Riyadh)')) return out;
+  var get = function (row, name) { return col.hasOwnProperty(name) ? row[col[name]] : ''; }, bad = '';
+  var num = function (row, name) {
+    var v = get(row, name), n = typeof fdcNum_ === 'function' ? fdcNum_(v) : dp2Num_(v);
+    if (n === null && dp2Str_(v).trim() !== '') bad = bad || 'the ' + name + ' of a decision is no number';
+    return n;
+  };
+  for (r = 1; r < vals.length; r++) {
+    var row = vals[r] || [], sym = dp2Str_(get(row, 'Symbol')).trim().toUpperCase(), dec = dp2Str_(get(row, 'Decision')).trim().toUpperCase(), todo = dp2Str_(get(row, 'Do today')).trim(), key = dp2SecKey_(sym);
+    if (!sym || DP2_FINAL_DECISIONS.indexOf(dec) < 0) continue;
+    if (!key || seen.hasOwnProperty(key)) return no('a stock of the decisions cannot be told apart (row ' + (r + 1) + ')');
+    if ((dec === 'BUY' || dec === 'SELL') && !todo) return no('a ' + dec + ' without its instruction (row ' + (r + 1) + ')');
+    seen[key] = true;
+    out.rows[sym] = { decision: dec, todo: todo, qty: num(row, 'Qty'), limit: dp2Str_(get(row, 'Limit')), stop: num(row, 'Stop'), cost: num(row, 'Cost SAR'), differs: dp2Str_(get(row, 'Analysis differs on')) };
+    if (bad) return no(bad + ' (row ' + (r + 1) + ')');
     if (!out.at) out.at = dp2Str_(get(row, 'Decided At (Riyadh)')).trim();
   }
+  out.ok = true; out.why = '';
   return out;
+}
+/* PURE (v1.4.18): the decision of a security, whatever way its symbol is written on this page: { sym (as the table spells it), row }, or null. */
+function dp2FinRow_(fin, sym) {
+  var key = dp2SecKey_(sym);
+  if (key && fin && fin.rows) for (var k in fin.rows) if (fin.rows.hasOwnProperty(k) && dp2SecKey_(k) === key) return { sym: k, row: fin.rows[k] };
+  return null;
 }
 /* PURE (v1.4.18 [FEED-GUARD]): what the pages work on -> { on, ok, at, ageH, rows, why, guard, rule, id }. src = file 31's reading
  * (fdcReadSource_), guards = its fdcGuards_ for that reading, id = the name of the copy (fdcId_). ok only when file 31 calls the
@@ -3052,7 +3081,7 @@ function dp2FinalVerdict_(src, guards, id, on) {
   out.at = dp2Str_(src.feed.at); out.ageH = src.feed.ageH;
   if (src.feed.ok !== true || !guards || !guards.cell || !guards.rule || !id) { out.why = dp2Str_(src.feed.why) || 'the decisions could not be checked'; return out; }
   var parsed = dp2FinalFromValues_(src.vals);
-  if (!parsed.ok) { out.why = DP2_FINAL_SHEET + ' has no decisions table'; return out; }
+  if (!parsed.ok) { out.why = parsed.why; return out; }
   out.ok = true; out.rows = parsed.rows; out.guard = guards.cell; out.rule = guards.rule; out.id = id;
   return out;
 }
@@ -3082,6 +3111,20 @@ function dp2FinQuiet_(fin, symbols) {
   var miss = symbols.filter(function (s, i) { return symbols.indexOf(s) === i && !dp2FinalCell_(fin, s, '').row; });
   return 'The Today Action Plan of ' + fin.at + ' asks for no action on ' + (miss.length < symbols.length ? 'the holdings it lists' : 'any holding') + '.' + (miss.length ? ' It has no decision for ' + miss.join(', ') + '.' : '');
 }
+/* PURE (v1.4.18): the steps of the plan for a holding that has no row with its decision on this page: they are not left out. shown =
+ * the symbols of the rows that carry one; others = the page's fixed income (a sale of one is a step like any other). */
+function dp2FinLoose_(fin, shown, others) {
+  var held = {}, out = [], k, a, key;
+  for (k = 0; k < others.length; k++) held[dp2SecKey_(others[k])] = 'fixed income';
+  for (k = 0; k < shown.length; k++) held[dp2SecKey_(shown[k])] = 'shown';
+  if (dp2FinLive_(fin)) for (k in fin.rows) if (fin.rows.hasOwnProperty(k)) {
+    key = dp2SecKey_(k); a = dp2FinalAction_(k, fin.rows[k]);
+    if (!a || held[key] === 'shown' || !(fin.rows[k].decision === 'SELL' || (fin.rows[k].decision === 'HOLD' && !held[key]))) continue;
+    a.fin = true; if (!held[key]) a.t += ' No holding of this page carries this symbol: check the ledger.';
+    out.push(a);
+  }
+  return out;
+}
 /* v1.4.18: the page's rule that greys every cell that reads UNAVAILABLE, whatever colour it was given. First thing on a cleared page. */
 function dp2FinOffRule_(sh, fin) {
   if (!fin || !fin.on) return;
@@ -3089,23 +3132,31 @@ function dp2FinOffRule_(sh, fin) {
   sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=ISNUMBER(SEARCH("DECISION UNAVAILABLE",A1))')
     .setBackground('#f1f3f4').setFontColor('#6b7785').setBold(false).setRanges([all]).build()].concat(sh.getConditionalFormatRules()));
 }
-/* v1.4.18: cells whose colour alone says BUY or SELL lose it with the decisions. Called before the colour is painted. */
-function dp2FinInk_(sh, fin, ranges) {
+/* v1.4.18: cells whose colour alone says BUY or SELL lose it with the decisions (and their weight, unless bold = always bold). Called
+ * before the colour is painted. */
+function dp2FinInk_(sh, fin, ranges, bold) {
   if (!dp2FinLive_(fin) || !ranges.length) return;
-  sh.setConditionalFormatRules(sh.getConditionalFormatRules().concat([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=' + fin.rule)
-    .setFontColor(DP2C.ink).setBold(false).setRanges(ranges).build()]));
+  var rule = SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=' + fin.rule).setFontColor(DP2C.ink);
+  sh.setConditionalFormatRules(sh.getConditionalFormatRules().concat([(bold ? rule : rule.setBold(false)).setRanges(ranges).build()]));
 }
-/* v1.4.18: right before an e-mail of a final SELL: is the table still valid, and still the very one that this build read? */
+/* v1.4.18: the last look before an e-mail of a final SELL: the table, read again, is valid and the very one that this build read; file
+ * 31's check tab is its own, says CURRENT by its own formula and holds that copy; and the validity has not ended while this was read. */
 function dp2FinStill_(fin) {
   if (!dp2FinLive_(fin)) return false;
-  try { var src = fdcReadSource_(dp2Ss_()); return src.feed.ok === true && fdcId_(fdcCopy_(src.vals, src.feed)) === fin.id; } catch (e) { return false; }
+  try {
+    var ss = dp2Ss_(), src = fdcReadSource_(ss), sh = ss.getSheetByName(FDC.CHECK);
+    if (src.feed.ok !== true || fdcId_(fdcCopy_(src.vals, src.feed)) !== fin.id || !sh || !fdcOwnTab_(sh)) return false;
+    var tab = sh.getRange(2, 1, 2, 1).getDisplayValues();
+    if (tab[0][0] !== 'CURRENT' || tab[1][0] !== fin.id || sh.getRange(2, 1).getFormula() !== fdcCheckFormula_(src.feed)) return false;
+    return Date.now() < src.feed.untilMs;   // the clock last, after every read
+  } catch (e) { return false; }
 }
 /* PURE: what a page shows for one symbol -> { text, kind, row }. Off: the page's own text, unchanged. */
 function dp2FinalCell_(fin, sym, ownText) {
   var own = dp2Str_(ownText);
   if (!fin || !fin.on) return { text: own, kind: null, row: null, off: own };
   var off = 'FINAL: ' + DP2_FIN_OFF + ' \u00b7 v2 rule: ' + own;   // v1.4.18: when the decisions no longer stand ('FINAL', so that the plan does not take the v2 rule for an order)
-  var r = fin.ok ? (fin.rows[dp2Str_(sym).trim().toUpperCase()] || null) : null;
+  var hit = fin.ok ? dp2FinRow_(fin, sym) : null, r = hit ? hit.row : null;   // v1.4.18: by the security, not by the spelling
   if (!r) return { text: 'FINAL: n/a (' + (fin.ok ? 'not on ' + DP2_FINAL_SHEET : fin.why) + ') \u00b7 v2 rule: ' + own, kind: 'grey', row: null, off: off };
   var kind = (r.decision === 'SELL' || r.decision === 'DO NOT INVEST') ? 'red' : (r.decision === 'BUY' ? 'green' : (r.decision === 'HOLD' ? 'navy' : 'amber'));
   return { text: 'FINAL: ' + r.decision + ' (Today Action Plan) \u00b7 v2 rule: ' + own, kind: kind, row: r, off: off };
@@ -3175,16 +3226,18 @@ function dp2PickPlaces_(fin, seats, qualified) {
   var out = { on: false, by: {}, rows: {} }, seated = {}, q = {}, i, s, k;
   if (!fin || !fin.on || !fin.ok) return out;
   out.on = true; seats = seats || []; qualified = qualified || [];
-  for (i = 0; i < seats.length; i++) { s = dp2Str_(seats[i]['Symbol']).trim().toUpperCase(); if (s) seated[s] = true; }
+  for (i = 0; i < seats.length; i++) { s = dp2SecKey_(seats[i]['Symbol']); if (s) seated[s] = true; }   // v1.4.18: by the security, not by the spelling
   for (i = 0; i < qualified.length; i++) {
-    s = dp2Str_(qualified[i]['Symbol']).trim().toUpperCase();
+    s = dp2SecKey_(qualified[i]['Symbol']);
     if (!s || q.hasOwnProperty(s)) continue;
-    q[s] = qualified[i]; out.rows[s] = fin.rows.hasOwnProperty(s) ? fin.rows[s].decision : 'n/a';
+    var hit = dp2FinRow_(fin, s);
+    q[s] = qualified[i]; out.rows[s] = hit ? hit.row.decision : 'n/a';
   }
   for (k in fin.rows) {
-    if (!fin.rows.hasOwnProperty(k) || fin.rows[k].decision !== 'BUY' || seated.hasOwnProperty(k)) continue;
-    if (!q.hasOwnProperty(k)) { out.by[k] = 'on none of this page\'s lists'; continue; }
-    var rk = dp2Num_(q[k]['Rank']), why = dp2Str_(q[k]['Why Not Selected']).split(/\s+[\u2014\u2013-]\s+/)[0].replace(/^stability:\s*/i, '').trim();
+    s = dp2SecKey_(k);
+    if (!fin.rows.hasOwnProperty(k) || fin.rows[k].decision !== 'BUY' || seated.hasOwnProperty(s)) continue;
+    if (!q.hasOwnProperty(s)) { out.by[k] = 'on none of this page\'s lists'; continue; }
+    var rk = dp2Num_(q[s]['Rank']), why = dp2Str_(q[s]['Why Not Selected']).split(/\s+[\u2014\u2013-]\s+/)[0].replace(/^stability:\s*/i, '').trim();
     if (why.length > 90) why = why.slice(0, 87) + '...';
     out.by[k] = 'no seat below yet: ' + (rk !== null ? 'rank ' + rk + ' ' : '') + 'in ALL QUALIFIED' + (why ? ' (' + why + ')' : '') + ', marked FINAL: BUY there';
   }
@@ -3741,8 +3794,7 @@ function dp2ExitAlertsLocked_(items, fx, fin) {
   var result = { enabled: dp2ExitAlertsEnabled_(), to: dp2ExitAlertTo_(), due: send.length, sent: 0, signals: 0, error: '' };
   if (send.length && result.enabled) {
     try {
-      if (fin && fin.on && !dp2FinStill_(fin)) throw new Error('held back: the decisions changed or ended since this build');   // v1.4.18 [FEED-GUARD]: no cooldown is used up
-      dp2ExitSendMail_(send, fx, result.to);
+      dp2ExitSendMail_(send, fx, result.to, fin);
       result.sent = 1; result.signals = send.length;
       for (i = 0; i < send.length; i++) {
         var s2 = states[send[i].lotKey || send[i].symbol];
@@ -3835,9 +3887,9 @@ function dp2ExitLine_(it, fx) {
   else action = s.text + ' — no stop change.';
   // v1.2.10 (review finding): on STALE bars no liquidation instruction leaves this page — verification wording only.
   if (s.staleBars) action = 'VERIFY ONLY — the price history is stale (fetch failed; cached bars to ' + (x ? x.lastDate : 'n/a') + '), so this signal was computed on the cockpit quote ' + dp2Fmt_(lastPx, 2) + '. Check the live price and the working stop at the broker; no sale or stop change is instructed by this message. The next successful fetch re-evaluates the rule.';
-  if (it.finalTodo) {   // v1.4.0 [ONE-DECISION]: a final SELL - the Today Action Plan's instruction, the v2 rule as analysis
+  if (it.finalOn || it.finalTodo) {   // v1.4.0 [ONE-DECISION]: a final SELL - the Today Action Plan's instruction, the v2 rule as analysis; v1.4.18: with the final decisions on never this page's own instruction
     why = 'v2 rule (analysis): ' + why;
-    action = 'FINAL DECISION SELL (Today Action Plan): ' + it.finalTodo + ' Follow the Today_Action_Plan page; the v2 rule above is analysis.';
+    action = (it.finalTodo ? 'FINAL DECISION SELL (Today Action Plan): ' + it.finalTodo : 'NO INSTRUCTION in this message.') + ' Follow the Today_Action_Plan page; the v2 rule above is analysis.';
   }
   if (it.rotation && it.rotation.plan) {
     var rp = it.rotation.plan, rr = rp.rotation;
@@ -3850,7 +3902,7 @@ function dp2ExitLine_(it, fx) {
   }
   return { head: it.symbol + ' — ' + (it.name || '') + ' · ' + dp2Fmt_(it.qty) + ' × ' + dp2Fmt_(it.entry, 2) + ' → last ' + dp2Fmt_(lastPx, 2) + (pnl !== null ? ' (' + dp2Signed_(pnl) + ' SAR unrealized)' : '') + (x ? '' : ' · no price history'), signal: s.text + (it.rotation ? ' · SWITCH candidate' : ''), why: why, action: action };
 }
-function dp2ExitSendMail_(items, fx, to) {
+function dp2ExitSendMail_(items, fx, to, fin) {   // v1.4.18: fin = the final decisions of the build
   if (!to) throw new Error('no recipient — set Script Property ' + DP2X.PROP_ALERT_TO);
   var sells = items.filter(function (it) { return it.sig.alert; });
   var subject = 'TFB exit alert — ' + (sells.length ? sells.map(function (it) { return it.symbol + ' ' + (it.sig.code === 'STOP_HIT' ? 'STOP HIT' : (it.sig.code === 'EXIT_LATCHED' ? 'RULE EXIT ' + it.sig.latched.date + ' not acted' : 'SELL NOW')); }).join(', ') : items.map(function (it) { return it.symbol + ' ' + (it.sig.staleBars ? 'stale bars — verify' : (it.rotation ? 'switch candidate' : (it.sig.code === 'STOP_NEAR' ? 'stop near' : (it.sig.code === 'NO_BROKER_STOP' ? 'no broker stop' : (it.sig.code === 'STOP_PARTIAL' ? 'stop covers part of the lot' : (it.sig.code === 'RAISE_STOP' ? 'raise stop' : 'advisory')))))); }).join(', ')) + ' · ' + dp2Today_();
@@ -3868,6 +3920,7 @@ function dp2ExitSendMail_(items, fx, to) {
   var foot = (dp2StopRule_() ? 'Lots entered from ' + dp2StopRule_().from + ': a fixed stop ' + DP2X.FIXED_STOP_PCT + '% under the entry and a time stop after ' + DP2X.TIME_STOP_SESSIONS + ' sessions. Older lots: ' : '') + 'Rule: initial stop entry − 2 × ATR14; breakeven lock after +1R; trail 2 × ATR under the highest close (1.5 × ATR after +2R); profit protection when a profitable name closes below its 10-day average after giving back ≥ 1 ATR. Prices: daily bars + last from the chart API (may lag the tape by minutes). This page placed no order — act at the broker. Pause: Today ▸ 🔔 Dynamic Exits — alerts on/off.';
   text.push(foot);
   html.push('<p style="font-size:11px;color:#898781">' + foot + '</p></div>');
+  if (fin && fin.on && !dp2FinStill_(fin)) throw new Error('held back: the decisions changed or ended since this build');   // v1.4.18 [FEED-GUARD]: right before the sending; no cooldown is used up
   MailApp.sendEmail({ to: to, subject: subject, body: text.join('\n'), htmlBody: html.join('') });
 }
 function dp2ExitStatus() {
@@ -5014,11 +5067,14 @@ function buildPortfolioDecisionV2() {
       decision = dp2FinT_(fin, fc.text, fc.off);   // v1.4.18 [FEED-GUARD]
       actions.length = actLen0;
       item.rotation = null;   // a switch is the Today Action Plan's call
-      if (fc.row && fc.row.decision === 'SELL') { item.finalTodo = fc.row.todo; sig.advisory = false; }   // the e-mail carries the plan's words (Codex P1, #1000)
+      item.finalOn = true;   // v1.4.18
+      if (fc.row && fc.row.decision === 'SELL' && fc.row.todo) { item.finalTodo = fc.row.todo; sig.advisory = false; }   // the e-mail carries the plan's words (Codex P1, #1000)
       else { sig.alert = false; sig.advisory = false; }
       var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct) { fAct.fin = true; actions.push(fAct); }
-      if (fc.row && fc.row.stop) dynTxt = dp2FinT_(fin, dp2StopOfRecordText_(fc.row.stop, last, brokerStop, ib.ordersKnown, br.lastStop, x ? x.stop : null,
-          { covered: ib.ordersKnown ? br.stopQty : null, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + (brokerStop ? '\nbroker ' + dp2Fmt_(brokerStop, 2) : '') + (x && x.stop ? '\nv2 rule ' + dp2Fmt_(x.stop, 2) + ' (analysis)' : ''));   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
+      // v1.4.18 [FEED-GUARD]: this page's own stop is analysis and asks for nothing; every holding falls back to the same words
+      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) : (!ib.ordersKnown ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
+      dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, ib.ordersKnown, br.lastStop, x ? x.stop : null,
+          { covered: ib.ordersKnown ? br.stopQty : null, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
     }
     sigKinds.push(fin.on && fc.kind ? fc.kind : sig.kind);
     trows.push([l.symbol, dp2Str_(l.name) + ' · ' + dp2Str_(m2.sector || '') + ' · ' + (l.holdingDays !== null ? l.holdingDays + ' d' : '') + (m2.rsi !== null && m2.rsi !== undefined ? ' · RSI ' + Math.round(m2.rsi) : '') + dp2ReturnNameTxt_(l, lfx, dp2ReturnColOn_()), spark, l.shares, cost, last, l.mvSar, navSar ? l.mvSar / navSar : null, dp2LotReturn_(l, lfx, dp2ReturnColOn_()), (!ib.ordersKnown && br.n > 0 ? (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + '\n(UNVERIFIED — stale/undated snapshot)' : (br.tp ? dp2Fmt_(br.tp, 2) : '—') + ' / ' + (br.stop ? dp2Fmt_(br.stop, 2) : '—') + (br.active === 0 && (br.lastTp || br.lastStop) ? '\n(last ' + (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + ' not working)' : (br.state === 'partial' ? (br.stop ? '\nno active TP' : '\nNO ACTIVE STOP' + (br.lastStop ? ' (last ' + dp2Fmt_(br.lastStop, 2) + ')' : '')) : (tpPct !== null ? '\nTP ' + dp2Pct_(tpPct, 1) : '')))), dynTxt, engTxt, ostat, decision]);
@@ -5026,6 +5082,7 @@ function buildPortfolioDecisionV2() {
   // v1.2.21 (review finding on 736ccd6): the unfunded-plans / capital-call action is computed once per page (dp2UnfundedAction_)
   var unfundedAct = dp2UnfundedAction_(alloc);
   if (unfundedAct && !fin.on) actions.push(unfundedAct);   // v1.4.0: funding plans are the Top 10 page's analysis
+  actions = actions.concat(dp2FinLoose_(fin, exitItems.map(function (it) { return it.symbol; }), fi.map(function (f) { return f.symbol; })));   // v1.4.18 [FEED-GUARD]
   if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; })) actions.push({ p: 2, fin: true, t: dp2FinQuiet_(fin, exitItems.map(function (it) { return it.symbol; })) });   // v1.4.18 [FEED-GUARD]: that nothing is asked is a decision too
   if (fin.on && !fin.ok) actions.unshift({ p: 0, t: 'Final decisions not available (' + fin.why + '): take orders from the Today_Action_Plan page only; nothing on this page is an order.' });   // v1.4.0
   for (i = 0; i < fi.length; i++) {
@@ -5035,7 +5092,6 @@ function buildPortfolioDecisionV2() {
   }
   var tableTop = row;
   row = dp2Table_(sh, row, hdrs, trows, { spans: spans, align: ['l', 'l', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'l', 'l', 'l'], fmt: ['', '', '', '#,##0', '0.00', '0.00', '#,##0', '0.0%', '+0.0%;-0.0%', '', '', '', '', ''], wrap: [false, true, false, false, false, false, false, false, false, true, true, true, true, true], rowHeight: 52 });
-  if (trows.length) dp2FinInk_(sh, fin, [sh.getRange(tableTop + 1, 12, trows.length, 1)]);   // v1.4.18 [FEED-GUARD]: the stop cell takes the decision's colour
   // colour: unrealized (col 10), dyn stop (col 12), engine (13-14), order status (15), exit-signal chip (16)
   for (i = 0; i < trows.length; i++) {
     var rr = tableTop + 1 + i;
@@ -5120,7 +5176,7 @@ function buildPortfolioDecisionV2() {
     ['Dynamic exit engine on fresh bars', xFresh + ' of ' + xTotal + ' lots · ' + srcList, (xTotal > 0 && xFresh === xTotal) ? DP2C.green : DP2C.amber],
     dp2StopControlOn_() ? (function (c) { return [c.label, c.text, c.kind === 'green' ? DP2C.green : (c.kind === 'grey' ? DP2C.grey : DP2C.amber)]; })(dp2StopControlCore_(exitItems, DP2X.RAISE_MIN_PCT, fin.on)) :   // v1.4.14 [STOP-CONTROL]
     ['Broker stop ≥ dynamic stop on every lot, full quantity', (function () { var n = 0; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.code === 'RAISE_STOP' || exitItems[k].sig.code === 'NO_BROKER_STOP' || exitItems[k].sig.code === 'STOP_PARTIAL') n++; return n ? n + ' lot(s) to raise / place / complete' : 'pass'; })(), (function () { for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.code === 'RAISE_STOP' || exitItems[k].sig.code === 'NO_BROKER_STOP' || exitItems[k].sig.code === 'STOP_PARTIAL') return DP2C.amber; return DP2C.green; })()],
-    ['SELL NOW signals open', dp2FinT_(fin, (function () { var n = []; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) n.push(exitItems[k].symbol); return n.length ? n.join(', ') : 'none'; })(), 'DECISION UNAVAILABLE'), (function () { for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) return DP2C.red; return DP2C.green; })(), dp2FinLive_(fin) ? 'none' : undefined],   // v1.4.18: guarded
+    ['SELL NOW signals open', fin.on && !dp2FinLive_(fin) ? 'DECISION UNAVAILABLE' : dp2FinT_(fin, (function () { var n = []; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) n.push(exitItems[k].symbol); return n.length ? n.join(', ') : 'none'; })(), 'DECISION UNAVAILABLE'), fin.on && !dp2FinLive_(fin) ? DP2C.grey : (function () { for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) return DP2C.red; return DP2C.green; })(), dp2FinLive_(fin) ? 'none' : undefined],   // v1.4.18: guarded
     ['Rotation candidate (research, ' + (alloc ? dp2RotationBasisLabel_(alloc.basis) : 'engine 12M') + ' = production basis)', alloc && alloc.fundingWithheld ? 'withheld — ' + (alloc.cfg && alloc.cfg.issues.length ? alloc.cfg.issues[0] : 'production configuration not mirrored') : alloc && alloc.rotationProd ? alloc.rotationProd.rotation.action + ' ' + alloc.rotationProd.rotation.symbol + ' → ' + alloc.rotationProd.sym + ' (+' + dp2Fmt_(alloc.rotationProd.rotation.edge, 1) + ' pp)' + (alloc.rotationOther ? '' : ' · other basis: none') : (alloc && alloc.rotationOther ? 'none on the production basis · ' + (alloc.basis === 'plan3m' ? 'engine 12M' : 'plan 3M') + ' would rotate ' + alloc.rotationOther.rotation.symbol + ' → ' + alloc.rotationOther.sym + ' (research only)' : (alloc && (alloc.needsProd || alloc.needs).length ? 'none — capital call' : 'none needed')), alloc && alloc.rotationProd ? DP2C.amber : DP2C.ink],
     ['IBKR evidence freshness \u2264 ' + DP2.EVIDENCE_LIMIT_MIN + ' min', evState + (pd.evidence && pd.evidence.age ? ' \u00b7 ' + pd.evidence.age + ' old at the decision' : ''), evFresh ? DP2C.green : DP2C.red],   // v1.2.30
     ['Source receipt = sync run', (pd.receiptRun || 'n/a') + (feed.run ? ' vs ' + feed.run : '') + ' · ' + (feed.run && pd.receiptRun === feed.run ? 'pass' : 'fail'), feed.run && pd.receiptRun === feed.run ? DP2C.green : DP2C.red],
@@ -5212,7 +5268,8 @@ function buildTop10V2() {
   var row = 1;
   var pickPl = dp2PickPlaceOn_() ? dp2PickPlaces_(fin, seats, qualified) : { on: false, by: {}, rows: {} };   // v1.4.15 [PICK-PLACE]
   var today = dp2FinalToday_(fin, pickPl.by);   // v1.4.1 [TODAY]
-  if (today) dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', dp2FinT_(fin, today.chip, 'DECISION UNAVAILABLE'), today.kind, 'feed ' + state + ' \u00b7 run ' + (feed.run || 'n/a') + ' \u00b7 cockpit ' + (t.lastRun || 'n/a'));
+  var unav = fin.on && !fin.ok;   // v1.4.18 [FEED-GUARD]: a page built without the decisions reads as one whose decisions have ended
+  if (today || unav) dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', today ? dp2FinT_(fin, today.chip, 'DECISION UNAVAILABLE') : 'DECISION UNAVAILABLE', today ? today.kind : 'grey', 'feed ' + state + ' \u00b7 run ' + (feed.run || 'n/a') + ' \u00b7 cockpit ' + (t.lastRun || 'n/a'));
   else
   dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', state, chipKind, 'run ' + (feed.run || 'n/a') + ' · epoch ' + (t.epoch || 'n/a') + ' · cockpit ' + (t.lastRun || 'n/a'));
   if (dp2RpOn_()) { var rpHr = sh.getRange(row, 13); rpHr.setValue(dp2Str_(rpHr.getValues()[0][0]) + ' \u00b7 page built ' + dp2Today_()); }   // v1.2.34 [RENDER-PRIORITY]
@@ -5243,7 +5300,11 @@ function buildTop10V2() {
   // engine's, grey and prefixed with the feed state once the release is no longer live (expired, superseded or withdrawn)
   if (!cohort.legacy) { for (var tq = 0; tq < tiles.length; tq++) { if (tiles[tq].label === 'Held seats') tiles[tq].sub = (seats.length - fast.length - grace.length) + ' active \u00b7 ' + fast.length + ' fast-track \u00b7 ' + grace.length + ' grace-held'; else if (tiles[tq].label === 'Allocated (research)' && alloc && alloc.mode === 'engine') { tiles[tq].label = 'Allocated (engine)'; if (!fv.live) { tiles[tq].color = DP2C.grey; tiles[tq].sub = 'feed ' + fv.label + ' - ' + tiles[tq].sub; } } } }
   tiles = dp2OneWordTiles_(tiles, executable, (fin && fin.on && fin.ok) ? dp2FinalBuyCount_(fin) : null, dp2OneWordOn_());   // v1.4.9 [ONE-WORD]
-  for (var tf = 0; dp2FinLive_(fin) && dp2OneWordOn_() && tf < tiles.length; tf++) if (tiles[tf].label === 'Engine tickets' || tiles[tf].label === 'Sizing preview only') { tiles[tf].sub = dp2FinT_(fin, tiles[tf].sub, 'research sizing \u00b7 DECISION UNAVAILABLE'); if (tiles[tf].label === 'Engine tickets') tiles[tf].fin = fin; }   // v1.4.18 [FEED-GUARD]: today's orders, or that there is none
+  for (var tf = 0; fin.on && dp2OneWordOn_() && tf < tiles.length; tf++) {   // v1.4.18 [FEED-GUARD]: today's orders, or that there is none
+    if (unav && tiles[tf].label === 'Executable') { tiles[tf].label = 'Engine tickets'; tiles[tf].color = DP2C.ink; }
+    if (tiles[tf].label === 'Engine tickets' || tiles[tf].label === 'Sizing preview only') tiles[tf].sub = unav ? 'research sizing \u00b7 DECISION UNAVAILABLE' : dp2FinT_(fin, tiles[tf].sub, 'research sizing \u00b7 DECISION UNAVAILABLE');
+    if (tiles[tf].label === 'Engine tickets') tiles[tf].fin = fin;
+  }
   row = dp2Tiles_(sh, row, tiles); row++;
 
   // charts: funnel + universe/gates
@@ -5353,7 +5414,7 @@ function buildTop10V2() {
     var fFlag = '';   // v1.4.18 [FEED-GUARD]: the flag that rests on the decision
     if (fin.on) {   // v1.4.0 [ONE-DECISION]
       var tfc = dp2FinalCell_(fin, sym, stability), tfr = tfc.row;
-      if (tfr && tfr.decision === 'BUY' && tfr.qty !== null) { shares = tfr.qty; allocSar = tfr.cost; fFlag = 'the Today Action Plan\'s order: ' + tfr.todo; }
+      if (tfr && tfr.decision === 'BUY') { shares = tfr.qty; allocSar = tfr.cost; fFlag = 'the Today Action Plan\'s order: ' + tfr.todo; }
       else { if (shares !== null) fFlag = 'engine sizing ' + dp2Fmt_(shares) + ' sh / ' + dp2Fmt_(allocSar) + ' SAR \u2014 analysis, not today\'s order'; shares = null; allocSar = null; }
       riskSar = (stop0 !== null && shares !== null && fxUse !== null) ? shares * (entry - stop0) * fxUse : null;
       gain3 = (allocSar !== null && roi3 !== null) ? allocSar * roi3 / 100 : null;
@@ -5511,13 +5572,13 @@ function buildTop10V2() {
     var stabM = /awaiting confirmation \((\d\/\d) days\)/.exec(why); var stab = stabM ? 'awaiting ' + stabM[1] : (/FAST-TRACK/.test(why) ? 'FAST-TRACK' : (/GRACE/.test(why) ? 'GRACE' : ''));
     var r3 = dp2Num_(qq['ROI % (TP1)']), r12 = dp2Num_(qq['Engine ROI % (12M)']), ann = dp2Num_(qq['Ann ROI %']);
     qRows.push([dp2Num_(qq['Rank']), dp2Str_(qq['Symbol']) + ' · ' + dp2Str_(qq['Name']), dp2Str_(qq['Sector']), dp2Num_(qq['Score']), r3 !== null ? r3 / 100 : null, r12 !== null ? r12 / 100 : null, ann !== null ? ann / 100 : null, dp2Num_(qq['R/R (TP2)']), dp2Num_(qq['Rel']), dp2Num_(qq['DQ']), dp2Str_(qq['Risk']), stab, tags.join(' · ') || why.replace(/stability: /, '').slice(0, 90)]);
-    if (pickPl.on) qRows[qRows.length - 1][12] = dp2FinT_(fin, 'FINAL: ' + (pickPl.rows[dp2Str_(qq['Symbol']).trim().toUpperCase()] || 'n/a') + ' \u00b7 ' + qRows[qRows.length - 1][12], 'FINAL: DECISION UNAVAILABLE \u00b7 ' + qRows[qRows.length - 1][12]);   // v1.4.15 [PICK-PLACE]
+    if (pickPl.on || (unav && dp2PickPlaceOn_())) qRows[qRows.length - 1][12] = (function (own) { return unav ? 'FINAL: DECISION UNAVAILABLE \u00b7 ' + own : dp2FinT_(fin, 'FINAL: ' + (pickPl.rows[dp2SecKey_(qq['Symbol'])] || 'n/a') + ' \u00b7 ' + own, 'FINAL: DECISION UNAVAILABLE \u00b7 ' + own); })(qRows[qRows.length - 1][12]);   // v1.4.15 [PICK-PLACE]
   }
-  if (pickPl.on) qHdr[12] = 'Final decision / why not selected / tags';   // v1.4.15 [PICK-PLACE]
+  if (pickPl.on || (unav && dp2PickPlaceOn_())) qHdr[12] = 'Final decision / why not selected / tags';   // v1.4.15 [PICK-PLACE]
   var qTop = row;   // v1.4.15: the table's header row
   row = dp2Table_(sh, row, qHdr, qRows, { spans: qSp, align: ['r', 'l', 'l', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'l', 'l', 'l'], fmt: ['0', '', '', '0.0', '0.0%', '0.0%', '0.0%', '0.00', '0.0', '0', '', '', ''], wrap: [false, true, false, false, false, false, false, false, false, false, false, false, true], rowHeight: 22 });
   for (i = 0; pickPl.on && i < qualified.length; i++) {   // v1.4.15 [PICK-PLACE]: a BUY row green, a SELL row red - the '#', name and last cells
-    var qDec = pickPl.rows[dp2Str_(qualified[i]['Symbol']).trim().toUpperCase()];
+    var qDec = pickPl.rows[dp2SecKey_(qualified[i]['Symbol'])];
     if (qDec !== 'BUY' && qDec !== 'SELL') continue;
     dp2FinInk_(sh, fin, [dp2Range_(sh, qTop + 1 + i, 1, 3)]);   // v1.4.18 [FEED-GUARD]: before the colour
     dp2Range_(sh, qTop + 1 + i, 1, 3).setFontColor(qDec === 'BUY' ? DP2C.green : DP2C.red).setFontWeight('bold');
