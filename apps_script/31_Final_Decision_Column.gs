@@ -1,7 +1,54 @@
 /**
  * 31_Final_Decision_Column.gs
  * Emad Bahbah Financial Advisor - the FINAL DECISION column on the engine pages
- * Version: 1.6.0 (2026-12-13)
+ * Version: 1.7.0 (2026-12-28)
+ *   1.7.0: [FEED-GUARD] NO PAGE SHOWS A DECISION THAT IS NO LONGER TODAY'S, AND AN ENGINE TICKET NEVER READS AS AN ORDER
+ *          (owner, Mon 28 Dec 2026 10:37 Riyadh: "make any healthy check, audit, scanning, review"; the reviewer's ruling
+ *          of that day: guard every display of the feed, tell the states apart, change no number). Found that morning:
+ *          (a) the FINAL DECISION cell was a lookup on Final_Decisions with no test of its age - the header said OLD only
+ *              as of the last tick, row 3 went on naming the orders with ", OLD" and "These are today's orders", a time
+ *              that could not be read or lay in the future counted as current, and a table of yesterday evening read as
+ *              today's until six hours had passed;
+ *          (b) the main page showed the engine's own sized ticket (Ticket SAR, Shares, 'INVEST ...') for a name the plan
+ *              held back, with nothing in that row's own cells to say it was research.
+ *          Now, on every tick:
+ *            - the decisions are read ONCE, to the last filled row, and every page, line and rule of the tick works on that
+ *              one reading. PURE fdcFeed_ calls it valid only when it has at most 400 rows, every row carries a usable
+ *              symbol, one of the plan's five words and one and the same Riyadh time in the plan's own form (to the minute),
+ *              no stock stands twice under any spelling (QQA-B.US, QQA.B), no BUY or SELL says of itself that it is no real
+ *              order or that it was withdrawn, the time is not ahead of the clock (2 minutes of grace), is of today's Riyadh day and younger than FDC_STALE_H, and the workbook's own clock can be read.
+ *              Anything else is DECISION UNAVAILABLE - CHECK ACTION PLAN with its reason, on the header, in every cell, in
+ *              row 3 (which then names no order) and in this file's rules and notes.
+ *            - the checked table is copied, as text, to a hidden tab of this file (_Decision_Check). One cell there (A2)
+ *              compares the copy with Final_Decisions cell by cell and NOW() with the end of the validity (the earlier of
+ *              FDC_STALE_H and midnight Riyadh): CURRENT or WITHHELD. The FINAL DECISION cells and the colour rules look
+ *              their decision up in the COPY, and they and row 3 show it only while A2 says CURRENT and the copy is the one
+ *              they were written from. So any change of a stock, a decision, an instruction, a size or the time takes the
+ *              decisions off the pages at once, and the end of the validity does, WITH NO SCRIPT RUNNING, until the next
+ *              tick has checked again (a BUY that the plan's next run turns into a WATCH keeps its old time: found by the
+ *              reviewer on 28 Dec). A tick that is cut short leaves the tab at WITHHELD. The copy, its name and the end of its
+ *              validity are ONE write, so two runs at the same time leave what now stands or nothing. A tab of that name that
+ *              is not this file's own (its first cell is not the whole of FDC.CHECK_MARK) is never written, cleared or removed: the
+ *              pages then say so and name no order.
+ *              NOW() follows the workbook's recalculation setting (File > Settings > Calculation): "On change" updates
+ *              on any change of the workbook and when it is opened; "On change and every minute" also while it stays
+ *              open. fdcStatus and the tick line name the setting in force. The header names the end ("shown until").
+ *              A workbook on a clock that repeats an hour (daylight saving) is not supported: its end could come back; this one
+ *              is on UTC+3 all year.
+ *            - the states are told apart, in the FINAL DECISION cell: a paper purchase of the plan reads 'PAPER PURCHASE
+ *              - NO REAL ORDER - <its Do today>' (the plan words its row WATCH; the cell no longer reads as a plain
+ *              WATCH); a name the plan holds back while the engine sizes a ticket for it reads 'RESEARCH ONLY - HELD
+ *              BACK BY PLAN - <decision>: <reason>'; a stock without a row reads DECISION UNAVAILABLE; BUY, SELL and
+ *              HOLD rows read as before, with the plan's own words on what is working or done.
+ *            - the engine's sized ticket of a seat that is not the plan's BUY (or while the decisions are unavailable)
+ *              reads grey and italic in Ticket SAR, Shares, Funds From and Advisor Note: a rule of this file, with its
+ *              marker. The note on the feed line and the KPI cell no longer repeats the day's orders (a note cannot
+ *              expire); it stays while the engine sizes a ticket and the decisions are unavailable.
+ *          A ticket kept as text ('5,002') counts as the number it says. Formats, notes, this file's own cells and its own
+ *          hidden tab only: no value, formula, row or column of the engine's tables changes, and Final_Decisions is only
+ *          read. With valid decisions and no paper purchase, row 3 is the 1.6.0 line. fdcOwnTab_; PURE fdcStampMs_, fdcSecurity_, fdcFeed_, fdcCopy_,
+ *          fdcId_, fdcBlock_, fdcCheckFormula_, fdcGuard_, fdcNumF_, fdcCurrent_, fdcEndMin_, fdcTodayOff_; the self-test covers them.
+ *          fdcRemoveColumn takes the tab away with the column.
  *   1.6.0: [PICK-PLACE] THE MAIN PAGE SAYS WHERE THE PLAN'S BUY STANDS WHEN IT HOLDS NO SEAT (owner, Sun 13 Dec 2026
  *          16:15 Riyadh, pasting row 3 with its one BUY: "this why the recommended why not showing in other
  *          investment pages"). The plan's buy of that day was the engine's 7th name of 19 in ALL QUALIFIED, on its
@@ -142,13 +189,26 @@
  * CONVENTIONS: ES5 only; no onOpen here.
  */
 'use strict';
-var FDC_VERSION = '1.6.0';   // lockstep with the header
+var FDC_VERSION = '1.7.0';   // lockstep with the header
 
 var FDC = {
   SOURCE: 'Final_Decisions',
   HEAD_PREFIX: 'FINAL DECISION',
   HANDLER: 'fdcTick',
   EVERY_MIN: 10,
+  FEED_ROWS: 400,          // 1.7.0 [FEED-GUARD]: the decisions table is read to its end; a longer one is not shown
+  FEED_COLS: 26,           //   ($A:$Z)
+  DECISIONS: ['SELL', 'BUY', 'HOLD', 'WATCH', 'DO NOT INVEST'],   // the plan's five words; another word is no decision
+  CHECK: '_Decision_Check',   // 1.7.0: this file's own hidden tab: the decisions as the tick checked them, and whether they still stand
+  CHECK_MARK: '31_Final_Decision_Column check tab [tfb-own-tab 31 c41d7e9a5b2f] - Final_Decisions as the last tick checked it. A2 says whether it still stands; the pages read it from here. Not for editing.',   //   its whole first cell: no other tab of that name is touched
+  CHECK_TOP: 4,            //   its row of the table's header (the table's row r is its row r + 3)
+  FUTURE_TOL_MIN: 2,       //   a time this far ahead of the clock is still the present minute
+  UNAVAILABLE: 'DECISION UNAVAILABLE \u2014 CHECK ACTION PLAN',
+  PAPER: 'PAPER PURCHASE \u2014 NO REAL ORDER',
+  RESEARCH: 'RESEARCH ONLY \u2014 HELD BACK BY PLAN',
+  PAPER_MARK: 'PAPER BUY - no real order',   // scripts/today_action_plan.py's own words in 'Do today'
+  OFF_MARK: 'No order',    // 1.7.0: how the plan's own words begin when a run has withdrawn an order (retired_buys)
+  VENUES: ' SR L DE PA AS BR MI MC LS IR SW CO ST HE OL VI AT WA PR IS HK SI AX NZ T KS KQ KL JK BK TW NS BO SS SZ TO V SA MX TA QA AE KW EG ',   // 1.7.0: one suffix a market
   MAX_ROWS: 400,
   MAX_COLS: 600,
   WIDTH_PX: 330,
@@ -220,7 +280,8 @@ var FDC = {
     MAX_COLS: 40
   },
   COLORS: [['SELL', '#fdecea', '#b3261e'], ['BUY', '#e6f4ea', '#2e7d32'], ['HOLD', '#eef1f5', '#1b2a41'],
-           ['WATCH', '#fff3e0', '#b45309'], ['DO NOT INVEST', '#f3dede', '#7b1f1f'], ['n/a', '#f7f7f7', '#6b7785']]
+           ['WATCH', '#fff3e0', '#b45309'], ['DO NOT INVEST', '#f3dede', '#7b1f1f'], ['n/a', '#f7f7f7', '#6b7785'],
+           ['DECISION UNAVAILABLE', '#fff3e0', '#7b1f1f'], ['PAPER PURCHASE', '#fff8e1', '#7a5d00'], ['RESEARCH ONLY', '#f1f3f4', '#6b7785']]   // 1.7.0
 };
 
 /* ------------------------------------------------------------ pure */
@@ -377,12 +438,169 @@ function fdcTrialFormulas_(symCol, cols) {
   var miss = '"n/a \u2014 not on ' + S + '"';
   return ['=IFERROR(' + at(cols.c2) + '&"",' + miss + ')', '=IFERROR(' + at(cols.news) + '&"",' + miss + ')'];
 }
-/* PURE: the cell formula for the row it sits in (its own symbol, looked up in Final_Decisions). */
-function fdcFormula_(symCol) {
-  var key = 'TRIM(INDIRECT("R"&ROW()&"C' + symCol + '",FALSE))';
-  var src = FDC.SOURCE + '!$A:$C';
-  return '=IFERROR(VLOOKUP(' + key + ',' + src + ',2,FALSE)&" \u2014 "&VLOOKUP(' + key + ',' + src + ',3,FALSE),' +
-         '"n/a \u2014 not on ' + FDC.SOURCE + ' (no order)")';
+/* PURE (1.7.0 [FEED-GUARD]): a text inside a sheet formula's double quotes. */
+function fdcQ_(s) { return String(s === null || s === undefined ? '' : s).replace(/"/g, '""'); }
+/* PURE (1.7.0): 'yyyy-MM-dd HH:mm' Riyadh (UTC+3), the plan's own form and no other -> epoch ms; null unless the text is exactly
+ * such a real minute (a date value, a word, seconds, 2026-13-40 or 25:61 are not). */
+function fdcStampMs_(at) {
+  var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(fdcTrim_(at));
+  if (!m) return null;
+  var ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +m[5]), back = new Date(ms + 3 * 3600000).toISOString();
+  return back.slice(0, 10) === m[1] + '-' + m[2] + '-' + m[3] && back.slice(11, 16) === m[4] + ':' + m[5] ? ms : null;
+}
+/* PURE (1.7.0): the one name of a security, for the spellings that this page takes; '' = any other: the table is then not shown. Taken:
+ * a US share with .US or without, its class after a dash, a dot or a stroke (QQA-B, QQA.B, QQA/B.US are 'QQA-B.US', never
+ * 'QQAB.US'); and a share of another market with that market's one suffix in FDC.VENUES ('2222.SR', 'QQA.L'). Not taken, because
+ * core/symbols/security.py knows them as second names of the same security: an exchange before the name (NYSE:QQA), a space
+ * (QQA US, QQA B), another suffix of the same exchange (QQA.N, QQA.LSE), a Saudi number alone. The plan writes none of them. */
+function fdcSecurity_(symbol) {
+  var s = String(symbol === null || symbol === undefined ? '' : symbol).toUpperCase().replace(/^\s+|\s+$/g, '');
+  var m = /^([A-Z0-9][A-Z0-9\-.\/]*?)(?:\.([A-Z]+))?$/.exec(s), t, venue;
+  if (!m) return '';
+  t = m[1]; venue = m[2] || '';
+  if (venue && venue !== 'US' && FDC.VENUES.indexOf(' ' + venue + ' ') >= 0) return /^[A-Z0-9][A-Z0-9\-.]*$/.test(t) ? t.replace(/\./g, '-') + '.' + venue : '';
+  if (venue && venue !== 'US') { t = s; if (!/\.(?:[ABDEGHIJKMOPQRSUWXYZ]|WS|UN|WT|RT)$/.test(t)) return ''; }
+  if (venue !== 'US' && !/^[A-Z][A-Z0-9]{0,4}(?:[.\-\/][A-Z]{1,3})?$/.test(t)) return '';
+  return /^[A-Z0-9]+(?:[.\-\/][A-Z0-9]+)*$/.test(t) ? t.replace(/[.\/]/g, '-') + '.US' : '';
+}
+/* PURE (1.7.0): the whole decisions table, as the sheet shows it -> { ok, state, why, at, ageH, untilMs, rows, cols, count, n }.
+ * ok only for state 'valid': at most FEED_ROWS rows; Symbol / Decision / Do today in columns A:C with a 'Decided At (Riyadh)'
+ * column up to Z; every row with a stock, a decision or an instruction has all three of them right: a usable symbol, one of the
+ * plan's five words, and one and the same well-formed time; no stock stands twice under any spelling (fdcSecurity_); no BUY or
+ * SELL whose own words say that it is no real order or that it was withdrawn; the time is not ahead of nowMs (FUTURE_TOL_MIN of
+ * grace), is of nowMs's Riyadh day, and nowMs is before untilMs = the earlier of the time + staleH hours and the next midnight
+ * Riyadh. Other states: missing, too_long, malformed, mixed, duplicate, contradiction, future, other_day, expired - each with
+ * its why. rows / cols = the extent that was read and checked; count = the filled cells of its columns A:C. */
+function fdcFeed_(vals, nowMs, staleH) {
+  var out = { ok: false, state: 'missing', why: 'no decisions table in columns A:C', at: '', ageH: null, untilMs: null, rows: 0, cols: 0, count: 0, n: 0 };
+  vals = vals || [];
+  var head = vals[0] || [], iT = -1, c, r;
+  for (c = 0; c < head.length; c++) if (fdcTrim_(head[c]) === 'Decided At (Riyadh)' && iT < 0) iT = c;
+  if (fdcTrim_(head[0]) !== 'Symbol' || fdcTrim_(head[1]) !== 'Decision' || iT < 0) return out;
+  if (fdcTrim_(head[2]) !== 'Do today') { out.why = 'column C of the decisions table is not Do today'; return out; }
+  if (iT + 1 > FDC.FEED_COLS) { out.why = 'the decision time stands beyond column Z'; return out; }
+  out.cols = Math.min(head.length, FDC.FEED_COLS);
+  var seen = {}, bad = '';
+  for (r = 0; r < vals.length; r++) {
+    var row = vals[r] || [], sym = fdcTrim_(row[0]).toUpperCase(), t = fdcTrim_(row[iT]), dec = fdcTrim_(row[1]).toUpperCase();
+    for (c = 0; c < 3; c++) if (String(row[c] === null || row[c] === undefined ? '' : row[c]) !== '') { out.count++; out.rows = r + 1; }
+    for (c = 0; c < out.cols && !bad; c++) if (/^[=']/.test(String(row[c]))) bad = 'malformed|a cell of the decisions is no plain text (row ' + (r + 1) + ')';
+    if (!r || (!sym && !dec && !fdcTrim_(row[2]))) continue;
+    var key = fdcSecurity_(sym);
+    out.n++;
+    if (out.n === 1) out.at = t;
+    if (bad) continue;
+    if (!key) { bad = 'malformed|a row of the decisions has no usable symbol (row ' + (r + 1) + ')'; continue; }
+    if (fdcStampMs_(t) === null) bad = 'malformed|a decision time is not a Riyadh time (row ' + (r + 1) + ')';
+    else if (t !== out.at) bad = 'mixed|the rows carry more than one decision time';
+    else if (seen.hasOwnProperty(key)) bad = 'duplicate|a stock stands twice in the decisions (row ' + (r + 1) + ')';
+    else if (FDC.DECISIONS.indexOf(dec) < 0) bad = 'malformed|a decision is none of the plan\'s five words (row ' + (r + 1) + ')';
+    else if ((dec === 'BUY' || dec === 'SELL') && (fdcTrim_(row[2]).toLowerCase().indexOf(FDC.PAPER_MARK.toLowerCase()) >= 0 ||
+             fdcTrim_(row[2]).toLowerCase().indexOf(FDC.OFF_MARK.toLowerCase()) === 0)) {
+      bad = 'contradiction|an order whose own words say that it is no real order (row ' + (r + 1) + ')';
+    }
+    seen[key] = true;
+  }
+  if (!out.n) { out.why = 'no decision rows'; return out; }
+  if (vals.length > FDC.FEED_ROWS) { out.state = 'too_long'; out.why = 'the decisions table is longer than ' + FDC.FEED_ROWS + ' rows'; return out; }
+  if (bad) { out.state = bad.split('|')[0]; out.why = bad.split('|')[1]; return out; }
+  var ms = fdcStampMs_(out.at), day = fdcRiyadhDay_(ms);
+  out.ageH = (nowMs - ms) / 3600000;
+  if (ms > nowMs + FDC.FUTURE_TOL_MIN * 60000) { out.state = 'future'; out.why = 'the decision time ' + out.at + ' is ahead of the clock'; return out; }
+  if (day !== fdcRiyadhDay_(nowMs)) { out.state = 'other_day'; out.why = 'the decisions are of ' + day + ', not of today'; return out; }
+  out.untilMs = Math.min(ms + staleH * 3600000, Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10) + 1, -3, 0));
+  if (nowMs >= out.untilMs) { out.state = 'expired'; out.why = 'the decisions of ' + out.at + ' are ' + (Math.round(out.ageH * 10) / 10) + ' h old (limit ' + staleH + ' h)'; return out; }
+  out.ok = true; out.state = 'valid'; out.why = '';
+  return out;
+}
+/* PURE (1.7.0): whether the decisions may be shown as today's - the feed's own verdict; a source of the 1.6.0 shape (no
+ * feed) by its age alone, and a time that was not read is not current. */
+function fdcCurrent_(src, staleH) {
+  if (!src || !src.ok) return false;
+  if (src.feed) return src.feed.ok === true;
+  return src.ageH !== null && src.ageH !== undefined && !(src.ageH > staleH);
+}
+/* PURE (1.7.0): why the decisions are not shown, for the header, the cells and row 3. */
+function fdcWhyNot_(src) {
+  if (!src || !src.ok) return FDC.SOURCE + ' not read' + (src && src.why ? ': ' + src.why : '');
+  if (src.feed && !src.feed.ok) return src.feed.why;
+  return 'the decisions of ' + src.at + ' are no longer current';
+}
+/* PURE (1.7.0): an instant in whole minutes of the sheet's own clock (NOW() * 1440 there, read a sixteenth of a second early, so that no rounding shows an order at the minute itself; offsetMin = that clock against UTC,
+ * 180 for Riyadh), cut DOWN: the end of a validity is never later on the sheet than in the script. A whole number reads the
+ * same under every number format of a workbook. */
+function fdcEndMin_(ms, offsetMin) { return Math.floor(ms / 60000 + 25569 * 1440 + offsetMin + 1e-6); }
+/* PURE (1.7.0): 'HH:mm' Riyadh of an instant. */
+function fdcRiyadhClock_(ms) { return new Date(ms + 3 * 3600000).toISOString().slice(11, 16); }
+/* PURE (1.7.0): the checked cells of the table (its extent as fdcFeed_ read it), each as the text the sheet shows. */
+function fdcCopy_(vals, feed) {
+  var out = [];
+  for (var r = 0; r < feed.rows; r++) {
+    var row = [];
+    for (var c = 0; c < feed.cols; c++) { var v = (vals[r] || [])[c]; row.push(String(v === null || v === undefined ? '' : v)); }
+    out.push(row);
+  }
+  return out;
+}
+/* PURE (1.7.0): the name of one checked table: two running remainders over every cell, as 14 hex digits. What is shown is compared
+ * cell by cell with the live table (fdcCheckFormula_); the name only ties a text to the table that it was written from. */
+function fdcId_(copy) {
+  var s = JSON.stringify(copy), a = 7, b = 11;
+  for (var i = 0; i < s.length; i++) { var ch = s.charCodeAt(i); a = (a * 65599 + ch) % 268435399; b = (b * 69069 + ch) % 268435367; }
+  return ('0000000' + a.toString(16)).slice(-7) + ('0000000' + b.toString(16)).slice(-7);
+}
+/* PURE (1.7.0): what the check tab holds from its row 3 on, WRITTEN IN ONE CALL: a head row - the name of the copy, its time, the
+ * end of its validity in minutes of the sheet's clock, its extent 'rows x columns / filled cells of A:C' - and the copy itself. The name can so never
+ * stand over another table than its own, also when two runs write the tab at the same time (the reviewer's second finding of
+ * 28 Dec: with the name in a cell of its own, one run's name stood over the other run's copy). */
+function fdcBlock_(copy, id, feed, endMin) {
+  var head = [id, feed.at, String(endMin), feed.rows + 'x' + feed.cols + '/' + feed.count];
+  while (head.length < feed.cols) head.push('');
+  return [head].concat(copy);
+}
+/* PURE (1.7.0): the one test of the check tab: "CURRENT" only while NOW() is before the end that stands with the copy, the copy has
+ * the extent that this test compares, columns A:C of the live table hold as many filled cells as were checked (a row further
+ * down counts, with a symbol or without), and every checked cell still reads letter for letter the same there. The test holds
+ * nothing of the run that wrote it but that extent, so it fits every run's copy of the same extent and no other. Any change of a stock, a decision, an instruction, a size or the time, a
+ * row more or less, or a table that no longer answers is "WITHHELD" until a tick has checked again. */
+function fdcCheckFormula_(feed) {
+  var last = fdcColLetter_(feed.cols), live = FDC.SOURCE + '!$A$1:$' + last + '$' + feed.rows;
+  var copy = FDC.CHECK + '!$A$' + FDC.CHECK_TOP + ':$' + last + '$' + (FDC.CHECK_TOP + feed.rows - 1);
+  return '=IF(IFERROR(OR(NOW()*1440+0.001>=VALUE(' + FDC.CHECK + '!$C$3),' + FDC.CHECK + '!$D$3<>"' + feed.rows + 'x' + feed.cols + '/' + feed.count + '",COUNTA(' + FDC.SOURCE + '!$A:$C)<>' + feed.count + ',SUMPRODUCT(--EXACT(TO_TEXT(' + live + '),' + copy + '))<>' + feed.rows * feed.cols +
+    '),TRUE),"WITHHELD","CURRENT")';
+}
+/* PURE (1.7.0): what every cell, line and rule of this file tests for itself - TRUE means do not show: the check tab does not say
+ * CURRENT, or it holds another table than the one this text was written from. indirect = for a conditional rule, which cannot
+ * name another sheet. A tab that is gone counts as TRUE. */
+function fdcGuard_(id, indirect) {
+  var a = FDC.CHECK + '!$A$2', b = FDC.CHECK + '!$A$3';
+  if (indirect) { a = 'INDIRECT("' + a + '")'; b = 'INDIRECT("' + b + '")'; }
+  return 'IFERROR(OR(' + a + '<>"CURRENT",' + b + '<>"' + fdcQ_(id) + '"),TRUE)';
+}
+/* PURE (1.7.0): the checked table's columns A to col on the check tab. */
+function fdcCheckRange_(feed, col) { return FDC.CHECK + '!$A$' + FDC.CHECK_TOP + ':$' + col + '$' + (FDC.CHECK_TOP + feed.rows - 1); }
+/* PURE (1.7.0): a cell's number for a formula: the number itself, or the text '5,002' as one; anything else 0 (as fdcNum_). */
+function fdcNumF_(ref) { return 'IF(ISNUMBER(' + ref + '),' + ref + ',IFERROR(VALUE(SUBSTITUTE(TRIM(' + ref + '),",","")),0))'; }
+/* PURE (1.7.0): whether a cell's formula is row 3's own guarded line (the tab it reads may be gone: the cell then shows the
+ * UNAVAILABLE line, and is still this file's to rewrite). */
+function fdcOwnLine_(formula) { return fdcTrim_(formula).indexOf('=IF(IFERROR(OR(' + FDC.CHECK + '!') === 0; }
+/* PURE: the cell formula for the row it sits in (its own symbol, looked up among the decisions). 1.7.0 [FEED-GUARD]: the lookup
+ * reads the checked table on the check tab and nothing else. o = { guard (fdcGuard_; '' = the decisions are not current now),
+ * range (fdcCheckRange_ to C), why, at, ticketCol, sharesCol (1-based; 0 = the page has no engine ticket) }. The states, in
+ * this order: not current -> UNAVAILABLE; no row -> UNAVAILABLE; the plan's paper purchase -> PAPER; held back while the engine
+ * sizes a ticket -> RESEARCH; else '<Decision> - <Do today>' as before. */
+function fdcFormula_(symCol, o) {
+  if (!o.guard) return '="' + fdcQ_(FDC.UNAVAILABLE + ' (' + o.why + ')') + '"';
+  var cell = function (col) { return 'INDIRECT("R"&ROW()&"C' + col + '",FALSE)'; };
+  var key = 'TRIM(' + cell(symCol) + ')', d = 'VLOOKUP(' + key + ',' + o.range + ',2,FALSE)', t = 'VLOOKUP(' + key + ',' + o.range + ',3,FALSE)';
+  var shown = d + '&" \u2014 "&' + t;
+  if (o.ticketCol > 0 && o.sharesCol > 0) {
+    shown = 'IF(AND(OR(' + d + '="WATCH",' + d + '="DO NOT INVEST"),' + fdcNumF_(cell(o.ticketCol)) + '*' + fdcNumF_(cell(o.sharesCol)) + '>0),"' +
+            FDC.RESEARCH + ' \u2014 "&' + d + '&": "&' + t + ',' + shown + ')';
+  }
+  shown = 'IF(AND(' + d + '="WATCH",ISNUMBER(SEARCH("' + FDC.PAPER_MARK + '",' + t + '))),"' + FDC.PAPER + ' \u2014 "&' + t + ',' + shown + ')';
+  return '=IF(' + o.guard + ',"' + fdcQ_(FDC.UNAVAILABLE + ' (the decisions of ' + o.at + ' are no longer current)') + '",IFERROR(' + shown + ',"' +
+    FDC.UNAVAILABLE + ' (not on ' + FDC.SOURCE + ': no order)"))';
 }
 /* PURE: hours from a 'yyyy-MM-dd HH:mm' Riyadh (UTC+3) stamp to nowMs; null when not read. */
 function fdcAgeH_(at, nowMs) {
@@ -392,9 +610,9 @@ function fdcAgeH_(at, nowMs) {
 }
 /* PURE: the header text. */
 function fdcHeader_(src, staleH) {
-  if (!src || !src.ok) return FDC.HEAD_PREFIX + ' \u00b7 ' + FDC.SOURCE + ' not read' + (src && src.why ? ' (' + src.why + ')' : '') + ': take orders from Today_Action_Plan';
-  var old = src.ageH !== null && src.ageH > staleH;
-  return FDC.HEAD_PREFIX + ' \u00b7 Today Action Plan ' + src.at + (old ? ' \u00b7 OLD (' + Math.round(src.ageH * 10) / 10 + ' h): take orders from Today_Action_Plan' : '');
+  if (!fdcCurrent_(src, staleH)) return FDC.HEAD_PREFIX + ' \u00b7 ' + FDC.UNAVAILABLE + ' (' + fdcWhyNot_(src) + ')';   // 1.7.0 [FEED-GUARD]
+  return FDC.HEAD_PREFIX + ' \u00b7 Today Action Plan ' + src.at +
+    (src.feed && src.feed.untilMs !== null ? ' \u00b7 shown until ' + fdcRiyadhClock_(src.feed.untilMs) + ' Riyadh' : '');
 }
 /* PURE: Final_Decisions values -> { ok, at, why } (the time is the first row's "Decided At (Riyadh)"). */
 function fdcSourceFromValues_(vals) {
@@ -418,12 +636,16 @@ function fdcStaleH_() {
  * 1.5.0 [ONE-WORD] ('one' true): each order with its shares, limit and stop, and what the rest of the page is. */
 function fdcTodayLine_(vals, src, staleH, one, place) {
   if (!src || !src.ok) return '';
-  var old = src.ageH !== null && src.ageH > staleH;
+  if (!fdcCurrent_(src, staleH)) return fdcTodayOff_(src);   // 1.7.0 [FEED-GUARD]: decisions that are not today's name no order
+  var old = false;
   if (one) {
-    var f = fdcFinalRows_(vals), b = [], x = [];
-    for (var i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') b.push(fdcOrderText_(f[i])); else if (f[i].dec === 'SELL') x.push(fdcOrderText_(f[i])); }
+    var f = fdcFinalRows_(vals), b = [], x = [], pp = [];
+    for (var i = 0; i < f.length; i++) {
+      if (f[i].dec === 'BUY') b.push(fdcOrderText_(f[i])); else if (f[i].dec === 'SELL') x.push(fdcOrderText_(f[i]));
+      else if (f[i].dec === 'WATCH' && f[i].todo.toLowerCase().indexOf(FDC.PAPER_MARK.toLowerCase()) >= 0) pp.push(f[i].sym);   // 1.7.0
+    }
     return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (b.length ? b.join(' | ') : 'none') +
-      ' \u00b7 SELL ' + (x.length ? x.join(' | ') : 'none') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan).' + (b.length && place ? place : '') + ' The feed line, the KPIs and Ticket SAR / Shares below are the ' +
+      ' \u00b7 SELL ' + (x.length ? x.join(' | ') : 'none') + (pp.length ? ' \u00b7 ' + FDC.PAPER + ': ' + pp.join(', ') : '') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan).' + (b.length && place ? place : '') + ' The feed line, the KPIs and Ticket SAR / Shares below are the ' +
       'engine\'s research sizing and do not change them; each seat\'s decision is in the FINAL DECISION column at the right.' :
       'No new order today; the board below is the engine\'s research.');
   }
@@ -436,6 +658,11 @@ function fdcTodayLine_(vals, src, staleH, one, place) {
   return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (buy.length ? buy.join(', ') : 'none') +
     ' \u00b7 SELL ' + (sell.length ? sell.join(', ') : 'none') + '. The FINAL DECISION of every seat is in the FINAL DECISION ' +
     'column at the right; orders come from Today_Action_Plan - this page is the engine\'s research.';
+}
+/* PURE (1.7.0 [FEED-GUARD]): row 3 while the decisions are not today's: no order is named. */
+function fdcTodayOff_(src) {
+  return 'TODAY (Today Action Plan ' + (src && src.ok && src.at ? src.at : 'not read') + '): ' + FDC.UNAVAILABLE + ' (' + fdcWhyNot_(src) +
+    '). No order is shown here: take orders from Today_Action_Plan. The board below is the engine\'s research.';
 }
 /* PURE (1.5.0): FDC_ONE_WORD -> on unless 0 / off / false / no. */
 function fdcOneOn_(raw) { return !/^(0|off|false|no)$/i.test(fdcTrim_(raw)); }
@@ -490,9 +717,9 @@ function fdcPlaceText_(places, marked) {
 /* PURE (1.5.0): a number from a cell ('5,117', 29, '' -> null). */
 function fdcNum_(v) {
   if (typeof v === 'number') return isFinite(v) ? v : null;
-  var t = fdcTrim_(v).replace(/,/g, '');
-  if (!t || !/^-?\d+(\.\d+)?$/.test(t)) return null;
-  return parseFloat(t);
+  var t = fdcTrim_(v);
+  if (!/^-?(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$/.test(t)) return null;   // 1.7.0: 5,002 is a number, 5,2 is none
+  return parseFloat(t.replace(/,/g, ''));
 }
 /* PURE (1.5.0): Final_Decisions values (header in the first row) -> [{ sym, dec, qty, limit, stop }]; columns by name. */
 function fdcFinalRows_(vals) {
@@ -556,18 +783,23 @@ function fdcAgreeState_(vals, finals) {
            seats: seats, engine: engine, plan: plan, sell: sell, differ: engine.join(',') !== plan.join(',') };
 }
 /* PURE (1.5.0): the note on the feed line and the KPI cell while the engine and the plan differ. */
-function fdcOneNote_(st, at) {
+function fdcOneNote_(st, current) {
   return FDC.ONE.NOTE + ' - the engine\'s own feed and sizing (' + (st.engine.length ? st.engine.length + ' sized ticket(s): ' + st.engine.join(', ') : 'it sizes no ticket') +
-    '). Today\'s orders come from Today_Action_Plan (' + at + '): ' + (st.plan.length ? 'BUY ' + st.plan.join(', ') : 'no buy') +
-    (st.sell.length ? '; SELL ' + st.sell.join(', ') : '') + '. Row 3 and the FINAL DECISION column carry them with their shares, limit and stop.';
+    '). ' + (current ? 'Today\'s orders are the Today Action Plan\'s: row 3 and the FINAL DECISION column carry them with their shares, limit and stop, and say so when they are no longer current.'
+                     : 'The day\'s decisions are unavailable: take orders from Today_Action_Plan.');
 }
 /* PURE (1.5.0): the custom formulas of this file's rules (each carries the marker). sym = '$B20' style anchor. */
-function fdcOneFormulas_(symA1, ticketA1, sharesA1) {
-  var m = 'LEN("' + FDC.ONE.MARK + '")>0', look = 'IFERROR(VLOOKUP(TRIM(' + symA1 + '),INDIRECT("' + FDC.SOURCE + '!$A:$B"),2,FALSE),"")';
-  return { flag: '=' + m,
-           buy: '=AND(' + m + ',' + look + '="BUY")',
-           sell: '=AND(' + m + ',' + look + '="SELL")',
-           unsized: '=AND(' + m + ',' + look + '="BUY",N(' + ticketA1 + ')*N(' + sharesA1 + ')=0)' };
+function fdcOneFormulas_(symA1, ticketA1, sharesA1, guard, range) {
+  var m = 'LEN("' + FDC.ONE.MARK + '")>0', sized = fdcNumF_(ticketA1) + '*' + fdcNumF_(sharesA1);   // 1.7.0 [FEED-GUARD]
+  var out = { flag: '=' + m, off: '=AND(' + m + ',ISNUMBER(SEARCH("' + FDC.UNAVAILABLE.split(' \u2014 ')[0] + '",$A$3)))',
+              research: '=AND(' + m + ',' + sized + '>0)' };
+  if (!guard) return out;   // 1.7.0: no decision, no colour of one
+  var look = 'IFERROR(VLOOKUP(TRIM(' + symA1 + '),INDIRECT("' + range + '"),2,FALSE),"")';
+  out.buy = '=AND(' + m + ',NOT(' + guard + '),' + look + '="BUY")';
+  out.sell = '=AND(' + m + ',NOT(' + guard + '),' + look + '="SELL")';
+  out.unsized = '=AND(' + m + ',NOT(' + guard + '),' + look + '="BUY",' + sized + '=0)';
+  out.research = '=AND(' + m + ',' + sized + '>0,OR(' + guard + ',' + look + '<>"BUY"))';
+  return out;
 }
 /* PURE (1.1.0 [RE-RUN]): the Top 10 status cell -> { run: 'yyyy-MM-dd HH:mm:ss', minutes } when it reads running, else null. */
 function fdcStuck_(status, nowMs) {
@@ -600,12 +832,70 @@ function fdcRunLabel_(run) { return /^skipped /.test(String(run)) ? String(run) 
 function fdcRiyadhDay_(ms) { return new Date(ms + 3 * 3600000).toISOString().slice(0, 10); }
 
 /* ------------------------------------------------------------ the workbook */
+/* 1.7.0 [FEED-GUARD]: the decisions, read ONCE a tick, to the last filled row and as the sheet shows them; every page, line and rule
+ * of the tick works on this one reading (src.vals). */
 function fdcReadSource_(ss) {
-  var sh = ss.getSheetByName(FDC.SOURCE);
-  if (!sh || sh.getLastRow() < 2) return { ok: false, at: '', ageH: null, why: 'tab missing or empty' };
-  var src = fdcSourceFromValues_(sh.getRange(1, 1, Math.min(sh.getLastRow(), 3), Math.min(Math.max(sh.getLastColumn(), 1), 13)).getValues());
-  src.ageH = src.ok ? fdcAgeH_(src.at, new Date().getTime()) : null;
-  return src;
+  var sh = ss.getSheetByName(FDC.SOURCE), nowMs = new Date().getTime(), lastRow = sh ? sh.getLastRow() : 0;
+  if (lastRow < 2) {
+    return { ok: false, at: '', ageH: null, why: 'tab missing or empty', vals: [],
+             feed: { ok: false, state: 'missing', why: 'tab missing or empty', at: '', ageH: null, untilMs: null, rows: 0, cols: 0, count: 0, n: 0 } };
+  }
+  var vals = sh.getRange(1, 1, Math.min(lastRow, FDC.FEED_ROWS + 1), Math.min(Math.max(sh.getLastColumn(), 1), FDC.FEED_COLS)).getDisplayValues();
+  var feed = fdcFeed_(vals, nowMs, fdcStaleH_()), read = feed.state !== 'missing';
+  return { ok: read, at: feed.at, ageH: feed.ageH === null ? null : Math.max(0, feed.ageH), why: read ? '' : feed.why, vals: vals, feed: feed };
+}
+/* 1.7.0 [FEED-GUARD]: the sheet's own clock against UTC at an instant, in minutes; null when it cannot be read (then nothing is
+ * shown: the end of the validity could not be named on that clock). */
+function fdcTzMin_(ss, ms) {
+  try {
+    var m = /^([+-])(\d{2})(\d{2})$/.exec(Utilities.formatDate(new Date(ms), ss.getSpreadsheetTimeZone(), 'Z'));
+    if (m) return (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]);
+  } catch (e) {}
+  return null;
+}
+/* 1.7.0 [FEED-GUARD]: whether a tab of the check tab's name is this file's own: its first cell IS the whole of FDC.CHECK_MARK, to
+ * the letter. Any other tab is never written, cleared or removed (the reviewer, 28 Dec); a quite empty one may be taken. */
+function fdcOwnTab_(sh) {
+  try { return sh.getRange(1, 1).getDisplayValues()[0][0] === FDC.CHECK_MARK; } catch (e) { return false; }
+}
+function fdcEmptyTab_(sh) { try { return sh.getLastRow() === 0; } catch (e) { return false; } }
+/* 1.7.0 [FEED-GUARD]: puts the checked table on the check tab and gives the tick's guards ({ cell, rule, range, look }), or null while
+ * the decisions are not to be shown (src.feed then says why). The tab says WITHHELD from the first write to the last: a tick that is
+ * cut short leaves nothing on show. A table that stands there already is left alone. */
+function fdcGuards_(ss, src) {
+  var feed = src.feed, sh = null, off = feed.ok ? fdcTzMin_(ss, feed.untilMs) : null;
+  var no = function (state, why) { feed.ok = false; feed.state = state; feed.why = why; return null; };
+  try { sh = ss.getSheetByName(FDC.CHECK); } catch (e0) { sh = null; }
+  if (sh && !fdcOwnTab_(sh) && !fdcEmptyTab_(sh)) {
+    if (feed.ok) no('unchecked', 'the workbook has a tab ' + FDC.CHECK + ' that is not this file\'s: rename or remove it');
+    return null;
+  }
+  if (feed.ok && off === null) no('clock', 'the workbook\'s own clock could not be read');
+  if (!feed.ok) {
+    try { if (sh && fdcOwnTab_(sh)) sh.getRange(2, 1).setValue('WITHHELD'); } catch (e1) {}
+    return null;
+  }
+  var copy = fdcCopy_(src.vals, feed), id = fdcId_(copy), test = fdcCheckFormula_(feed), block = fdcBlock_(copy, id, feed, fdcEndMin_(feed.untilMs, off));
+  try {
+    if (!sh) { sh = ss.insertSheet(FDC.CHECK); sh.hideSheet(); }
+    if (!fdcOwnTab_(sh)) sh.getRange(1, 1).setValue(FDC.CHECK_MARK);   // new, or quite empty: before anything else
+    if (sh.getMaxRows() < FDC.CHECK_TOP + feed.rows) sh.insertRowsAfter(sh.getMaxRows(), FDC.CHECK_TOP + feed.rows - sh.getMaxRows());
+    if (sh.getMaxColumns() < feed.cols) sh.insertColumnsAfter(sh.getMaxColumns(), feed.cols - sh.getMaxColumns());
+    var now = sh.getRange(2, 1, 2, 4).getDisplayValues();
+    if (sh.getRange(2, 1).getFormula() !== test || now[0][0] !== 'CURRENT' || now[1].join('|') !== block[0].slice(0, 4).join('|')) {
+      sh.getRange(2, 1).setValue('WITHHELD'); SpreadsheetApp.flush();
+      sh.getRange(FDC.CHECK_TOP - 1, 1, sh.getMaxRows() - FDC.CHECK_TOP + 2, sh.getMaxColumns()).setNumberFormat('@').clearContent();
+      sh.getRange(FDC.CHECK_TOP - 1, 1, feed.rows + 1, feed.cols).setValues(block); SpreadsheetApp.flush();   // the name and its copy: one write
+      sh.getRange(2, 1).setFormula(test);
+    }
+  } catch (e2) {
+    return no('unchecked', 'the checked copy of the decisions could not be written');
+  }
+  return { cell: fdcGuard_(id, false), rule: fdcGuard_(id, true), range: fdcCheckRange_(feed, 'C'), look: fdcCheckRange_(feed, 'B') };
+}
+/* 1.7.0 [FEED-GUARD]: the workbook's recalculation setting, which NOW() follows ('' when it cannot be read). */
+function fdcRecalc_(ss) {
+  try { return String(ss.getRecalculationInterval()); } catch (e) { return ''; }
 }
 /* 1.3.0: Holding_Read as the tick sees it. */
 function fdcReadRead_(ss) {
@@ -681,24 +971,28 @@ function fdcNotePage_(sh, cfg) {
   }
   return cfg.name + ': ' + n + ' header note(s), no column';
 }
-function fdcStampPage_(ss, cfg, src, staleH, rs, ts) {
+function fdcStampPage_(ss, cfg, src, staleH, rs, ts, guards) {
   var sh = ss.getSheetByName(cfg.name);
   if (!sh) return cfg.name + ': tab missing';
   if (cfg.mode === 'note') return fdcNotePage_(sh, cfg);
   var lastRow = Math.min(sh.getLastRow(), FDC.MAX_ROWS), lastCol = Math.min(sh.getLastColumn(), FDC.MAX_COLS);
   if (lastRow < 2 || lastCol < 1) return cfg.name + ': empty';
-  var t = fdcFindTable_(sh.getRange(1, 1, lastRow, lastCol).getValues(), cfg.need, cfg.until);
+  var pageVals = sh.getRange(1, 1, lastRow, lastCol).getValues(), t = fdcFindTable_(pageVals, cfg.need, cfg.until);
   if (!t) return cfg.name + ': table not found';
   if (t.col > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), t.col - sh.getMaxColumns());
   if (t.existing && lastRow > t.hdr) sh.getRange(t.hdr + 1, t.col, lastRow - t.hdr, 1).clearContent();
+  var cur = !!guards && fdcCurrent_(src, staleH);   // 1.7.0 [FEED-GUARD]
   sh.getRange(t.hdr, t.col).setValue(fdcHeader_(src, staleH)).setFontWeight('bold').setFontColor('#ffffff')
-    .setBackground(src.ok && !(src.ageH !== null && src.ageH > staleH) ? '#0f5c63' : '#b45309').setWrap(true).setVerticalAlignment('middle');
+    .setBackground(cur ? '#0f5c63' : '#b45309').setWrap(true).setVerticalAlignment('middle');
   sh.setColumnWidth(t.col, FDC.WIDTH_PX);
   var rd = cfg.read && rs ? fdcStampRead_(sh, t, rs, lastRow) : null;   // 1.3.0
   var tr = cfg.trials && ts ? fdcStampTrials_(sh, t, ts, lastRow, cfg.read ? 2 : 0) : null;   // 1.4.0
   var more = (rd ? ' \u00b7 ' + rd.text : '') + (tr ? ' \u00b7 ' + tr.text : '');
   if (!t.rows.length) return cfg.name + ': header only (no rows)' + more;
-  var first = t.rows[0], last = t.rows[t.rows.length - 1], f = fdcFormula_(t.symCol), grid = [], want = {};
+  var hrow = pageVals[t.hdr - 1] || [], tkCol = 0, shCol = 0;   // 1.7.0: the engine's ticket of the row, where the page has one
+  for (var hc = 0; hc < hrow.length; hc++) { var hn = fdcTrim_(hrow[hc]); if (hn === 'Ticket SAR' && !tkCol) tkCol = hc + 1; else if (hn === 'Shares' && !shCol) shCol = hc + 1; }
+  var first = t.rows[0], last = t.rows[t.rows.length - 1], grid = [], want = {};
+  var f = fdcFormula_(t.symCol, { guard: cur && guards ? guards.cell : '', range: guards ? guards.range : '', why: fdcWhyNot_(src), at: src ? src.at : '', ticketCol: tkCol, sharesCol: shCol });
   for (var i = 0; i < t.rows.length; i++) want[t.rows[i]] = true;
   for (var r = first; r <= last; r++) grid.push([want[r] ? f : '']);
   var block = sh.getRange(first, t.col, grid.length, 1);
@@ -739,19 +1033,23 @@ function fdcTick() {
   try { lock = LockService.getScriptLock(); if (!lock.tryLock(5000)) return 'busy: another script holds the lock'; } catch (e0) { lock = null; }
   try {
     var ss = SpreadsheetApp.getActive(), src = fdcReadSource_(ss), staleH = fdcStaleH_(), out = [], rs = null;
+    var guards = fdcGuards_(ss, src);   // 1.7.0 [FEED-GUARD]: what every cell, line and rule of this tick tests for itself
     try { rs = fdcReadRead_(ss); } catch (eH) { rs = { ok: false, why: String(eH && eH.message || eH).slice(0, 80), session: '', cols: null }; }   // 1.3.0
     var ts = null;
     try { ts = fdcTrialsRead_(ss); } catch (eL) { ts = { ok: false, why: String(eL && eL.message || eL).slice(0, 80), callDay: '', newsWeek: '', newsUntil: '', cols: null }; }   // 1.4.0
     for (var i = 0; i < FDC.PAGES.length; i++) {
-      try { out.push(fdcStampPage_(ss, FDC.PAGES[i], src, staleH, rs, ts)); }
+      try { out.push(fdcStampPage_(ss, FDC.PAGES[i], src, staleH, rs, ts, guards)); }
       catch (e) { out.push(FDC.PAGES[i].name + ': ' + String(e && e.message || e).slice(0, 120)); }
     }
     var oneOn = true;
     try { oneOn = fdcOneOn_(PropertiesService.getScriptProperties().getProperty(FDC.ONE.PROP)); } catch (eO) { oneOn = true; }   // 1.5.0
     var placeOn = true;
     try { placeOn = fdcPlaceOn_(PropertiesService.getScriptProperties().getProperty(FDC.PLACE.PROP)); } catch (eP0) { placeOn = true; }   // 1.6.0
-    try { out.push(fdcStampToday_(ss, src, staleH, oneOn, placeOn)); } catch (eT) { out.push('A3: ' + String(eT && eT.message || eT).slice(0, 80)); }   // 1.1.0
-    try { out.push(fdcStampOneWord_(ss, src, staleH, oneOn, placeOn)); } catch (eW) { out.push('one word: ' + String(eW && eW.message || eW).slice(0, 80)); }   // 1.5.0
+    try { out.push(fdcStampToday_(ss, src, staleH, oneOn, placeOn, guards)); } catch (eT) { out.push('A3: ' + String(eT && eT.message || eT).slice(0, 80)); }   // 1.1.0
+    try { out.push(fdcStampOneWord_(ss, src, staleH, oneOn, placeOn, guards)); } catch (eW) { out.push('one word: ' + String(eW && eW.message || eW).slice(0, 80)); }   // 1.5.0
+    var rc = fdcRecalc_(ss);   // 1.7.0
+    out.push(guards ? 'decisions shown until ' + fdcRiyadhClock_(src.feed.untilMs) + ' Riyadh' + (rc ? ' (recalculation ' + rc + ')' : '')
+                    : 'decisions UNAVAILABLE (' + (src.feed ? src.feed.state : 'not read') + ')');
     rerun = fdcRerunCheck_(ss);   // 1.1.0: decided under the lock, run after it is released
     if (rerun) out.push('re-run of the ' + fdcRunLabel_(rerun) + ' render started');
     line = new Date().toISOString().slice(0, 16) + 'Z \u00b7 ' + (src.ok ? FDC.SOURCE + ' ' + src.at : FDC.SOURCE + ' not read') + ' \u00b7 ' + out.join(' \u00b7 ');
@@ -784,13 +1082,17 @@ function fdcRerunTop10() {
   return 'ran';
 }
 /* 1.1.0 [TODAY-LINE]: Top_10_Investments!A3, only while it is empty or already this line. */
-function fdcStampToday_(ss, src, staleH, one, placeOn) {
-  var sh = ss.getSheetByName(FDC.T10), fd = ss.getSheetByName(FDC.SOURCE);
+function fdcStampToday_(ss, src, staleH, one, placeOn, guards) {
+  var sh = ss.getSheetByName(FDC.T10);
   if (!sh) return 'A3: skipped';
-  var cell = sh.getRange(3, 1), cur = fdcTrim_(cell.getValues()[0][0]);
-  if (cur && cur.indexOf('TODAY (') !== 0) return 'A3: not empty, left';
-  if (!fd) { if (cur) cell.setValue(''); return 'A3: cleared (' + FDC.SOURCE + ' missing)'; }   // Codex P2, #1003: never an old line
-  var vals = fd.getLastRow() > 1 ? fd.getRange(1, 1, Math.min(fd.getLastRow(), 400), one ? Math.min(Math.max(fd.getLastColumn(), 2), 13) : 2).getValues() : [];
+  var cell = sh.getRange(3, 1), cur = fdcTrim_(cell.getValues()[0][0]), own = false;
+  try { own = fdcOwnLine_(cell.getFormula()); } catch (eF) { own = false; }   // 1.7.0: its own formula, whatever it shows now
+  if (cur && !own && cur.indexOf('TODAY (') !== 0) return 'A3: not empty, left';
+  if (!fdcCurrent_(src, staleH) || !guards) {   // 1.7.0 [FEED-GUARD]: never an old line (Codex P2, #1003), and never silence either
+    cell.setValue(fdcTodayOff_(src)).setFontWeight('bold').setFontColor('#7b1f1f').setBackground('#fff3e0').setWrap(false);
+    return 'A3: decisions unavailable (' + (src && src.feed ? src.feed.state : 'not read') + ')';
+  }
+  var vals = src.vals;   // 1.7.0: the reading that was checked, no second one
   var f = one ? fdcFinalRows_(vals) : [], nb = 0, ns = 0, i;   // 1.5.0 [ONE-WORD]: the colour says whether there is an order
   for (i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') nb++; else if (f[i].dec === 'SELL') ns++; }
   var place = '', unseated = 0;   // 1.6.0 [PICK-PLACE]: the page is read only when the plan has a buy
@@ -798,13 +1100,14 @@ function fdcStampToday_(ss, src, staleH, one, placeOn) {
     var lr = Math.min(sh.getLastRow(), FDC.MAX_ROWS), lc = Math.min(sh.getLastColumn(), FDC.PLACE.MAX_COLS);
     var ps = lr > 0 && lc > 0 ? fdcPickPlaces_(sh.getRange(1, 1, lr, lc).getValues(), f) : [];
     for (i = 0; i < ps.length; i++) if (!ps[i].seat) unseated++;
-    place = fdcPlaceText_(ps, !(src.ageH !== null && src.ageH > staleH));
+    place = fdcPlaceText_(ps, true);
   }
   var line = fdcTodayLine_(vals, src, staleH, one, place);
-  if (!line) { if (cur) cell.setValue(''); return 'A3: cleared (no current decisions)'; }
-  if (!one) { cell.setValue(line).setFontWeight('bold').setFontColor('#0f5c63').setWrap(false); return 'A3: today line'; }
+  // 1.7.0 [FEED-GUARD]: the line is a formula that carries the guard, so the orders leave row 3 at the end of their validity by itself
+  var guarded = '=IF(' + guards.cell + ',"' + fdcQ_(fdcTodayOff_({ ok: true, at: src.at })) + '","' + fdcQ_(line) + '")';
+  if (!one) { cell.setFormula(guarded).setFontWeight('bold').setFontColor('#0f5c63').setWrap(false); return 'A3: today line'; }
   var c = ns ? FDC.ONE.SELL : (nb ? FDC.ONE.BUY : FDC.ONE.NONE);
-  cell.setValue(line).setFontWeight('bold').setFontColor(c[1]).setBackground(c[0]).setWrap(false);
+  cell.setFormula(guarded).setFontWeight('bold').setFontColor(c[1]).setBackground(c[0]).setWrap(false);
   return 'A3: today line (' + nb + ' buy, ' + ns + ' sell' + (unseated ? ', ' + unseated + ' buy without a seat' : '') + ')';
 }
 /* 1.5.0 [ONE-WORD]: whether a conditional rule is one of this file's (its custom formula carries the marker). */
@@ -818,19 +1121,18 @@ function fdcIsOneRule_(rule) {
 }
 /* 1.5.0 [ONE-WORD]: the feed line, the KPI cell and the seats of Top_10_Investments against the plan (formats and
  * notes only). on = false takes this file's rules and notes off (FDC_ONE_WORD = off, fdcRemoveColumn). */
-function fdcStampOneWord_(ss, src, staleH, on, placeOn) {
+function fdcStampOneWord_(ss, src, staleH, on, placeOn, guards) {
   var sh = ss.getSheetByName(FDC.T10), O = FDC.ONE;
   if (!sh) return 'one word: skipped';
   var lastRow = Math.min(sh.getLastRow(), FDC.MAX_ROWS), lastCol = Math.min(sh.getLastColumn(), FDC.MAX_COLS);
   var vals = lastRow > 0 && lastCol > 0 ? sh.getRange(1, 1, lastRow, lastCol).getValues() : [];
-  var fd = ss.getSheetByName(FDC.SOURCE);
-  var fvals = on && fd && fd.getLastRow() > 1 ? fd.getRange(1, 1, Math.min(fd.getLastRow(), 400), Math.min(Math.max(fd.getLastColumn(), 1), 13)).getValues() : [];
-  var st = fdcAgreeState_(vals, fdcFinalRows_(fvals));
-  var fresh = !!(on && src && src.ok && !(src.ageH !== null && src.ageH > staleH)), mark = fresh && st.differ;
+  var st = fdcAgreeState_(vals, fdcFinalRows_(on && src ? src.vals : []));   // 1.7.0: the reading that was checked, no second one
+  // 1.7.0 [FEED-GUARD]: while the decisions are not current the engine's sized tickets are research all the same
+  var fresh = !!(on && guards && fdcCurrent_(src, staleH)), mark = !!(on && (fresh ? st.differ : st.engine.length > 0));
   var cells = [];
   if (st.banner) cells.push(sh.getRange(st.banner, 1));
   if (st.kpi) cells.push(sh.getRange(st.kpi.row, st.kpi.col));
-  var note = mark ? fdcOneNote_(st, src.at) : '';
+  var note = mark ? fdcOneNote_(st, fresh) : '';
   for (var i = 0; i < cells.length; i++) {
     var cur = '';
     try { cur = String(cells[i].getNote() || ''); } catch (eN) { cur = ''; }
@@ -846,24 +1148,35 @@ function fdcStampOneWord_(ss, src, staleH, on, placeOn) {
     if (bold) b = b.setBold(true);
     keep.push(b.setRanges(ranges).build()); added++;
   };
-  if (fresh) {
+  if (on) {
     var s = st.seats, f = fdcOneFormulas_(s ? '$' + fdcColLetter_(s.symCol) + s.first : '$B1', s ? '$' + fdcColLetter_(s.ticketCol) + s.first : '$K1',
-                                         s ? '$' + fdcColLetter_(s.sharesCol) + s.first : '$L1');
+                                         s ? '$' + fdcColLetter_(s.sharesCol) + s.first : '$L1', fresh ? guards.rule : '', fresh ? guards.look : '');
     if (mark) {
       var grey = [];
       if (st.banner) grey.push(sh.getRange(st.banner, 1, 1, Math.max(1, s ? s.width : 1)));
       if (st.kpi) grey.push(sh.getRange(st.kpi.row, st.kpi.col));
       if (grey.length) rule(f.flag, grey, O.GREY, O.GREY_BG, true, false);
     }
+    rule(f.off, [sh.getRange(3, 1)], '#7b1f1f', '#fff3e0', false, true);   // 1.7.0: row 3 once its own guard says UNAVAILABLE
     if (s && s.rankCol > 0 && s.ticketCol > 0 && s.sharesCol > 0) {
       var n = s.last - s.first + 1, id = sh.getRange(s.first, Math.min(s.rankCol, s.symCol), n, Math.abs(s.symCol - s.rankCol) + 1);
-      rule(f.sell, [id], O.SELL[1], O.SELL[0], false, true);
-      rule(f.buy, [id], O.BUY[1], O.BUY[0], false, true);
-      rule(f.unsized, [sh.getRange(s.first, Math.min(s.ticketCol, s.sharesCol), n, Math.abs(s.sharesCol - s.ticketCol) + 1)], O.GREY, '', true, false);
+      var tc = Math.min(s.ticketCol, s.sharesCol), tw = Math.abs(s.sharesCol - s.ticketCol) + 1, tix = [sh.getRange(s.first, tc, n, tw)];
+      if (fresh) {
+        rule(f.sell, [id], O.SELL[1], O.SELL[0], false, true);
+        rule(f.buy, [id], O.BUY[1], O.BUY[0], false, true);
+        rule(f.unsized, [sh.getRange(s.first, tc, n, tw)], O.GREY, '', true, false);
+      }
+      // 1.7.0: the engine's sized ticket of a seat that is not the plan's buy - or while the decisions are unavailable - is research
+      var hd = vals[s.first - 2] || [], hx;
+      for (hx = 0; hx < hd.length && hx < (s.width || hd.length); hx++) {
+        var hn = fdcTrim_(hd[hx]);
+        if (hn === 'Funds From' || hn === 'Advisor Note') tix.push(sh.getRange(s.first, hx + 1, n, 1));
+      }
+      rule(f.research, tix, O.GREY, O.GREY_BG, true, false);
     }
-    var q = placeOn ? fdcQualTable_(vals) : null;   // 1.6.0 [PICK-PLACE]: the same word beside a qualified name
+    var q = placeOn && fresh ? fdcQualTable_(vals) : null;   // 1.6.0 [PICK-PLACE]: the same word beside a qualified name
     if (q && q.rankCol > 0) {
-      var fq = fdcOneFormulas_('$' + fdcColLetter_(q.symCol) + q.first, '$A1', '$A1');
+      var fq = fdcOneFormulas_('$' + fdcColLetter_(q.symCol) + q.first, '$A1', '$A1', guards.rule, guards.look);
       var idq = sh.getRange(q.first, Math.min(q.rankCol, q.symCol), q.last - q.first + 1, Math.abs(q.symCol - q.rankCol) + 1);
       rule(fq.sell, [idq], O.SELL[1], O.SELL[0], false, true);
       rule(fq.buy, [idq], O.BUY[1], O.BUY[0], false, true);
@@ -871,7 +1184,7 @@ function fdcStampOneWord_(ss, src, staleH, on, placeOn) {
   }
   if (added || mine) sh.setConditionalFormatRules(keep);
   if (!on) return 'one word: ' + (mine ? mine + ' rule(s) taken off' : 'off');
-  if (!fresh) return 'one word: ' + (src && src.ok ? FDC.SOURCE + ' OLD' : FDC.SOURCE + ' not read') + ', nothing marked';
+  if (!fresh) return 'one word: decisions unavailable' + (mark ? ' - ' + st.engine.length + ' sized ticket(s) of the engine marked research' : ', the engine sizes no ticket');
   return 'one word: plan BUY ' + st.plan.length + ', engine ' + st.engine.length + ' sized' + (mark ? ' - the feed line and KPI marked engine research' : ' - they agree');
 }
 /* 1.1.0 [RE-RUN]: the stopped render to re-run now ('' = none); records it so it is done once. */
@@ -924,8 +1237,14 @@ function fdcRemoveColumn() {
   try { out.push(fdcStampOneWord_(ss, null, 6, false)); } catch (eW) {}   // 1.5.0: this file's rules and notes go with it
   try {   // 1.1.0: the today line goes with it
     var t10 = ss.getSheetByName(FDC.T10);
-    if (t10 && fdcTrim_(t10.getRange(3, 1).getValues()[0][0]).indexOf('TODAY (') === 0) { t10.getRange(3, 1).setValue(''); out.push('A3 today line removed'); }
+    var a3own = false;
+    try { a3own = !!t10 && fdcOwnLine_(t10.getRange(3, 1).getFormula()); } catch (eO) { a3own = false; }   // 1.7.0
+    if (t10 && (a3own || fdcTrim_(t10.getRange(3, 1).getValues()[0][0]).indexOf('TODAY (') === 0)) { t10.getRange(3, 1).setValue(''); out.push('A3 today line removed'); }
   } catch (eA) {}
+  try {   // 1.7.0: the check tab goes too
+    var ck = ss.getSheetByName(FDC.CHECK);
+    if (ck && fdcOwnTab_(ck)) { ss.deleteSheet(ck); out.push(FDC.CHECK + ' removed'); }
+  } catch (eK) {}
   fdcNotify_(out.join(' \u00b7 '));
   return out;
 }
@@ -936,8 +1255,12 @@ function fdcStatus() {
   for (var i = 0; i < ts.length; i++) if (ts[i].getHandlerFunction() === FDC.HANDLER) n++;
   var rr = 0;
   try { rr = fdcRerunCount_(PropertiesService.getScriptProperties().getProperty(FDC.PROP_RERUN_DAY), fdcRiyadhDay_(new Date().getTime())); } catch (eC) {}
+  var rc = '';
+  try { rc = fdcRecalc_(SpreadsheetApp.getActive()); } catch (eR) { rc = ''; }   // 1.7.0 [FEED-GUARD]
   var msg = 'FINAL DECISION column ' + FDC_VERSION + ' \u00b7 trigger ' + (n ? 'installed' : 'NOT installed (run fdcInstallTrigger)') + ' \u00b7 self-test ' + (fdcCoreOk_() ? 'ok' : 'FAIL') +
-            ' \u00b7 re-runs today ' + rr + '/' + FDC.RERUN_MAX_DAY + ' \u00b7 last tick: ' + last;
+            ' \u00b7 re-runs today ' + rr + '/' + FDC.RERUN_MAX_DAY + ' \u00b7 recalculation ' + (rc || 'not read') +
+            ' (the decisions leave the page by NOW(): "On change" updates on any change and on opening, "On change and every minute" also while the workbook stays open)' +
+            ' \u00b7 last tick: ' + last;
   fdcNotify_(msg);
   return msg;
 }
@@ -954,14 +1277,61 @@ function fdcOneCoreOk_() {
     [1, 'AAA.US', 'Aaa', 0, 0], [2, 'ZZZ.US', 'Zzz', 5117, 29], ['']];
   var st = fdcAgreeState_(page, rows), agree = fdcAgreeState_(page, [{ sym: 'ZZZ.US', dec: 'BUY' }]);
   var line = fdcTodayLine_(fin, { ok: true, at: '2026-11-29 14:42', ageH: 0 }, 6, true), f = fdcOneFormulas_('$B10', '$D10', '$E10');
+  var fg = fdcOneFormulas_('$B10', '$D10', '$E10', 'OR(1=2)', 'X!$A$4:$B$9'), sz = fdcNumF_('$D10') + '*' + fdcNumF_('$E10');   // 1.7.0
   return rows.length === 2 && fdcOrderText_(rows[0]) === 'AAA.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57' &&
     fdcOrderText_({ sym: 'X.US', dec: 'BUY', qty: 9, limit: '1 - 2', stop: 0.9, todo: '' }) === 'X.US 9 at 1 - 2, stop 0.90' &&
     fdcOrderText_({ sym: 'X.US', dec: 'SELL', qty: 10, limit: '', stop: null, todo: '' }) === 'X.US' &&
     line.indexOf('): BUY AAA.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 \u00b7 SELL none. These are today\'s orders') > 0 &&
     st.kpi.row === 6 && st.kpi.col === 3 && st.banner === 8 && st.seats.first === 10 && st.seats.last === 11 && st.seats.ticketCol === 4 &&
     st.engine.join(',') === 'ZZZ.US' && st.plan.join(',') === 'AAA.US' && st.differ && !agree.differ &&
-    fdcOneNote_(st, 'x').indexOf(FDC.ONE.NOTE) === 0 && f.buy.indexOf('INDIRECT("Final_Decisions!$A:$B")') > 0 && f.buy.indexOf(FDC.ONE.MARK) > 0 &&
-    f.unsized.indexOf('N($D10)*N($E10)=0') > 0 && fdcOneOn_('') && !fdcOneOn_(' off ') && fdcNum_('5,117') === 5117 && fdcNum_('') === null;
+    fdcOneNote_(st, true).indexOf(FDC.ONE.NOTE) === 0 && fdcOneNote_(st, true).indexOf('AAA.US') < 0 && fdcOneNote_(st, false).indexOf('unavailable') > 0 &&
+    fg.buy.indexOf('NOT(OR(1=2)),') > 0 && fg.research === '=AND(LEN("fdc-one-word")>0,' + sz + '>0,OR(OR(1=2),' + fg.buy.slice(fg.buy.indexOf('IFERROR'), -7) + '<>"BUY"))' &&
+    f.research === '=AND(LEN("fdc-one-word")>0,' + sz + '>0)' && f.off.indexOf('SEARCH("DECISION UNAVAILABLE",$A$3)') > 0 && !f.buy && !f.sell && !f.unsized &&
+    fg.buy.indexOf('INDIRECT("X!$A$4:$B$9")') > 0 && fg.buy.indexOf(FDC.ONE.MARK) > 0 &&
+    fg.unsized.indexOf(sz + '=0') > 0 && fdcOneOn_('') && !fdcOneOn_(' off ') && fdcNum_('5,117') === 5117 && fdcNum_('') === null;
+}
+/* The self-test core of 1.7.0 [FEED-GUARD] (pure). */
+function fdcGuardCoreOk_() {
+  var H = ['Symbol', 'Decision', 'Do today', 'Qty', 'Decided At (Riyadh)'], at = '2026-12-28 10:22', now = Date.UTC(2026, 11, 28, 8, 0);   // 11:00 Riyadh
+  var tab = function (rows) { return [H].concat(rows); }, st = function (rows, n, h) { return fdcFeed_(tab(rows), n === undefined ? now : n, h || 6).state; };
+  var rows = [['QQA.US', 'BUY', 'Buy 5.', '5', at], ['QQB.US', 'WATCH', 'x', '', at]], good = fdcFeed_(tab(rows), now, 6), copy = fdcCopy_(tab(rows), good), id = fdcId_(copy);
+  var other = fdcCopy_(tab(rows), good), long = [], k; other[1][3] = '6';
+  for (k = 0; k < FDC.FEED_ROWS; k++) long.push(['QQ' + k + '.US', 'HOLD', 'x', '', at]);
+  var g = fdcGuard_(id, false), rg = fdcCheckRange_(good, 'C'), num = function (c) { return fdcNumF_('INDIRECT("R"&ROW()&"C' + c + '",FALSE)'); };
+  var f = fdcFormula_(2, { guard: g, range: rg, why: '', at: at, ticketCol: 11, sharesCol: 12 }), f0 = fdcFormula_(2, { guard: '', why: 'w"hy', at: at, ticketCol: 0, sharesCol: 0 });
+  return good.ok && good.state === 'valid' && good.rows === 3 && good.cols === 5 && good.count === 9 && good.n === 2 && good.untilMs === Date.UTC(2026, 11, 28, 13, 22) &&
+    fdcFeed_(tab([['QQA.US', 'BUY', 'x', '5', '2026-12-28 22:30']]), Date.UTC(2026, 11, 28, 20, 0), 6).untilMs === Date.UTC(2026, 11, 28, 21, 0) &&   // midnight Riyadh ends it
+    st([]) === 'missing' && fdcFeed_([['Symbol', 'Decision', 'Why', 'Qty', 'Decided At (Riyadh)'], ['QQA.US', 'BUY', 'x', '5', at]], now, 6).state === 'missing' &&
+    st([['QQA.US', 'BUY', 'x', '5', 'this morning']]) === 'malformed' && st([['QQA.US', 'BUY', 'x', '5', '2026-13-40 10:22']]) === 'malformed' &&
+    st([['QQA.US', 'BUY', 'x', '5', at + ':00']]) === 'malformed' && st([['QQA.US', 'BUY', 'x', '5', '']]) === 'malformed' && st([['QQA.US', 'BUY NOW', 'x', '5', at]]) === 'malformed' &&
+    st([['QQA.US', 'BUY', '=1+1', '5', at]]) === 'malformed' && st([['QQA.US', 'BUY', 'QQA.US: PAPER BUY - no real order: 5 shares', '5', at]]) === 'contradiction' &&
+    st([['QQA.US', 'BUY', 'x', '5', at], ['QQB.US', 'HOLD', 'x', '5', '2026-12-28 09:22']]) === 'mixed' &&
+    st([['QQA.US', 'BUY', 'x', '5', at], ['qqa.us ', 'HOLD', 'x', '5', at]]) === 'duplicate' && st([['QQA-B.US', 'BUY', 'x', '5', at], ['QQA.B', 'HOLD', 'x', '5', at]]) === 'duplicate' &&
+    st([['QQA-B.US', 'BUY', 'x', '5', at], ['QQAB.US', 'HOLD', 'x', '5', at]]) === 'valid' && st([['', 'BUY', 'x', '5', at]]) === 'malformed' && st([['QQA.US', 'BUY', 'x', '5', at], ['', '', 'Buy 9.', '', '']]) === 'malformed' &&
+    st([['QQA B', 'BUY', 'x', '5', at]]) === 'malformed' && st([['NYSE:QQA', 'BUY', 'x', '5', at]]) === 'malformed' && st([['QQA.N', 'BUY', 'x', '5', at]]) === 'malformed' &&
+    fdcSecurity_('2222.SR') === '2222.SR' && fdcSecurity_('QQA.L') === 'QQA.L' && fdcSecurity_('QQA-L') === 'QQA-L.US' && st([['QQA.US', 'SELL', 'No order: withdrawn.', '5', at]]) === 'contradiction' && st(long) === 'too_long' && st(long.slice(1)) === 'valid' &&
+    st([['QQA.US', 'BUY', 'x', '5', '2026-12-28 11:02']]) === 'valid' && st([['QQA.US', 'BUY', 'x', '5', '2026-12-28 11:03']]) === 'future' &&
+    st([['QQA.US', 'BUY', 'x', '5', '2026-12-27 23:50']], Date.UTC(2026, 11, 27, 21, 10)) === 'other_day' &&
+    st([['QQA.US', 'BUY', 'x', '5', at]], Date.UTC(2026, 11, 28, 13, 21)) === 'valid' && st([['QQA.US', 'BUY', 'x', '5', at]], Date.UTC(2026, 11, 28, 13, 22)) === 'expired' &&
+    fdcStampMs_('2026-12-28 10:22') === Date.UTC(2026, 11, 28, 7, 22) && fdcStampMs_('2026-12-28 10:22:30') === null && fdcStampMs_('2026-12-28T10:22') === null && fdcStampMs_('2026-12-28 24:00') === null &&
+    fdcCurrent_({ ok: true, feed: good }, 6) && !fdcCurrent_({ ok: true, feed: { ok: false } }, 6) && !fdcCurrent_({ ok: true, at: 'x', ageH: null }, 6) &&
+    fdcCurrent_({ ok: true, at: 'x', ageH: 6 }, 6) && !fdcCurrent_({ ok: true, at: 'x', ageH: 6.1 }, 6) && !fdcCurrent_({ ok: false }, 6) &&
+    fdcEndMin_(Date.UTC(2026, 11, 28, 13, 22), 180) === 66793942 && fdcEndMin_(Date.UTC(2026, 11, 28, 13, 22, 59), 180) === 66793942 && fdcRiyadhClock_(good.untilMs) === '16:22' &&
+    /^[0-9a-f]{14}$/.test(id) && fdcId_(other) !== id && fdcId_(copy) === id &&
+    JSON.stringify(fdcBlock_(copy, id, good, 7)) === JSON.stringify([[id, at, '7', '3x5/9', '']].concat(copy)) &&
+    fdcCheckFormula_(good) === '=IF(IFERROR(OR(NOW()*1440+0.001>=VALUE(_Decision_Check!$C$3),_Decision_Check!$D$3<>"3x5/9",COUNTA(Final_Decisions!$A:$C)<>9,SUMPRODUCT(--EXACT(TO_TEXT(Final_Decisions!$A$1:$E$3),_Decision_Check!$A$4:$E$6))<>15),TRUE),"WITHHELD","CURRENT")' &&
+    g === 'IFERROR(OR(_Decision_Check!$A$2<>"CURRENT",_Decision_Check!$A$3<>"' + id + '"),TRUE)' && rg === '_Decision_Check!$A$4:$C$6' &&
+    fdcGuard_(id, true) === 'IFERROR(OR(INDIRECT("_Decision_Check!$A$2")<>"CURRENT",INDIRECT("_Decision_Check!$A$3")<>"' + id + '"),TRUE)' &&
+    fdcOwnLine_('=IF(' + g + ',"a","b")') && !fdcOwnLine_('TODAY (x)') && !fdcOwnLine_('') &&
+    f.indexOf('=IF(' + g + ',"' + FDC.UNAVAILABLE + ' (the decisions of 2026-12-28 10:22 are no longer current)",IFERROR(IF(AND(') === 0 &&
+    f.indexOf('ISNUMBER(SEARCH("PAPER BUY - no real order",') > 0 && f.indexOf('"' + FDC.PAPER + ' \u2014 "&') > 0 && f.indexOf('"' + FDC.RESEARCH + ' \u2014 "&') > 0 &&
+    f.indexOf(num(11) + '*' + num(12) + '>0') > 0 && f.indexOf(FDC.SOURCE + '!') < 0 &&
+    f0 === '="' + FDC.UNAVAILABLE + ' (w""hy)"' && fdcFormula_(2, { guard: g, range: rg, at: at, ticketCol: 0, sharesCol: 0 }).indexOf(FDC.RESEARCH) < 0 &&
+    fdcHeader_({ ok: true, at: at, ageH: 0.6, feed: good }, 6) === 'FINAL DECISION \u00b7 Today Action Plan 2026-12-28 10:22 \u00b7 shown until 16:22 Riyadh' &&
+    fdcTodayLine_(tab(rows), { ok: true, at: at, ageH: 9, feed: { ok: false, why: 'the decisions of 2026-12-28 10:22 are 9 h old (limit 6 h)' } }, 6, true, '') ===
+      'TODAY (Today Action Plan 2026-12-28 10:22): ' + FDC.UNAVAILABLE + ' (the decisions of 2026-12-28 10:22 are 9 h old (limit 6 h)). No order is shown here: take orders from Today_Action_Plan. The board below is the engine\'s research.' &&
+    fdcTodayLine_(tab([['QQA.US', 'WATCH', 'QQA.US: PAPER BUY - no real order: 30 shares.', '', at]]), { ok: true, at: at, feed: good }, 6, true, '')
+      .indexOf('BUY none \u00b7 SELL none \u00b7 ' + FDC.PAPER + ': QQA.US. No new order today') > 0;
 }
 /* The self-test core of 1.6.0 [PICK-PLACE] (pure). */
 function fdcPlaceCoreOk_() {
@@ -1009,8 +1379,8 @@ function fdcCoreOk_() {
       fdcTrialFormulas_(2, tl.cols)[0] === '=IFERROR(INDEX(Trial_Labels!$C:$C,MATCH(TRIM(INDIRECT("R"&ROW()&"C2",FALSE)),Trial_Labels!$A:$A,0))&"","n/a \u2014 not on Trial_Labels")' &&
       !!t && t.hdr === 4 && t.symCol === 2 && t.col === 7 && t.rows.join(',') === '5,6' && !t.existing &&
       t2.rows.join(',') === '2,4' && t2.col === 5 && src.ok && src.at === '2026-11-16 08:41' &&
-      fdcFormula_(2).indexOf('INDIRECT("R"&ROW()&"C2",FALSE)') > 0 && fdcAgeH_('2026-11-16 08:41', Date.UTC(2026, 10, 16, 6, 41)) === 1 &&
-      fdcHeader_({ ok: true, at: '2026-11-16 08:41', ageH: 7 }, 6).indexOf('OLD (7 h)') > 0 &&
+      fdcFormula_(2, { guard: 'OR(1=2)', range: 'X!$A:$C', at: '' }).indexOf('INDIRECT("R"&ROW()&"C2",FALSE)') > 0 && fdcAgeH_('2026-11-16 08:41', Date.UTC(2026, 10, 16, 6, 41)) === 1 &&
+      fdcHeader_({ ok: true, at: '2026-11-16 08:41', ageH: 7 }, 6).indexOf(FDC.UNAVAILABLE) > 0 && fdcGuardCoreOk_() &&
       fdcStuck_('Last run 2026-11-16 08:44:11 | status: running\u2026', Date.UTC(2026, 10, 16, 6, 44, 11)).minutes === 60 &&
       fdcStuck_('Last run 2026-11-16 10:16:20 | status: ok', 0) === null &&
       fdcRerunDue_({ run: 'r', minutes: 25 }, '', 9, true) && !fdcRerunDue_({ run: 'r', minutes: 25 }, 'r', 9, true) &&
