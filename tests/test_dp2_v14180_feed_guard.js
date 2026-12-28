@@ -1,0 +1,733 @@
+#!/usr/bin/env node
+/* tests/test_dp2_v14180_feed_guard.js
+ * Harness for apps_script/27_Decision_Pages_v2.gs v1.4.18 [FEED-GUARD] (the reviewer's rulings of 28 Dec 2026): nothing on
+ * Portfolio_Decision_v2 or Top_10_Investments_v2 reads as the plan's decision after the decisions table has changed or ended.
+ * The REAL files 27 and 31 (31_Final_Decision_Column.gs) run together in one vm; tests/sheet_formula_eval.js evaluates the
+ * formulas and the conditional rules, so a test can ask what a page SHOWS at a later minute without another build. Sheet shim
+ * from tests/test_dp2_v14170_inception_twr.js. Every decision, size and price below is invented; the board is the old fixture.
+ * The v1.4.17 file (OLD, SHA-256 pinned d7ed21e9 = origin/main 884b9ad) is rebuilt by reversing the enumerated v1.4.18 hunks
+ * (tests/js/dp2_edits_v14180.json).
+ *   C0  oracle: reversal = v1.4.17; versions; both compile; the functions added and removed; ES5 / ASCII of the new lines
+ *   C1  GOLDEN NEGATIVE: DP2_FINAL = off gives the 1.4.17 pages cell for cell, with file 31 or without it
+ *   C2  while the table stands, the pages show what 1.4.17 wrote: every cell, colour and row; the one line added is named
+ *   C3  the table has changed or ended: two builds from opposite decisions show the SAME pages - no word, number or colour of
+ *       the decisions is left - for each way in which it can end, without a build
+ *   C4  the reviewer's cases: a cost rewritten under the same time, a SELL added after the build, a row taken away
+ *   C5  no literal of the plan is ever written outside a guard, in no order of the writes; the grey rule stands first
+ *   C6  no table, no file 31, an older file 31, each kind of invalid table: no decision, no order, and the page says why
+ *   C7  numbers of the table: 5,002 is 5002; 5,2 is no number and no order size
+ *   C8  a SELL e-mail: sent when the table still stands; held back, with no cooldown used, when it changed or ended meanwhile
+ *   C9  ACTIONS TODAY: the plan asks for nothing - said once, guarded; a holding without a row is named
+ *   C10 the pure helpers
+ *   C11 mutants
+ * The last line is 'PASS k/k' (exit 1 on any failure).
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const vm = require('vm');
+const ROOT = path.join(__dirname, '..');
+const NEW_PATH = process.argv[2] || path.join(ROOT, 'apps_script', '27_Decision_Pages_v2.gs');
+const FDC_SRC = fs.readFileSync(path.join(ROOT, 'apps_script', '31_Final_Decision_Column.gs'), 'utf8');
+const HISTORY = require(path.join(ROOT, 'tests', 'js', 'dp2_history.js'));
+const { FErr, fEval, TZ } = require('./sheet_formula_eval.js');
+const NEW = fs.readFileSync(NEW_PATH, 'utf8');
+const FIX = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'dp2_board_2026-11-02.json'), 'utf8'));
+const EDITS = HISTORY.EDITS_V14180;
+const V14170_SHA256 = 'd7ed21e9b72d6c4edb5c8d613071650987c9408c45874858e70ff0b37891aa6a';   // v1.4.17 (origin/main 884b9ad)
+const NOW = Date.parse(FIX.frozen_now);   // 2026-11-02T06:24:00Z = 09:24 Riyadh
+const MIN = 60000, HOUR = 60 * MIN;
+const DASH = '\u2014';
+const PDV = 'Portfolio_Decision_v2', T10 = 'Top_10_Investments_v2', TAB = 'Final_Decisions', CHECK = '_Decision_Check';
+const OFF = 'DECISION UNAVAILABLE';
+const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
+const plain = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const clone = plain;
+
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('PASS ' + name); }
+  catch (e) { failed++; console.log('FAIL ' + name + '\n  ' + String(e && e.stack || e).split('\n').slice(0, 7).join('\n  ')); }
+}
+function ok(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+function eq(a, b, m) { if (a !== b) throw new Error((m || 'not equal') + ': ' + JSON.stringify(a) + ' !== ' + JSON.stringify(b)); }
+function deq(a, b, m) {
+  const ja = JSON.stringify(a), jb = JSON.stringify(b);
+  if (ja !== jb) {
+    let i = 0; while (i < ja.length && ja[i] === jb[i]) i++;
+    throw new Error((m || 'deep-equal') + ' differs at ' + i + ': ...' + ja.slice(Math.max(0, i - 160), i + 200) + ' | ...' + jb.slice(Math.max(0, i - 160), i + 200));
+  }
+}
+
+/* ------------------------------------------------------------ what a cell shows */
+function evalAt(sh, r, c, formula, shift, across) {
+  const book = sh._book, env = { tz: book.getSpreadsheetTimeZone(), sheet: sh.getName(), row: r, col: c, nowMs: book.clock.ms, shift: shift || 0, across: across || 0,
+    lastRow: n => { const s = book.getSheetByName(n); if (!s) throw new FErr('#REF!'); return s.getLastRow(); },
+    read: (n, R, C) => {
+      const s = book.getSheetByName(n); if (!s) throw new FErr('#REF!');
+      const x = s._cells.get(R + ':' + C);
+      if (x && x.f) return /SPARKLINE\(/.test(x.f) ? 0 : fEval(x.f, Object.assign({}, env, { sheet: n, row: R, col: C, shift: 0, across: 0 }));
+      return x && x.v !== undefined && x.v !== null ? x.v : '';
+    } };
+  return fEval(formula, env);
+}
+function shown(sh, r, c) {
+  const x = sh._cells.get(r + ':' + c);
+  if (!x) return '';
+  if (!x.f) return x.v !== undefined && x.v !== null ? x.v : '';
+  if (/SPARKLINE\(/.test(x.f)) return x.f;   // the price line of a seat: this file's own, not a decision
+  try { return evalAt(sh, r, c, x.f); } catch (e) { if (e instanceof FErr) return e.message; throw e; }
+}
+const val = (sh, r, c) => { const x = sh._cells.get(r + ':' + c); return x && x.v !== undefined && x.v !== null ? x.v : ''; };
+const rowsWhere = (sh, c, pred) => { const out = []; for (let r = 1; r <= sh.getLastRow(); r++) if (pred(String(val(sh, r, c)))) out.push(r); return out; };
+/* the cell as it is seen: its words, and its colours after the first rule of the page that holds for it */
+function seen(sh, r, c) {
+  const x = sh._cells.get(r + ':' + c) || {}, out = { t: shown(sh, r, c), fg: x.fg || '', bg: x.bg || '', fw: x.fw || '', fst: x.fst || '' };
+  for (const rule of out.t === '' ? [] : sh._rules()) {   // both kinds of rules speak of words or of the colour of words
+    const rg = rule.spec.ranges.find(g => r >= g.getRow() && r < g.getRow() + g.getNumRows() && c >= g.getColumn() && c < g.getColumn() + g.getNumColumns());
+    if (!rg) continue;
+    let on = false;
+    try { on = evalAt(sh, r, c, rule.spec.formula, r - rule.spec.ranges[0].getRow(), c - rule.spec.ranges[0].getColumn()) === true; } catch (e) { if (!(e instanceof FErr)) throw e; }
+    if (!on) continue;
+    if (rule.spec.bg) out.bg = rule.spec.bg; if (rule.spec.fg) out.fg = rule.spec.fg; if (rule.spec.bold === false) out.fw = '';
+    break;
+  }
+  if (out.fw === 'normal') out.fw = '';
+  return out;
+}
+function page(sh, plainColours) {   // every cell with words, and every cell with a colour of its own
+  const out = {};
+  for (const k of sh._cells.keys()) {
+    const [r, c] = k.split(':').map(Number), s = plainColours ? Object.assign({ t: shown(sh, r, c) }, (({ fg, bg, fw, fst }) => ({ fg: fg || '', bg: bg || '', fw: fw && fw !== 'normal' ? fw : '', fst: fst || '' }))(sh._cells.get(k))) : seen(sh, r, c);
+    if (s.t === '') { s.fg = ''; s.fw = ''; s.fst = ''; }   // the colour of letters shows on letters only
+    if (s.t !== '' || s.bg) out[k] = s;
+  }
+  return out;
+}
+const words = p => Object.keys(p).map(k => String(p[k].t)).filter(t => t !== '');
+function colLetter(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function makeBook() {
+  const sheets = new Map();
+  const book = {
+    calls: [], toasts: [],
+    getSheetByName(n) { return sheets.get(n) || null; },
+    insertSheet(n) { const s = makeSheet(book, n); sheets.set(n, s); book.calls.push('insertSheet|' + n); return s; },
+    toast(msg, title, sec) { book.toasts.push([String(msg), String(title), sec]); book.calls.push('toast|' + msg + '|' + title + '|' + sec); },
+    getSpreadsheetTimeZone() { return 'Asia/Riyadh'; },
+    setActiveSheet(sh) { book.calls.push('setActiveSheet|' + sh.getName()); return sh; },
+    getName() { return 'TFB'; }, getRecalculationInterval() { return 'ON_CHANGE'; }, deleteSheet(s) { sheets.delete(s.getName()); }
+  };
+  book._sheets = sheets;
+  book.load = (name, grid) => { const s = makeSheet(book, name); sheets.set(name, s); s._load(grid); return s; };
+  return book;
+}
+function makeSheet(book, name) {
+  const cells = new Map();
+  let maxRows = 1000, maxCols = 26, frozen = 0, hidden = false, gridHidden = false;
+  let merges = [], borders = [], charts = [], cf = [];
+  const rowH = {}, colW = {};
+  const key = (r, c) => r + ':' + c;
+  const log = m => book.calls.push(name + '|' + m);
+  const cell = (r, c) => { const k = key(r, c); let x = cells.get(k); if (!x) { x = {}; cells.set(k, x); } return x; };
+  const has = x => x && (x.f || (x.v !== undefined && x.v !== '' && x.v !== null));
+  const sheet = {
+    _cells: cells, _book: book, _rules: () => cf,
+    _state() {
+      const cl = [];
+      for (const [k, x] of cells) cl.push(k + '=' + JSON.stringify(x));
+      cl.sort();
+      return { cells: cl, merges: merges.slice().sort(), borders: borders.slice(), rowH: Object.assign({}, rowH), colW: Object.assign({}, colW),
+               frozen, hidden, gridHidden, charts: charts.map(c => c.spec), maxRows, maxCols };
+    },
+    _load(grid) {
+      for (let i = 0; i < grid.length; i++) for (let j = 0; j < grid[i].length; j++) { const v = grid[i][j]; if (v !== '' && v !== null && v !== undefined) cell(i + 1, j + 1).v = v; }
+      maxRows = Math.max(maxRows, grid.length); maxCols = Math.max(maxCols, grid.reduce((m, r) => Math.max(m, r.length), 0));
+    },
+    getName: () => name, getParent: () => book,
+    getLastRow() { let m = 0; for (const [k, x] of cells) if (has(x)) m = Math.max(m, +k.split(':')[0]); return m; },
+    getLastColumn() { let m = 0; for (const [k, x] of cells) if (has(x)) m = Math.max(m, +k.split(':')[1]); return m; },
+    getMaxRows: () => maxRows, getMaxColumns: () => maxCols,
+    getRange(r, c, nr, nc) {
+      if (typeof r !== 'number') throw new Error('A1 notation is not modelled');
+      nr = nr === undefined ? 1 : nr; nc = nc === undefined ? 1 : nc;
+      if (!(r >= 1 && c >= 1 && nr >= 1 && nc >= 1)) throw new Error('range shape ' + [r, c, nr, nc]);
+      if (c + nc - 1 > maxCols || r + nr - 1 > maxRows) throw new Error('beyond the sheet: ' + [r, c, nr, nc] + ' > ' + [maxRows, maxCols]);   // Codex P1, #1002: Sheets enforces the bounds
+      return makeRange(r, c, nr, nc);
+    },
+    getDataRange() { return makeRange(1, 1, Math.max(1, sheet.getLastRow()), Math.max(1, sheet.getLastColumn())); },
+    insertColumnsAfter(a, n) { maxCols += n; log('insertColumnsAfter|' + a + '|' + n); },
+    deleteColumns(s, n) { maxCols -= n; for (const k of Array.from(cells.keys())) { const c = +k.split(':')[1]; if (c >= s && c < s + n) cells.delete(k); } log('deleteColumns|' + s + '|' + n); },
+    insertRowsAfter(a, n) { maxRows += n; log('insertRowsAfter|' + a + '|' + n); },
+    setColumnWidth(c, w) { colW[c] = w; log('setColumnWidth|' + c + '|' + w); },
+    setRowHeight(r, h) { rowH[r] = h; log('setRowHeight|' + r + '|' + h); },
+    setRowHeightsForced(r, n, h) { for (let i = 0; i < n; i++) rowH[r + i] = h; log('setRowHeightsForced|' + r + '|' + n + '|' + h); },
+    setHiddenGridlines(b) { gridHidden = b; log('setHiddenGridlines|' + b); },
+    setFrozenRows(n) { frozen = n; log('setFrozenRows|' + n); },
+    getFrozenRows: () => frozen,
+    clear() { cells.clear(); merges = []; borders = []; log('clear'); },
+    clearConditionalFormatRules() { cf = []; log('clearConditionalFormatRules'); },
+    getConditionalFormatRules: () => cf.slice(),
+    setConditionalFormatRules(rules) { cf = rules.slice(); log('setConditionalFormatRules|' + rules.map(x => x.spec.formula).join(' || ')); },
+    getCharts: () => charts.slice(),
+    removeChart(ch) { charts = charts.filter(x => x !== ch); log('removeChart'); },
+    newChart() { return makeChartBuilder(); },
+    insertChart(ch) { charts.push(ch); log('insertChart|' + JSON.stringify(ch.spec)); },
+    hideSheet() { hidden = true; log('hideSheet'); }
+  };
+  function makeRange(r, c, nr, nc) {
+    const self = {};
+    const tag = r + ',' + c + ',' + nr + ',' + nc;
+    const each = fn => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) fn(r + i, c + j, i, j); };
+    const setAll = (field, m) => v => { each((R, C) => { cell(R, C)[field] = v; }); log(m + '|' + tag + '|' + JSON.stringify(v)); return self; };
+    Object.assign(self, {
+      // as the sheet does it: a text that begins with '=' is a formula, unless the cell holds plain text ('@')
+      setValue(v) { const x = cell(r, c); if (typeof v === 'string' && v[0] === '=' && x.nf !== '@') { x.f = v; x.v = ''; } else { x.v = v; delete x.f; } log('setValue|' + tag + '|' + JSON.stringify(v)); return self; },
+      setValues(g) {
+        if (!(Array.isArray(g) && g.length === nr && g.every(row => Array.isArray(row) && row.length === nc))) throw new Error('setValues shape ' + tag);
+        each((R, C, i, j) => { const x = cell(R, C); x.v = x.nf === '@' ? String(g[i][j]) : g[i][j]; delete x.f; }); log('setValues|' + tag + '|' + JSON.stringify(g)); return self;
+      },
+      setFormula(f) { const x = cell(r, c); if (x.nf === '@') throw new Error('a formula into a plain-text cell: ' + name + ' ' + tag); x.f = f; x.v = ''; log('setFormula|' + tag + '|' + f); return self; },
+      getValues() { return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => { const x = cells.get(key(r + i, c + j)); return x && x.f ? shown(sheet, r + i, c + j) : x && x.v !== undefined && x.v !== null ? x.v : ''; })); },
+      getDisplayValues() { return self.getValues().map(row => row.map(v => v === true ? 'TRUE' : v === false ? 'FALSE' : String(v))); },
+      getFormula() { const x = cells.get(key(r, c)); return x && x.f ? x.f : ''; },
+      clearContent() { each((R, C) => { const x = cells.get(key(R, C)); if (x) { delete x.f; x.v = ''; } }); log('clearContent|' + tag); return self; },
+      clear() { each((R, C) => cells.delete(key(R, C))); log('clear|' + tag); return self; },
+      setBackground: setAll('bg', 'setBackground'), setFontColor: setAll('fg', 'setFontColor'), setFontWeight: setAll('fw', 'setFontWeight'),
+      setFontSize: setAll('fs', 'setFontSize'), setFontFamily: setAll('ff', 'setFontFamily'), setFontStyle: setAll('fst', 'setFontStyle'),
+      setNumberFormat: setAll('nf', 'setNumberFormat'), setWrap: setAll('wrap', 'setWrap'),
+      setHorizontalAlignment: setAll('ha', 'setHorizontalAlignment'), setVerticalAlignment: setAll('va', 'setVerticalAlignment'),
+      setBorder(...a) { borders.push(tag + '|' + a.map(String).join('|')); log('setBorder|' + tag + '|' + a.map(String).join('|')); return self; },
+      merge() { merges.push(tag); log('merge|' + tag); return self; },
+      breakApart() {
+        merges = merges.filter(m => { const [mr, mc, mnr, mnc] = m.split(',').map(Number); return mr + mnr - 1 < r || mr > r + nr - 1 || mc + mnc - 1 < c || mc > c + nc - 1; });
+        log('breakApart|' + tag); return self;
+      },
+      getA1Notation() { return name + '!' + colLetter(c) + r + ':' + colLetter(c + nc - 1) + (r + nr - 1); },
+      getRow: () => r, getColumn: () => c, getNumRows: () => nr, getNumColumns: () => nc
+    });
+    return self;
+  }
+  return sheet;
+}
+function makeChartBuilder() {
+  const spec = { ranges: [], options: {}, type: null, pos: null, headers: null };
+  const b = {
+    addRange(rg) { spec.ranges.push(rg.getA1Notation()); return b; },
+    setNumHeaders(n) { spec.headers = n; return b; },
+    setPosition(r, c, ox, oy) { spec.pos = [r, c, ox, oy]; return b; },
+    setOption(k, v) { spec.options[k] = plain(v); return b; },
+    setChartType(t) { spec.type = t; return b; },
+    build() { return { spec: plain(spec) }; }
+  };
+  return b;
+}
+function fakeDate(nowMs) {
+  const RealDate = Date;
+  class FakeDate extends RealDate {
+    constructor(...a) { if (a.length === 0) super(nowMs); else super(...a); }
+    static now() { return nowMs; }
+  }
+  return FakeDate;
+}
+function formatDate(d, tz, pattern) {
+  const ms = (d && typeof d.getTime === 'function') ? d.getTime() : Date.parse(String(d));
+  const off = /Riyadh/.test(String(tz)) ? 3 : (/New_York/.test(String(tz)) ? -4 : 0);
+  const t = new Date(ms + off * 3600000), p = n => (n < 10 ? '0' : '') + n;
+  return String(pattern).replace('yyyy', t.getUTCFullYear()).replace('MM', p(t.getUTCMonth() + 1)).replace('dd', p(t.getUTCDate()))
+    .replace('HH', p(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())).replace('ss', p(t.getUTCSeconds()));
+}
+/* ------------------------------------------------------------ fixture -> workbook */
+function padRow(row, n) { const r = row.slice(); while (r.length < n) r.push(''); return r; }
+function top10Grid(t) {
+  const W = 30, g = [];
+  const put = (r, row) => { while (g.length < r) g.push(padRow([], W)); g[r - 1] = padRow(row, W); };
+  put(1, [t.title]); put(2, ['Status', t.status]); put(4, ['CONTROL PANEL']);
+  t.panel.forEach((row, i) => put(5 + i, row));
+  put(14, ['KPIs']); put(15, t.kpi_labels); put(16, t.kpi_values);
+  put(18, [t.banner]); put(19, t.seat_headers);
+  t.seats.forEach((s, i) => put(20 + i, s));
+  let r = 20 + t.seats.length + 1;
+  put(r++, ['ALERTS']); put(r++, ['Type', 'Count', 'Required action']); t.alerts.forEach(a => put(r++, a)); r++;
+  put(r++, ['ALL QUALIFIED ' + DASH + ' INVEST opportunity set (' + t.qualified.length + ')']); put(r++, t.qualified_headers); t.qualified.forEach(q => put(r++, q)); r++;
+  put(r++, [t.gaps_title]); put(r++, t.gaps_headers); t.gaps.forEach(x => put(r++, x));
+  return g;
+}
+const statusGrid = kv => [['Global Key', 'Value']].concat(Object.keys(kv).map(k => [k, kv[k]]));
+const pdGrid = pd => [['PORTFOLIO DECISION'], ['Status', pd.status], ['']].concat(pd.panel);
+const s1Grid = s1 => [s1.title, [''], ['#', 'Criterion', 'Status', 'Detail']].concat(s1.criteria);
+const ledgerGrid = l => [['PORTFOLIO COST BASIS'], ['Status', l.status], [''], l.headers].concat(l.lots);
+const mpGrid = m => [m.headers].concat(m.rows);
+function gmGrid(counts) {
+  const g = [['Symbol', 'Name', 'Investability Status']];
+  let n = 0;
+  for (const k of Object.keys(counts)) for (let i = 0; i < counts[k]; i++) { n++; g.push(['GM' + n + '.US', 'Global name ' + n, k]); }
+  return g;
+}
+function perfGrid(rows) {
+  const g = [['Record ID', 'Status', 'Outcome', 'Entry Investability', 'Entry Recommendation', 'Horizon']];
+  rows.forEach((x, i) => g.push(['PL-' + (i + 1), 'matured', x[0], x[1], x[2], x[3]]));
+  return g;
+}
+function barsGrid(spec) {
+  const g = [['Symbol', 'Key', 'Date', 'Open', 'High', 'Low', 'Close', 'Source', 'Fetched (Riyadh)']];
+  for (const sym of Object.keys(spec)) {
+    const b = spec[sym];
+    let d = Date.UTC(2026, 8, 21), n = 0;
+    while (n < 30) {
+      const wd = new Date(d).getUTCDay();
+      if (wd !== 0 && wd !== 6) {
+        const c = Math.round((b.base + b.step * ((n % 7) - 3)) * 100) / 100;
+        g.push([sym, sym.replace(/\.US$/, ''), new Date(d).toISOString().slice(0, 10), Math.round((c - b.step * 0.3) * 100) / 100,
+                Math.round((c + b.step * 1.2) * 100) / 100, Math.round((c - b.step * 1.1) * 100) / 100, c, 'yahoo', '2026-11-01 18:00']);
+        n++;
+      }
+      d += 86400000;
+    }
+  }
+  return g;
+}
+/* ------------------------------------------------------------ environments and builds */
+const FHEAD = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', "Other pages' own rules",
+               'Analysis differs on', 'Decided At (Riyadh)', 'Version'];
+const AT = '2026-11-02 09:00';
+// a second US holding beside the fixture's one
+const H2 = 'ZQA.US';
+FIX.ledger.lots.splice(1, 0, [H2, 'Invented Two Corp', 'USD', 'Active', '2026-10-19', 20, 50, 1000, 21, 3.75, 3937.5, 187.5, 0, 187.5, 0.05, 14]);
+FIX.my_portfolio.rows.splice(1, 0, [H2, 'Equity', 'Industrials', 'Tools', 'NYSE', 21, 24, 15, 66, 55, 1, 4, 14, 70, 'Medium', 'HOLD', 'invented', 50, 20, 25, 'engine', '']);
+// the stocks of the board, by their places: two holdings, three seats, two qualified names without a seat
+const col = (h, n) => h.indexOf(n);
+const seatSyms = FIX.top10.seats.map(s => s[col(FIX.top10.seat_headers, 'Symbol')]);
+const qualSyms = FIX.top10.qualified.map(s => s[col(FIX.top10.qualified_headers, 'Symbol')]);
+const HOLD_SYMS = FIX.ledger.lots.map(l => l[0]).filter((s, i, a) => a.indexOf(s) === i);
+const H1 = HOLD_SYMS[0];
+const [S1, S2, S3] = seatSyms.filter(s => HOLD_SYMS.indexOf(s) < 0);
+const [Q1, Q2] = qualSyms.filter(s => seatSyms.indexOf(s) < 0 && HOLD_SYMS.indexOf(s) < 0);
+const row = (sym, dec, todo, qty, limit, stop, cost, at) => [sym, dec, todo, qty === undefined ? '' : qty, limit || '', stop === undefined ? '' : stop, cost === undefined ? '' : cost,
+  'synthetic', dec === 'BUY' || dec === 'WATCH' ? 'Daily Plan' : 'Exit Plan', '', 'none', at || AT, '1.20.2'];
+const table = rows => [FHEAD].concat(rows);
+/* two tables of the same shape and time, with opposite decisions */
+const tableA = at => table([
+  row(H1, 'SELL', 'Sell all 7311 sh at the market: alpha stop.', 7311, '', 71.11, '', at), row(H2, 'HOLD', 'Hold; stop 81.13.', 7312, '', 81.13, '', at),
+  row(S1, 'BUY', 'Buy 7313 sh, limit 91.17, alpha.', 7313, '91.17', 82.17, 73131, at), row(S2, 'WATCH', 'No order today.', '', '', '', '', at),
+  row(Q1, 'DO NOT INVEST', 'No order today.', '', '', '', '', at), row(Q2, 'BUY', 'Buy 7314 sh, limit 92.19, alpha.', 7314, '92.19', 83.19, 73141, at)]);
+const tableB = at => table([
+  row(H1, 'HOLD', 'Hold; stop 61.11.', 6311, '', 61.11, '', at), row(H2, 'SELL', 'Sell all 6312 sh at the market: beta stop.', 6312, '', 62.13, '', at),
+  row(S1, 'WATCH', 'No order today.', '', '', '', '', at), row(S2, 'BUY', 'Buy 6313 sh, limit 63.17, beta.', 6313, '63.17', 60.17, 63131, at),
+  row(Q1, 'BUY', 'Buy 6314 sh, limit 64.19, beta.', 6314, '64.19', 60.19, 63141, at), row(Q2, 'DO NOT INVEST', 'No order today.', '', '', '', '', at)]);
+const PLAN = /ONE DECISION PER STOCK:|alpha|beta|FINAL: (?!DECISION UNAVAILABLE)[A-Z]|7,?31\d|6,?31\d|73,?131|73,?141|63,?131|63,?141|71\.11|81\.13|61\.11|62\.13|8[23]\.1[79]|60\.1[79]|9[12]\.1[79]|6[34]\.1[79]|\bBUY \d|NO NEW BUY|TODAY'S DECISIONS|asks for no action|no buy|stop of record/;
+
+const NO_NET = { fetch() { return { getResponseCode: () => 404, getContentText: () => '{}' }; } };
+function dropped() {   // a live history of the invented holding: about 20 until the entry day, then 15 - its own rule reads a stop hit
+  const ts = [], o = [], h = [], l = [], c = [];
+  for (let d = Date.UTC(2026, 8, 1, 14, 30); d <= Date.UTC(2026, 9, 30, 14, 30); d += 24 * HOUR) {
+    const wd = new Date(d).getUTCDay(); if (wd === 0 || wd === 6) continue;
+    const base = d > Date.UTC(2026, 9, 20, 23, 0) ? 15 : 20 + ((ts.length % 3) - 1) * 0.05;
+    ts.push(d / 1000); o.push(base); h.push(base + 0.15); l.push(base - 0.15); c.push(base);
+  }
+  const body = JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: 15, currency: 'USD', exchangeTimezoneName: 'America/New_York' }, timestamp: ts, indicators: { quote: [{ open: o, high: h, low: l, close: c }] } }] } });
+  return { fetch(url) { return /chart\/ZQA\b/.test(url) ? { getResponseCode: () => 200, getContentText: () => body } : { getResponseCode: () => 404, getContentText: () => '{}' }; } };
+}
+function makeEnv(source, opts) {
+  opts = opts || {};
+  const b = { top10: clone(FIX.top10), kv: clone(FIX.status_kv) };
+  const book = opts.book || makeBook();
+  if (!opts.book) {
+    book.clock = { ms: opts.now || NOW };
+    book.load('Top_10_Investments', top10Grid(b.top10));
+    book.load('_Status', statusGrid(b.kv));
+    book.load('Portfolio_Decision', pdGrid(FIX.pd));
+    book.load('S1_Gate', s1Grid(FIX.s1));
+    book.load('_Portfolio_CostBasis', ledgerGrid(FIX.ledger));
+    book.load('My_Portfolio', mpGrid(FIX.my_portfolio));
+    book.load('Global_Markets', gmGrid(FIX.global_markets_status));
+    book.load('Performance_Log', perfGrid(FIX.performance_log));
+    book.load('_DP2_Exit_Engine', barsGrid(FIX.bars));
+    if (opts.final) book.load(TAB, opts.final);
+    if (opts.edit) opts.edit(book);
+    if (opts.calls) book.calls = opts.calls;
+  }
+  const props = opts.props || {}, logs = [], mails = [];
+  class BookDate extends Date { constructor(...a) { if (a.length === 0) super(book.clock.ms); else super(...a); } static now() { return book.clock.ms; } }
+  const ruleBuilder = () => { const spec = {}; const rb = { whenFormulaSatisfied(f) { spec.formula = f; return rb; }, setBackground(v) { spec.bg = v; return rb; }, setFontColor(v) { spec.fg = v; return rb; },
+    setBold(v) { spec.bold = v; return rb; }, setRanges(g) { spec.ranges = g; return rb; }, build() { return { spec, getRanges: () => spec.ranges }; } }; return rb; };
+  const ctx = {
+    Date: BookDate,
+    SpreadsheetApp: { getActive: () => book, getActiveSpreadsheet: () => book, flush() {}, newConditionalFormatRule: ruleBuilder, getUi() { throw new Error('no ui in the harness'); }, BorderStyle: { SOLID: 'SOLID' } },
+    PropertiesService: { getScriptProperties() { return { getProperty: k => (Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null), setProperty(k, v) { props[k] = String(v); }, deleteProperty(k) { delete props[k]; }, getProperties: () => Object.assign({}, props) }; } },
+    Utilities: { formatDate: (d, tz, f) => (f === 'Z' ? TZ[tz] : formatDate(d, tz, f)), sleep() {} },
+    LockService: { getScriptLock() { return { tryLock() { const f = opts.onLock; opts.onLock = null; if (f) f(book); return true; }, releaseLock() {} }; } },
+    MailApp: { sendEmail(...a) { mails.push(plain(a)); }, getRemainingDailyQuota() { return 100; } },
+    Session: { getEffectiveUser() { return { getEmail() { return 'owner@example.test'; } }; }, getActiveUser() { return { getEmail() { return 'owner@example.test'; } }; }, getScriptTimeZone() { return 'Asia/Riyadh'; } },
+    UrlFetchApp: opts.fetch || NO_NET, Logger: { log(m) { logs.push(String(m)); } },
+    Charts: { ChartType: { BAR: 'BAR', COLUMN: 'COLUMN', LINE: 'LINE', SCATTER: 'SCATTER', AREA: 'AREA', PIE: 'PIE' } },
+    HtmlService: { createHtmlOutput() { throw new Error('no html in the harness'); } },
+    ScriptApp: { getProjectTriggers() { return []; } }
+  };
+  ctx.pdIbkrLatestCapture_ = () => clone(FIX.ibkr_capture);
+  vm.createContext(ctx);
+  if (opts.fdc !== null) vm.runInContext(opts.fdc || FDC_SRC, ctx, { filename: '31_Final_Decision_Column.gs' });
+  vm.runInContext(source, ctx, { filename: '27_Decision_Pages_v2.gs' });
+  return { ctx, book, logs, mails, props };
+}
+function build(source, which, opts) {
+  const env = makeEnv(source, opts);
+  env.ret = plain(env.ctx[which === 'pd' ? 'buildPortfolioDecisionV2' : (which === 't10' ? 'buildTop10V2' : 'buildDecisionPagesV2')]());
+  env.sheet = n => env.book.getSheetByName(n);
+  env.page = n => page(env.sheet(n));
+  return env;
+}
+const setCell = (book, name, r, c, v) => { const s = book.getSheetByName(name); const x = s._cells.get(r + ':' + c) || {}; x.v = v; delete x.f; s._cells.set(r + ':' + c, x); };
+const neutral = s => String(s).split('1.4.18').join('1.4.17');
+const neutralPage = p => { const o = {}; for (const k of Object.keys(p)) o[k] = Object.assign({}, p[k], { t: typeof p[k].t === 'string' ? neutral(p[k].t) : p[k].t }); return o; };
+const lineOf = (p, re) => Object.keys(p).filter(k => typeof p[k].t === 'string' && re.test(p[k].t));
+
+let OLD = null;
+try { let s = NEW; for (const [cur, prev] of EDITS) { eq(s.split(cur).length - 1, 1, 'one approved hunk'); s = s.replace(cur, () => prev); } OLD = s; } catch (e) { OLD = null; }
+
+/* ============================================================ v1.4.18 battery */
+function checkOracle() {
+  ok(OLD !== null, 'the hunks reverse'); eq(sha256(OLD), V14170_SHA256, 'v1.4.17 SHA-256'); eq(HISTORY.V14170_SHA256, V14170_SHA256, 'history pin');
+  eq(sha256(HISTORY.v14170Source(NEW)), V14170_SHA256, 'history chain'); eq(sha256(HISTORY.v14160Source(NEW)), HISTORY.V14160_SHA256, 'the older harnesses chain through it');
+  eq(EDITS.length, 48, 'hunks'); eq(HISTORY.EDITS_V14180.length, 48, 'history reads the same hunks');
+  ok(/ \* Version: 1\.4\.18 \(2026-12-28\)/.test(NEW) && /var DP2_VERSION = '1\.4\.18';/.test(NEW), 'version lockstep');
+  ok(NEW.indexOf(' *   1.4.18: [FEED-GUARD]') > 0 && NEW.indexOf(' *   1.4.17: [INCEPTION-TWR]') > NEW.indexOf(' *   1.4.18: [FEED-GUARD]'), 'the new WHY block is first');
+  new vm.Script(NEW, { filename: '27_Decision_Pages_v2.gs' }); new vm.Script(OLD, { filename: 'old.gs' });
+  const fns = s => (s.match(/^function\s+([A-Za-z_$][\w$]*)/mg) || []).map(x => x.slice(9)).sort(), a = fns(OLD), b = fns(NEW);
+  deq(b.filter(x => a.indexOf(x) < 0), ['dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinQuiet_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2Put_'], 'added');
+  deq(a.filter(x => b.indexOf(x) < 0), ['dp2FinalAgeH_', 'dp2FinalState_'], 'removed');
+  // the names of files 27 and 31 do not meet
+  deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
+  const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
+  const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
+  eq(added.length, 138, 'lines new or changed');
+  let nonAscii = 0;
+  for (const l of added) {
+    if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
+    ok(!/=>|\blet\s|\bconst\s|`/.test(l.replace(/^ \*.*/, '')), 'ES5 only: ' + l.slice(0, 80));
+  }
+  eq(nonAscii, 2, 'two changed lines carry the dash that they had');
+  ok(!/DP2_FINAL_MAX_H'/.test(NEW), 'the old limit is read by nothing');
+}
+
+/* C1 */
+function checkOff(src) {
+  for (const which of ['pd', 't10', 'both']) for (const fdc of [undefined, null]) {
+    const o = { final: tableA(), fdc, props: { DP2_FINAL: 'off' } }, a = build(OLD, which, Object.assign({}, o, { props: { DP2_FINAL: 'off' } })), b = build(src, which, o);
+    for (const n of [PDV, T10]) {
+      if (!a.sheet(n)) { ok(!b.sheet(n)); continue; }
+      const sa = a.sheet(n)._state(), sb = b.sheet(n)._state();
+      deq(sb.cells.map(neutral), sa.cells.map(neutral), which + ' ' + n + ': the cells'); sa.cells = sb.cells = 0; deq(sb, sa, which + ' ' + n + ': the layout');
+      eq(b.sheet(n)._rules().length, 0, 'no rule on the page');
+    }
+    ok(!b.sheet(CHECK), 'file 31 is not called'); deq(b.mails.map(x => neutral(JSON.stringify(x))), a.mails.map(x => neutral(JSON.stringify(x))), 'e-mails');
+  }
+}
+
+/* C2: OLD's words, evaluated against NEW's */
+const QUIET = /^\d\. The Today Action Plan of .* asks for no action/;
+function checkStanding(src) {
+  for (const [name, t] of [['A', tableA()], ['B', tableB()], ['numbers', tableA().map((r, i) => i ? r.map((v, j) => (j === 6 && v !== '' ? '73,131' : v)) : r)]]) {
+    const a = build(OLD, 'both', { final: t }), b = build(src, 'both', { final: t });
+    for (const n of [PDV, T10]) {
+      deq(neutralPage(b.page(n)), neutralPage(page(a.sheet(n), true)), name + ' ' + n);
+      const sa = a.sheet(n)._state(), sb = b.sheet(n)._state(); sa.cells = sb.cells = 0;
+      deq(sb, sa, name + ' ' + n + ': the layout');
+    }
+    eq(b.book.getSheetByName(CHECK)._cells.get('2:1').f !== undefined, true, 'the check tab says CURRENT by a formula');
+  }
+}
+
+/* C3: every way in which the decisions end, without a build */
+const ENDS = {
+  'the end of the six hours': b => { b.clock.ms = Date.parse('2026-11-02T12:00:00Z'); },
+  'a day later': b => { b.clock.ms = NOW + 24 * HOUR; },
+  'a quantity rewritten under the same time': b => setCell(b, TAB, 2, 4, 1),
+  'a stop rewritten': b => setCell(b, TAB, 3, 6, 5.5),
+  'one letter of an instruction': b => setCell(b, TAB, 6, 3, 'No order today'),
+  'a decision turned round': b => setCell(b, TAB, 5, 2, 'HOLD'),
+  'a new row below': b => row('ZQN.US', 'SELL', 'Sell all 9 sh.', 9).forEach((v, i) => setCell(b, TAB, 8, i + 1, v)),
+  'the last row gone': b => row('', '', '').forEach((v, i) => setCell(b, TAB, 7, i + 1, '')),
+  'a new time, the rest the same': b => { for (let r = 2; r <= 7; r++) setCell(b, TAB, r, 12, '2026-11-02 09:20'); },
+  'the table removed': b => b.deleteSheet(b.getSheetByName(TAB)),
+  'the check tab removed': b => b.deleteSheet(b.getSheetByName(CHECK)),
+  'the check tab edited': b => setCell(b, CHECK, 5, 2, 'BUY'),
+  'another run of file 31 on another table': b => { const s = b.getSheetByName(CHECK); s._cells.get('2:1').f = undefined; setCell(b, CHECK, 2, 1, 'WITHHELD'); }
+};
+const noStops = t => t.map((r, i) => i ? r.map((v, j) => (j === 5 ? '' : v)) : r);   // then the stop cell shows this page's own stop, in the decision's colour
+function checkEnds(src) {
+  endsOf(src, [tableA(), tableB()], Object.keys(ENDS));
+  endsOf(src, [noStops(tableA()), noStops(tableB())], ['the end of the six hours', 'a quantity rewritten under the same time']);
+  // with a live history of the second holding: this page's own rule reads a stop hit, and one of the two builds has sent an e-mail
+  endsOf(src, [tableA(), tableB()], ['a day later', 'a decision turned round', 'the check tab removed'], dropped());
+}
+function endsOf(src, tables, names, fetch) {
+  const [A, B] = tables.map(t => build(src, 'both', { final: t, fetch }));
+  // that a build sent an e-mail is a fact of that build and stays on the page, in two places
+  const sent = v => { for (const k of Object.keys(v)) if (/^Exit engine: |^ON \u2192 /.test(String(v[k].t))) v[k].t = v[k].t.replace(/(1 e-mail sent this run \(1 signal\)|nothing new to send)/, '<sent>').replace(/ \u00b7 e-mail sent \(1\)$/, ''); return v; };
+  for (const name of names) {
+    const views = [A, B].map(env => {
+      const sheets = env.book._sheets, saved = [TAB, CHECK].map(n => [n, sheets.get(n), new Map(Array.from(sheets.get(n)._cells, ([k, x]) => [k, Object.assign({}, x)]))]), ms = env.book.clock.ms;
+      env.book.calls.length = 0; ENDS[name](env.book);
+      const v = [PDV, T10].map(n => sent(env.page(n)));
+      eq(env.book.calls.length, 0, 'no script ran');
+      env.book.clock.ms = ms; for (const [n, s, cells] of saved) { sheets.set(n, s); s._cells.clear(); for (const [k, x] of cells) s._cells.set(k, x); }
+      return v;
+    });
+    [PDV, T10].forEach((n, i) => {
+      for (const v of [views[0][i], views[1][i]]) {
+        const left = words(v).filter(t => PLAN.test(t)); deq(left, [], name + ', ' + n + ': words of the plan');
+        ok(words(v).filter(t => t.indexOf(OFF) >= 0).length >= 3, name + ', ' + n + ': the page says so');
+      }
+      deq(views[0][i], views[1][i], name + ', ' + n + ': two builds of opposite decisions show one page');
+    });
+  }
+  // back as it was, the page stands again without a build
+  ok(words(A.page(T10)).some(t => /^BUY 2 TODAY$/.test(t)), 'the same table: the same page');
+}
+/* what is not a page: the chart data, the exit state, the layout of the pages - the same after opposite decisions */
+function checkElsewhere(src) {
+  const A = build(src, 'both', { final: tableA() }), B = build(src, 'both', { final: tableB() });
+  for (const n of A.book._sheets.keys()) {
+    if (n === TAB || n === CHECK) continue;
+    const a = A.sheet(n)._state(), b = B.sheet(n)._state();
+    if (n === PDV || n === T10) { a.cells = b.cells = 0; }
+    deq(a, b, n);
+  }
+}
+
+/* C4 */
+function checkReported(src) {
+  const t = tableA(); t[3][6] = 10500; t[6][6] = 10400;
+  const env = build(src, 'both', { final: t }), alloc = () => words(env.page(T10)).filter(x => /10,?[45]00|73,?131/.test(x));
+  ok(alloc().length >= 2, 'the cost is shown'); ok(words(env.page(PDV)).some(x => /^1\. SELL /.test(x)), 'the sale is asked');
+  setCell(env.book, TAB, 4, 7, 10900);
+  deq(alloc(), [], 'cost 10,500 -> 10,900 under the same time and words'); ok(!words(env.page(PDV)).some(x => /^1\. SELL /.test(x)), 'the sale too: one table');
+  setCell(env.book, TAB, 4, 7, 10500); ok(alloc().length >= 2, 'as it was');
+  // a table that asks for nothing, then a SELL comes in
+  const q = table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'HOLD', 'Hold; stop 18.00.', 50, '', 18), row(S1, 'WATCH', 'No order today.')]);
+  const calm = build(src, 'both', { final: q }), said = () => words(calm.page(PDV)).concat(words(calm.page(T10))).filter(x => QUIET.test(x) || /^NO NEW BUY TODAY$|0 BUY \u00b7 0 SELL|today's orders: no buy|^HOLD \(2\)/.test(x));
+  ok(said().length >= 4, 'nothing is asked, and said so: ' + JSON.stringify(said()));
+  row('ZQS.US', 'SELL', 'Sell all 5 sh.', 5).forEach((v, i) => setCell(calm.book, TAB, 5, i + 1, v));
+  deq(said(), [], 'a SELL that came in later');
+  const p = calm.page(PDV), open = lineOf(p, /^SELL NOW signals open$/)[0].split(':')[0]; eq(p[open + ':14'].t, OFF, 'the count of open sales is gone too');
+}
+
+/* C5 */
+const guarded = t => /^=IF\(IFERROR\(OR\(_Decision_Check!\$A\$2<>"CURRENT",_Decision_Check!\$A\$3<>"[0-9a-f]{14}"\),TRUE\),"/.test(t);
+function checkWrites(src) {
+  for (const t of [tableA(), tableB()]) {
+    const env = build(src, 'both', { final: t });
+    let n = 0; const from = {};
+    env.book.calls.forEach((m, i) => {
+      const at = /^(Portfolio_Decision_v2|Top_10_Investments_v2)\|(\w+)\|?(.*)$/s.exec(m); if (!at) return;
+      if (at[2] === 'clear') from[at[1]] = { cleared: i };
+      if (at[2] === 'setConditionalFormatRules' && from[at[1]] && from[at[1]].grey === undefined && at[3].indexOf('=ISNUMBER(SEARCH("DECISION UNAVAILABLE",A1))') === 0) from[at[1]].grey = i;
+      if (!/^set(Value|Values|Formula)$/.test(at[2])) return;
+      ok(from[at[1]] && from[at[1]].grey > from[at[1]].cleared, 'the grey rule stands before the first words of ' + at[1]);
+      let v = at[3].slice(at[3].indexOf('|') + 1); if (at[2] !== 'setFormula') v = JSON.parse(v);
+      for (const x of [].concat(v).flat()) if (typeof x === 'string' && PLAN.test(x)) { n++; ok(guarded(x), at[1] + ': a word of the plan without a guard: ' + x.slice(0, 160)); }
+    });
+    ok(n >= 18, 'guarded texts: ' + n);
+    // the numbers of a buy: no plain cell of the pages holds one
+    for (const p of [PDV, T10]) for (const [k, x] of env.sheet(p)._cells) ok(x.f || !/^(7313|73131|6313|63131)$/.test(String(x.v)), p + ' ' + k + ': a plain number of the plan');
+  }
+}
+class Cut extends Error {}
+function checkCut(src) {   // a build that stops at any write, and a table that changes afterwards
+  const full = build(src, 'both', { final: tableA() }), total = full.book.calls.length, inked = [];
+  for (const p of [PDV, T10]) for (const rule of full.sheet(p)._rules().slice(1)) for (const g of rule.spec.ranges) for (let r = 0; r < g.getNumRows(); r++) for (let c = 0; c < g.getNumColumns(); c++) inked.push([p, g.getRow() + r, g.getColumn() + c]);
+  ok(inked.length >= 8, 'cells whose colour alone speaks: ' + inked.length);
+  const cells = ['pd', 't10'].map(w => [w, w === 'pd' ? PDV : T10]);
+  let seenWords = 0;
+  for (const [w, p] of cells) {
+    const all = build(src, w, { final: tableA() }).book.calls.length;
+    for (let cut = 60; cut < all; cut += 61) {
+      const calls = []; const push = Array.prototype.push;
+      calls.push = function (x) { if (this.length >= cut) throw new Cut('cut'); return push.call(this, x); };
+      let env = null; const opts = { final: tableA(), calls };
+      env = makeEnv(src, opts);
+      try { env.ctx[w === 'pd' ? 'buildPortfolioDecisionV2' : 'buildTop10V2'](); } catch (e) { if (!(e instanceof Cut) && !/cut/.test(String(e))) throw e; }
+      const sh = env.book.getSheetByName(p); if (!sh) continue;
+      if (words(page(sh)).some(t => PLAN.test(t))) seenWords++;
+      setCell(env.book, TAB, 2, 4, 1);
+      deq(words(page(sh)).filter(t => PLAN.test(t)), [], w + ' cut at ' + cut);
+      for (const [q, r, c] of inked) if (q === p && shown(sh, r, c) !== '') ok(['#1a7f37', '#b42318'].indexOf(seen(sh, r, c).fg) < 0, w + ' cut at ' + cut + ': colour of ' + r + ':' + c);
+    }
+  }
+  ok(seenWords >= 5, 'the cuts do fall into pages that show decisions: ' + seenWords + ' of ' + total);
+}
+
+/* C6 */
+const REASONS = {
+  'no table': [null, /tab missing or empty|no decisions table/], 'an empty table': [table([]), /tab missing or empty|no decision rows/],
+  'six hours old': [tableA('2026-11-02 03:20'), /6\.1 h old \(limit 6 h\)/], 'of yesterday': [tableA('2026-11-01 23:50'), /are of 2026-11-01, not of today/],
+  'ahead of the clock': [tableA('2026-11-02 09:30'), /is ahead of the clock/],
+  'two times': [tableA().map((r, i) => i === 4 ? r.map((v, j) => j === 11 ? '2026-11-02 09:01' : v) : r), /more than one decision time/],
+  'a stock twice': [tableA().concat([row(H1, 'HOLD', 'Hold.')]), /stands twice/], 'an unknown word': [tableA().concat([row('ZQX.US', 'MAYBE', 'Think.')]), /none of the plan's five words/],
+  'a row without a symbol': [tableA().concat([row('', 'SELL', 'Sell all.')]), /no usable symbol/],
+  'an order that says it is none': [tableA().concat([row('ZQY.US', 'BUY', 'No order today: withdrawn.')]), /own words say that it is no real order/]
+};
+function checkInvalid(src) {
+  const none = (env, name) => {
+    for (const p of [PDV, T10]) {
+      deq(words(env.page(p)).filter(t => PLAN.test(t) && !/^ONE DECISION PER STOCK: .*\(Final_Decisions: /.test(t)), [], name + ', ' + p); eq(env.sheet(p)._rules().length, 1, name + ': the grey rule alone');
+      for (const [k, x] of env.sheet(p)._cells) ok(!x.f || /SPARKLINE/.test(x.f), name + ': no guarded cell: ' + k);
+    }
+    eq(env.mails.length, 0, name + ': no e-mail');
+  };
+  for (const name of Object.keys(REASONS)) {
+    const [t, re] = REASONS[name], env = build(src, 'both', { final: t, fetch: dropped() }); none(env, name);
+    const act = words(env.page(PDV)).filter(x => /^1\. Final decisions not available/.test(x)); eq(act.length, 1, name + ': ACTIONS TODAY says it first'); ok(re.test(act[0]), name + ': ' + act[0]);
+    ok(words(env.page(T10)).some(x => /^ONE DECISION/.test(x) && re.test(x)), name + ': and the Top 10 page');
+    ok(words(env.page(PDV)).filter(x => /^FINAL: n\/a \(/.test(x) && re.test(x)).length === 2, name + ': both holdings');
+  }
+  const old31 = FDC_SRC.replace('function fdcGuards_(', 'function fdcGuardsX_(');
+  for (const [name, fdc] of [['no file 31', null], ['a file 31 without the guards', old31]]) {
+    const env = build(src, 'both', { final: tableA(), fdc, fetch: dropped() }); none(env, name);
+    ok(words(env.page(PDV)).some(x => /^1\. Final decisions not available \(Final_Decisions is checked by 31_Final_Decision_Column 1\.7\.0 or later: paste that file first\)/.test(x)), name);
+  }
+  // a tab of the check tab's name that is somebody else's: left as it is, and nothing is shown
+  const other = build(src, 'both', { final: tableA(), fetch: dropped(), edit: b => b.load(CHECK, [['my own notes'], ['keep']]) }); none(other, 'a foreign check tab');
+  eq(val(other.sheet(CHECK), 1, 1), 'my own notes'); eq(val(other.sheet(CHECK), 2, 1), 'keep');
+}
+
+/* C7 */
+function checkNumbers(src) {
+  const t = tableA(); t[3][3] = '5,002'; t[3][6] = '27,511'; t[3][5] = '5,2';
+  const env = build(src, 't10', { final: t }), p = env.page(T10), at = lineOf(p, /^FINAL: BUY/)[0].split(':')[0];
+  eq(p[at + ':8'].t, 5002, 'Buy qty'); eq(p[at + ':7'].t, 27511, 'Alloc SAR');
+  t[3][3] = '5,2'; t[3][6] = '1,2'; const bad = build(src, 't10', { final: t }).page(T10);
+  ok(typeof (bad[at + ':8'] || {}).t !== 'number' && typeof (bad[at + ':7'] || {}).t !== 'number', '5,2 is neither 5 nor 52');
+}
+
+/* C8 */
+const saleB = () => table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'SELL', 'Sell all 50 sh at the market.', 50, '', 18)]);
+const stateOf = env => { const s = env.sheet('_DP2_Exit_State'), hdr = {}; for (let c = 1; c <= 24; c++) hdr[val(s, 1, c)] = c; const r = rowsWhere(s, 1, v => v === H2)[0]; return { at: val(s, r, hdr['Last alert at (ms)']), signal: val(s, r, hdr['Last alert signal']) }; };
+function checkMail(src) {
+  const sent = build(src, 'pd', { final: saleB(), fetch: dropped() });
+  eq(sent.mails.length, 1, 'the table stands: one e-mail'); ok(/FINAL DECISION SELL \(Today Action Plan\): Sell all 50 sh at the market\./.test(JSON.stringify(sent.mails[0])), 'in the words of the plan'); eq(stateOf(sent).at, NOW, 'the cooldown runs');
+  ok(words(sent.page(PDV)).some(x => x === H2), 'SELL NOW signals open names it');
+  // between the reading of the build and the e-mail
+  const cases = {
+    'the sale became a hold': b => { setCell(b, TAB, 3, 2, 'HOLD'); setCell(b, TAB, 3, 3, 'Hold; stop 18.00.'); }, 'its quantity changed': b => setCell(b, TAB, 3, 4, 25), 'another row changed': b => setCell(b, TAB, 2, 6, 14.5),
+    'the validity ended': b => { b.clock.ms = Date.parse('2026-11-02T12:00:01Z'); }, 'the table went': b => b.deleteSheet(b.getSheetByName(TAB))
+  };
+  for (const name of Object.keys(cases)) {
+    const env = build(src, 'pd', { final: saleB(), fetch: dropped(), onLock: cases[name] });
+    eq(env.mails.length, 0, name + ': no e-mail'); eq(stateOf(env).at, '', name + ': no cooldown used'); eq(stateOf(env).signal, '', name);
+    ok(words(env.page(PDV)).some(x => /held back: the decisions changed or ended since this build/.test(x)), name + ': the page says why');
+    // the next build, with a table that asks for the sale: the e-mail goes out
+    env.book.clock.ms = NOW + 10 * MIN; env.book.load(TAB, saleB().map((r, i) => i ? r.map((v, j) => j === 11 ? '2026-11-02 09:30' : v) : r));
+    const next = makeEnv(src, { book: env.book, fetch: dropped() }); next.ctx.buildPortfolioDecisionV2(); eq(next.mails.length, 1, name + ': the next build sends it');
+  }
+  // off: the 1.4.17 e-mail, whatever the table does
+  eq(build(src, 'pd', { final: saleB(), fetch: dropped(), props: { DP2_FINAL: 'off' }, onLock: b => setCell(b, TAB, 2, 6, 1) }).mails.length, 1, 'off: this page\'s own sale');
+}
+
+/* C9 */
+function checkQuiet(src) {
+  const q = (rows) => words(build(src, 'pd', { final: table(rows) }).page(PDV)).filter(x => QUIET.test(x));
+  const h1 = row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), h2 = row(H2, 'HOLD', 'Hold; stop 18.00.', 50, '', 18), other = row(S1, 'WATCH', 'No order today.');
+  const said = q([h1, h2, other]); eq(said.length, 1); ok(/asks for no action on the holdings it lists\.$/.test(said[0]), said[0]);
+  ok(/asks for no action on the holdings it lists\. It has no decision for ZQA\.US\.$/.test(q([h1, other])[0]), 'a holding without a row');
+  ok(/asks for no action on any holding\. It has no decision for [^,]+, ZQA\.US\.$/.test(q([other])[0]), 'none of them has one: ' + q([other])[0]);
+  eq(q([h1, row(H2, 'SELL', 'Sell all 50 sh.', 50), other]).length, 0, 'an order: no such line'); eq(q([h1, row(H2, 'HOLD', 'Hold; raise the stop to 19.00.', 50, '', 19)]).length, 0, 'a step on a hold: no such line');
+  // the state of a holding without a row, once the table has changed
+  const env = build(src, 'pd', { final: table([h1, other]) }); setCell(env.book, TAB, 3, 3, 'x');
+  eq(words(env.page(PDV)).filter(x => /not on Final_Decisions/.test(x)).length, 0, '"not on Final_Decisions" is a statement about the table too');
+}
+
+/* C10 */
+function checkPure(src) {
+  const c = makeEnv(src, {}).ctx;
+  ok(c.dp2FinalCoreOk_(), 'the self-test core');
+  const fin = { on: true, ok: true, at: AT, guard: 'IFERROR(OR(x),TRUE)', rule: 'IFERROR(OR(y),TRUE)' };
+  eq(c.dp2FinT_(fin, 'say "hi"'), '=IF(IFERROR(OR(x),TRUE),"DECISION UNAVAILABLE ' + DASH + ' CHECK ACTION PLAN (the decisions of ' + AT + ' are no longer current)","say ""hi""")');
+  eq(c.dp2FinT_(fin, '=1+1', ''), '=IF(IFERROR(OR(x),TRUE),"","=1+1")', 'a text that begins with = stays a text'); eq(c.dp2FinN_(fin, 0, '-'), '=IF(IFERROR(OR(x),TRUE),"-",0)');
+  for (const off of [null, { on: false }, { on: true, ok: false, guard: '' }, { on: true, ok: true, guard: '' }]) { eq(c.dp2FinT_(off, 'a', 'b'), 'a'); eq(c.dp2FinN_(off, 7, '-'), 7); eq(c.dp2FinStill_(off), false); }
+  for (const v of [null, '', NaN, Infinity, '7']) eq(String(c.dp2FinN_(fin, v)), String(v), 'only a number becomes a guarded number');
+  // the off words are those of files 28 and 31
+  eq(c.DP2_FIN_OFF, 'DECISION UNAVAILABLE \u2014 CHECK ACTION PLAN'); eq(c.FDC.UNAVAILABLE, c.DP2_FIN_OFF);
+  const T = env => env.ctx.dp2SelfTest && true; ok(T({ ctx: c }));
+}
+
+const CHECKS = [['C1', checkOff], ['C2', checkStanding], ['C3', checkEnds], ['C3b', checkElsewhere], ['C4', checkReported], ['C5', checkWrites], ['C5b', checkCut], ['C6', checkInvalid], ['C7', checkNumbers], ['C8', checkMail], ['C9', checkQuiet], ['C10', checkPure]];
+
+/* the pages as another program reads them (values only), for tests/test_dp2_v14180_feed_guard.py: DP2_PAGES=1 */
+if (process.env.DP2_PAGES) {
+  const grid = sh => Array.from({ length: Math.min(200, sh.getLastRow()) }, (_, r) => Array.from({ length: 16 }, (__, c) => { const v = shown(sh, r + 1, c + 1); return typeof v === 'string' && /SPARKLINE\(/.test(v) ? '' : String(v); }));
+  const env = build(NEW, 'both', { final: tableB().map((r, i) => (i === 2 ? row(H2, 'HOLD', 'Hold; stop 14.13.', 6312, '', 14.13) : r)), fetch: dropped() });
+  const both = () => ({ pd: grid(env.sheet(PDV)), t10: grid(env.sheet(T10)) }), standing = both();
+  setCell(env.book, TAB, 2, 4, 1);
+  console.log(JSON.stringify({ standing, ended: both(), hold: [H1, H2], buy: S2, seats: [S1, S2] }));
+  process.exit(0);
+}
+
+const NAMES = {
+  C1: 'golden negative: DP2_FINAL = off is the 1.4.17 page cell for cell, with file 31 or without it', C2: 'while the table stands the pages show what 1.4.17 wrote',
+  C3: 'thirteen ways in which the decisions end: two builds of opposite decisions show one page, no word, number or colour of the plan', C3b: 'the chart data, the exit state and the layout carry no decision either',
+  C4: 'the reviewer\'s cases: a rewritten cost, a SELL that comes in after the build', C5: 'every literal of the plan is written inside its guard; the grey rule stands before the first words', C5b: 'a build cut at any write',
+  C6: 'no table, no file 31, an older one, a foreign check tab, eight kinds of invalid tables: no decision, and the reason', C7: 'numbers with a thousands comma; no number out of 5,2', C8: 'the SELL e-mail: held back without using the cooldown when the table is not the build\'s any more',
+  C9: 'the plan asks for nothing: said once, guarded; a holding without a row is named', C10: 'the pure helpers'
+};
+function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 48 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
+const digest = () => sha256(JSON.stringify([tableA(), tableB()].map(t => { const e = build(NEW, 'both', { final: t }); return [PDV, T10, CHECK].map(n => e.sheet(n)._state().cells); })));
+const d0 = digest();
+battery('');
+test('the pages are the same in a second run', () => eq(digest(), d0, 'two runs, one digest'));
+
+const by = {}; for (const [n, f] of CHECKS) by[n] = f;
+const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (any one)]
+  ['the chip without a guard', [["dp2FinT_(fin, today.chip, 'DECISION UNAVAILABLE')", 'today.chip']], ['C5']],
+  ['the lines of TODAY\'S DECISIONS without a guard', [['dp2FinT_(fin, today.lines[td].t)', 'today.lines[td].t']], ['C5']],
+  ['a seat\'s status without a guard', [["stability = dp2FinT_(fin, tfc.text.replace(' \\u00b7 v2 rule: ', ' \\u00b7 seat: '), tfc.off.replace(' \\u00b7 v2 rule: ', ' \\u00b7 seat: '));", "stability = tfc.text.replace(' \\u00b7 v2 rule: ', ' \\u00b7 seat: ');"]], ['C5']],
+  ['Alloc SAR without a guard', [["dp2FinN_(fin, allocSar, isPlan ? '\\u2014' : '')", 'allocSar']], ['C5']],
+  ['Buy qty without a guard', [["dp2FinN_(fin, shares, isPlan ? '\\u2014' : '')", 'shares']], ['C5']],
+  ['an empty cell that tells the buy from the dashes', [["dp2FinN_(fin, allocSar, isPlan ? '\\u2014' : '')", 'dp2FinN_(fin, allocSar)']], ['C3']],
+  ['Risk SAR without a guard', [["dp2FinN_(fin, riskSar, '\\u2014')", 'riskSar']], ['C3']],
+  ['the gain without a guard', [["dp2FinN_(fin, gain3, '\\u2014')", 'gain3']], ['C3']],
+  ['the flag of an order without a guard', [["fFlag ? dp2FinT_(fin, fText, flags.join(' \\u00b7 ')) : fText", 'fText']], ['C5']],
+  ['the engine tile without a guard', [["tiles[tf].sub = dp2FinT_(fin, tiles[tf].sub, 'research sizing \\u00b7 DECISION UNAVAILABLE');", '']], ['C5']],
+  ['the last column of ALL QUALIFIED without a guard', [["dp2FinT_(fin, 'FINAL: ' + (pickPl.rows", "dp2Str_('FINAL: ' + (pickPl.rows"]], ['C5']],
+  ['the Exit signal without a guard', [['decision = dp2FinT_(fin, fc.text, fc.off);', 'decision = fc.text;']], ['C5']],
+  ['the stop of record without a guard', [['dynTxt = dp2FinT_(fin, dp2StopOfRecordText_(', 'dynTxt = dp2FinT_(null, dp2StopOfRecordText_(']], ['C5']],
+  ['the plan\'s actions without a guard', [['if (fAct) { fAct.fin = true; actions.push(fAct); }', 'if (fAct) actions.push(fAct);']], ['C5']],
+  ['"asks for no action" without a guard', [['actions.push({ p: 2, fin: true, t: dp2FinQuiet_(', 'actions.push({ p: 2, t: dp2FinQuiet_('], ['!actions.some(function (a) { return a.fin; })', '!actions.some(function (a) { return a.fin || /SELL|raise/.test(a.t); })']], ['C4']],
+  ['no line when nothing is asked', [['if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; }))', 'if (false)']], ['C9']],
+  ['a holding without a row is not named', [["(miss.length ? ' It has no decision for ' + miss.join(', ') + '.' : '')", "''"]], ['C9']],
+  ['the open sales without a guard', [["dp2FinT_(fin, (function () { var n = [];", "dp2FinT_(null, (function () { var n = [];"]], ['C4']],
+  ['no grey rule', [["  sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=ISNUMBER(", "  if (false) sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=ISNUMBER("]], ['C5']],
+  ['no rule for the colours that speak alone', [['  if (!dp2FinLive_(fin) || !ranges.length) return;', '  return;']], ['C3']],
+  ['the stop cell keeps its colour', [['if (trows.length) dp2FinInk_(sh, fin, [sh.getRange(tableTop + 1, 12, trows.length, 1)]);', '']], ['C3']],
+  ['the risk cell keeps its colour', [['{ dp2FinInk_(sh, fin, [sh.getRange(srr, 10)]); sh.getRange(srr, 10)', '{ sh.getRange(srr, 10)']], ['C3']],
+  ['the qualified names keep their colour', [['dp2FinInk_(sh, fin, [dp2Range_(sh, qTop + 1 + i, 1, 3)]);', '']], ['C3']],
+  ['the qualified names are painted before their rule', [['    dp2FinInk_(sh, fin, [dp2Range_(sh, qTop + 1 + i, 1, 3)]);', '    dp2Range_(sh, qTop + 1 + i, 1, 3).setFontColor(DP2C.green); for (var zz = 0; zz < 70; zz++) sh.getRange(qTop + 1 + i, 4).setFontSize(9); dp2FinInk_(sh, fin, [dp2Range_(sh, qTop + 1 + i, 1, 3)]);']], ['C5b']],
+  ['the rule leaves another colour than the plain one', [['.setFontColor(DP2C.ink).setBold(false).setRanges(ranges)', '.setFontColor(DP2C.ink2).setBold(false).setRanges(ranges)']], ['C3']],
+  ['file 31\'s verdict is not asked', [['if (src.feed.ok !== true || !guards || !guards.cell || !guards.rule || !id) {', 'if (!guards && false) {']], ['C6']],
+  ['no guard from file 31, decisions all the same', [['if (src.feed.ok !== true || !guards || !guards.cell || !guards.rule || !id) {', 'if (src.feed.ok !== true) {']], ['C10']],
+  ['the numbers by the loose rule', [["num = typeof fdcNum_ === 'function' ? fdcNum_ : dp2Num_;", 'num = dp2Num_;']], ['C7']],
+  ['an older file 31 is taken', [["typeof fdcGuards_ !== 'function' || ", '']], ['C6']],
+  ['the e-mail asks nothing before it goes', [["if (fin && fin.on && !dp2FinStill_(fin)) throw", 'if (false) throw']], ['C8']],
+  ['the e-mail asks only whether the table is valid', [[' && fdcId_(fdcCopy_(src.vals, src.feed)) === fin.id; }', '; }']], ['C8']],
+  ['the e-mail asks only whether the table is the same', [['return src.feed.ok === true && fdcId_(', 'return fdcId_(']], ['C8']],
+  ['the build does not hand its table to the e-mail', [['alertRes = dp2ExitAlerts_(exitItems, fx, fin);', 'alertRes = dp2ExitAlerts_(exitItems, fx);']], ['C8']],
+  ['a guard with DP2_FINAL off', [["function dp2FinOffRule_(sh, fin) {\n  if (!fin || !fin.on) return;", "function dp2FinOffRule_(sh, fin) {"]], ['C1']],
+  ['a quotation mark ends the literal', [['dp2Str_(s).replace(/"/g, \'""\')', 'dp2Str_(s)']], ['C10']],
+  ['a line break stays in the literal', [[".split('\\n').join('\"&CHAR(10)&\"')", '']], ['C10']],
+  ['a formula into a plain-text cell', [["rng.setNumberFormat('General').setFormula(x)", 'rng.setFormula(x)'], ["  return (typeof x === 'string' && x.charAt(0) === '=') ? ", "  rng.setNumberFormat('@'); return (typeof x === 'string' && x.charAt(0) === '=') ? "]], ['C2']]
+];
+test('C11 every mutant is caught (' + MUTANTS.length + ')', () => {
+  const alive = [];
+  for (const [name, sites, checks] of MUTANTS) {
+    let src = NEW;
+    for (const [from, to] of sites) { eq(src.split(from).length, 2, 'the site exists once: ' + name); src = src.replace(from, () => to); }
+    let caught = false;
+    for (const n of checks) { try { by[n](src); } catch (e) { caught = true; break; } }
+    if (!caught) alive.push(name);
+  }
+  deq(alive, [], 'alive');
+});
+
+console.log((failed ? 'FAIL ' : 'PASS ') + passed + '/' + (passed + failed));
+process.exit(failed ? 1 : 0);

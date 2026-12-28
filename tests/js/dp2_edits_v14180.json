@@ -1,0 +1,194 @@
+[
+[
+" * Version: 1.4.18 (2026-12-28)\n *   1.4.18: [FEED-GUARD] NOTHING ON THESE PAGES READS AS THE PLAN'S DECISION AFTER IT HAS CHANGED OR ENDED (the reviewer's\n *          rulings of 28 Dec 2026 on 28_Plan_Of_Record 1.0.3 and 31_Final_Decision_Column 1.7.0). Found in 1.4.17: (a) the\n *          time of the first row stood for the whole table, a time ahead of the clock had the age 0, another day passed\n *          within the limit, of two rows of a stock the last one won, and a word that is no decision was passed over; (b)\n *          both pages are built by slots and written as plain text: a BUY with its shares and its cost stayed on them until\n *          the next build, whatever the table said meanwhile. Now:\n *            - the decisions are read and checked by 31_Final_Decision_Column 1.7.0 itself (fdcReadSource_, fdcFeed_): one\n *              rule for every page, no copy of it here. Without that file, or with an older one, the pages say so and name\n *              no decision. PASTE FILE 31 FIRST. Its limit FDC_STALE_H counts; DP2_FINAL_MAX_H is no longer read.\n *            - every text and number that rests on the decisions is a formula that shows it only while 31's check tab\n *              (_Decision_Check) says CURRENT and holds the very copy that this build has read (fdcGuards_): the chips, the\n *              lines of TODAY'S DECISIONS with their counts, a seat's status, Alloc SAR, Buy qty, Risk SAR and gain of a\n *              buy, its flag, the engine tile's sentence, the last column of ALL QUALIFIED, the Exit signal, the stop of\n *              record, the plan's lines of ACTIONS TODAY and the line that nothing is asked, 'SELL NOW signals open'.\n *              When anything of the table changes, or its validity ends, they read DECISION UNAVAILABLE - CHECK ACTION\n *              PLAN at once, with no script running, until the next build. What the page itself computes stays: the v2\n *              rule, the seats, the engine's sizing as analysis, the broker's orders.\n *            - the colours go with the words: one rule of the page greys every cell that reads UNAVAILABLE, a second one the\n *              cells whose colour alone said BUY or SELL.\n *            - a SELL e-mail goes out only when the table, read again inside the alert lock right before sending, is still\n *              the one of the build and still valid; one that is held back uses up no cooldown.\n *          With DP2_FINAL = off the pages are the 1.4.17 ones, cell for cell. No seat, size, gate, stop, ledger or status\n *          changes. Added: dp2FinLit_, dp2FinLive_, dp2FinT_, dp2FinN_, dp2FinQuiet_, dp2FinOffRule_, dp2FinInk_,\n *          dp2FinStill_, dp2Put_, dp2FinalVerdict_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.\n *   1.4.17: [INCEPTION-TWR]",
+" * Version: 1.4.17 (2026-12-25)\n *   1.4.17: [INCEPTION-TWR]"
+],
+[
+"var DP2_VERSION = '1.4.18';",
+"var DP2_VERSION = '1.4.17';"
+],
+[
+"var v = dp2Range_(sh, row + 1, c, c + 1).merge(); if (t.fin) dp2FinInk_(sh, t.fin, [v]); v.setNumberFormat('@').setValue(t.value).setFontSize(16)",
+"var v = dp2Range_(sh, row + 1, c, c + 1).merge(); v.setNumberFormat('@').setValue(t.value).setFontSize(16)"
+],
+[
+"var s = dp2Range_(sh, row + 2, c, c + 1).merge(); dp2Put_(s, t.sub || '').setFontSize(8)",
+"var s = dp2Range_(sh, row + 2, c, c + 1).merge(); s.setNumberFormat('@').setValue(t.sub || '').setFontSize(8)"
+],
+[
+"var v = dp2Range_(sh, rr, c2 - 2, c2).merge(); dp2Put_(v, pairs[i][1]).setFontFamily('Roboto Mono')",
+"var v = dp2Range_(sh, rr, c2 - 2, c2).merge(); v.setNumberFormat('@').setValue(pairs[i][1]).setFontFamily('Roboto Mono')"
+],
+[
+"var vLong = String(pairs[i][3] !== undefined ? pairs[i][3] : (pairs[i][1] === null || pairs[i][1] === undefined ? '' : pairs[i][1])).length > 34;   // v1.4.18: [3] = the words of a guarded value",
+"var vLong = String(pairs[i][1] === null || pairs[i][1] === undefined ? '' : pairs[i][1]).length > 34;"
+],
+[
+"/* v1.4.18 [FEED-GUARD]: a value into a cell: a guarded one (dp2FinT_, dp2FinN_) as the formula that it is, any other as plain text. */\nfunction dp2Put_(rng, x) {\n  return (typeof x === 'string' && x.charAt(0) === '=') ? rng.setNumberFormat('General').setFormula(x) : rng.setNumberFormat('@').setValue(x);\n}\n/* key/value block: pairs [[k, v, color?]] within columns c1..c2 (value in the last 2 columns) */\n",
+"/* key/value block: pairs [[k, v, color?]] within columns c1..c2 (value in the last 2 columns) */\n"
+],
+[
+"var DP2_FIN_OFF = 'DECISION UNAVAILABLE \\u2014 CHECK ACTION PLAN';   // v1.4.18 [FEED-GUARD]: the words of files 28 and 31\n",
+"var DP2_FINAL_MAX_H_PROP = 'DP2_FINAL_MAX_H';   // hours the table counts as current (default 6, 1-48)\n"
+],
+[
+"/* PURE: Final_Decisions values -> { ok, at 'yyyy-MM-dd HH:mm', rows: { SYMBOL: { decision, todo, qty, limit, stop, cost,\n * differs } } }. The header row is found by name; a row with a decision outside DP2_FINAL_DECISIONS is skipped. v1.4.18: the\n * values are the shown ones, checked before by file 31 (fdcFeed_); a number is read by its fdcNum_ (5,002 yes, 5,2 no). */\n",
+"/* PURE: Final_Decisions values -> { ok, at 'yyyy-MM-dd HH:mm', rows: { SYMBOL: { decision, todo, qty, limit, stop, cost,\n * differs } } }. The header row is found by name; a row with a decision outside DP2_FINAL_DECISIONS is skipped. */\n"
+],
+[
+"  var get = function (row, name) { return col.hasOwnProperty(name) ? row[col[name]] : ''; }, num = typeof fdcNum_ === 'function' ? fdcNum_ : dp2Num_;\n",
+"  var get = function (row, name) { return col.hasOwnProperty(name) ? row[col[name]] : ''; };\n"
+],
+[
+"todo: dp2Str_(get(row, 'Do today')), qty: num(get(row, 'Qty')), limit: dp2Str_(get(row, 'Limit')),\n      stop: num(get(row, 'Stop')), cost: num(get(row, 'Cost SAR')),",
+"todo: dp2Str_(get(row, 'Do today')), qty: dp2Num_(get(row, 'Qty')), limit: dp2Str_(get(row, 'Limit')),\n      stop: dp2Num_(get(row, 'Stop')), cost: dp2Num_(get(row, 'Cost SAR')),"
+],
+[
+"/* PURE (v1.4.18 [FEED-GUARD]): what the pages work on -> { on, ok, at, ageH, rows, why, guard, rule, id }. src = file 31's reading\n * (fdcReadSource_), guards = its fdcGuards_ for that reading, id = the name of the copy (fdcId_). ok only when file 31 calls the\n * table valid AND the checked copy stands on its tab; else why says what is wrong and no row is given out. guard / rule: the\n * test of that copy for a cell and for a conditional rule. */\nfunction dp2FinalVerdict_(src, guards, id, on) {\n  var out = { on: on !== false, ok: false, at: '', ageH: null, rows: {}, why: '', guard: '', rule: '', id: '' };\n  if (!out.on) { out.why = 'off (Script Property ' + DP2_FINAL_PROP + ')'; return out; }\n  if (!src || !src.feed) { out.why = DP2_FINAL_SHEET + ' is checked by 31_Final_Decision_Column 1.7.0 or later: paste that file first'; return out; }\n  out.at = dp2Str_(src.feed.at); out.ageH = src.feed.ageH;\n  if (src.feed.ok !== true || !guards || !guards.cell || !guards.rule || !id) { out.why = dp2Str_(src.feed.why) || 'the decisions could not be checked'; return out; }\n  var parsed = dp2FinalFromValues_(src.vals);\n  if (!parsed.ok) { out.why = DP2_FINAL_SHEET + ' has no decisions table'; return out; }\n  out.ok = true; out.rows = parsed.rows; out.guard = guards.cell; out.rule = guards.rule; out.id = id;\n  return out;\n}\n/* v1.4.18: the decisions as file 31 reads and checks them now; its check tab is brought up to this reading, so what is written next\n * is shown at once. A file 31 without that rule (before 1.7.0) or none: no decision. */\nfunction dp2ReadFinal_() {\n  if (!dp2FinalOn_()) return dp2FinalVerdict_(null, null, '', false);\n  if (typeof fdcReadSource_ !== 'function' || typeof fdcGuards_ !== 'function' || typeof fdcCopy_ !== 'function' || typeof fdcId_ !== 'function') return dp2FinalVerdict_(null, null, '', true);\n  try {\n    var ss = dp2Ss_(), src = fdcReadSource_(ss), guards = fdcGuards_(ss, src);\n    return dp2FinalVerdict_(src, guards, guards ? fdcId_(fdcCopy_(src.vals, src.feed)) : '', true);\n  } catch (e) { var bad = dp2FinalVerdict_({ feed: { ok: false, at: '', why: '' } }, null, '', true); bad.why = DP2_FINAL_SHEET + ' not read: ' + String(e && e.message || e).slice(0, 80); return bad; }\n}\n/* PURE (v1.4.18): a text as a formula's literal; a line break as CHAR(10). */\nfunction dp2FinLit_(s) { return '\"' + dp2Str_(s).replace(/\"/g, '\"\"').split('\\n').join('\"&CHAR(10)&\"') + '\"'; }\nfunction dp2FinLive_(fin) { return !!(fin && fin.on && fin.ok && fin.guard); }\n/* PURE (v1.4.18): a text that rests on the decisions, as the formula that shows it only while they stand as this build read them; off\n * (optional) = what it reads otherwise. Final decisions off or not valid: the text as it is - it then names no decision. */\nfunction dp2FinT_(fin, text, off) {\n  if (!dp2FinLive_(fin)) return text;\n  return '=IF(' + fin.guard + ',' + dp2FinLit_(off === undefined ? DP2_FIN_OFF + ' (the decisions of ' + fin.at + ' are no longer current)' : off) + ',' + dp2FinLit_(text) + ')';\n}\n/* PURE (v1.4.18): the same for a number; off (optional) = what a cell without an order reads, else empty. */\nfunction dp2FinN_(fin, n, off) { return dp2FinLive_(fin) && typeof n === 'number' && isFinite(n) ? '=IF(' + fin.guard + ',' + dp2FinLit_(off) + ',' + n + ')' : n; }\n/* PURE (v1.4.18): the line of ACTIONS TODAY when the plan asks for no action on a holding; a holding without a row is named. */\nfunction dp2FinQuiet_(fin, symbols) {\n  var miss = symbols.filter(function (s, i) { return symbols.indexOf(s) === i && !dp2FinalCell_(fin, s, '').row; });\n  return 'The Today Action Plan of ' + fin.at + ' asks for no action on ' + (miss.length < symbols.length ? 'the holdings it lists' : 'any holding') + '.' + (miss.length ? ' It has no decision for ' + miss.join(', ') + '.' : '');\n}\n/* v1.4.18: the page's rule that greys every cell that reads UNAVAILABLE, whatever colour it was given. First thing on a cleared page. */\nfunction dp2FinOffRule_(sh, fin) {\n  if (!fin || !fin.on) return;\n  var all = sh.getRange(1, 1, sh.getMaxRows(), DP2.COLS);\n  sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=ISNUMBER(SEARCH(\"DECISION UNAVAILABLE\",A1))')\n    .setBackground('#f1f3f4').setFontColor('#6b7785').setBold(false).setRanges([all]).build()].concat(sh.getConditionalFormatRules()));\n}\n/* v1.4.18: cells whose colour alone says BUY or SELL lose it with the decisions. Called before the colour is painted. */\nfunction dp2FinInk_(sh, fin, ranges) {\n  if (!dp2FinLive_(fin) || !ranges.length) return;\n  sh.setConditionalFormatRules(sh.getConditionalFormatRules().concat([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=' + fin.rule)\n    .setFontColor(DP2C.ink).setBold(false).setRanges(ranges).build()]));\n}\n/* v1.4.18: right before an e-mail of a final SELL: is the table still valid, and still the very one that this build read? */\nfunction dp2FinStill_(fin) {\n  if (!dp2FinLive_(fin)) return false;\n  try { var src = fdcReadSource_(dp2Ss_()); return src.feed.ok === true && fdcId_(fdcCopy_(src.vals, src.feed)) === fin.id; } catch (e) { return false; }\n}\n",
+"/* PURE: hours from a 'yyyy-MM-dd HH:mm' Riyadh (UTC+3) stamp to nowMs; null when the stamp is not read. */\nfunction dp2FinalAgeH_(at, nowMs) {\n  var m = /^(\\d{4})-(\\d{2})-(\\d{2})[ T](\\d{2}):(\\d{2})/.exec(dp2Str_(at).trim());\n  if (!m) return null;\n  return Math.max(0, (nowMs - Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +m[5])) / 3600000);\n}\n/* PURE: the reader's verdict from parsed values -> { on, ok, at, ageH, maxH, rows, why } (ok = current and usable). */\nfunction dp2FinalState_(parsed, nowMs, maxH, on) {\n  var out = { on: on !== false, ok: false, at: '', ageH: null, maxH: maxH, rows: {}, why: '' };\n  if (!out.on) { out.why = 'off (Script Property ' + DP2_FINAL_PROP + ')'; return out; }\n  if (!parsed || !parsed.ok) { out.why = DP2_FINAL_SHEET + ' has no decisions table'; return out; }\n  out.at = parsed.at; out.ageH = dp2FinalAgeH_(parsed.at, nowMs);\n  if (out.ageH === null) out.why = DP2_FINAL_SHEET + ' time not read';\n  else if (out.ageH > maxH) out.why = DP2_FINAL_SHEET + ' is ' + dp2Fmt_(out.ageH, 1) + ' h old (limit ' + maxH + ' h)';\n  else { out.ok = true; out.rows = parsed.rows; }\n  return out;\n}\nfunction dp2ReadFinal_() {\n  var on = dp2FinalOn_();\n  var mh = dp2Num_(dp2Prop_(DP2_FINAL_MAX_H_PROP)); if (mh === null || mh < 1 || mh > 48) mh = 6;\n  if (!on) return dp2FinalState_(null, 0, mh, false);\n  try {\n    var sh = dp2Sheet_(DP2_FINAL_SHEET, false);\n    if (!sh || sh.getLastRow() < 2) { var miss = dp2FinalState_(null, 0, mh, true); miss.why = DP2_FINAL_SHEET + ' tab missing or empty'; return miss; }\n    return dp2FinalState_(dp2FinalFromValues_(sh.getRange(1, 1, Math.min(sh.getLastRow(), 400), Math.min(Math.max(sh.getLastColumn(), 1), 13)).getValues()), new Date().getTime(), mh, true);\n  } catch (e) { var bad = dp2FinalState_(null, 0, mh, true); bad.why = DP2_FINAL_SHEET + ' not read: ' + String(e && e.message || e).slice(0, 80); return bad; }\n}\n"
+],
+[
+"    var rk = sRisk[i]; if (rk !== null && navSar && rk / navSar * 100 > DP2X.RISK_WARN_PCT_NAV) { dp2FinInk_(sh, fin, [sh.getRange(srr, 10)]); sh.getRange(srr, 10).setFontColor(DP2C.red).setFontWeight('bold'); }   // v1.4.18: the risk of a buy\n",
+"    var rk = sRisk[i]; if (rk !== null && navSar && rk / navSar * 100 > DP2X.RISK_WARN_PCT_NAV) sh.getRange(srr, 10).setFontColor(DP2C.red).setFontWeight('bold');\n"
+],
+[
+"  if (!fin || !fin.on) return { text: own, kind: null, row: null, off: own };\n  var off = 'FINAL: ' + DP2_FIN_OFF + ' \\u00b7 v2 rule: ' + own;   // v1.4.18: when the decisions no longer stand ('FINAL', so that the plan does not take the v2 rule for an order)\n",
+"  if (!fin || !fin.on) return { text: own, kind: null, row: null };\n"
+],
+[
+"+ own, kind: 'grey', row: null, off: off };",
+"+ own, kind: 'grey', row: null };"
+],
+[
+"(Today Action Plan) \\u00b7 v2 rule: ' + own, kind: kind, row: r, off: off };",
+"(Today Action Plan) \\u00b7 v2 rule: ' + own, kind: kind, row: r };"
+],
+[
+"function dp2FinalCoreOk_() {   // v1.4.18: rewritten with invented names\n  try {\n    var v = [['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'],\n             ['ZQA.US', 'HOLD', 'Hold; stop 24.25.', '1,095', '', '24.25', '', '', 'Exit Plan', '', 'Portfolio_Decision_v2', '2026-11-16 00:41', '1.6.0'],\n             ['ZQB.US', 'BUY', 'Buy 24 shares', '24', '84.50 - 88.01', '80.17', '7,920', '', 'Daily Plan', '', 'none', '2026-11-16 00:41', '1.6.0'],\n             ['ZQC.US', 'MAYBE', 'x', '', '', '', '', '', '', '', '', '2026-11-16 00:41', '1.6.0']];\n    var p = dp2FinalFromValues_(v), feed = { ok: true, at: '2026-11-16 00:41', ageH: 1, why: '' }, G = { cell: 'IFERROR(OR(x),TRUE)', rule: 'IFERROR(OR(y),TRUE)' };\n    var f = dp2FinalVerdict_({ vals: v, feed: feed }, G, 'ab12', true), old = dp2FinalVerdict_({ vals: v, feed: { ok: false, at: '2026-11-16 00:41', ageH: 8, why: 'the decisions of 2026-11-16 00:41 are 8 h old (limit 6 h)' } }, null, '', true);\n    var c = dp2FinalCell_(f, 'zqa.us', 'SELL NOW'), n = dp2FinalCell_(old, 'ZQA.US', 'SELL NOW'), none = dp2FinalVerdict_(null, null, '', true);\n    return p.ok && !p.rows['ZQC.US'] && p.rows['ZQA.US'].qty === 1095 && p.rows['ZQB.US'].cost === 7920 && f.ok && f.guard === G.cell && f.rule === G.rule && f.id === 'ab12' && !old.ok && !old.guard && Object.keys(old.rows).length === 0 && !none.ok && /paste that file first/.test(none.why) &&\n      !dp2FinalVerdict_({ vals: v, feed: feed }, null, 'ab12', true).ok && !dp2FinalVerdict_({ vals: v, feed: feed }, G, '', true).ok &&\n      c.row && c.text === 'FINAL: HOLD (Today Action Plan) \\u00b7 v2 rule: SELL NOW' && c.off === 'FINAL: ' + DP2_FIN_OFF + ' \\u00b7 v2 rule: SELL NOW' &&\n      n.row === null && /^FINAL: n\\/a \\(the decisions of 2026-11-16 00:41 are 8 h old/.test(n.text) && dp2FinalAction_('ZQA.US', p.rows['ZQA.US']) === null &&\n      dp2FinT_(f, 'a \"b\"\\nc', 'z') === '=IF(IFERROR(OR(x),TRUE),\"z\",\"a \"\"b\"\"' + '\"&CHAR(10)&\"' + 'c\")' && dp2FinT_(old, 'a') === 'a' && dp2FinN_(f, 5.5) === '=IF(IFERROR(OR(x),TRUE),\"\",5.5)' && dp2FinN_(f, null) === null && dp2FinN_(old, 5) === 5 &&\n      dp2FinalAction_('ZQB.US', p.rows['ZQB.US']).p === 2 && dp2FinalCell_(dp2FinalVerdict_(null, null, '', false), 'ZQA.US', 'SELL NOW').text === 'SELL NOW';\n  } catch (e) { return false; }\n}\n",
+"<dp2FinalCoreOk_ of v1.4.0, unchanged until v1.4.17: read from dp2_edits_v1400.json>"
+],
+[
+"function dp2ExitAlerts_(items, fx, fin) {   // v1.4.18: fin = the final decisions of the build",
+"function dp2ExitAlerts_(items, fx) {"
+],
+[
+"  try { return dp2ExitAlertsLocked_(items, fx, fin); } finally",
+"  try { return dp2ExitAlertsLocked_(items, fx); } finally"
+],
+[
+"function dp2ExitAlertsLocked_(items, fx, fin) {",
+"function dp2ExitAlertsLocked_(items, fx) {"
+],
+[
+"    try {\n      if (fin && fin.on && !dp2FinStill_(fin)) throw new Error('held back: the decisions changed or ended since this build');   // v1.4.18 [FEED-GUARD]: no cooldown is used up\n      dp2ExitSendMail_(send, fx, result.to);\n",
+"    try {\n      dp2ExitSendMail_(send, fx, result.to);\n"
+],
+[
+"alertRes = dp2ExitAlerts_(exitItems, fx, fin); }",
+"alertRes = dp2ExitAlerts_(exitItems, fx); }"
+],
+[
+"  dp2ResetSheet_(sh); dp2FinOffRule_(sh, fin);   // v1.4.18 [FEED-GUARD]\n  dp2ChartsBegin_(DP2.SHEET_CHARTS_PD);\n",
+"  dp2ResetSheet_(sh);\n  dp2ChartsBegin_(DP2.SHEET_CHARTS_PD);\n"
+],
+[
+"  if (fin.on) { dp2Line_(sh, row, dp2FinT_(fin, 'ONE DECISION PER STOCK: the Exit signal column and ACTIONS TODAY show the Today Action Plan\\'s final decision (' + DP2_FINAL_SHEET + (fin.ok ? ' of ' + fin.at + ' Riyadh' : ': ' + fin.why) + '). This page\\'s own trailing rule is analysis (\"v2 rule\") and gives no order.', 'ONE DECISION PER STOCK \\u2014 ' + DP2_FIN_OFF + ': the decisions of ' + fin.at + ' changed or ended after this page was built. Take orders from the Today_Action_Plan page only; nothing on this page is an order.'), {",
+"  if (fin.on) { dp2Line_(sh, row, 'ONE DECISION PER STOCK: the Exit signal column and ACTIONS TODAY show the Today Action Plan\\'s final decision (' + DP2_FINAL_SHEET + (fin.ok ? ' of ' + fin.at + ' Riyadh' : ': ' + fin.why) + '). This page\\'s own trailing rule is analysis (\"v2 rule\") and gives no order.', {"
+],
+[
+"      decision = dp2FinT_(fin, fc.text, fc.off);   // v1.4.18 [FEED-GUARD]\n",
+"      decision = fc.text;\n"
+],
+[
+"var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct) { fAct.fin = true; actions.push(fAct); }",
+"var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct) actions.push(fAct);"
+],
+[
+"      if (fc.row && fc.row.stop) dynTxt = dp2FinT_(fin, dp2StopOfRecordText_(",
+"      if (fc.row && fc.row.stop) dynTxt = dp2StopOfRecordText_("
+],
+[
+"noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + (brokerStop ? '\\nbroker ' + dp2Fmt_(brokerStop, 2) : '') + (x && x.stop ? '\\nv2 rule ' + dp2Fmt_(x.stop, 2) + ' (analysis)' : ''));   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded",
+"noStopAsked: dp2FinalNoStop_(fc.row) });   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked"
+],
+[
+"  if (dp2FinLive_(fin) && !actions.some(function (a) { return a.fin; })) actions.push({ p: 2, fin: true, t: dp2FinQuiet_(fin, exitItems.map(function (it) { return it.symbol; })) });   // v1.4.18 [FEED-GUARD]: that nothing is asked is a decision too\n  if (fin.on && !fin.ok) actions.unshift({ p: 0,",
+"  if (fin.on && !fin.ok) actions.unshift({ p: 0,"
+],
+[
+"  if (trows.length) dp2FinInk_(sh, fin, [sh.getRange(tableTop + 1, 12, trows.length, 1)]);   // v1.4.18 [FEED-GUARD]: the stop cell takes the decision's colour\n  // colour: unrealized (col 10), dyn stop (col 12), engine (13-14), order status (15), exit-signal chip (16)\n",
+"  // colour: unrealized (col 10), dyn stop (col 12), engine (13-14), order status (15), exit-signal chip (16)\n"
+],
+[
+"{ dp2Line_(sh, row + i, actions[i].fin ? dp2FinT_(fin, (i + 1) + '. ' + actions[i].t, (i + 1) + '. ' + DP2_FIN_OFF + ' (the decisions of ' + fin.at + ' are no longer current)') : (i + 1) + '. ' + actions[i].t, { c1: 1, c2: 9,",
+"{ dp2Line_(sh, row + i, (i + 1) + '. ' + actions[i].t, { c1: 1, c2: 9,"
+],
+[
+"    ['SELL NOW signals open', dp2FinT_(fin, (function () { var n = []; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) n.push(exitItems[k].symbol); return n.length ? n.join(', ') : 'none'; })(), 'DECISION UNAVAILABLE'),",
+"    ['SELL NOW signals open', (function () { var n = []; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) n.push(exitItems[k].symbol); return n.length ? n.join(', ') : 'none'; })(),"
+],
+[
+"if (exitItems[k].sig.alert) return DP2C.red; return DP2C.green; })(), dp2FinLive_(fin) ? 'none' : undefined],   // v1.4.18: guarded\n",
+"if (exitItems[k].sig.alert) return DP2C.red; return DP2C.green; })()],\n"
+],
+[
+"  dp2ResetSheet_(sh); dp2FinOffRule_(sh, fin);   // v1.4.18 [FEED-GUARD]\n  dp2ChartsBegin_(DP2.SHEET_CHARTS_T10);\n",
+"  dp2ResetSheet_(sh);\n  dp2ChartsBegin_(DP2.SHEET_CHARTS_T10);\n"
+],
+[
+"DECISION v2', dp2FinT_(fin, today.chip, 'DECISION UNAVAILABLE'), today.kind,",
+"DECISION v2', today.chip, today.kind,"
+],
+[
+"dp2Line_(sh, row, dp2FinT_(fin, today.lines[td].t), {",
+"dp2Line_(sh, row, today.lines[td].t, {"
+],
+[
+"  if (fin.on) { dp2Line_(sh, row, dp2FinT_(fin, 'ONE DECISION PER STOCK: each seat\\'s status starts with the Today Action Plan\\'s final decision (' + DP2_FINAL_SHEET + (fin.ok ? ' of ' + fin.at + ' Riyadh' : ': ' + fin.why) + '). Alloc SAR / Buy qty show the plan\\'s order on a BUY only; the engine sizing is analysis (Flags).', 'ONE DECISION PER STOCK \\u2014 ' + DP2_FIN_OFF + ': the decisions of ' + fin.at + ' changed or ended after this page was built. Take orders from the Today_Action_Plan page only; nothing on this page is an order.'), {",
+"  if (fin.on) { dp2Line_(sh, row, 'ONE DECISION PER STOCK: each seat\\'s status starts with the Today Action Plan\\'s final decision (' + DP2_FINAL_SHEET + (fin.ok ? ' of ' + fin.at + ' Riyadh' : ': ' + fin.why) + '). Alloc SAR / Buy qty show the plan\\'s order on a BUY only; the engine sizing is analysis (Flags).', {"
+],
+[
+"dp2FinalBuyCount_(fin) : null, dp2OneWordOn_());   // v1.4.9 [ONE-WORD]\n  for (var tf = 0; dp2FinLive_(fin) && dp2OneWordOn_() && tf < tiles.length; tf++) if (tiles[tf].label === 'Engine tickets' || tiles[tf].label === 'Sizing preview only') { tiles[tf].sub = dp2FinT_(fin, tiles[tf].sub, 'research sizing \\u00b7 DECISION UNAVAILABLE'); if (tiles[tf].label === 'Engine tickets') tiles[tf].fin = fin; }   // v1.4.18 [FEED-GUARD]: today's orders, or that there is none\n",
+"dp2FinalBuyCount_(fin) : null, dp2OneWordOn_());   // v1.4.9 [ONE-WORD]\n"
+],
+[
+"    var fFlag = '';   // v1.4.18 [FEED-GUARD]: the flag that rests on the decision\n    if (fin.on) {   // v1.4.0 [ONE-DECISION]\n      var tfc = dp2FinalCell_(fin, sym, stability), tfr = tfc.row;\n",
+"    if (fin.on) {   // v1.4.0 [ONE-DECISION]\n      var tfc = dp2FinalCell_(fin, sym, stability), tfr = tfc.row;\n"
+],
+[
+"allocSar = tfr.cost; fFlag = 'the Today Action Plan\\'s order: ' + tfr.todo; }",
+"allocSar = tfr.cost; flags.unshift('the Today Action Plan\\'s order: ' + tfr.todo); }"
+],
+[
+"      else { if (shares !== null) fFlag = 'engine sizing ' + dp2Fmt_(shares) + ' sh / ' + dp2Fmt_(allocSar) + ' SAR \\u2014 analysis, not today\\'s order'; shares = null;",
+"      else { if (shares !== null) flags.unshift('engine sizing ' + dp2Fmt_(shares) + ' sh / ' + dp2Fmt_(allocSar) + ' SAR \\u2014 analysis, not today\\'s order'); shares = null;"
+],
+[
+"      stability = dp2FinT_(fin, tfc.text.replace(' \\u00b7 v2 rule: ', ' \\u00b7 seat: '), tfc.off.replace(' \\u00b7 v2 rule: ', ' \\u00b7 seat: '));\n    }\n",
+"      stability = tfc.text.replace(' \\u00b7 v2 rule: ', ' \\u00b7 seat: ');\n    }\n"
+],
+[
+"    var fText = (fFlag ? [fFlag] : []).concat(flags).join(' \\u00b7 ');\n    sRows.push([dp2Num_(s['Rank']) !== null",
+"    sRows.push([dp2Num_(s['Rank']) !== null"
+],
+[
+"allocSar !== null ? dp2FinN_(fin, allocSar, isPlan ? '\\u2014' : '') : (isPlan ? '—' : ''), shares !== null ? dp2FinN_(fin, shares, isPlan ? '\\u2014' : '') : (isPlan ? '—' : ''),",
+"allocSar !== null ? allocSar : (isPlan ? '—' : ''), shares !== null ? shares : (isPlan ? '—' : ''),"
+],
+[
+"riskSar !== null ? dp2FinN_(fin, riskSar, '\\u2014') : '—', gain3 !== null ? dp2FinN_(fin, gain3, '\\u2014') : '—',",
+"riskSar !== null ? riskSar : '—', gain3 !== null ? gain3 : '—',"
+],
+[
+"dp2Fmt_(dp2Num_(s['Sm Score']), 1), fFlag ? dp2FinT_(fin, fText, flags.join(' \\u00b7 ')) : fText]);",
+"dp2Fmt_(dp2Num_(s['Sm Score']), 1), flags.join(' · ')]);"
+],
+[
+"    if (pickPl.on) qRows[qRows.length - 1][12] = dp2FinT_(fin, 'FINAL: ' + (pickPl.rows[dp2Str_(qq['Symbol']).trim().toUpperCase()] || 'n/a') + ' \\u00b7 ' + qRows[qRows.length - 1][12], 'FINAL: DECISION UNAVAILABLE \\u00b7 ' + qRows[qRows.length - 1][12]);",
+"    if (pickPl.on) qRows[qRows.length - 1][12] = 'FINAL: ' + (pickPl.rows[dp2Str_(qq['Symbol']).trim().toUpperCase()] || 'n/a') + ' \\u00b7 ' + qRows[qRows.length - 1][12];"
+],
+[
+"    dp2FinInk_(sh, fin, [dp2Range_(sh, qTop + 1 + i, 1, 3)]);   // v1.4.18 [FEED-GUARD]: before the colour\n    dp2Range_(sh, qTop + 1 + i, 1, 3).setFontColor(qDec === 'BUY'",
+"    dp2Range_(sh, qTop + 1 + i, 1, 3).setFontColor(qDec === 'BUY'"
+]
+]
