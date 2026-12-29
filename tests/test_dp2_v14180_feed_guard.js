@@ -57,7 +57,10 @@
  *   C30 what contradicts a step comes before what is only in doubt: another position, an old stop that is gone, the sale limits and the orders in
  *       doubt that the words count in; the stop cell asks for no stop that the plan warns of
  *   C31 a purchase stands beside its own order and its stop alone; a share outside the plain US names counts under its very letters
- *   C32 the last look asks the plan's own page too: its run, its capture and the decisions that it shows; two headers that disagree are none
+ *   C32 the last look asks the plan's own page too: its run, its capture and the decisions that it shows
+ *   The reviewer's findings on 6eaf5245 (28 Dec 2026), beside new cases of C29 and C31:
+ *   C33 the plan's page and its table are apart: no decision at all, with a capture or without, on every market; two headers are none
+ *   C34 the plan's page changes after a build: words, sizes and colours of the decisions go at once
  *   C11 mutants
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
@@ -109,8 +112,16 @@ function evalAt(sh, r, c, formula, shift, across) {
       if (x && x.f) return /SPARKLINE\(/.test(x.f) ? 0 : fEval(x.f, Object.assign({}, env, { sheet: n, row: R, col: C, shift: 0, across: 0 }));
       return x && x.v !== undefined && x.v !== null ? x.v : '';
     } };
+  if (memo) {
+    if (!split.has(formula)) { const m = GUARD.exec(formula); split.set(formula, m ? [formula.slice(0, m.index), m[0], formula.slice(m.index + m[0].length)] : null); }
+    const p = split.get(formula); if (p) { if (!memo.has(p[1])) memo.set(p[1], fEval('=' + p[1], env) ? 'TRUE' : 'FALSE'); formula = p[0] + memo.get(p[1]) + p[2]; }
+  }
   return fEval(formula, env);
 }
+/* one question stands in every guarded cell and rule: while one page is read nothing is written, so it is worked out once */
+const GUARD = /OR\(IFERROR\(OR\((?:INDIRECT\(")?_Decision_Check!.*?,TRUE\),IFERROR\(OR\(SUMPRODUCT\(.*?SEARCH\("Built .*?,TRUE\)\)/;
+let memo = null; const split = new Map();
+const once = f => (...a) => { const own = !memo; if (own) memo = new Map(); try { return f(...a); } finally { if (own) memo = null; } };
 function shown(sh, r, c) {
   const x = sh._cells.get(r + ':' + c);
   if (!x) return '';
@@ -135,7 +146,7 @@ function seen(sh, r, c) {
   if (out.fw === 'normal') out.fw = '';
   return out;
 }
-function page(sh, plainColours) {   // every cell with words, and every cell with a colour of its own
+const page = once(function (sh, plainColours) {   // every cell with words, and every cell with a colour of its own
   const out = {};
   for (const k of sh._cells.keys()) {
     const [r, c] = k.split(':').map(Number), s = plainColours ? Object.assign({ t: shown(sh, r, c) }, (({ fg, bg, fw, fst }) => ({ fg: fg || '', bg: bg || '', fw: fw && fw !== 'normal' ? fw : '', fst: fst || '' }))(sh._cells.get(k))) : seen(sh, r, c);
@@ -143,7 +154,7 @@ function page(sh, plainColours) {   // every cell with words, and every cell wit
     if (s.t !== '' || s.bg) out[k] = s;
   }
   return out;
-}
+});
 const words = p => Object.keys(p).map(k => String(p[k].t)).filter(t => t !== '');
 function colLetter(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
 function makeBook() {
@@ -183,7 +194,7 @@ function makeSheet(book, name) {
       for (let i = 0; i < grid.length; i++) for (let j = 0; j < grid[i].length; j++) { const v = grid[i][j]; if (v !== '' && v !== null && v !== undefined) cell(i + 1, j + 1).v = v; }
       maxRows = Math.max(maxRows, grid.length); maxCols = Math.max(maxCols, grid.reduce((m, r) => Math.max(m, r.length), 0));
     },
-    getName: () => name, getParent: () => book,
+    _rows(n) { maxRows = n; }, getName: () => name, getParent: () => book,
     getLastRow() { let m = 0; for (const [k, x] of cells) if (has(x)) m = Math.max(m, +k.split(':')[0]); return m; },
     getLastColumn() { let m = 0; for (const [k, x] of cells) if (has(x)) m = Math.max(m, +k.split(':')[1]); return m; },
     getMaxRows: () => maxRows, getMaxColumns: () => maxCols,
@@ -376,7 +387,7 @@ function dropped() {   // a live history of the invented holding: about 20 until
 let REF = null;
 function orderWords(r, cap) {
   if (!REF) { REF = { Logger: { log() {} } }; vm.createContext(REF); compiled(FDC_SRC, '31_Final_Decision_Column.gs').runInContext(REF); compiled(NEW, '27_Decision_Pages_v2.gs').runInContext(REF); }
-  if (r[1] === 'BUY') return /^The buy order/.test(r[2]) ? 'WORKING at IBKR: 222 share(s) at 33.30' : 'NOT PLACED';
+  if (r[1] === 'BUY') return /^Reduce the buy order/.test(r[2]) ? 'WORKING at IBKR: 250 share(s) at 33.30 - reduce it to the plan\'s 222' : /^Cancel the duplicate/.test(r[2]) ? '2 WORKING orders at IBKR: 444 share(s) at 33.30 - duplicate, keep 222' : /^The buy order/.test(r[2]) ? 'WORKING at IBKR: 222 share(s) at 33.30' : 'NOT PLACED';
   if ((r[1] !== 'HOLD' && r[1] !== 'SELL') || /\.SR$/.test(r[0]) || r[5] === '') return '';
   const book = cap && cap.json && cap.json.orders && cap.json.orders.orders;
   if (/ sold today: the position is 0/.test(r[2])) { const b = REF.dp2PosBracket_({ sales: REF.dp2BrokerRows_(book), held: {}, there: null }, r[0]); return 'SOLD at IBKR today (position 0)' + (b.live.length ? '; sell order still working: ' + b.live.map(o => (o.type === 'LIMIT' ? 'limit ' : 'stop ') + o.price.toFixed(2) + ' for ' + o.qty + ' shares').join('; ') : ''); }
@@ -388,15 +399,15 @@ function orderWords(r, cap) {
 function alsoListed(r, cap) {
   const orders = cap && cap.json && cap.json.orders && cap.json.orders.orders; if (!Array.isArray(orders) || (r[1] !== 'HOLD' && r[1] !== 'SELL') || /\.SR$/.test(r[0]) || /that the capture does not confirm|a sale limit at |^(Hold\. )?Verify\b/.test(r[2])) return '';
   const br = REF.dp2PosBracket_({ sales: REF.dp2BrokerRows_(orders), held: {}, there: null }, r[0]), said = (r[1] === 'SELL' ? br.live.filter(o => o.type === 'LIMIT') : []).map(o => 'a sale limit at ' + o.price.toFixed(2) + ' for ' + o.qty + ' shares')
-    .concat(br.unsure.filter(o => o !== undefined).map(o => (o && o.type !== '?' ? 'a stop order at ' + o.price.toFixed(2) + ' on ' + o.qty : 'an order that may sell, on ' + ((o && o.qty) || 1)) + ' share(s) that the capture does not confirm as working (its row says so)'));
+    .concat(br.unsure.filter(o => o !== undefined).map(o => (o.type.charAt(0) !== '?' ? 'a stop order ' + (o.price === null ? '' : 'at ' + o.price.toFixed(2) + ' ') + 'on ' + o.qty + ' share(s) that the capture does not confirm as working (its row says so)' : 'an order that may sell, on ' + o.qty + ' share(s) that the capture does not confirm as working (its row ' + o.type.slice(2) + ' so)')));
   return said.length ? ' IBKR also lists ' + said.join(' and ') + ': check there whether it sells ' + REF.dp2SecKey_(r[0]) + '.' : '';
 }
 const recorded = (t, cap, plain) => (JSON.stringify(t[0]) !== JSON.stringify(FHEAD) ? t : t.map((r, i) => { const words = i ? orderWords(r, cap) : 'Order status', more = i && !plain ? alsoListed(r, cap) : ''; return r.map((v, c) => (c === 2 && more ? v + more : v)).concat(i ? 'OK' : 'Control status', words); }));
 function planPage(book, opts) {
   const t = ((opts.first || opts.capture || FIX.ibkr_capture).json || {}).captured_at, ms = Date.parse(t), saw = opts.saw !== undefined ? opts.saw : (isNaN(ms) ? null : formatDate(new Date(ms), 'Asia/Riyadh', 'yyyy-MM-dd HH:mm'));
   const rows = [], sh = book.getSheetByName(TAB); for (let r = 2; r <= sh.getLastRow(); r++) rows.push([1, 2, 3].map(c => val(sh, r, c)));
-  book.load('Today_Action_Plan', [['TODAY ACTION PLAN - Mon 2 Nov 2026'], ['Built ' + (opts.plan || (opts.final[1] || [])[11]) + ' Riyadh \u00b7 today_action_plan 1.20.3 \u00b7 copied from Exit_Plan'], ['1 step(s) on holdings'], ['STOP CHECK - the Exit Plan\'s word per holding \u00b7 IBKR capture of 2026-11-01 00:10 Riyadh: 2 aligned'],
-    ['Step', 'Symbol \u00b7 from', 'What to do'], ['1', 'ZQX.US', 'an invented step'], [''], ['ONE DECISION PER STOCK - every page shows this decision'], ['Symbol', 'Decision', 'Do today']].concat(rows, [[''], ['Symbol', 'This plan', 'Top 10 (main)'], ['ZQX.US', 'none', 'none'], [''], ['B. HOLDINGS (2)' + (saw ? ' - broker stops from the IBKR capture of ' + saw + ' Riyadh' : '')], ['Symbol', 'Name', 'Shares']]));
+const plan_ = book.load('Today_Action_Plan', [['TODAY ACTION PLAN - Mon 2 Nov 2026'], ['Built ' + (opts.plan || (opts.final[1] || [])[11]) + ' Riyadh \u00b7 today_action_plan 1.20.3 \u00b7 copied from Exit_Plan'], ['1 step(s) on holdings'], ['STOP CHECK - the Exit Plan\'s word per holding \u00b7 IBKR capture of 2026-11-01 00:10 Riyadh: 2 aligned'],
+    ['Step', 'Symbol \u00b7 from', 'What to do'], ['1', 'ZQX.US', 'an invented step'], [''], ['ONE DECISION PER STOCK - every page shows this decision'], ['Symbol', 'Decision', 'Do today']].concat(rows, [[''], ['Symbol', 'This plan', 'Top 10 (main)'], ['ZQX.US', 'none', 'none'], [''], ['B. HOLDINGS (2)' + (saw ? ' - broker stops from the IBKR capture of ' + saw + ' Riyadh' : '')], ['Symbol', 'Name', 'Shares']])); plan_._rows(plan_.getLastRow() + 1);   // the plan gives its page one line more than it writes
 }
 const COMPILED = new Map();   // one compilation a source: the battery builds the pages some hundred times
 function compiled(source, filename) { if (!COMPILED.has(source)) { if (COMPILED.size > 8) COMPILED.delete(COMPILED.keys().next().value); COMPILED.set(source, new vm.Script(source, { filename })); } return COMPILED.get(source); }
@@ -448,7 +459,7 @@ function build(source, which, opts) {
   env.ret = plain(env.ctx[which === 'pd' ? 'buildPortfolioDecisionV2' : (which === 't10' ? 'buildTop10V2' : 'buildDecisionPagesV2')]());
   env.sheet = n => env.book.getSheetByName(n);
   env.page = n => page(env.sheet(n));
-  env.text = n => { const sh = env.sheet(n), out = {}; for (const [k, x] of sh._cells) if (x.f || (x.v !== undefined && x.v !== null && x.v !== '')) { const [r, c] = k.split(':').map(Number), t = shown(sh, r, c); if (t !== '') out[k] = { t }; } return out; };   // the words alone
+  env.text = once(n => { const sh = env.sheet(n), out = {}; for (const [k, x] of sh._cells) if (x.f || (x.v !== undefined && x.v !== null && x.v !== '')) { const [r, c] = k.split(':').map(Number), t = shown(sh, r, c); if (t !== '') out[k] = { t }; } return out; });   // the words alone
   return env;
 }
 const setCell = (book, name, r, c, v) => { const s = book.getSheetByName(name); const x = s._cells.get(r + ':' + c) || {}; x.v = v; delete x.f; s._cells.set(r + ':' + c, x); };
@@ -468,13 +479,13 @@ function checkOracle() {
   ok(NEW.indexOf(' *   1.4.18: [FEED-GUARD]') > 0 && NEW.indexOf(' *   1.4.17: [INCEPTION-TWR]') > NEW.indexOf(' *   1.4.18: [FEED-GUARD]'), 'the new WHY block is first');
   new vm.Script(NEW, { filename: '27_Decision_Pages_v2.gs' }); new vm.Script(OLD, { filename: 'old.gs' });
   const fns = s => (s.match(/^function\s+([A-Za-z_$][\w$]*)/mg) || []).map(x => x.slice(9)).sort(), a = fns(OLD), b = fns(NEW);
-  deq(b.filter(x => a.indexOf(x) < 0), ['dp2Amount_', 'dp2BookId_', 'dp2BrokerKey_', 'dp2BrokerRows_', 'dp2BuyClash_', 'dp2CaptureWhy_', 'dp2FinBroker_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2NoStopNow_', 'dp2OrderCount_', 'dp2OrderDoubt_', 'dp2OrderName_', 'dp2OrderTerms_', 'dp2PlanSaw_', 'dp2PosBracket_', 'dp2Put_', 'dp2Said_', 'dp2SaleWord_', 'dp2SaleWords_', 'dp2SameSales_', 'dp2SecKey_', 'dp2StepClash_'], 'added');
+  deq(b.filter(x => a.indexOf(x) < 0), ['dp2Amount_', 'dp2BookId_', 'dp2BrokerKey_', 'dp2BrokerRows_', 'dp2BrokerShare_', 'dp2BuyClash_', 'dp2CaptureWhy_', 'dp2FinBroker_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinPlan_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2NoStopNow_', 'dp2OrderCount_', 'dp2OrderDoubt_', 'dp2OrderName_', 'dp2OrderTerms_', 'dp2PlanGuard_', 'dp2PlanSaw_', 'dp2PosBracket_', 'dp2Put_', 'dp2Said_', 'dp2SaleWord_', 'dp2SaleWords_', 'dp2SameSales_', 'dp2SecKey_', 'dp2StepClash_'], 'added');
   deq(a.filter(x => b.indexOf(x) < 0), ['dp2FinalAgeH_', 'dp2FinalState_'], 'removed');
   // the names of files 27 and 31 do not meet
   deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
   const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
   const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
-  eq(added.length, 577, 'lines new or changed');
+  eq(added.length, 616, 'lines new or changed');
   let nonAscii = 0;
   for (const l of added) {
     if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
@@ -592,7 +603,7 @@ function checkReported(src) {
 }
 
 /* C5 */
-const guarded = t => /^=IF\(IFERROR\(OR\(_Decision_Check!\$A\$2<>"CURRENT",_Decision_Check!\$A\$3<>"[0-9a-f]{14}"\),TRUE\),"/.test(t);
+const guarded = t => /^=IF\(OR\(IFERROR\(OR\(_Decision_Check!\$A\$2<>"CURRENT",_Decision_Check!\$A\$3<>"[0-9a-f]{14}"\),TRUE\),IFERROR\(OR\(SUMPRODUCT\(--EXACT\(LEFT\(Today_Action_Plan!\$A\$1:\$A\$\d+,6\),"Built "\)\)<>1,SUMPRODUCT\(--EXACT\(LEFT\(Today_Action_Plan!\$A\$1:\$A\$\d+,12\),"B\. HOLDINGS "\)\)<>1,SEARCH\("Built 2026-11-02 09:00 Riyadh",Today_Action_Plan!\$A\$2\)<>1,NOT\(EXACT\(Today_Action_Plan!\$A\$\d+,"B\. HOLDINGS [^"]*"\)\),SUMPRODUCT\(--EXACT\(Today_Action_Plan!\$A\$1:\$C\$\d+,""\)\)<>\d+,SUMPRODUCT\(--EXACT\(TO_TEXT\(Today_Action_Plan!\$A\$9:\$C\$\d+\),_Decision_Check!\$A\$4:\$C\$\d+\)\)<>\d+\),TRUE\)\),"/.test(t);
 function checkWrites(src) {
   for (const t of [tableA(), tableB()]) {
     const env = build(src, 'both', { final: t });
@@ -701,7 +712,7 @@ function checkMail(src) {
     eq(env.mails.length, 0, name + ': no e-mail'); eq(stateOf(env).at, '', name + ': no cooldown used'); eq(stateOf(env).signal, '', name);
     ok(words(env.page(PDV)).some(x => /held back: the decisions changed or ended since this build/.test(x)), name + ': the page says why');
     // the next build, with a table that asks for the sale: the e-mail goes out
-    env.book.clock.ms = NOW + 10 * MIN; env.book.load(TAB, saleB().map((r, i) => i ? r.map((v, j) => j === 11 ? '2026-11-02 09:30' : v) : r));
+    const later = saleB().map((r, i) => i ? r.map((v, j) => j === 11 ? '2026-11-02 09:30' : v) : r); env.book.clock.ms = NOW + 10 * MIN; env.book.load(TAB, recorded(later, FIX.ibkr_capture)); planPage(env.book, { final: later });
     const next = makeEnv(src, { book: env.book, fetch: dropped() }); next.ctx.buildPortfolioDecisionV2(); eq(next.mails.length, 1, name + ': the next build sends it');
   }
   // off: the 1.4.17 e-mail, whatever the table does
@@ -1116,7 +1127,7 @@ function checkSameEvidence(src) {
   // a purchase that was decided on another capture has no size here; the plan's own page of another run, or without a capture, is no evidence either
   for (const [n, o, ok1] of [['the same capture', {}, true], ['a newer one', { capture: at(clone(FIX.ibkr_capture), NEW), saw: '2026-11-02 08:41' }, false], ['an older one', { saw: '2026-11-02 08:55' }, false], ['the plan names none', { saw: null }, false], ['the page of another run', { plan: '2026-11-02 08:21' }, false], ['no page of the plan', { plan: null }, false]]) {
     const v = view('HOLD', 'Hold; stop 15.00.', 50, clone(FIX.ibkr_capture), o), sized = Object.values(v.env.text(T10)).filter(c => c.t === 222 || c.t === 27722).length;
-    eq(sized, ok1 ? 2 : 0, n); eq(has(v, 'Buy 222 sh').length > 0, ok1, n); eq(has(v, FIRST).length > 0, !ok1, n); eq(v.all.some(x => QUIET.test(x)), ok1, n);
+    eq(sized, ok1 ? 2 : 0, n); eq(has(v, 'Buy 222 sh').length > 0, ok1, n); const apart = /page of (another run|the plan)/.test(n); eq(has(v, FIRST).length > 0, !ok1 && !apart, n); eq(v.all.some(x => QUIET.test(x)), ok1, n); if (apart) ok(v.all.some(x => /^\d\. Final decisions not available \(the page Today_Action_Plan is /.test(x)), n + ': no decision at all');
   }
   // a position that is not read cannot prove that there is none
   const holds = (name, q) => { const c = clone(FIX.ibkr_capture); c.json.positions.positions.push({ contract_description: name, position: q === undefined ? 222 : q }); return c; };
@@ -1152,12 +1163,15 @@ const sameMinute = src => {   // two captures of one minute: the plan has read t
 /* C29 */
 function checkSold(src) {
   const { FIRST, GONE, view, has, none, closed, kept, gone } = sameMinute(src);
+  const other = (c, name, q) => { c.json.positions.positions.push({ contract_description: name, position: q }); return c; };
   // a position that is closed there: its step stands while it is still closed, and the order that is to be cancelled is still the one that works
   const CANCEL = 'IBKR shows ZQA.US sold today: the position is 0, but a sell order is still working on it (stop 15.00 for 50 shares). Cancel it at IBKR - with no shares it can open a short position.', RECORD = 'IBKR shows ZQA.US sold today: the position is 0 and no stop is working on it. Record the sale in the ledger; nothing to place.';
   { const v = view('SELL', CANCEL, '', closed(50), closed(50)); kept(v, CANCEL, 'closed, and its stop works', 4); }
   { const v = view('SELL', RECORD, '', closed(0), closed(0)); kept(v, RECORD, 'closed, and nothing works', 4); }
   for (const [n, todo, first, second] of [['50 held and protected', CANCEL, closed(50), stopFor(50)], ['the order is gone', CANCEL, closed(50), closed(0)], ['another order', CANCEL, closed(50), closed(40)], ['the position is no longer listed', CANCEL, closed(50), atBroker(stopFor(50), [])], ['zero without a sale of the day', CANCEL, closed(50), closed(50, null)], ['zero with a P&L of zero', CANCEL, closed(50), closed(50, 0)],
-    ['a stop has come in', RECORD, closed(0), closed(50)], ['bought back', RECORD, closed(0), stopFor(50)], ['a limit for the stop', CANCEL, closed(50), beside(closed(0), { order_id: 88, order_status: 'NEW', side: 'SELL', primary_description: 'Sell 50 ZQA', secondary_description: 'Limit 25.00, GTC', order_type: 'LIMIT', limit_price: 25, total_shares_qty: 50, remaining_shares_qty: 50 })]]) gone(view('SELL', todo, '', first, second), todo.slice(0, 40), 'sold: ' + n, 4);
+    ['a stop has come in', RECORD, closed(0), closed(50)], ['bought back', RECORD, closed(0), stopFor(50)], ['a purchase by its side', CANCEL, closed(50), (c => { c.json.orders.orders.find(x => /ZQA/.test(x.primary_description)).side = 'BUY'; return c; })(closed(50))], ['its stop is being cancelled', CANCEL, closed(50), (c => { c.json.orders.orders.find(x => /ZQA/.test(x.primary_description)).order_status = 'PENDING_CANCEL'; return c; })(closed(50))],
+    ['an unread order in its place', CANCEL, closed(50), beside(closed(0), { order_id: 88, order_status: 'NEW', side: 'SELL', primary_description: 'Sell 50 ? STP 15.00', secondary_description: 'STP 15.00, GTC', order_type: 'STOP', total_shares_qty: 50, remaining_shares_qty: 50 })],
+    ['a line of fifty under its exchange', CANCEL, closed(50), other(closed(50), 'ZQA.NYSE', 50)], ['the same beside no order', RECORD, closed(0), other(closed(0), 'ZQA.NYSE', 50)], ['a line that is not read', CANCEL, closed(50), other(closed(50), 'ZQA WS', 50)], ['a limit for the stop', CANCEL, closed(50), beside(closed(0), { order_id: 88, order_status: 'NEW', side: 'SELL', primary_description: 'Sell 50 ZQA', secondary_description: 'Limit 25.00, GTC', order_type: 'LIMIT', limit_price: 25, total_shares_qty: 50, remaining_shares_qty: 50 })]]) gone(view('SELL', todo, '', first, second), todo.slice(0, 40), 'sold: ' + n, 4);
   { const l = clone(FIX.ledger); l.lots = l.lots.filter(x => x[0] !== H2); const env = build(src, 'pd', { final: table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'SELL', RECORD, '', '', 15)]), capture: closed(0), ledger: l }); ok(words(env.text(PDV)).some(x => x.indexOf(FIRST + 'the plan has it sold at IBKR and still in the ledger, and the ledger holds none') > 0), 'the sale is recorded already'); }
   for (const cap of [{ ok: false, reason: 'none' }, (c => { c.json.captured_at = '2026-10-31T23:00:00Z'; return c; })(closed(50))]) gone(view('SELL', CANCEL, '', closed(50), cap), 'IBKR shows ZQA.US sold today: the position', 'sold: no capture that counts', 4);
   ok(!has(view('SELL', 'Sell the whole position.', '', stopFor(50), stopFor(50)), 'Sell the whole').length, 'a step without its size is not compared, and not repeated');
@@ -1194,11 +1208,15 @@ function checkHardFirst(src) {
 function checkPurchase(src) {
   const { FIRST, GONE, view, has, none, closed, kept, gone } = sameMinute(src);
   // a purchase
-  const WORKS = 'The buy order for ZQD.US is working at IBKR: 222 shares at 33.30. ', TODO = WORKS + 'After it fills, place the stop at 31.30.', HASIT = WORKS + 'Its stop at 31.30 is attached at IBKR; nothing more to place.', NEWBUY = 'Buy 222 ZQD.US with a limit between 33.00 and 33.30; place the stop at 31.30.', free = () => clone(FIX.ibkr_capture);
+  const WORKS = 'The buy order for ZQD.US is working at IBKR: 222 shares at 33.30. ', TODO = WORKS + 'After it fills, place the stop at 31.30.', HASIT = WORKS + 'Its stop at 31.30 is attached at IBKR; nothing more to place.', NEWBUY = 'Buy 222 ZQD.US with a limit between 33.00 and 33.30; place the stop at 31.30.', free = () => clone(FIX.ibkr_capture), CUT = 'Reduce the buy order for ZQD.US at IBKR from 250 to 222 shares - today\'s plan size (the limit 33.30 stays). After it fills, place the stop at 31.30.', TWICE = 'Cancel the duplicate: 2 buy orders for ZQD.US are working at IBKR (444 shares in all); the plan sizes 222. Keep one order of 222 shares and cancel the other. After it fills, place the stop at 31.30.';
+  const more = (q = 250) => bought({ primary_description: 'Buy ' + q + ' ZQD', total_shares_qty: q, remaining_shares_qty: q }), two = () => beside(bought(), { order_id: 911, side: 'BUY', primary_description: 'Buy 222 ZQD', secondary_description: 'Limit 33.30, GTC', order_type: 'LIMIT', limit_price: '33.3', total_shares_qty: 222, remaining_shares_qty: 222 });
+  const sells = (c, q) => beside(c, { order_id: 912, side: 'SELL', primary_description: 'Sell ' + q + ' ZQD', secondary_description: 'Limit 40.00, GTC', order_type: 'LIMIT', limit_price: 40, total_shares_qty: q, remaining_shares_qty: q });
   const stopOn = (c, px, q) => beside(c, { order_id: 910, side: 'SELL', primary_description: 'Sell ' + (q || 222) + ' ZQD', secondary_description: 'STP ' + px + ', GTC', order_type: 'STOP', total_shares_qty: q || 222, remaining_shares_qty: q || 222 });
-  for (const [todo, cap] of [[NEWBUY, free], [TODO, () => bought()], [HASIT, () => stopOn(bought(), '31.30')], ['The buy order is working at IBKR (222 shares); nothing new to place.', () => stopOn(bought(), '31.30')], [WORKS + 'The stop attached at IBKR is 29.00, below the plan\'s 31.30.', () => stopOn(bought(), '29.00')], [WORKS + 'The stop attached at IBKR covers 100 of 222 shares; the plan\'s stop is 31.30.', () => stopOn(bought(), '31.30', 100)]]) { const v = view('BUY', todo, 222, cap(), cap()); kept(v, todo, todo, 2); eq(v.sized, 2, todo + ': its size'); }
+  for (const [todo, cap] of [[NEWBUY, free], [CUT, () => more()], [CUT, () => sells(more(), 222)], [TWICE, two], [TODO, () => bought()], [HASIT, () => stopOn(bought(), '31.30')], ['The buy order is working at IBKR (222 shares); nothing new to place.', () => stopOn(bought(), '31.30')], [WORKS + 'The stop attached at IBKR is 29.00, below the plan\'s 31.30.', () => stopOn(bought(), '29.00')], [WORKS + 'The stop attached at IBKR covers 100 of 222 shares; the plan\'s stop is 31.30.', () => stopOn(bought(), '31.30', 100)]]) { const v = view('BUY', todo, 222, cap(), cap()); kept(v, todo, todo, 2); eq(v.sized, 2, todo + ': its size'); }
   for (const [n, todo, first, second] of [['the order and its stop are gone', HASIT, stopOn(bought(), '31.30'), free()], ['the order alone is there', HASIT, stopOn(bought(), '31.30'), bought()], ['its stop is 29 now', HASIT, stopOn(bought(), '31.30'), stopOn(bought(), '29.00')], ['its stop covers a part', HASIT, stopOn(bought(), '31.30'), stopOn(bought(), '31.30', 100)], ['the order is gone', TODO, bought(), free()], ['a stop has come in', TODO, bought(), stopOn(bought(), '31.30')],
     ['fewer shares', TODO, bought(), bought({ primary_description: 'Buy 100 ZQD', total_shares_qty: 100, remaining_shares_qty: 100 })], ['another price', TODO, bought(), bought({ secondary_description: 'Limit 33.00, GTC', limit_price: '33' })], ['twice', TODO, bought(), beside(bought(), { order_id: 911, side: 'BUY', primary_description: 'Buy 222 ZQD', secondary_description: 'Limit 33.30, GTC', order_type: 'LIMIT', limit_price: '33.3', total_shares_qty: 222, remaining_shares_qty: 222 })], ['it has filled', TODO, bought(), (c => { c.json.positions.positions.push({ contract_description: 'ZQD', position: 222 }); return c; })(bought())],
+    ['a stop in doubt has come in', TODO, bought(), (c => { c.json.orders.orders.slice(-1)[0].order_status = 'PENDING_CANCEL'; return c; })(stopOn(bought(), '31.30'))], ['its stop would sell ten more', HASIT, stopOn(bought(), '31.30'), stopOn(bought(), '31.30', 232)],
+    ['the cut would leave more sold than bought', CUT, more(), sells(more(), 250)], ['a stop for all of them', CUT, more(), stopOn(more(), '31.30', 250)], ['one of the two is gone', TWICE, two(), bought()], ['one order for both', TWICE, two(), more(444)], ['a line of it under its exchange', NEWBUY, free(), (c => { c.json.positions.positions.push({ contract_description: 'ZQD', position: 0 }, { contract_description: 'ZQD.NYSE', position: 222 }); return c; })(free())],
     ['one works already', NEWBUY, free(), bought()], ['a sale of it is there', NEWBUY, free(), stopOn(free(), '31.30')]]) { const v = view('BUY', todo, 222, first, second); gone(v, todo.slice(0, 30), 'purchase: ' + n, 2); eq(v.sized, 0, n + ': and its size'); }
   // a share outside the plain US names counts under its very letters
   for (const [name, sure] of [['ZQD-WS.US', null], ['zqd-ws.us', null], ['ZQD WS', false], ['ZQD', true], ['ZQE-WS.US', true]]) { const c = free(); c.json.positions.positions.push({ contract_description: name, position: 222 }); const todo = 'Buy 222 shares of the warrant.', v = view('BUY', todo, 222, free(), c, { sym: 'ZQD-WS.US' }); if (sure === null) { gone(v, todo, name, 2); eq(v.sized, 0, name); } else ok(has(v, todo).length >= 2 && has(v, todo).every(x => (x.indexOf(FIRST) < 0) === sure), name + ': ' + has(v, todo)[0]); }
@@ -1206,21 +1224,45 @@ function checkPurchase(src) {
 }
 
 /* C32 */
+const SALE_ = 'Sell all 50 shares.', PLAN_ = 'Today_Action_Plan', cell = (b, r, c, v) => setCell(b, PLAN_, r, c, v), at = (b, re) => { const sh = b.getSheetByName(PLAN_); for (let r = 1; r <= sh.getLastRow(); r++) if (re.test(String(shown(sh, r, 1)))) return r; return 0; };
 function checkLastPage(src) {   // the plan writes its page and the table one after the other: the last look asks both
-  const SALE = 'Sell all 50 shares.', T = 'Today_Action_Plan', cell = (b, r, c, v) => setCell(b, T, r, c, v), at = (b, re) => { const sh = b.getSheetByName(T); for (let r = 1; r <= sh.getLastRow(); r++) if (re.test(String(shown(sh, r, 1)))) return r; return 0; };
-  const run = (change, plan) => { return build(src, 'pd', Object.assign({ final: table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'SELL', SALE, 50, '', 15)]), fetch: dropped(), onLock: change }, plan || {})); };
-  const sure = run(); eq(sure.mails.length, 1, 'the plan\'s page stands'); ok(sure.mails[0][0].body.indexOf('(Today Action Plan): ' + SALE) > 0);
+  const run = (change, plan) => { return build(src, 'pd', Object.assign({ final: table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'SELL', SALE_, 50, '', 15)]), fetch: dropped(), onLock: change }, plan || {})); };
+  const sure = run(); eq(sure.mails.length, 1, 'the plan\'s page stands'); ok(sure.mails[0][0].body.indexOf('(Today Action Plan): ' + SALE_) > 0);
   const cases = [['the next run has written its page', b => { cell(b, 2, 1, 'Built 2026-11-02 09:11 Riyadh \u00b7 today_action_plan 1.20.3'); cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD'); cell(b, at(b, /^ZQA\.US$/), 3, 'Hold; stop 15.00.'); }], ['another time of the run', b => cell(b, 2, 1, 'Built 2026-11-02 09:11 Riyadh')], ['two times of the run', b => cell(b, 3, 1, 'Built 2026-11-02 09:11 Riyadh')],
-    ['another decision', b => cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD')], ['another step', b => cell(b, at(b, /^ZQA\.US$/), 3, 'Sell half (25 shares); keep a stop at 15.00 on the rest (25 shares).')], ['another capture', b => cell(b, at(b, /^B\. HOLDINGS/), 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')], ['the page is gone', b => b.deleteSheet(b.getSheetByName(T))]];
+    ['another decision', b => cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD')], ['another step', b => cell(b, at(b, /^ZQA\.US$/), 3, 'Sell half (25 shares); keep a stop at 15.00 on the rest (25 shares).')], ['another capture', b => cell(b, at(b, /^B\. HOLDINGS/), 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')], ['the page is gone', b => b.deleteSheet(b.getSheetByName(PLAN_))]];
   for (const [n, change] of cases) { const env = run(change); eq(env.mails.length, 0, n + ': held back'); eq(stateOf(env).at, '', n + ': no cooldown was used'); }
-  // a build on two headers that do not agree has no step
-  for (const [n, edit] of [['two times', b => cell(b, 3, 1, 'Built 2026-11-02 09:11 Riyadh')], ['one time twice', b => cell(b, 3, 1, 'Built 2026-11-02 09:00 Riyadh')], ['two captures', b => cell(b, 3, 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')], ['another decision', b => cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD')], ['one more stock', b => cell(b, at(b, /^ZQA\.US$/) + 1, 1, 'ZQE.US')]]) {
-    const env = run(null, { edit }); eq(env.mails.length, 1, n); ok(env.mails[0][0].body.indexOf(SALE) < 0 && /VERIFY AT IBKR FIRST \((the page Today_Action_Plan|the plan names no IBKR capture)/.test(env.mails[0][0].body), n + ': ' + env.mails[0][0].body.slice(0, 300));
+}
+
+const twoApart = () => {   // a table, and the ways in which the plan's page is not of one mind with it
+  const HOME = 'Sell all 9 sh at Tadawul.', BUY = 'Buy 222 sh, limit 33.30.', t10 = clone(FIX.top10); t10.seats[1][col(t10.seat_headers, 'Symbol')] = 'ZQD.US';
+  const four = table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'SELL', SALE_, 50, '', 15), row('2222.SR', 'SELL', HOME, 9, '', 31), row('ZQD.US', 'BUY', BUY, 222, '33.30', 31.3, 27722)]);
+  const apart = [['two times', b => cell(b, 3, 1, 'Built 2026-11-02 09:11 Riyadh')], ['one time twice', b => cell(b, 3, 1, 'Built 2026-11-02 09:00 Riyadh')], ['another run', b => cell(b, 2, 1, 'Built 2026-11-02 09:11 Riyadh \u00b7 today_action_plan 1.20.3')], ['two captures', b => cell(b, 3, 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')],
+    ['another decision', b => cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD')], ['another step', b => cell(b, at(b, /^ZQA\.US$/), 3, 'Sell half (25 shares).')], ['another step at home', b => cell(b, at(b, /^2222\.SR$/), 3, 'Hold; stop 30.00.')], ['one more stock', b => cell(b, at(b, /^ZQD\.US$/) + 1, 1, 'ZQE.US')], ['no page', b => b.deleteSheet(b.getSheetByName(PLAN_))]];
+  return { HOME, BUY, t10, four, apart };
+};
+/* C33 */
+function checkApart(src) {
+  // the two apart at a build: no decision at all, whatever is known of the broker, and on every market
+  const { HOME, BUY, t10, four, apart } = twoApart();
+  for (const [n, edit] of apart) for (const capture of /decision|home/.test(n) ? [clone(FIX.ibkr_capture), { ok: false, reason: 'none' }] : [{ ok: false, reason: 'none' }]) {
+    const env = build(src, 'both', { final: four, fetch: dropped(), top10: t10, capture, edit }), all = words(env.text(PDV)).concat(words(env.text(T10)));
+    eq(env.mails.length, 0, n + ': no e-mail'); for (const w of [SALE_, HOME, BUY]) ok(!all.some(x => x.indexOf(w) >= 0), n + ': ' + w); ok(!all.some(x => x === '222' || x === '27722') && all.some(x => /^\d\. Final decisions not available \(the page Today_Action_Plan /.test(x)), n + ': and it says so');
+  }
+}
+
+/* C34 */
+function checkAfter(src) {
+  // the plan writes its page before its table: what a page shows of the decisions goes at once, words, sizes and colours, without a build
+  const { HOME, BUY, t10, four, apart } = twoApart();
+  const gone = build(src, 'both', { final: four, top10: t10 }); setCell(gone.book, TAB, 2, 4, 1); const ended = [PDV, T10].map(n => gone.page(n));
+  for (const [n, edit] of apart.concat([['another capture', b => cell(b, at(b, /^B\. HOLDINGS/), 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')]])) {
+    const env = build(src, 'both', { final: four, top10: t10 }); if (n === 'two times') ok([SALE_, HOME, BUY].every(w => words(env.page(PDV)).concat(words(env.page(T10))).some(x => x.indexOf(w) >= 0)), 'they are on show before'); edit(env.book);
+    [PDV, T10].forEach((p, k) => deq(env.page(p), ended[k], n + ', after the build: ' + p));
   }
 }
 
 const CHECKS = [['C1', checkOff], ['C2', checkStanding], ['C3', checkEnds], ['C3b', checkElsewhere], ['C4', checkReported], ['C5', checkWrites], ['C5b', checkCut], ['C6', checkInvalid], ['C7', checkNumbers], ['C8', checkMail], ['C9', checkQuiet], ['C10', checkPure],
-  ['C12', checkHeadings], ['C13', checkInstruction], ['C14', checkSpelling], ['C15', checkLastLook], ['C16', checkStopCell], ['C17', checkBuiltWithout], ['C18', checkOnce], ['C19', checkCover], ['C20', checkProven], ['C21', checkBroker], ['C22', checkTicketSeat], ['C23', checkProof], ['C24', checkVerify], ['C25', checkEnvelope], ['C26', checkExcess], ['C27', checkSameEvidence], ['C28', checkLastBook], ['C29', checkSold], ['C30', checkHardFirst], ['C31', checkPurchase], ['C32', checkLastPage]];
+  ['C12', checkHeadings], ['C13', checkInstruction], ['C14', checkSpelling], ['C15', checkLastLook], ['C16', checkStopCell], ['C17', checkBuiltWithout], ['C18', checkOnce], ['C19', checkCover], ['C20', checkProven], ['C21', checkBroker], ['C22', checkTicketSeat], ['C23', checkProof], ['C24', checkVerify], ['C25', checkEnvelope], ['C26', checkExcess], ['C27', checkSameEvidence], ['C28', checkLastBook], ['C29', checkSold], ['C30', checkHardFirst], ['C31', checkPurchase], ['C32', checkLastPage], ['C33', checkApart], ['C34', checkAfter]];
 
 /* the pages as another program reads them (values only), for tests/test_dp2_v14180_feed_guard.py: DP2_PAGES=1 */
 if (process.env.DP2_PAGES) {
@@ -1253,7 +1295,8 @@ const NAMES = {
   C25: 'the broker\'s side is known from a whole, dated and recent capture alone', C26: 'only the plan\'s plain words are quiet; stops, sale limits and shares that do not add up are verified first',
   C27: 'a step is repeated only beside the capture, the shares and the stops that it was decided on', C28: 'the last look asks the broker\'s side too, by the whole capture and its age',
   C29: 'a position sold today: only while it is closed there, with the orders that the plan names', C30: 'what contradicts a step comes before what is in doubt: the position, the old stop, the sale limits',
-  C31: 'a purchase stands beside its own order and stop alone, and under the very letters of its name', C32: 'the last look asks the plan\'s own page too, and its headers may not disagree'
+  C31: 'a purchase stands beside its own order and stop alone, and under the very letters of its name', C32: 'the last look asks the plan\'s own page too',
+  C33: 'table and page of the plan apart: no decision at all, with a capture or without, on every market', C34: 'the plan\'s page changes after a build: words, sizes and colours go at once'
 };
 function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 89 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
 const digest = () => sha256(JSON.stringify([tableA(), tableB()].map(t => { const e = build(NEW, 'both', { final: t }); return [PDV, T10, CHECK].map(n => e.sheet(n)._state().cells); })));
@@ -1321,9 +1364,9 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['London\'s order is nobody\'s', [['(r.key && !mine && (us || root(r.key) !== root(sym)))', '(r.key && !mine)']], ['C21']],
   ['any status works', [["var why = /^(NEW|SUBMITTED|PRESUBMITTED|WORKING|PARTIALLYFILLED|REPLACED)$/.test(st) ? '' :", "var why = true ? '' :"]], ['C23']],
   ['a status that contains a working word works', [['/^(NEW|SUBMITTED|PRESUBMITTED|WORKING|PARTIALLYFILLED|REPLACED)$/.test(st)', '/(NEW|SUBMITTED|PRESUBMITTED|WORKING|PARTIALLYFILLED|REPLACED)/.test(st)']], ['C23']],
-  ['the size for what is left', [["if (tot === null || rem === null || cum === null || !said || !(rem === undefined ? left > 0 : rem > 0)) return why || 'its remaining shares are not stated';", 'rem = rem || tot;']], ['C23']],
-  ['shares that contradict each other', [["if ((left !== undefined && left < 0) || rem > (left !== undefined ? left : tot) || [tot, rem, left].indexOf(said) < 0) return", 'if (false) return']], ['C23']],
-  ['the count of the text is not asked', [[' || [tot, rem, left].indexOf(said) < 0) return', ') return']], ['C23']],
+  ['the size for what is left', [["if (tot === null || rem === null || cum === null || !said || !(rem === undefined ? left > 0 : rem > 0)) why = why || 'its remaining shares are not stated';", 'if (false) why = why;'], ['else r.qty = rem === undefined ? left : rem;', 'else r.qty = rem || tot;']], ['C23']],
+  ['shares that contradict each other', [["else if ((left !== undefined && left < 0) || rem > (left !== undefined ? left : tot) || [tot, rem, left].indexOf(said) < 0) why =", 'else if (false) why =']], ['C23']],
+  ['the count of the text is not asked', [[' || [tot, rem, left].indexOf(said) < 0) why = why', ') why = why']], ['C23']],
   ['a second kind is passed over', [["if (kinds.length === 1 && kinds[0] !== '?') r.type = kinds[0];", "r.type = kinds.filter(function (x) { return x !== '?'; })[0] || '';"]], ['C23']],
   ['words that are no term are passed over', [["(w.length && !/^(GTC|GOOD[ -]TILL?[ -]CANCELL?ED)$/.test(w.join(' ')))", 'false']], ['C23']],
   ['the first trigger counts', [['var one = function (list) { return list.length > 0 && list[0] > 0 && list.every(function (x) { return x === list[0]; }); };', 'var one = function (list) { return list.length > 0; };']], ['C23']],
@@ -1336,16 +1379,16 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['a target beside a hold is another fact', [['if (!hold && !dp2SameSales_(told, now)) return say(', 'if (!dp2SameSales_(told, now)) return say(']], ['C26']],
   ['the orders in doubt are not compared with the words', [['if (!dp2SameSales_(told, br.unsure)) return say(', 'if (false) return say(']], ['C30']],
   ['an order that is gone is not missed', [['return told.length >= must.length && told.length <= rows.length && must.every(', 'return told.length >= must.length && must.every(']], ['C29', 'C30']],
-  ['an order that has come in is not seen', [['return told.length >= must.length && told.length <= rows.length && must.every(', 'return told.length <= rows.length && must.every('], ['return !o || i >= 0; });', 'return !o || i >= 0 || !told.length; });']], ['C29', 'C30']],
+  ['an order that has come in is not seen', [['return told.length >= must.length && told.length <= rows.length && must.every(', 'return told.length <= rows.length && must.slice(0, told.length).every(']], ['C29', 'C30']],
   ['an order that names another share is another fact', [['return told.length >= must.length && told.length <= rows.length &&', 'return told.length === rows.length &&']], ['C30']],
   ['a purchase under its very letters is only a doubt', [['return (o.key || o.name) === key; })', 'return o.key === key; })']], ['C31']],
-  ['another price or size of a sell order will do', [['return !o || i >= 0; });', 'return true; });']], ['C29']],
-  ['another capture than the plan\'s will do', [['if (saw.at !== mine) other =', 'if (false) other =']], ['C27']],
-  ['the plan\'s page of another run will do', [['if (built.length !== 1 || built[0] !== at) return no(', 'if (built.length !== 1) return no(']], ['C27']],
-  ['two times of the plan\'s page will do', [['if (built.length !== 1 || built[0] !== at) return no(', 'if (built[0] !== at) return no(']], ['C32']],
-  ['the page may name two captures', [['return saw.length === 1 && saw[0] ?', 'return saw[0] ?'], ["saw.push(c[1] || '')", "saw.unshift(c[1] || '')"]], ['C32']],
-  ['the decisions of the plan\'s page are not compared', [['list[k][0] !== rows[k].decision || list[k][1] !== rows[k].todo', 'false']], ['C32']],
-  ['one more decision on the plan\'s page is passed over', [['|| Object.keys(list).length !== Object.keys(rows).length) return no(', ') return no(']], ['C32']],
+  ['another price or size of a sell order will do', [['if (i >= 0) left.splice(i, 1); return i >= 0; });', 'return true; });']], ['C29']],
+  ['another capture than the plan\'s will do', [['if (fin.plan !== mine) other =', 'if (false) other =']], ['C27']],
+  ['the plan\'s page of another run will do', [['if (built.length !== 1 || built[0][1] !== at) return no(', 'if (built.length !== 1) return no(']], ['C33']],
+  ['two times of the plan\'s page will do', [['if (built.length !== 1 || built[0][1] !== at) return no(', 'if (built[0][1] !== at) return no(']], ['C33']],
+  ['the page may name two captures', [['if (head.length !== 1 || saw.length !== 1 || saw[0][1] === null) return no(', 'if (head.length !== 1 || saw[0][1] === null) return no(']], ['C33']],
+  ['the decisions of the plan\'s page are not compared', [["for (r = 0; r <= copy.length; r++) for (c = 0; c < 3; c++) if (", 'for (r = copy.length; r <= copy.length; r++) for (c = 0; c < 3; c++) if (']], ['C33']],
+  ['one more decision on the plan\'s page is passed over', [["for (r = 0; r <= copy.length; r++) for", 'for (r = 0; r < copy.length; r++) for']], ['C33']],
   ['the position of a step is not asked', [['if (!(Math.abs(whole - (held || 0)) <= 1e-6)) return say(', 'if (false) return say('], ['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
   ['the shares at IBKR are only a doubt', [['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
   ['what remains of a half sale is not asked', [['(rest ? r.qty + num(rest[1]) : null)', '(held || 0)']], ['C30']],
@@ -1362,18 +1405,33 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['a sold position needs no capture here', [["else if (/^SOLD at IBKR today/.test(r.order || '')) step.clash =", 'else if (false) step.clash =']], ['C29']],
   ['a position that is not listed is closed', [['if (!(br.there === 0 && br.closed)) return say(', 'if (br.there !== 0) return say(']], ['C29']],
   ['zero shares are a sale of today', [['if (key && n === 0 && Math.abs(dp2Amount_(p.daily_pnl) || 0) > 0.005) ib.closed[key] = true;', 'if (key && n === 0) ib.closed[key] = true;']], ['C29']],
-  ['the orders on a sold position are not compared', [["return dp2SameSales_(dp2SaleWords_(order, '').concat(dp2SaleWords_(order, '?')), now) ? out :", 'return true ? out :']], ['C29']],
+  ['the orders on a sold position are not compared', [["if (dp2SameSales_(dp2SaleWords_(order, ''), br.live) && dp2SameSales_(dp2SaleWords_(order, '?'), br.unsure)) return out;", 'return out;']], ['C29']],
+  ['an order in doubt stands for the one to be cancelled', [["if (dp2SameSales_(dp2SaleWords_(order, ''), br.live) && dp2SameSales_(dp2SaleWords_(order, '?'), br.unsure)) return out;", "if (dp2SaleWords_(order, '').length <= br.live.length + br.unsure.length) return out;"]], ['C29']],
+  ['a line beside a zero is not asked of a sold position', [["if (br.odd.length) return say('the plan has it sold", "if (false) return say('the plan has it sold"]], ['C29']],
+  ['a zero hides the line beside it', [["return n ? n !== key && root(n) === root(key) : !(listed && there > 0); });", 'return !listed && (n ? n !== key && root(n) === root(key) : true); });']], ['C29']],
+  ['a position under its exchange is another share', [["return (m && dp2BrokerKey_(m[1] || m[2])) || dp2BrokerKey_(name);", 'return dp2BrokerKey_(name);'], ["return n ? n !== key && root(n) === root(key) : !(listed && there > 0); });", 'return !listed && (n ? n !== key && root(n) === root(key) : true); });']], ['C31']],
   ['a sale that the ledger has already is asked again', [["if (!(held > 0)) return say('the plan has it sold", "if (false) return say('the plan has it sold"]], ['C29']],
-  ['the working purchase is not looked up', [['else if (Math.abs(qty - num(w[1])) > 0.5 ||', 'else if (false ||']], ['C31']],
-  ['its price is not compared', [['!buys.every(function (o) { return Math.abs(o.price - num(w[2])) <= 0.00501; }) ||', '']], ['C31']],
-  ['its stop is not compared with the words', [['if (/\\bstop\\b/i.test(t) && !(at ?', 'if (false && !(at ?']], ['C31']],
-  ['the price of its stop is not compared', [['br.stopQty >= qty - 1e-6 && br.stop !== null && Math.abs(br.stop - num(at[1])) <= 0.00501', 'br.stopQty >= qty - 1e-6']], ['C31']],
+  ['the working purchase is not looked up', [['else if (!near(qty, num(w[2])) ||', 'else if (false ||']], ['C31']],
+  ['how many purchases work is not asked', [['(w[1] && buys.length !== Number(w[1])) ||', '']], ['C31']],
+  ['a cut below what is sold', [["if (!said && (w[4] || w[5]) && most > num(w[4] || w[5]) + 1e-6) said =", 'if (false) said =']], ['C31']],
+  ['the doubts beside a purchase are not compared', [["if (!said && !dp2SameSales_(dp2SaleWords_(t, '?'), br.unsure)) said =", 'if (false) said =']], ['C31']],
+  ['a stop for more than is bought is its stop', [['said = near(br.stopQty, qty) && br.stop !== null', 'said = br.stopQty >= qty - 0.5 && br.stop !== null']], ['C31']],
+  ['its price is not compared', [['!buys.every(function (o) { return Math.abs(o.price - num(w[3])) <= 0.00501; }) ||', '']], ['C31']],
+  ['its stop is not compared with the words', [["    if (said) out.clash = 'the plan\\'s words on '", "    if (false) out.clash = 'the plan\\'s words on '"]], ['C31']],
+  ['the price of its stop is not compared', [['&& br.stop !== null && Math.abs(br.stop - num(m[1])) <= 0.00501 ?', '?']], ['C31']],
   ['a purchase already there is bought again', [["else if (!w) { if (mine.length) out.clash =", 'else if (!w) { if (false) out.clash =']], ['C31']],
   ['a share outside the plain names is not found by its letters', [["|| (/^[A-Z0-9]+(?:[ .\\-\\/][A-Z0-9]+)*$/i.test(name) ? name.toUpperCase() : '');   // proven", ";   // proven"], ["&& n !== 0 && n !== undefined) ib.odd.push(key);", ') ib.odd.push(key);']], ['C31']],
   ['a cell that asks for the stop the plan warns of', [["return /\\bnow would fill at once\\b/.test(dp2Str_(r.todo)) ?", 'return false ?']], ['C30']],
   ['a cell that asks for a stop beside a whole sale', [["if (r.decision === 'SELL' && !/\\bhalf\\b/i.test(dp2Str_(r.todo))) return", 'if (false) return']], ['C30']],
-  ['the last look does not ask the broker\'s side', [['dp2BookId_(cap, dp2CaptureWhy_(cap, now)) === fin.book && ', '']], ['C28']],
-  ['the last look does not ask the plan\'s page', [['=== fin.book && saw === fin.saw;', '=== fin.book;']], ['C32']],
+  ['the last look does not ask the broker\'s side', [['return now < src.feed.untilMs && dp2BookId_(cap, dp2CaptureWhy_(cap, now)) === fin.book;', 'return now < src.feed.untilMs;']], ['C28']],
+  ['the last look does not ask the plan\'s page', [['if (JSON.stringify(dp2PlanSaw_(fin.at, fdcCopy_(src.vals, src.feed))) !== fin.saw) return false;', '']], ['C32']],
+  ['the plan\'s page is asked only beside a capture', [['    return dp2FinPlan_(dp2FinalVerdict_(', '    return (function (f) { return f; })(dp2FinalVerdict_(']], ['C33']],
+  ['the cells do not ask the plan\'s page', [["fin.guard = 'OR(' + fin.guard + ',' + dp2PlanGuard_(fin.at, saw, range, copy.length, false) + ')';", '']], ['C34']],
+  ['the colours do not ask the plan\'s page', [["fin.rule = 'OR(' + fin.rule + ',' + dp2PlanGuard_(fin.at, saw, range, copy.length, true) + ')';", '']], ['C34']],
+  ['the cells do not ask its decisions', [["'),' + ref(range) + '))<>' + 3 * rows + '),TRUE)';", "'),' + ref(range) + '))<0),TRUE)';"]], ['C34']],
+  ['the cells do not ask for a second header', [["))<>1,'; };   // said once", "))<0,'; };   // said once"]], ['C34']],
+  ['the cells do not count the lines', [["',\"\"))<>' + w[4] +", "',\"\"))<0' +"]], ['C34']],
+  ['the cells do not ask the capture', [["')<>1,NOT(EXACT(' + ref(T + '$A$' + w[1]) + ',' + dp2FinLit_(saw.line) + ')),SUMPRODUCT", "')<>1,SUMPRODUCT"]], ['C34']],
   ['two sides are one', [["(r.side && said && r.side !== said) || dp2Said_", 'false || dp2Said_']], ['C23']],
   ['one order in two rows covers twice', [['if (!a.why && rows.some(', 'if (false && rows.some(']], ['C23']],
   ['the finished rows are not asked', [['return i !== j && !two(a, b);', 'return i !== j && !b.over && !two(a, b);']], ['C23']],
