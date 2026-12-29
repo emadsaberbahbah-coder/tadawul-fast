@@ -476,18 +476,18 @@ try { let s = NEW; for (const [cur, prev] of EDITS) { eq(s.split(cur).length - 1
 function checkOracle() {
   ok(OLD !== null, 'the hunks reverse'); eq(sha256(OLD), V14170_SHA256, 'v1.4.17 SHA-256'); eq(HISTORY.V14170_SHA256, V14170_SHA256, 'history pin');
   eq(sha256(HISTORY.v14170Source(NEW)), V14170_SHA256, 'history chain'); eq(sha256(HISTORY.v14160Source(NEW)), HISTORY.V14160_SHA256, 'the older harnesses chain through it');
-  eq(EDITS.length, 90, 'hunks'); eq(HISTORY.EDITS_V14180.length, 90, 'history reads the same hunks');
+  eq(EDITS.length, 92, 'hunks'); eq(HISTORY.EDITS_V14180.length, 92, 'history reads the same hunks');
   ok(/ \* Version: 1\.4\.18 \(2026-12-28\)/.test(NEW) && /var DP2_VERSION = '1\.4\.18';/.test(NEW), 'version lockstep');
   ok(NEW.indexOf(' *   1.4.18: [FEED-GUARD]') > 0 && NEW.indexOf(' *   1.4.17: [INCEPTION-TWR]') > NEW.indexOf(' *   1.4.18: [FEED-GUARD]'), 'the new WHY block is first');
   new vm.Script(NEW, { filename: '27_Decision_Pages_v2.gs' }); new vm.Script(OLD, { filename: 'old.gs' });
   const fns = s => (s.match(/^function\s+([A-Za-z_$][\w$]*)/mg) || []).map(x => x.slice(9)).sort(), a = fns(OLD), b = fns(NEW);
-  deq(b.filter(x => a.indexOf(x) < 0), ['dp2Amount_', 'dp2BookId_', 'dp2BrokerKey_', 'dp2BrokerRows_', 'dp2BrokerShare_', 'dp2BuyClash_', 'dp2CaptureWhy_', 'dp2FinBroker_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinPlan_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2LedgerClash_', 'dp2LedgerOpen_', 'dp2NoStopNow_', 'dp2OrderCount_', 'dp2OrderDoubt_', 'dp2OrderName_', 'dp2OrderTerms_', 'dp2PlanGuard_', 'dp2PlanSaw_', 'dp2PlanShares_', 'dp2PosBracket_', 'dp2Put_', 'dp2Said_', 'dp2SaleWord_', 'dp2SaleWords_', 'dp2SameSales_', 'dp2SecKey_', 'dp2StepClash_'], 'added');
+  deq(b.filter(x => a.indexOf(x) < 0), ['dp2Amount_', 'dp2BookId_', 'dp2BrokerKey_', 'dp2BrokerRows_', 'dp2BrokerShare_', 'dp2BuyClash_', 'dp2CaptureWhy_', 'dp2FinBroker_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinPlan_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2LedgerClash_', 'dp2LedgerOf_', 'dp2LedgerOpen_', 'dp2NoStopNow_', 'dp2OrderCount_', 'dp2OrderDoubt_', 'dp2OrderName_', 'dp2OrderTerms_', 'dp2PlanGuard_', 'dp2PlanSaw_', 'dp2PlanShares_', 'dp2PosBracket_', 'dp2Put_', 'dp2Said_', 'dp2SaleWord_', 'dp2SaleWords_', 'dp2SameSales_', 'dp2SecKey_', 'dp2StepClash_'], 'added');
   deq(a.filter(x => b.indexOf(x) < 0), ['dp2FinalAgeH_', 'dp2FinalState_'], 'removed');
   // the names of files 27 and 31 do not meet
   deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
   const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
   const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
-  eq(added.length, 663, 'lines new or changed');
+  eq(added.length, 678, 'lines new or changed');
   let nonAscii = 0;
   for (const l of added) {
     if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
@@ -1285,11 +1285,22 @@ function checkLedger(src) {
     { const ODD = 'Sell half of ZQA.US (24 shares) and keep a stop at 15.00 on the 25 shares that remain.', half = n => view(at_(n, atBroker(stopFor(49), [['ZQA', n]])), { h2: row(H2, 'SELL', ODD, 24, '', 15), ledger: lots(n) }); ok(line(half(49), ODD).length >= 2, w + ': 24 sold and 25 kept are 49'); none(half(48), ODD, w + ', half of 48'); }
     { const v = view(cap, { ledger: lots(50, 4) }); none(v, HOME, w + ', four of nine at home'); const said = line(v, SHARES + 'the plan counted on 9 shares, and 4 are held). The plan\'s step rests on other facts and is not repeated here'); ok(said.length >= 2 && !said.some(x => x.indexOf(FIRST) >= 0), w + ': the shares, not IBKR: ' + line(v, HOME_)[0]); ok(line(v, SALE_).length >= 2, w + ': the sale at IBKR stays'); }
     { const v = view(cap, { ledger: lots(50, 4), home: row(HOME_, 'HOLD', 'Hold; stop 30.50.', 9, '', 30.5) }); ok(line(v, SHARES + 'the plan counted on 9 shares, and 4 are held').length >= 1 && !line(v, 'Hold; stop 30.50.').length, w + ': a holding too'); }
-    for (const [sym, why, status] of [['ZQD', 'the ledger holds 10 shares of it already'], ['NYSE:ZQD', 'the ledger has a lot whose security is not to be told'], ['', 'the ledger has a lot whose security is not to be told'], ['ZQD.US', 'the ledger holds 10 shares of it already', 'active'], ['ZQD', 'the ledger holds 10 shares of it already', ' ACTIVE '], ['ZQD', 'the ledger has no readable number of shares of it', 'Open'], ['ZQD', 'the ledger has no readable number of shares of it', '']]) { const l = lots(50, 9, [[sym, 10]]); if (status !== undefined) l.lots[l.lots.length - 1][3] = status; const v = view(cap, { ledger: l }); none(v, BUY, w + ', a purchase of ' + sym); ok(line(v, why).length >= 2 && !v.all.some(x => x === '222' || x === '27722'), w + ': ' + why); }
+    for (const [sym, why, status] of [['ZQD', 'the ledger holds 10 shares of it already'], ['NYSE:ZQD', 'the ledger has a lot whose security is not to be told'], ['', 'the ledger has a lot whose security is not to be told'], ['ZQD.US', 'the ledger holds 10 shares of it already', 'active'], ['ZQD', 'the ledger holds 10 shares of it already', ' ACTIVE '], ['ZQD', 'the ledger has no readable number of shares of it', 'Open'], ['ZQD', 'the ledger has no readable number of shares of it', ''], [true, 'the ledger has a lot whose security is not to be told']]) { const l = lots(50, 9, [[sym, 10]]); if (status !== undefined) l.lots[l.lots.length - 1][3] = status; const v = view(cap, { ledger: l }); none(v, BUY, w + ', a purchase of ' + sym); ok(line(v, why).length >= 2 && !v.all.some(x => x === '222' || x === '27722'), w + ': ' + why); }
+    // a purchase under a class of two letters: another spelling of it, which is matched to nothing, may be it
+    for (const [mine, plans] of [['ZQD-AA', 'ZQD-AA.US'], ['ZQD/AA.US', 'ZQD-AA.US']]) { const t = plan(); t[4][0] = plans; const top = clone(t10); top.seats[1][col(top.seat_headers, 'Symbol')] = plans; const v = view(cap, { final: t, top10: top, ledger: lots(50, 9, [[mine, 10]]) }); none(v, BUY, w + ', ' + mine + ' is held'); ok(line(v, 'the ledger has a lot of ' + mine + ', which may be of it').length >= 1 && !v.all.some(x => x === '222' || x === '27722'), w + ': ' + mine); const free = view(cap, { final: t, top10: top, ledger: lots(50, 9, [[mine, 0]]) }); ok(line(free, BUY).length >= 1, w + ': none of ' + mine + ' is held'); }
+    // what is known is the least that is held: no step for a whole position beside a lot that may be of it
+    for (const [step, h2] of [[SALE_, null], [HALF, row(H2, 'SELL', HALF, 25, '', 15)], ['Hold; stop 15.00.', row(H2, 'HOLD', 'Hold; stop 15.00.', 50, '', 15)], ['Hold; place a stop at 15.00 for the 10 shares that have none.', row(H2, 'HOLD', 'Hold; place a stop at 15.00 for the 10 shares that have none.', 50, '', 15)]]) {
+      const v = view(blind ? cap : atBroker(stopFor(50), [['ZQA', 50]]), { h2, ledger: lots(50, 9, [['', 10]]) }), p = v.env.text(PDV), r = lineOf(p, /^ZQA\.US$/).filter(k => /:1$/.test(k))[0].split(':')[0]; none(v, step, w + ', a lot without a name: ' + step); ok(line(v, 'the ledger has a lot whose security is not to be told').length >= 2, w + ': and it says so'); ok(!/in place/.test(p[r + ':12'].t), w + ': no cover is claimed: ' + p[r + ':12'].t); setCell(v.env.book, TAB, 2, 4, 1); ok(blind || /broker 15\.00 \u2014 the shares held are not certain in the ledger/.test(v.env.text(PDV)[r + ':12'].t), 'nor after the end: ' + v.env.text(PDV)[r + ':12'].t);
+    }
     for (const text of ['fifty', '50x', '5,0', '50%', '(50)', '', '-50']) { const v = view(cap, { ledger: lots(text) }); none(v, SALE_, w + ', no number: ' + text); ok(line(v, 'the ledger has no readable number of shares of it').length >= 1, w + ': no number: ' + text); }
     for (const text of ['50', '50.0', ' 50 ']) ok(line(view(cap, { ledger: lots(text) }), SALE_).length >= 2, w + ': a number: ' + text);
     { const l = lots(50, 9, [[H2, 10]]); l.lots[l.lots.length - 1][3] = 'Inactive'; ok(line(view(cap, { ledger: l }), SALE_).length >= 2, w + ': a closed lot of it is none'); }
     { const l = lots(40, 9, [[H2, 10]]); l.lots[l.lots.length - 1][3] = 'active'; const v = view(cap, { ledger: l }); ok(!line(v, 'are held').length && line(v, SALE_).length >= 2, w + ': forty and ten in small letters are fifty'); }
+    if (!blind) for (const [status, says] of [['active', /broker 15\.00 on 40 of 50 sh only/], ['Active', /broker 15\.00 on 40 of 50 sh only/], ['Inactive', /broker 15\.00 \u2014 in place/], ['Open', /broker 15\.00 \u2014 the shares held are not certain in the ledger, verify first/]]) {   // the stop cell counts the same lots
+      const l = lots(40, 9, [[H2, 10]]); l.lots[l.lots.length - 1][3] = status; const n = status === 'Inactive' ? 40 : 50, v = view(atBroker(stopFor(40), [['ZQA', n]]), { ledger: l, h2: row(H2, 'HOLD', n === 40 ? 'Hold; stop 15.00.' : 'Hold; place a stop at 15.00 for the 10 shares that have none.', n, '', 15) }), p = v.env.text(PDV), r = lineOf(p, /^ZQA\.US$/).filter(k => /:1$/.test(k))[0].split(':')[0];
+      ok(says.test(p[r + ':12'].t), 'forty covered, ten more under ' + status + ': ' + p[r + ':12'].t); eq(lineOf(p, /^ZQA\.US$/).filter(k => /:1$/.test(k)).length, /active$/i.test(status) && status !== 'Inactive' ? 2 : 1, 'a lot that counts is listed: ' + status);
+      setCell(v.env.book, TAB, 2, 4, 1); const end = v.env.text(PDV)[r + ':12'].t; ok(status === 'Inactive' ? !/of 50|not certain/.test(end) : (status === 'Open' ? /not certain in the ledger/ : /on 40 of 50 sh only/).test(end), 'and after the end: ' + end);
+    }
     for (const [n, edit] of [['no ledger', b => b.deleteSheet(b.getSheetByName('_Portfolio_CostBasis'))], ['no heading of the shares', b => setCell(b, '_Portfolio_CostBasis', 4, 7, 'Units')], ['no table', b => setCell(b, '_Portfolio_CostBasis', 4, 1, 'Ticker')], ['the shares twice', b => setCell(b, '_Portfolio_CostBasis', 4, 30, ' shares ')], ['the table twice', b => { ['Symbol', 'Name', 'Ccy', 'Status', 'Buy Date', 'Buy Price', 'Shares'].forEach((v, c) => setCell(b, '_Portfolio_CostBasis', 90, c + 1, v)); }]]) { const v = view(cap, { ledger: lots(50), edit }); for (const step of [SALE_, HOME, BUY]) none(v, step, w + ', ' + n); ok(line(v, 'the ledger is not to be read here').length >= 3, w + ', ' + n + ': and it says so'); }
   }
   // the last look before the e-mail asks it again, whatever is known of the broker
@@ -1337,7 +1348,7 @@ const NAMES = {
   C33: 'table and page of the plan apart: no decision at all, with a capture or without, on every market', C34: 'the plan\'s page changes after a build: words, sizes and colours go at once',
   C35: 'the shares of the step are those of the ledger: with a capture or without, at IBKR and at home, at the build and at the last look'
 };
-function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 90 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
+function battery(label) { test(label + 'C0 oracle: the v1.4.17 file + 92 hunks; versions; functions; ES5 / ASCII', checkOracle); for (const [n, f] of CHECKS) test(label + n + ' ' + NAMES[n], () => f(NEW)); }
 const digest = () => sha256(JSON.stringify([tableA(), tableB()].map(t => { const e = build(NEW, 'both', { final: t }); return [PDV, T10, CHECK].map(n => e.sheet(n)._state().cells); })));
 const d0 = digest();
 battery('');
@@ -1428,7 +1439,7 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the page may name two captures', [['if (head.length !== 1 || saw.length !== 1 || saw[0][1] === null ||', 'if (head.length !== 1 || saw[0][1] === null ||']], ['C33']],
   ['the decisions of the plan\'s page are not compared', [["for (r = 0; r <= copy.length; r++) for (c = 0; c < 3; c++) if (", 'for (r = copy.length; r <= copy.length; r++) for (c = 0; c < 3; c++) if (']], ['C33']],
   ['one more decision on the plan\'s page is passed over', [["for (r = 0; r <= copy.length; r++) for", 'for (r = 0; r < copy.length; r++) for']], ['C33']],
-  ['the position of a step is not asked', [['return Math.abs(whole - n) <= 1e-6 ? ', 'return true ? '], ['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
+  ['the position of a step is not asked', [['return Math.abs(whole - own.n) <= 1e-6 ? own.doubt', 'return true ? own.doubt'], ['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
   ['the shares at IBKR are only a doubt', [['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
   ['what remains of a half sale is not asked', [["(rest ? r.qty + Number(rest[1].replace(/,/g, '')) : null)", '2 * r.qty']], ['C35']],
   ['a step whose position is not named stands', [["if (whole === null) return 'the plan names no position", "if (false) return 'the plan names no position"]], ['C29']],
@@ -1449,7 +1460,7 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['a line beside a zero is not asked of a sold position', [["if (br.odd.length) return say('the plan has it sold", "if (false) return say('the plan has it sold"]], ['C29']],
   ['a zero hides the line beside it', [["return n ? n !== key && root(n) === root(key) : !(listed && there > 0); });", 'return !listed && (n ? n !== key && root(n) === root(key) : true); });']], ['C29']],
   ['a position under its exchange is another share', [["return (m && dp2BrokerKey_(m[1] || m[2])) || dp2BrokerKey_(name);", 'return dp2BrokerKey_(name);'], ["return n ? n !== key && root(n) === root(key) : !(listed && there > 0); });", 'return !listed && (n ? n !== key && root(n) === root(key) : true); });']], ['C31']],
-  ['a sale that the ledger has already is asked again', [["return n > 0 ? '' : 'the plan has it sold", "return true ? '' : 'the plan has it sold"]], ['C29']],
+  ['a sale that the ledger has already is asked again', [["return own.n > 0 ? '' : 'the plan has it sold", "return true ? '' : 'the plan has it sold"]], ['C29']],
   ['the working purchase is not looked up', [['else if (!near(qty, num(w[2])) ||', 'else if (false ||']], ['C31']],
   ['how many purchases work is not asked', [['(w[1] && buys.length !== Number(w[1])) ||', '']], ['C31']],
   ['a cut below what is sold', [["if (!said && (w[4] || w[5]) && most > num(w[4] || w[5]) + 1e-6) said =", 'if (false) said =']], ['C31']],
@@ -1475,9 +1486,9 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the ledger is asked beside a capture alone', [["moved = dp2LedgerClash_(r, ib.held, mineOf);", "moved = bad ? '' : dp2LedgerClash_(r, ib.held, mineOf);"]], ['C35']],
   ['the ledger is not asked at home', [["moved = dp2LedgerClash_(r, ib.held, mineOf);", "moved = home ? '' : dp2LedgerClash_(r, ib.held, mineOf);"]], ['C35']],
   ['a ledger that is not read is an empty one', [["  if (heads.length !== 1) return null;", "  if (heads.length !== 1) return { held: {}, id: '[]' };"], ["  if (twice || at.shares === undefined) return null;", "  if (at.shares === undefined) return { held: {}, id: '[]' };"]], ['C35']],
-  ['a purchase of what is held', [["if (r.decision === 'BUY') return n > 0 ? ", "if (r.decision === 'BUY') return n < 0 ? "]], ['C35']],
-  ['a lot without a security says nothing', [["(held.hasOwnProperty('') ? 'the ledger has a lot whose security is not to be told' : '')", "''"]], ['C35']],
-  ['a number that is not read is none', [["  if (n === null) return 'the ledger has no readable number of shares of it';\n", '']], ['C35']],
+  ['a purchase of what is held', [["if (r.decision === 'BUY') return own.n > 0 ? ", "if (r.decision === 'BUY') return own.n < 0 ? "]], ['C35']],
+  ['a lot without a security says nothing', [["held.hasOwnProperty('') ? 'the ledger has a lot whose security is not to be told' : ''", "''"]], ['C35']],
+  ['a number that is not read is none', [["  if (own.n === null) return own.doubt;\n", '']], ['C35']],
   ['the last look does not ask the ledger', [["    var led = dp2ReadLedger_(); if (!fin.lots || !led.open || led.open.id !== fin.lots) return false;", ""]], ['C35']],
   ['at home it is verified at IBKR', [["(home ? DP2_FIN_VERIFY_HOME : DP2_FIN_VERIFY)", 'DP2_FIN_VERIFY']], ['C35']],
   ['the cells do not ask the capture', [["is(w[1], saw.line) + 'SUMPRODUCT(", "'SUMPRODUCT("]], ['C34']],
@@ -1487,6 +1498,13 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['a lot of another word is no lot', [["if (status === 'inactive' ||", "if (status !== 'active' ||"]], ['C35']],
   ['a number is read out of a text', [["n = status !== 'active' || !(typeof n === 'number' || /^(\\d+|\\d{1,3}(,\\d{3})+)(\\.\\d+)?$/.test(text)) ? null : Number(text.replace(/,/g, ''));", "n = status !== 'active' ? null : dp2Num_(n);"]], ['C35']],
   ['a lot without a symbol is no lot', [["(!sym && !status && !text)) return;", "!sym) return;"]], ['C35']],
+  ['a lot that may be of it says nothing of a position', [["<= 1e-6 ? own.doubt : ", "<= 1e-6 ? '' : "]], ['C35']],
+  ['another spelling of a purchase is another share', [["kin.length ? 'the ledger has a lot of '", "false ? 'the ledger has a lot of '"]], ['C35']],
+  ['a lot of no shares stands for it', [["held[k] !== 0 && name", 'name']], ['C35']],
+  ['a tick box is a share', [["key = typeof x[at.symbol] === 'string' ? dp2SecKey_(sym) : '';", 'key = dp2SecKey_(sym);']], ['C35']],
+  ['a cover is claimed for shares that are not certain', [['shares: own.doubt ? null : posShares,', 'shares: posShares,']], ['C35']],
+  ['a cover is claimed after the end', [["(own.doubt ? ' \\u2014 the shares held are not certain in the ledger' : '')", "''"]], ['C35']],
+  ['a lot in small letters is not listed', [["&& !(any && /^\\s*active\\s*$/i.test(", "&& !(false && /^\\s*active\\s*$/i.test("]], ['C35']],
   ['a heading that stands twice is taken', [["  if (twice || at.shares === undefined) return null;", "  if (at.shares === undefined) return null;"]], ['C35']],
   ['a second ledger under the first is not seen', [["  if (heads.length !== 1) return null;", "  if (!heads.length) return null;"]], ['C35']],
   ['two sides are one', [["(r.side && said && r.side !== said) || dp2Said_", 'false || dp2Said_']], ['C23']],

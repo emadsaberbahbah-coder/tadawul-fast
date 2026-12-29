@@ -68,7 +68,7 @@
  *          dp2FinOffRule_, dp2FinInk_, dp2FinStill_, dp2Put_, dp2FinalVerdict_,
  *          dp2OrderName_, dp2BrokerKey_, dp2OrderTerms_, dp2OrderCount_, dp2OrderDoubt_, dp2BrokerRows_, dp2PosBracket_,
  *          dp2Said_, dp2Amount_, dp2CaptureWhy_, dp2BrokerShare_, dp2PlanSaw_, dp2PlanGuard_, dp2FinPlan_, dp2BookId_, dp2LedgerOpen_,
- *          dp2PlanShares_, dp2LedgerClash_, dp2NoStopNow_, dp2SaleWords_,
+ *          dp2PlanShares_, dp2LedgerOf_, dp2LedgerClash_, dp2NoStopNow_, dp2SaleWords_,
  *          dp2SaleWord_, dp2SameSales_, dp2StepClash_, dp2BuyClash_, dp2FinBroker_; gone: dp2FinalAgeH_, dp2FinalState_. Rollback: Project History -> 1.4.17.
  *   1.4.17: [INCEPTION-TWR] THE RETURN SINCE INCEPTION IS THE BROKER'S FIGURE OF ITS LAST DAY, NOT ONE TYPED IN OCTOBER
  *          (found in the review of the owner's workbook of 25 Dec 2026). The tile RETURN (TWR) of Portfolio_Decision_v2
@@ -2168,13 +2168,14 @@ function dp2ReadLedger_() {
   if (mt) out.totals = { closed: dp2Num_(mt[1]), active: dp2Num_(mt[2]), lifetime: dp2Num_(mt[3]) };
   var mc = /(\d+) active · (\d+) closed/.exec(out.status); if (mc) { out.totals.activeCount = parseInt(mc[1], 10); out.totals.closedCount = parseInt(mc[2], 10); }
   out.open = dp2LedgerOpen_(vals);   // v1.4.18: for the decisions, by what stands there
+  var any = dp2FinalOn_();   // v1.4.18: with the final decisions on a lot is active in any case, as they count it
   var hr = dp2FindRow_(vals, function (row) { return dp2Str_(row[0]).trim() === 'Symbol' && dp2Str_(row[3]).trim() === 'Status'; });
   if (hr < 0) return out;
   var h = dp2HeaderMap_(vals[hr]);
   for (var r = hr + 1; r < vals.length; r++) {
     var sym = dp2Str_(vals[r][h['Symbol']]).trim();
     if (!sym) continue;
-    if (dp2Str_(vals[r][h['Status']]).trim() !== 'Active') continue;
+    if (dp2Str_(vals[r][h['Status']]).trim() !== 'Active' && !(any && /^\s*active\s*$/i.test(dp2Str_(vals[r][h['Status']])))) continue;
     var o = dp2RowObj_(vals[r], h);
     out.lots.push({
       symbol: sym, name: dp2Str_(o['Name']), ccy: dp2Str_(o['Ccy']), buyDate: o['Buy Date'], buyPrice: dp2Num_(o['Buy Price']), shares: dp2Num_(o['Shares']),
@@ -2895,7 +2896,8 @@ function dp2SameSales_(told, rows) {
 /* PURE (v1.4.18): the open lots of the ledger as they are written, before anything is made a number of it (dp2Num_ reads 50 out of '50x') -> { held: { the security:
  * its shares, null = no plain number; '' : null = a lot whose security is not to be told }, id: these lots, to be compared at the last look }; null = the table is
  * not to be read: no heading, or one that is needed or the whole of it twice. Only the word Inactive closes a lot, as the ledger itself has it
- * (21_Portfolio_Ledger); Active counts in any case, as exit_plan.py read_lots() takes it; a lot under any other word is there and proves no shares. */
+ * (21_Portfolio_Ledger); Active counts in any case, as exit_plan.py read_lots() takes it; a lot under any other word is there and proves no shares. A symbol is
+ * a text: a tick box is none. */
 function dp2LedgerOpen_(vals) {
   var name = function (v) { return dp2Str_(v).trim().toLowerCase(); }, heads = [], at = {}, held = {}, id = [], twice = false;
   vals.forEach(function (x, r) { if (name(x[0]) === 'symbol' && name(x[3]) === 'status') heads.push(r); });
@@ -2903,11 +2905,11 @@ function dp2LedgerOpen_(vals) {
   vals[heads[0]].forEach(function (v, c) { v = name(v); if (at.hasOwnProperty(v) && /^(symbol|status|shares)$/.test(v)) twice = true; at[v] = c; });
   if (twice || at.shares === undefined) return null;
   vals.slice(heads[0] + 1).forEach(function (x) {
-    var sym = dp2Str_(x[at.symbol]).trim(), status = name(x[at.status]), n = x[at.shares], text = dp2Str_(n).trim(), key = dp2SecKey_(sym);
+    var sym = dp2Str_(x[at.symbol]).trim(), status = name(x[at.status]), n = x[at.shares], text = dp2Str_(n).trim(), key = typeof x[at.symbol] === 'string' ? dp2SecKey_(sym) : '';
     if (status === 'inactive' || (!sym && !status && !text)) return;
     n = status !== 'active' || !(typeof n === 'number' || /^(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$/.test(text)) ? null : Number(text.replace(/,/g, ''));
     held[key] = !key || held[key] === null || n === null || !(n >= 0) ? null : (held[key] || 0) + n;
-    id.push([sym, status, text, dp2Str_(x[at['buy price']]), dp2DateStr_(x[at['buy date']])]);
+    id.push([x[at.symbol], status, text, dp2Str_(x[at['buy price']]), dp2DateStr_(x[at['buy date']])]);
   });
   return { held: held, id: JSON.stringify(id) };
 }
@@ -2916,18 +2918,27 @@ function dp2PlanShares_(r) {
   var t = dp2Str_(r.todo), rest = /\b(?:rest \(|(?:on|for) the )([\d,]+(?:\.\d+)?) shares(?:\)| that remain)/.exec(t) || /\bkeep the stop on the ([\d,]+(?:\.\d+)?) that remain\b/.exec(t);
   return typeof r.qty !== 'number' ? null : (r.decision === 'HOLD' || !/\bhalf\b/i.test(t) ? r.qty : (rest ? r.qty + Number(rest[1].replace(/,/g, '')) : null));
 }
+/* PURE (v1.4.18): the position of one security in the open lots -> { n: its shares, null = not to be read; doubt: '' = that is all of it, else why it may be more }.
+ * The narrow name (dp2SecKey_) gives a lot to a security; the wider one of file 31 says which other lot may be of it as well (QQA-WS beside QQA-WS.US). What is
+ * known is then the least that is held and not the whole position. held = the shares of dp2LedgerOpen_, null = there are none to be read. */
+function dp2LedgerOf_(held, key) {
+  if (!held) return { n: null, doubt: 'the ledger is not to be read here' };
+  var n = held.hasOwnProperty(key) ? held[key] : 0, wide = function (k) { return typeof fdcSecurity_ === 'function' ? fdcSecurity_(k) : k; }, name = wide(key);
+  var kin = Object.keys(held).filter(function (k) { return k && k !== key && held[k] !== 0 && name && wide(k) === name; });
+  return { n: n, doubt: n === null ? 'the ledger has no readable number of shares of it' : kin.length ? 'the ledger has a lot of ' + kin.join(' and ') + ', which may be of it' : held.hasOwnProperty('') ? 'the ledger has a lot whose security is not to be told' : '' };
+}
 /* PURE (v1.4.18): why the plan's step was decided on another position than the one of this build's ledger; '' = on the same. It is asked on every market, with a
- * capture or without: what the ledger holds needs no proof from IBKR. r = its row, held = the shares of dp2LedgerOpen_, key = its security. */
+ * capture or without: what the ledger holds needs no proof from IBKR. Every step of the plan is one for a whole position (all of it, a half, the shares that no
+ * stop covers yet) or for a purchase of what is not held, so a lot that may be of it withholds each of them. r = its row, held as in dp2LedgerOf_. */
 function dp2LedgerClash_(r, held, key) {
   if (/^(Hold\. )?Verify\b/.test(dp2Str_(r.todo)) && dp2FinalVerifyOnly_(r)) return '';   // it asks for nothing but the check
-  if (!held) return 'the ledger is not to be read here';
-  var n = held.hasOwnProperty(key) ? held[key] : 0, whole;
-  if (n === null) return 'the ledger has no readable number of shares of it';
-  if (r.decision === 'BUY') return n > 0 ? 'the ledger holds ' + dp2Fmt_(n) + ' shares of it already' : (held.hasOwnProperty('') ? 'the ledger has a lot whose security is not to be told' : '');
-  if (/^SOLD at IBKR today \(position 0\)/.test(r.order || '')) return n > 0 ? '' : 'the plan has it sold at IBKR and still in the ledger, and the ledger holds none';
+  var own = dp2LedgerOf_(held, key), whole;
+  if (own.n === null) return own.doubt;
+  if (r.decision === 'BUY') return own.n > 0 ? 'the ledger holds ' + dp2Fmt_(own.n) + ' shares of it already' : own.doubt;
+  if (/^SOLD at IBKR today \(position 0\)/.test(r.order || '')) return own.n > 0 ? '' : 'the plan has it sold at IBKR and still in the ledger, and the ledger holds none';
   whole = dp2PlanShares_(r);
   if (whole === null) return 'the plan names no position that this page could compare';
-  return Math.abs(whole - n) <= 1e-6 ? '' : 'the plan counted on ' + dp2Fmt_(whole) + ' shares, and ' + dp2Fmt_(n) + ' are held';
+  return Math.abs(whole - own.n) <= 1e-6 ? own.doubt : 'the plan counted on ' + dp2Fmt_(whole) + ' shares, and ' + dp2Fmt_(own.n) + ' are held';
 }
 /* PURE (v1.4.18): where the plan's step for a holding and what this page itself reads of it do not go together -> { clash: the step rests on other
  * facts and is not to be repeated, whatever else is in doubt; doubt: it may stand, after a check }. The facts are the plan's own record of them: the
@@ -3568,7 +3579,8 @@ function dp2StopOfRecordText_(recStop, last, brokerStop, known, lastStop, v2Stop
   if (brokerStop) {
     var low = brokerStop < recStop - 0.005;
     line2 = 'broker ' + dp2Fmt_(brokerStop, 2);
-    if (partial) line2 += ' on ' + dp2Fmt_(cov.covered) + ' of ' + dp2Fmt_(cov.shares) + ' sh only' + (low ? ', below the stop of record' : '') + (verify ? ' \u2014 verify first' : '');
+    if (cov.shares === null) line2 += ' \u2014 the shares held are not certain in the ledger, verify first';   // v1.4.18: no cover is claimed for them
+    else if (partial) line2 += ' on ' + dp2Fmt_(cov.covered) + ' of ' + dp2Fmt_(cov.shares) + ' sh only' + (low ? ', below the stop of record' : '') + (verify ? ' \u2014 verify first' : '');
     else if (!low) line2 += ' \u2014 in place';
     else if (cov.planHolds === true && !verify) line2 += ' \u2014 accepted by the plan (' + dp2PctPlain_((1 - brokerStop / recStop) * 100, 1) + ' under the stop of record)';   // 1.4.4
     else line2 += verify ? ' below the stop of record \u2014 verify first' : (cov.instead ? ' below the stop of record \u2014 ' + cov.instead : ' \u2191 raise to ' + rec);   // v1.4.18: why neither is asked for
@@ -5399,7 +5411,8 @@ function buildPortfolioDecisionV2() {
     var brokerWorking = ib.ordersKnown && br.active > 0;
     var brokerStop = known ? br.stop : null;   // active-status orders only (v1.2.2), from a fresh dated snapshot only (v1.2.5)
     var brokerTp = known ? br.tp : null;
-    var posShares = sharesBySym[posOf(l.symbol)] || l.shares, lotOfMany = (lotsBySym[posOf(l.symbol)] || 1) > 1;
+    var posShares = sharesBySym[posOf(l.symbol)] || l.shares, lotOfMany = (lotsBySym[posOf(l.symbol)] || 1) > 1, own = fin.on ? dp2LedgerOf_(ib.held, posOf(l.symbol)) : { n: 0, doubt: '' };
+    if (own.n) posShares = own.n;   // v1.4.18: the very position that the decision is compared with (dp2LedgerClash_)
     var lotKeyBase = l.symbol + '@' + (entryDate || 'na'); lotSeq[lotKeyBase] = (lotSeq[lotKeyBase] || 0) + 1; var lotKey = lotKeyBase + (lotSeq[lotKeyBase] > 1 ? '#' + lotSeq[lotKeyBase] : '');
     // v1.2.13: acknowledgements are keyed by LOT; a symbol-level acknowledgement is honoured only when the symbol has one lot
     var ackDate = exitAck[lotKey] || (!lotOfMany ? (exitAck[l.symbol] || null) : null);
@@ -5477,9 +5490,9 @@ function buildPortfolioDecisionV2() {
       else { sig.alert = false; sig.advisory = false; }
       var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct && !acted[posOf(l.symbol)]) { acted[posOf(l.symbol)] = true; fAct.fin = true; actions.push(fAct); }   // v1.4.18: one instruction a security, whatever its lots
       // v1.4.18 [FEED-GUARD]: this page's own stop is analysis and asks for nothing; every holding falls back to the same words
-      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') : (br.doubt ? br.doubt + ' \u2014 verify first' : !known ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
+      var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') + (own.doubt ? ' \u2014 the shares held are not certain in the ledger' : '') : (br.doubt ? br.doubt + ' \u2014 verify first' : !known ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
       dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, known, br.lastStop, x ? x.stop : null,
-          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row) || dp2Str_(fc.row.todo).indexOf(DP2_FIN_VERIFY) === 0, instead: dp2NoStopNow_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
+          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: own.doubt ? null : posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row) || dp2Str_(fc.row.todo).indexOf(DP2_FIN_VERIFY) === 0, instead: dp2NoStopNow_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
     }
     sigKinds.push(fin.on && fc.kind ? fc.kind : sig.kind);
     trows.push([l.symbol, dp2Str_(l.name) + ' · ' + dp2Str_(m2.sector || '') + ' · ' + (l.holdingDays !== null ? l.holdingDays + ' d' : '') + (m2.rsi !== null && m2.rsi !== undefined ? ' · RSI ' + Math.round(m2.rsi) : '') + dp2ReturnNameTxt_(l, lfx, dp2ReturnColOn_()), spark, l.shares, cost, last, l.mvSar, navSar ? l.mvSar / navSar : null, dp2LotReturn_(l, lfx, dp2ReturnColOn_()), (!ib.ordersKnown && br.n > 0 ? (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + '\n(UNVERIFIED — stale/undated snapshot)' : (br.tp ? dp2Fmt_(br.tp, 2) : '—') + ' / ' + (br.stop ? dp2Fmt_(br.stop, 2) : '—') + (br.active === 0 && (br.lastTp || br.lastStop) ? '\n(last ' + (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + ' not working)' : (br.state === 'partial' ? (br.stop ? '\nno active TP' : '\nNO ACTIVE STOP' + (br.lastStop ? ' (last ' + dp2Fmt_(br.lastStop, 2) + ')' : '')) : (tpPct !== null ? '\nTP ' + dp2Pct_(tpPct, 1) : '')))), dynTxt, engTxt, ostat, decision]);
