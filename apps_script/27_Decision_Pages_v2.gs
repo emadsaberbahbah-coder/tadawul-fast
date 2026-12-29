@@ -2178,7 +2178,7 @@ function dp2ReadLedger_() {
     if (dp2Str_(vals[r][h['Status']]).trim() !== 'Active' && !(any && /^\s*active\s*$/i.test(dp2Str_(vals[r][h['Status']])))) continue;
     var o = dp2RowObj_(vals[r], h);
     out.lots.push({
-      symbol: sym, name: dp2Str_(o['Name']), ccy: dp2Str_(o['Ccy']), buyDate: o['Buy Date'], buyPrice: dp2Num_(o['Buy Price']), shares: any ? dp2Shares_(o['Shares']) : dp2Num_(o['Shares']),
+      symbol: sym, name: dp2Str_(o['Name']), ccy: dp2Str_(o['Ccy']), buyDate: o['Buy Date'], buyPrice: dp2Num_(o['Buy Price']), shares: any ? (out.open ? dp2Shares_(o['Shares']) : null) : dp2Num_(o['Shares']),
       costBasis: dp2Num_(o['Cost Basis']), price: dp2Num_(o['Current Price']), fx: dp2Num_(o['FX→SAR']), mvSar: dp2Num_(o['Market Value SAR']),
       unrealSar: dp2Num_(o['Unrealized G/L SAR']), dividends: dp2Num_(o['Dividends Recv']), totalReturnSar: dp2Num_(o['Total Return SAR']), returnPct: dp2Num_(o['Return %']),
       holdingDays: dp2Num_(o['Holding Days'])
@@ -2862,7 +2862,7 @@ function dp2PosBracket_(ib, sym) {
     else if (r.over || r.side === 'BUY' || (r.key && !mine && (us || root(r.key) !== root(sym)))) return;
     else { unsure.push(!mine ? (r.named ? undefined : { type: '? names', qty: r.left }) : (r.side === 'SELL' && r.type && r.type !== 'LIMIT' ? { type: r.type, qty: r.qty === null ? r.left : r.qty, price: r.price } : { type: '? proves', qty: r.left })); doubt.push(mine ? 'the order on ' + r.name + ' proves no working sale (' + (r.side ? r.why : 'its row does not say one side') + ')' : 'an order on ' + (r.name || 'an unnamed share') + ' may be of this holding'); }
   });
-  var br = dp2BracketFor_(own, key), held = !home && ib.held ? ib.held[key] || 0 : 0, listed = !!ib.there && ib.there.hasOwnProperty(key), there = listed ? ib.there[key] : 0;
+  var br = dp2BracketFor_(own, key), mine_ = !home ? dp2LedgerOf_(ib.held, key) : null, held = mine_ && !mine_.doubt ? mine_.n : 0, listed = !!ib.there && ib.there.hasOwnProperty(key), there = listed ? ib.there[key] : 0;
   var odd = home ? [] : (ib.odd || []).filter(function (n) { return n ? n !== key && root(n) === root(key) : !(listed && there > 0); });   // a position that is not read cannot prove that there is none, and a line of zero shares beside it neither
   if (odd.length) doubt.push('a position there on ' + (odd[0] || 'an unnamed share') + ' may be of it');
   if (us && held > 0 && ib.there && !(Math.abs(there - held) <= 1e-6)) doubt.push('IBKR lists ' + (there === null ? 'no readable number of' : dp2Fmt_(there)) + ' shares of it, the ledger ' + dp2Fmt_(held));
@@ -2942,9 +2942,10 @@ function dp2LedgerClash_(r, held, key) {
   if (own.n === null) return own.doubt;
   if (r.decision === 'BUY') return own.n > 0 ? 'the ledger holds ' + dp2Fmt_(own.n) + ' shares of it already' : own.doubt;
   if (/^SOLD at IBKR today \(position 0\)/.test(r.order || '')) return own.n > 0 ? '' : 'the plan has it sold at IBKR and still in the ledger, and the ledger holds none';
+  if (own.doubt) return own.doubt;   // what is known is the least of it: no total is named
   whole = dp2PlanShares_(r);
   if (whole === null) return 'the plan names no position that this page could compare';
-  return Math.abs(whole - own.n) <= 1e-6 ? own.doubt : 'the plan counted on ' + dp2Fmt_(whole) + ' shares, and ' + dp2Fmt_(own.n) + ' are held';
+  return Math.abs(whole - own.n) <= 1e-6 ? '' : 'the plan counted on ' + dp2Fmt_(whole) + ' shares, and ' + dp2Fmt_(own.n) + ' are held';
 }
 /* PURE (v1.4.18): where the plan's step for a holding and what this page itself reads of it do not go together -> { clash: the step rests on other
  * facts and is not to be repeated, whatever else is in doubt; doubt: it may stand, after a check }. The facts are the plan's own record of them: the
@@ -3580,7 +3581,7 @@ function dp2FinalCell_(fin, sym, ownText) {
 function dp2StopOfRecordText_(recStop, last, brokerStop, known, lastStop, v2Stop, cov) {
   cov = cov || {};
   var pct = (recStop && last) ? ' (' + dp2Pct_((recStop / last - 1) * 100, 1) + ')' : '';
-  var verify = cov.verifyOnly === true, rec = dp2Fmt_(recStop, 2), line2;
+  var verify = cov.verifyOnly === true || !!cov.bare, rec = dp2Fmt_(recStop, 2), line2;
   var partial = typeof cov.covered === 'number' && typeof cov.shares === 'number' && cov.covered > 0 && cov.covered < cov.shares - 1e-9;
   if (brokerStop) {
     var low = brokerStop < recStop - 0.005;
@@ -5500,7 +5501,7 @@ function buildPortfolioDecisionV2() {
       // v1.4.18 [FEED-GUARD]: this page's own stop is analysis and asks for nothing; every holding falls back to the same words
       var ownStop = (x ? dp2Fmt_(x.stop, 2) + ' (' + dp2Pct_(stopPct, 1) + ') v2 rule, analysis' : '\u2014') + '\n' + (brokerStop ? 'broker ' + dp2Fmt_(brokerStop, 2) + (bare ? ' \u2014 ' + bare : br.stopQty > 0 && br.stopQty < posShares - 1e-9 ? ' on ' + dp2Fmt_(br.stopQty) + ' of ' + dp2Fmt_(posShares) + ' sh only' : '') : (br.doubt ? br.doubt + ' \u2014 verify first' : !known ? 'broker orders not read' : (br.lastStop ? 'broker ' + dp2Fmt_(br.lastStop, 2) + ' not working' : 'no broker stop')));
       dynTxt = !dp2FinLive_(fin) ? DP2_FIN_OFF + '\n' + ownStop : dp2FinT_(fin, !(fc.row && fc.row.stop) ? ownStop : dp2StopOfRecordText_(fc.row.stop, last, brokerStop, known, br.lastStop, x ? x.stop : null,
-          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: posShares, bare: bare, verifyOnly: dp2FinalVerifyOnly_(fc.row) || dp2Str_(fc.row.todo).indexOf(DP2_FIN_VERIFY) === 0, instead: dp2NoStopNow_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
+          { covered: known ? br.stopQty : null, doubt: br.doubt, shares: posShares, bare: bare, verifyOnly: dp2FinalVerifyOnly_(fc.row) || dp2Str_(fc.row.todo).indexOf(DP2_FIN_VERIFY) === 0 || dp2Str_(fc.row.todo).indexOf(DP2_FIN_VERIFY_HOME) === 0, instead: dp2NoStopNow_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) }), DP2_FIN_OFF + '\n' + ownStop);   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked; 1.4.18 guarded
     }
     sigKinds.push(fin.on && fc.kind ? fc.kind : sig.kind);
     trows.push([l.symbol, dp2Str_(l.name) + ' · ' + dp2Str_(m2.sector || '') + ' · ' + (l.holdingDays !== null ? l.holdingDays + ' d' : '') + (m2.rsi !== null && m2.rsi !== undefined ? ' · RSI ' + Math.round(m2.rsi) : '') + dp2ReturnNameTxt_(l, lfx, dp2ReturnColOn_()), spark, l.shares, cost, last, l.mvSar, navSar ? l.mvSar / navSar : null, dp2LotReturn_(l, lfx, dp2ReturnColOn_()), (!ib.ordersKnown && br.n > 0 ? (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + '\n(UNVERIFIED — stale/undated snapshot)' : (br.tp ? dp2Fmt_(br.tp, 2) : '—') + ' / ' + (br.stop ? dp2Fmt_(br.stop, 2) : '—') + (br.active === 0 && (br.lastTp || br.lastStop) ? '\n(last ' + (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + ' not working)' : (br.state === 'partial' ? (br.stop ? '\nno active TP' : '\nNO ACTIVE STOP' + (br.lastStop ? ' (last ' + dp2Fmt_(br.lastStop, 2) + ')' : '')) : (tpPct !== null ? '\nTP ' + dp2Pct_(tpPct, 1) : '')))), dynTxt, engTxt, ostat, decision]);
