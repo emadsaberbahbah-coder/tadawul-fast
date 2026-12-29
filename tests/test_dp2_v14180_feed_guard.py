@@ -28,7 +28,7 @@ def test_dp2_v14180_feed_guard_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 38/38"), result.stdout[-2000:]
+    assert result.stdout.rstrip().endswith("PASS 39/39"), result.stdout[-2000:]
 
 
 def test_the_plan_reads_a_page_that_no_longer_stands_as_a_page_without_an_order():
@@ -320,7 +320,7 @@ def test_where_the_plan_would_ask_to_check_first_the_page_does(monkeypatch):
     code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:(d,z)=>new Date(d.getTime()+(/York/.test(z)?-5:3)*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
             "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);vm.runInContext('Date.now=()=>%d',c);"
             "console.log(JSON.stringify(%s.map(([t,j])=>{const fin=c.dp2FinalFromValues_(t);if(!fin.ok)throw Error(fin.why);fin.on=true;fin.plan='2026-11-02 09:00';"
-            "c.dp2FinBroker_(fin,{cap:{ok:true,json:j,createdMs:null}},[{symbol:'ZQA/B',shares:20},{symbol:'ZQA-B.US',shares:30},{symbol:'ZQA',shares:50}]);return %s.map(s=>fin.rows[s].todo);})));") % (int(now.timestamp() * 1000), json.dumps(cases), json.dumps(names))
+            "c.dp2FinBroker_(fin,{cap:{ok:true,json:j,createdMs:null}},{whole:true,lots:[{symbol:'ZQA/B',shares:20},{symbol:'ZQA-B.US',shares:30},{symbol:'ZQA',shares:50}]});return %s.map(s=>fin.rows[s].todo);})));") % (int(now.timestamp() * 1000), json.dumps(cases), json.dumps(names))
     done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=240)
     assert done.returncode == 0, done.stderr[-2000:]
     seen = {"whole": 0, "after": 0, "kept back": 0}
@@ -392,21 +392,38 @@ def test_a_step_of_the_plan_is_not_repeated_once_the_facts_have_moved(monkeypatc
     groups = [(act, last, states, "ZQA.US", "ZQA") for act, last in acts] + [(None, 0, buys, "ZQA.US", "ZQA")]
     one_line = lambda each: [s for s in each if not isinstance(s[1], list)]  # noqa: E731
     groups += [(act, last, one_line(states)[::3], "ZQA-WS.US", "ZQA-WS.US") for act, last in acts] + [(None, 0, one_line(buys), "ZQA-WS.US", "ZQA-WS.US")]      # a name that only its very letters prove
-    sent = [{"sym": sym, "first": [plan_of(act, last, s[0], capture(s[1], s[2], name), sym) for s in each], "books": [[s[0], capture(s[1], s[2], name)] for s in each]} for act, last, each, sym, name in groups]
+    groups += [(act, last, [(q, None, []) for q in (50, 40, 49, 25)], "2222.SR", "ZQC") for act, last in acts]      # a share of Tadawul: IBKR knows nothing of it
+    ledgers = [50, 40, 49, 25, 10, 0]
+    sent = [{"sym": sym, "first": [plan_of(act, last, s[0], capture(s[1], s[2], name), sym) for s in each], "books": [[s[0], capture(s[1], s[2], name)] for s in each], "held": ledgers} for act, last, each, sym, name in groups]
     code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}},Utilities:{formatDate:(d,z)=>new Date(d.getTime()+(/York/.test(z)?-5:3)*3600000).toISOString().slice(0,16).replace('T',' ')}};vm.createContext(c);"
             "for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);vm.runInContext('Date.now=()=>%d;var page;dp2Sheet_=()=>({getLastRow:()=>page.length,getMaxRows:()=>page.length,getRange:()=>({getDisplayValues:()=>page})})',c);"
-            "const read=(p,j,held,s)=>{c.page=p.page;const fin=c.dp2FinalFromValues_(p.table);fin.on=true;c.dp2FinPlan_(fin,p.table.map(r=>r.map(x=>x===null?'':String(x))),'');if(!fin.ok)throw Error(fin.why);c.dp2FinBroker_(fin,{cap:{ok:true,json:j,createdMs:null}},held?[{symbol:s==='ZQA.US'?'ZQA':s,shares:held}]:[]);const r=fin.rows[s];return [r.todo,r.qty,r.cost,r.limit];};"
+            "const read=(p,j,held,s)=>{c.page=p.page;const fin=c.dp2FinalFromValues_(p.table);fin.on=true;c.dp2FinPlan_(fin,p.table.map(r=>r.map(x=>x===null?'':String(x))),'');if(!fin.ok)throw Error(fin.why);c.dp2FinBroker_(fin,{cap:j?{ok:true,json:j,createdMs:null}:{ok:false,reason:'none is read'}},{whole:true,lots:held?[{symbol:s==='ZQA.US'?'ZQA':s,shares:held}]:[]});const r=fin.rows[s];return [r.todo,r.qty,r.cost,r.limit];};"
             "const later=j=>Object.assign({},j,{captured_at:'2026-11-02T06:01:00Z'});"
-            "console.log(JSON.stringify(%s.map(g=>g.first.map((p,i)=>[g.books.map(([held,j])=>read(p,j,held,g.sym)),read(p,later(g.books[i][1]),g.books[i][0],g.sym)]))));") % (int(now.timestamp() * 1000), json.dumps(sent))
+            "console.log(JSON.stringify(%s.map(g=>g.first.map((p,i)=>[g.books.map(([held,j])=>read(p,j,held,g.sym)),read(p,later(g.books[i][1]),g.books[i][0],g.sym),g.held.map(n=>read(p,null,n,g.sym))]))));") % (int(now.timestamp() * 1000), json.dumps(sent))
     done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=240)
     assert done.returncode == 0, done.stderr[-2000:]
-    kept = moved = bought = 0
+    kept = moved = bought = blind = apart = 0
     for group, answer, (_, _, each, _, _) in zip(sent, json.loads(done.stdout), groups):
-        for i, (one, (pairs, newer)) in enumerate(zip(group["first"], answer)):
+        home = group["sym"].endswith(".SR")
+        for i, (one, (pairs, newer, alone)) in enumerate(zip(group["first"], answer)):
             dec, said, qty, limit = one["row"][:4]
             if dec == "WATCH":
                 continue                                          # it asks for nothing
             checks = said.startswith(("Verify ", "Hold. Verify "))
+            for held, seen in zip(ledgers, alone):                # no capture: the ledger is asked all the same
+                facts = (one["row"], each[i], held, seen)
+                if checks:
+                    continue
+                if held != each[i][0] or " sold today: " in said:
+                    apart += 1
+                    assert said not in seen[0] and seen[0].startswith("VERIFY THE SHARES HELD FIRST (" if home else "VERIFY AT IBKR FIRST (") and seen[1:] == [None, None, ""], facts
+                else:
+                    blind += 1
+                    assert (said == seen[0] if home else said in seen[0] and seen[0].startswith("VERIFY AT IBKR FIRST (")) and (seen[1] or "") == qty, facts
+            if home:
+                for held, seen in ((each[j][0], pairs[j]) for j in range(len(each))):       # nor does a capture change anything there
+                    assert (seen[0] == said and (seen[1] or "") == qty) if held == each[i][0] or checks else (said not in seen[0] and seen[1:] == [None, None, ""]), (one["row"], held, seen)
+                continue
             assert checks or (said not in newer[0] and newer[1:] == [None, None, ""]), (one["row"], newer)
             for j, (two, seen) in enumerate(zip(group["first"], pairs)):
                 facts = (one["row"], two["row"], each[i], each[j], seen)
@@ -420,7 +437,7 @@ def test_a_step_of_the_plan_is_not_repeated_once_the_facts_have_moved(monkeypatc
                 elif one["row"] != two["row"] and not checks:
                     moved, bought = moved + 1, bought + (dec == "BUY")
                     assert said not in seen[0] and seen[0].startswith("VERIFY AT IBKR FIRST (") and seen[1:] == [None, None, ""], facts
-    assert kept > 300 and moved > 8_000 and bought > 200, (kept, moved, bought)
+    assert kept > 300 and moved > 8_000 and bought > 200 and blind > 300 and apart > 1_500, (kept, moved, bought, blind, apart)
 
 
 def test_the_plans_page_names_its_run_and_its_capture_as_the_page_reads_them():
@@ -459,14 +476,17 @@ def test_the_plans_page_names_its_run_and_its_capture_as_the_page_reads_them():
              but(lambda p: p.append(["B. HOLDINGS (2)", "", ""])), but(lambda p: p.__delitem__(where["B. HOLDINGS"])), but(lambda p: p.__delitem__(n_list)), but(lambda p: p.append(list(page[n_list]))), but(lambda p: p.__delitem__(n_list + 1)),
              but(lambda p: p.insert(n_list + 1, ["ZQE.US", "SELL", "Sell all 7 shares."])), but(lambda p: p.insert(n_list + 1, list(page[n_list + 1]))), but(lambda p: p.insert(n_list + 3, ["ZQE.US", "SELL", "Sell all 7 shares."])),
              but(lambda p: p[n_list + 1].__setitem__(1, "SELL")), but(lambda p: p[n_list + 1].__setitem__(2, "Hold; stop 14.00.")), but(lambda p: p[n_list + 1].__setitem__(2, p[n_list + 1][2] + " "))]
+    last = but(lambda p: p.__setitem__(slice(None), [r for n, r in enumerate(p) if not n_list <= n <= n_list + 2] + p[n_list:n_list + 3]))      # the decisions are the last lines
+    cases = cases[:2] + [[*last, 1]] + cases[2:] + [[*last, 0]]    # with an empty line under them, and with none that could be watched
     code = ("const vm=require('vm'),fs=require('fs');const c={Logger:{log(){}}};vm.createContext(c);for(const f of ['31_Final_Decision_Column.gs','27_Decision_Pages_v2.gs'])vm.runInContext(fs.readFileSync('apps_script/'+f,'utf8'),c);"
-            "console.log(JSON.stringify(%s.map(([t,p,at])=>{const fin=c.dp2FinalFromValues_(t);if(!fin.ok)throw Error(fin.why);fin.on=true;fin.at=at;c.dp2Sheet_=()=>p&&{getLastRow:()=>p.length,getMaxRows:()=>p.length+1,getRange:()=>({getDisplayValues:()=>p})};"
+            "console.log(JSON.stringify(%s.map(([t,p,at,under=1])=>{const fin=c.dp2FinalFromValues_(t);if(!fin.ok)throw Error(fin.why);fin.on=true;fin.at=at;c.dp2Sheet_=()=>p&&{getLastRow:()=>p.length,getMaxRows:()=>p.length+under,getRange:()=>({getDisplayValues:()=>p})};"
             "c.dp2FinPlan_(fin,t.map(r=>r.map(x=>x===null?'':String(x))),'');return [fin.ok,fin.plan||'',fin.why,Object.keys(fin.rows).length];})));") % json.dumps(cases)
     done = subprocess.run([node, "-"], input=code, cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr[-2000:]
-    true, blind, *others = json.loads(done.stdout)
+    true, blind, last, *others = json.loads(done.stdout)
+    assert last == true
     assert true == [True, "2026-11-02 08:41", "", 2] and blind == [True, "", "", 2]          # a run without a capture is a run; it names none
-    assert len(others) == 16 and all(not ok and at == "" and "Today_Action_Plan" in why and not rows for ok, at, why, rows in others), others
+    assert len(others) == 17 and all(not ok and at == "" and "Today_Action_Plan" in why and not rows for ok, at, why, rows in others), others
 
 
 def test_only_the_plans_two_plain_sentences_ask_for_nothing():

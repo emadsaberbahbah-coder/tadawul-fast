@@ -83,7 +83,7 @@ function fEval(formula, env) {   // env = { book, sheet, row, col, nowMs, shift 
     if (k.t === 'ref') return fRange(k.v, env.sheet, env.shift || 0, env.across || 0);
     if (k.t === 'op' && k.v === '(') { const v = expr(); take(')'); return v; }
     if (k.t === 'op' && k.v === '-') return each(x => -num(x), prim());
-    if (k.v === 'SUMPRODUCT') { arrays++; try { return grid(args(false)[0]).reduce((n, row) => row.reduce((m, x) => m + (typeof x === 'number' ? x : 0), n), 0); } finally { arrays--; } }
+    if (k.v === 'SUMPRODUCT') { arrays++; try { const g = args(false).map(grid); if (g.some(x => x.length !== g[0].length || x[0].length !== g[0][0].length)) throw new FErr('#VALUE!'); return g[0].reduce((n, row, r) => row.reduce((m, _, k) => m + g.reduce((p, x) => p * (typeof x[r][k] === 'number' ? x[r][k] : 0), 1), n), 0); } finally { arrays--; } }
     if (k.t !== 'id') throw new Error('unexpected ' + k.v);
     if (k.v === 'TRUE') return true; if (k.v === 'FALSE') return false;
     if (k.v === 'IF') { const a = args(true); return truth(at(a[0])) ? at(a[1]) : at(a[2]); }
