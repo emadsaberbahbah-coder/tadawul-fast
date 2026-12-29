@@ -120,7 +120,7 @@ function evalAt(sh, r, c, formula, shift, across) {
   return fEval(formula, env);
 }
 /* one question stands in every guarded cell and rule: while one page is read nothing is written, so it is worked out once */
-const GUARD = /OR\(IFERROR\(OR\((?:INDIRECT\(")?_Decision_Check!.*?,TRUE\),IFERROR\(OR\(SUMPRODUCT\(.*?SEARCH\("Built .*?,TRUE\)\)/;
+const GUARD = /OR\(IFERROR\(OR\((?:INDIRECT\(")?_Decision_Check!.*?,TRUE\),IFERROR\(OR\(SUMPRODUCT\(.*?,3\*ROWS\(.*?,TRUE\)\)/;
 let memo = null; const split = new Map();
 const once = f => (...a) => { const own = !memo; if (own) memo = new Map(); try { return f(...a); } finally { if (own) memo = null; } };
 function shown(sh, r, c) {
@@ -481,13 +481,13 @@ function checkOracle() {
   ok(NEW.indexOf(' *   1.4.18: [FEED-GUARD]') > 0 && NEW.indexOf(' *   1.4.17: [INCEPTION-TWR]') > NEW.indexOf(' *   1.4.18: [FEED-GUARD]'), 'the new WHY block is first');
   new vm.Script(NEW, { filename: '27_Decision_Pages_v2.gs' }); new vm.Script(OLD, { filename: 'old.gs' });
   const fns = s => (s.match(/^function\s+([A-Za-z_$][\w$]*)/mg) || []).map(x => x.slice(9)).sort(), a = fns(OLD), b = fns(NEW);
-  deq(b.filter(x => a.indexOf(x) < 0), ['dp2Amount_', 'dp2BookId_', 'dp2BrokerKey_', 'dp2BrokerRows_', 'dp2BrokerShare_', 'dp2BuyClash_', 'dp2CaptureWhy_', 'dp2FinBroker_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinPlan_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2LedgerClash_', 'dp2LedgerHeld_', 'dp2LedgerId_', 'dp2NoStopNow_', 'dp2OrderCount_', 'dp2OrderDoubt_', 'dp2OrderName_', 'dp2OrderTerms_', 'dp2PlanGuard_', 'dp2PlanSaw_', 'dp2PlanShares_', 'dp2PosBracket_', 'dp2Put_', 'dp2Said_', 'dp2SaleWord_', 'dp2SaleWords_', 'dp2SameSales_', 'dp2SecKey_', 'dp2StepClash_'], 'added');
+  deq(b.filter(x => a.indexOf(x) < 0), ['dp2Amount_', 'dp2BookId_', 'dp2BrokerKey_', 'dp2BrokerRows_', 'dp2BrokerShare_', 'dp2BuyClash_', 'dp2CaptureWhy_', 'dp2FinBroker_', 'dp2FinInk_', 'dp2FinLit_', 'dp2FinLive_', 'dp2FinLoose_', 'dp2FinN_', 'dp2FinOffRule_', 'dp2FinPlan_', 'dp2FinQuiet_', 'dp2FinRow_', 'dp2FinStill_', 'dp2FinT_', 'dp2FinalVerdict_', 'dp2LedgerClash_', 'dp2LedgerOpen_', 'dp2NoStopNow_', 'dp2OrderCount_', 'dp2OrderDoubt_', 'dp2OrderName_', 'dp2OrderTerms_', 'dp2PlanGuard_', 'dp2PlanSaw_', 'dp2PlanShares_', 'dp2PosBracket_', 'dp2Put_', 'dp2Said_', 'dp2SaleWord_', 'dp2SaleWords_', 'dp2SameSales_', 'dp2SecKey_', 'dp2StepClash_'], 'added');
   deq(a.filter(x => b.indexOf(x) < 0), ['dp2FinalAgeH_', 'dp2FinalState_'], 'removed');
   // the names of files 27 and 31 do not meet
   deq(b.filter(x => fns(FDC_SRC).indexOf(x) >= 0), [], 'one project, no name twice');
   const had = new Map(); OLD.split('\n').forEach(l => had.set(l, (had.get(l) || 0) + 1));
   const added = []; NEW.split('\n').forEach(l => { const k = had.get(l) || 0; if (k) had.set(l, k - 1); else added.push(l); });
-  eq(added.length, 652, 'lines new or changed');
+  eq(added.length, 663, 'lines new or changed');
   let nonAscii = 0;
   for (const l of added) {
     if (!/^[\x09\x20-\x7e]*$/.test(l)) nonAscii++;
@@ -605,7 +605,7 @@ function checkReported(src) {
 }
 
 /* C5 */
-const guarded = t => /^=IF\(OR\(IFERROR\(OR\(_Decision_Check!\$A\$2<>"CURRENT",_Decision_Check!\$A\$3<>"[0-9a-f]{14}"\),TRUE\),IFERROR\(OR\(SUMPRODUCT\(--EXACT\(LEFT\(Today_Action_Plan!\$A\$1:\$A\$\d+,6\),"Built "\)\)<>1,SUMPRODUCT\(--EXACT\(LEFT\(Today_Action_Plan!\$A\$1:\$A\$\d+,12\),"B\. HOLDINGS "\)\)<>1,SUMPRODUCT\(--EXACT\(Today_Action_Plan!\$A\$1:\$A\$\d+,"Symbol"\),--EXACT\(Today_Action_Plan!\$B\$1:\$B\$\d+,"Decision"\),--EXACT\(Today_Action_Plan!\$C\$1:\$C\$\d+,"Do today"\)\)<>1,SUMPRODUCT\(--EXACT\(Today_Action_Plan!\$A\$\d+:\$C\$\d+,""\)\)<>3,SEARCH\("Built 2026-11-02 09:00 Riyadh",Today_Action_Plan!\$A\$2\)<>1,NOT\(EXACT\(Today_Action_Plan!\$A\$\d+,"B\. HOLDINGS [^"]*"\)\),SUMPRODUCT\(--EXACT\(Today_Action_Plan!\$A\$1:\$C\$\d+,""\)\)<>\d+,SUMPRODUCT\(--EXACT\(TO_TEXT\(Today_Action_Plan!\$A\$9:\$C\$\d+\),_Decision_Check!\$A\$4:\$C\$\d+\)\)<>\d+\),TRUE\)\),"/.test(t);
+const guarded = t => /^=IF\(OR\(IFERROR\(OR\(_Decision_Check!\$A\$2<>"CURRENT",_Decision_Check!\$A\$3<>"[0-9a-f]{14}"\),TRUE\),IFERROR\(OR\(SUMPRODUCT\(--EXACT\(LEFT\(INDIRECT\("Today_Action_Plan!\$A:\$A"\),6\),"Built "\)\)<>1,SUMPRODUCT\(--EXACT\(LEFT\(INDIRECT\("Today_Action_Plan!\$A:\$A"\),12\),"B\. HOLDINGS "\)\)<>1,NOT\(EXACT\(INDIRECT\("Today_Action_Plan!\$A\$2"\),"Built 2026-11-02 09:00 Riyadh[^"]*"\)\),NOT\(EXACT\(INDIRECT\("Today_Action_Plan!\$A\$\d+"\),"B\. HOLDINGS [^"]*"\)\),SUMPRODUCT\(--EXACT\(INDIRECT\("Today_Action_Plan!\$A:\$A"\),"Symbol"\),--EXACT\(INDIRECT\("Today_Action_Plan!\$B:\$B"\),"Decision"\),--EXACT\(INDIRECT\("Today_Action_Plan!\$C:\$C"\),"Do today"\)\)<>1,SUMPRODUCT\(--EXACT\(INDIRECT\("Today_Action_Plan!\$A\$(\d+):\$C\$\1"\),""\)\)<>3,3\*ROWS\(INDIRECT\("Today_Action_Plan!\$A:\$A"\)\)-SUMPRODUCT\(--EXACT\(INDIRECT\("Today_Action_Plan!\$A:\$C"\),""\)\)<>\d+,SUMPRODUCT\(--EXACT\(TO_TEXT\(INDIRECT\("Today_Action_Plan!\$A\$9:\$C\$\d+"\)\),_Decision_Check!\$A\$4:\$C\$\d+\)\)<>\d+\),TRUE\)\),"/.test(t);
 function checkWrites(src) {
   for (const t of [tableA(), tableB()]) {
     const env = build(src, 'both', { final: t });
@@ -1239,7 +1239,7 @@ const twoApart = () => {   // a table, and the ways in which the plan's page is 
   const HOME = 'Sell all 9 sh at Tadawul.', BUY = 'Buy 222 sh, limit 33.30.', t10 = clone(FIX.top10); t10.seats[1][col(t10.seat_headers, 'Symbol')] = 'ZQD.US';
   const four = table([row(H1, 'HOLD', 'Hold; stop 14.00.', 174, '', 14), row(H2, 'SELL', SALE_, 50, '', 15), row('2222.SR', 'SELL', HOME, 9, '', 31), row('ZQD.US', 'BUY', BUY, 222, '33.30', 31.3, 27722)]);
   const apart = [['two times', b => cell(b, 3, 1, 'Built 2026-11-02 09:11 Riyadh')], ['one time twice', b => cell(b, 3, 1, 'Built 2026-11-02 09:00 Riyadh')], ['another run', b => cell(b, 2, 1, 'Built 2026-11-02 09:11 Riyadh \u00b7 today_action_plan 1.20.3')], ['two captures', b => cell(b, 3, 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')],
-    ['another decision', b => cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD')], ['another step', b => cell(b, at(b, /^ZQA\.US$/), 3, 'Sell half (25 shares).')], ['another step at home', b => cell(b, at(b, /^2222\.SR$/), 3, 'Hold; stop 30.00.')], ['one more stock', b => cell(b, at(b, /^ZQD\.US$/) + 1, 1, 'ZQE.US')], ['no page', b => b.deleteSheet(b.getSheetByName(PLAN_))],
+    ['another decision', b => cell(b, at(b, /^ZQA\.US$/), 2, 'HOLD')], ['another step', b => cell(b, at(b, /^ZQA\.US$/), 3, 'Sell half (25 shares).')], ['another step at home', b => cell(b, at(b, /^2222\.SR$/), 3, 'Hold; stop 30.00.')], ['another word behind the time', b => cell(b, 2, 1, 'Built 2026-11-02 09:00 RiyadhX \u00b7 today_action_plan 1.20.3 \u00b7 copied from Exit_Plan')], ['one more stock', b => cell(b, at(b, /^ZQD\.US$/) + 1, 1, 'ZQE.US')], ['no page', b => b.deleteSheet(b.getSheetByName(PLAN_))],
      // as many empty cells as before: a line under the last decision and three words less elsewhere; a second heading in the place of another one
      ['a line under the last', b => { const r = at(b, /^ZQD\.US$/) + 1; ['ZQA.US', 'HOLD', 'Hold; stop 15.00.'].forEach((v, c) => cell(b, r, c + 1, v)); const s = at(b, /^Step$/); [1, 2, 3].forEach(c => cell(b, s, c, '')); }],
      ['a second heading', b => { const r = at(b, /^ZQX\.US$/) - 1; cell(b, r, 2, 'Decision'); cell(b, r, 3, 'Do today'); cell(b, r + 1, 1, 'ZQA.US'); cell(b, r + 1, 2, 'HOLD'); }]];
@@ -1260,7 +1260,7 @@ function checkAfter(src) {
   // the plan writes its page before its table: what a page shows of the decisions goes at once, words, sizes and colours, without a build
   const { HOME, BUY, t10, four, apart } = twoApart();
   const gone = build(src, 'both', { final: four, top10: t10 }); setCell(gone.book, TAB, 2, 4, 1); const ended = [PDV, T10].map(n => gone.page(n));
-  for (const [n, edit] of apart.concat([['another capture', b => cell(b, at(b, /^B\. HOLDINGS/), 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')], ['a line at the end', b => { const r = b.getSheetByName(PLAN_).getLastRow() + 1; ['ZQA.US', 'HOLD', 'Hold; stop 15.00.'].forEach((v, c) => cell(b, r, c + 1, v)); }]])) {
+  for (const [n, edit] of apart.concat([['another capture', b => cell(b, at(b, /^B\. HOLDINGS/), 1, 'B. HOLDINGS (2) - broker stops from the IBKR capture of 2026-11-02 08:55 Riyadh')], ['a second list far below', b => { ['Symbol', 'Decision', 'Do today'].forEach((v, c) => cell(b, 601, c + 1, v)); ['ZQA.US', 'HOLD', 'Hold; stop 15.00.'].forEach((v, c) => cell(b, 602, c + 1, v)); }], ['one line far below', b => cell(b, 700, 1, 'ZQA.US')], ['a line at the end', b => { const r = b.getSheetByName(PLAN_).getLastRow() + 1; ['ZQA.US', 'HOLD', 'Hold; stop 15.00.'].forEach((v, c) => cell(b, r, c + 1, v)); }]])) {
     const env = build(src, 'both', { final: four, top10: t10 }); if (n === 'two times') ok([SALE_, HOME, BUY].every(w => words(env.page(PDV)).concat(words(env.page(T10))).some(x => x.indexOf(w) >= 0)), 'they are on show before'); edit(env.book);
     [PDV, T10].forEach((p, k) => deq(env.page(p), ended[k], n + ', after the build: ' + p));
   }
@@ -1285,13 +1285,16 @@ function checkLedger(src) {
     { const ODD = 'Sell half of ZQA.US (24 shares) and keep a stop at 15.00 on the 25 shares that remain.', half = n => view(at_(n, atBroker(stopFor(49), [['ZQA', n]])), { h2: row(H2, 'SELL', ODD, 24, '', 15), ledger: lots(n) }); ok(line(half(49), ODD).length >= 2, w + ': 24 sold and 25 kept are 49'); none(half(48), ODD, w + ', half of 48'); }
     { const v = view(cap, { ledger: lots(50, 4) }); none(v, HOME, w + ', four of nine at home'); const said = line(v, SHARES + 'the plan counted on 9 shares, and 4 are held). The plan\'s step rests on other facts and is not repeated here'); ok(said.length >= 2 && !said.some(x => x.indexOf(FIRST) >= 0), w + ': the shares, not IBKR: ' + line(v, HOME_)[0]); ok(line(v, SALE_).length >= 2, w + ': the sale at IBKR stays'); }
     { const v = view(cap, { ledger: lots(50, 4), home: row(HOME_, 'HOLD', 'Hold; stop 30.50.', 9, '', 30.5) }); ok(line(v, SHARES + 'the plan counted on 9 shares, and 4 are held').length >= 1 && !line(v, 'Hold; stop 30.50.').length, w + ': a holding too'); }
-    for (const [sym, why] of [['ZQD', 'the ledger holds 10 shares of it already'], ['NYSE:ZQD', 'the ledger has a lot whose security is not to be told']]) { const v = view(cap, { ledger: lots(50, 9, [[sym, 10]]) }); none(v, BUY, w + ', a purchase of ' + sym); ok(line(v, why).length >= 2 && !v.all.some(x => x === '222' || x === '27722'), w + ': ' + why); }
-    { const v = view(cap, { ledger: lots('fifty') }); none(v, SALE_, w + ', no number'); ok(line(v, 'the ledger has no readable number of shares of it').length >= 1, w + ': no number'); }
-    for (const [n, edit] of [['no ledger', b => b.deleteSheet(b.getSheetByName('_Portfolio_CostBasis'))], ['no heading of the shares', b => setCell(b, '_Portfolio_CostBasis', 4, 7, 'Units')], ['no table', b => setCell(b, '_Portfolio_CostBasis', 4, 1, 'Ticker')]]) { const v = view(cap, { ledger: lots(50), edit }); for (const step of [SALE_, HOME, BUY]) none(v, step, w + ', ' + n); ok(line(v, 'the ledger is not to be read here').length >= 3, w + ', ' + n + ': and it says so'); }
+    for (const [sym, why, status] of [['ZQD', 'the ledger holds 10 shares of it already'], ['NYSE:ZQD', 'the ledger has a lot whose security is not to be told'], ['', 'the ledger has a lot whose security is not to be told'], ['ZQD.US', 'the ledger holds 10 shares of it already', 'active'], ['ZQD', 'the ledger holds 10 shares of it already', ' ACTIVE '], ['ZQD', 'the ledger has no readable number of shares of it', 'Open'], ['ZQD', 'the ledger has no readable number of shares of it', '']]) { const l = lots(50, 9, [[sym, 10]]); if (status !== undefined) l.lots[l.lots.length - 1][3] = status; const v = view(cap, { ledger: l }); none(v, BUY, w + ', a purchase of ' + sym); ok(line(v, why).length >= 2 && !v.all.some(x => x === '222' || x === '27722'), w + ': ' + why); }
+    for (const text of ['fifty', '50x', '5,0', '50%', '(50)', '', '-50']) { const v = view(cap, { ledger: lots(text) }); none(v, SALE_, w + ', no number: ' + text); ok(line(v, 'the ledger has no readable number of shares of it').length >= 1, w + ': no number: ' + text); }
+    for (const text of ['50', '50.0', ' 50 ']) ok(line(view(cap, { ledger: lots(text) }), SALE_).length >= 2, w + ': a number: ' + text);
+    { const l = lots(50, 9, [[H2, 10]]); l.lots[l.lots.length - 1][3] = 'Inactive'; ok(line(view(cap, { ledger: l }), SALE_).length >= 2, w + ': a closed lot of it is none'); }
+    { const l = lots(40, 9, [[H2, 10]]); l.lots[l.lots.length - 1][3] = 'active'; const v = view(cap, { ledger: l }); ok(!line(v, 'are held').length && line(v, SALE_).length >= 2, w + ': forty and ten in small letters are fifty'); }
+    for (const [n, edit] of [['no ledger', b => b.deleteSheet(b.getSheetByName('_Portfolio_CostBasis'))], ['no heading of the shares', b => setCell(b, '_Portfolio_CostBasis', 4, 7, 'Units')], ['no table', b => setCell(b, '_Portfolio_CostBasis', 4, 1, 'Ticker')], ['the shares twice', b => setCell(b, '_Portfolio_CostBasis', 4, 30, ' shares ')], ['the table twice', b => { ['Symbol', 'Name', 'Ccy', 'Status', 'Buy Date', 'Buy Price', 'Shares'].forEach((v, c) => setCell(b, '_Portfolio_CostBasis', 90, c + 1, v)); }]]) { const v = view(cap, { ledger: lots(50), edit }); for (const step of [SALE_, HOME, BUY]) none(v, step, w + ', ' + n); ok(line(v, 'the ledger is not to be read here').length >= 3, w + ', ' + n + ': and it says so'); }
   }
   // the last look before the e-mail asks it again, whatever is known of the broker
   const ask = (b, sym, c, v) => { const sh = b.getSheetByName('_Portfolio_CostBasis'); for (let r = 5; r <= sh.getLastRow(); r++) if (val(sh, r, 1) === sym) setCell(b, '_Portfolio_CostBasis', r, c, v); };
-  for (const cap of [clone(FIX.ibkr_capture), NOTHING]) for (const [n, change] of [['forty now', b => ask(b, H2, 7, 40)], ['sold now', b => ask(b, H2, 4, 'Closed')], ['no number now', b => ask(b, H2, 7, 'x')], ['four at home now', b => ask(b, HOME_, 7, 4)], ['no ledger now', b => b.deleteSheet(b.getSheetByName('_Portfolio_CostBasis'))]]) {
+  for (const cap of [clone(FIX.ibkr_capture), NOTHING]) for (const [n, change] of [['forty now', b => ask(b, H2, 7, 40)], ['sold now', b => ask(b, H2, 4, 'Closed')], ['no number now', b => ask(b, H2, 7, 'x')], ['a letter behind it now', b => ask(b, H2, 7, '50x')], ['one more lot now', b => [H2, '', '', 'active', '2026-11-02', 20, 10].forEach((v, c) => setCell(b, '_Portfolio_CostBasis', 90, c + 1, v))], ['four at home now', b => ask(b, HOME_, 7, 4)], ['no ledger now', b => b.deleteSheet(b.getSheetByName('_Portfolio_CostBasis'))]]) {
     const run = f => build(src, 'pd', { final: plan(), fetch: dropped(), capture: cap, ledger: lots(50), onLock: f }); eq(run().mails.length, 1, 'the ledger stands'); const env = run(change); eq(env.mails.length, 0, n + ': held back'); eq(stateOf(env).at, '', n + ': no cooldown was used');
   }
 }
@@ -1423,7 +1426,7 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the plan\'s page of another run will do', [['if (built.length !== 1 || built[0][1] !== at) return no(', 'if (built.length !== 1) return no(']], ['C33']],
   ['two times of the plan\'s page will do', [['if (built.length !== 1 || built[0][1] !== at) return no(', 'if (built[0][1] !== at) return no(']], ['C33']],
   ['the page may name two captures', [['if (head.length !== 1 || saw.length !== 1 || saw[0][1] === null ||', 'if (head.length !== 1 || saw[0][1] === null ||']], ['C33']],
-  ['the decisions of the plan\'s page are not compared', [["for (r = 0; r <= copy.length; r++) for (i = 0; i < 3; i++) if (", 'for (r = copy.length; r <= copy.length; r++) for (i = 0; i < 3; i++) if (']], ['C33']],
+  ['the decisions of the plan\'s page are not compared', [["for (r = 0; r <= copy.length; r++) for (c = 0; c < 3; c++) if (", 'for (r = copy.length; r <= copy.length; r++) for (c = 0; c < 3; c++) if (']], ['C33']],
   ['one more decision on the plan\'s page is passed over', [["for (r = 0; r <= copy.length; r++) for", 'for (r = 0; r < copy.length; r++) for']], ['C33']],
   ['the position of a step is not asked', [['return Math.abs(whole - n) <= 1e-6 ? ', 'return true ? '], ['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
   ['the shares at IBKR are only a doubt', [['if (br.there !== undefined && !(br.there !== null && Math.abs(whole - br.there) <= 1e-6)) return say(', 'if (false) return say(']], ['C26']],
@@ -1462,22 +1465,30 @@ const MUTANTS = [   // [what is wrong, the sites, the checks that must see it (a
   ['the last look does not ask the broker\'s side', [['return now < src.feed.untilMs && dp2BookId_(cap, dp2CaptureWhy_(cap, now)) === fin.book;', 'return now < src.feed.untilMs;']], ['C28']],
   ['the last look does not ask the plan\'s page', [['if (JSON.stringify(dp2PlanSaw_(fin.at, fdcCopy_(src.vals, src.feed))) !== fin.saw) return false;', '']], ['C32']],
   ['the plan\'s page is asked only beside a capture', [['    return dp2FinPlan_(dp2FinalVerdict_(', '    return (function (f) { return f; })(dp2FinalVerdict_(']], ['C33']],
-  ['the cells do not ask the plan\'s page', [["fin.guard = 'OR(' + fin.guard + ',' + dp2PlanGuard_(fin.at, saw, range, copy.length, false) + ')';", '']], ['C34']],
-  ['the colours do not ask the plan\'s page', [["fin.rule = 'OR(' + fin.rule + ',' + dp2PlanGuard_(fin.at, saw, range, copy.length, true) + ')';", '']], ['C34']],
-  ['the cells do not ask its decisions', [["'),' + ref(range) + '))<>' + 3 * rows + '),TRUE)';", "'),' + ref(range) + '))<0),TRUE)';"]], ['C34']],
+  ['the cells do not ask the plan\'s page', [["fin.guard = 'OR(' + fin.guard + ',' + dp2PlanGuard_(saw, range, copy.length, false) + ')';", '']], ['C34']],
+  ['the colours do not ask the plan\'s page', [["fin.rule = 'OR(' + fin.rule + ',' + dp2PlanGuard_(saw, range, copy.length, true) + ')';", '']], ['C34']],
+  ['the cells do not ask its decisions', [[" : range) + '))<>' + 3 * rows + '),TRUE)';", " : range) + '))<0),TRUE)';"]], ['C34']],
   ['the cells do not ask for a second header', [["))<>1,'; };   // said once", "))<0,'; };   // said once"]], ['C34']],
-  ['the cells do not count the lines', [["',\"\"))<>' + w[4] +", "',\"\"))<0' +"]], ['C34']],
-  ['the cells take a second heading', [["col('C', 'Do today') + ')<>1,SUMPRODUCT", "col('C', 'Do today') + ')<1,SUMPRODUCT"]], ['C34']],
-  ['the cells take a line under the last', [["',\"\"))<>3,SEARCH(", "',\"\"))<0,SEARCH("]], ['C34']],
+  ['the cells do not count the lines', [["',\"\"))<>' + w[3] +", "',\"\"))<0' +"]], ['C34']],
+  ['the cells take a second heading', [["col('C', 'Do today') + ')<>1,'", "col('C', 'Do today') + ')<1,'"]], ['C34']],
+  ['the cells take a line under the last', [["',\"\"))<>3,3*ROWS(", "',\"\"))<0,3*ROWS("]], ['C34']],
   ['the ledger is asked beside a capture alone', [["moved = dp2LedgerClash_(r, ib.held, mineOf);", "moved = bad ? '' : dp2LedgerClash_(r, ib.held, mineOf);"]], ['C35']],
   ['the ledger is not asked at home', [["moved = dp2LedgerClash_(r, ib.held, mineOf);", "moved = home ? '' : dp2LedgerClash_(r, ib.held, mineOf);"]], ['C35']],
-  ['a ledger that is not read is an empty one', [["  if (!led || !led.whole) return null;\n  var out = {};", "  var out = {}; if (!led) return null;"]], ['C35']],
+  ['a ledger that is not read is an empty one', [["  if (heads.length !== 1) return null;", "  if (heads.length !== 1) return { held: {}, id: '[]' };"], ["  if (twice || at.shares === undefined) return null;", "  if (at.shares === undefined) return { held: {}, id: '[]' };"]], ['C35']],
   ['a purchase of what is held', [["if (r.decision === 'BUY') return n > 0 ? ", "if (r.decision === 'BUY') return n < 0 ? "]], ['C35']],
   ['a lot without a security says nothing', [["(held.hasOwnProperty('') ? 'the ledger has a lot whose security is not to be told' : '')", "''"]], ['C35']],
   ['a number that is not read is none', [["  if (n === null) return 'the ledger has no readable number of shares of it';\n", '']], ['C35']],
-  ['the last look does not ask the ledger', [["    if (!fin.lots || dp2LedgerId_(dp2ReadLedger_()) !== fin.lots) return false;", ""]], ['C35']],
+  ['the last look does not ask the ledger', [["    var led = dp2ReadLedger_(); if (!fin.lots || !led.open || led.open.id !== fin.lots) return false;", ""]], ['C35']],
   ['at home it is verified at IBKR', [["(home ? DP2_FIN_VERIFY_HOME : DP2_FIN_VERIFY)", 'DP2_FIN_VERIFY']], ['C35']],
-  ['the cells do not ask the capture', [["')<>1,NOT(EXACT(' + ref(T + '$A$' + w[1]) + ',' + dp2FinLit_(saw.line) + ')),SUMPRODUCT", "')<>1,SUMPRODUCT"]], ['C34']],
+  ['the cells do not ask the capture', [["is(w[1], saw.line) + 'SUMPRODUCT(", "'SUMPRODUCT("]], ['C34']],
+  ['the cells do not ask the whole line of the run', [["is(w[0], saw.built) + is(", "is("]], ['C34']],
+  ['the page is watched to its last line of today', [["T('$A:$A') + ')-SUMPRODUCT(--EXACT(' + T('$A:$C')", "T('$A$1:$A$600') + ')-SUMPRODUCT(--EXACT(' + T('$A$1:$C$600')"]], ['C34']],
+  ['a lot in small letters is no lot', [["n = status !== 'active' ||", "if (dp2Str_(x[at.status]).trim() !== 'Active') return; n = status !== 'active' ||"]], ['C35']],
+  ['a lot of another word is no lot', [["if (status === 'inactive' ||", "if (status !== 'active' ||"]], ['C35']],
+  ['a number is read out of a text', [["n = status !== 'active' || !(typeof n === 'number' || /^(\\d+|\\d{1,3}(,\\d{3})+)(\\.\\d+)?$/.test(text)) ? null : Number(text.replace(/,/g, ''));", "n = status !== 'active' ? null : dp2Num_(n);"]], ['C35']],
+  ['a lot without a symbol is no lot', [["(!sym && !status && !text)) return;", "!sym) return;"]], ['C35']],
+  ['a heading that stands twice is taken', [["  if (twice || at.shares === undefined) return null;", "  if (at.shares === undefined) return null;"]], ['C35']],
+  ['a second ledger under the first is not seen', [["  if (heads.length !== 1) return null;", "  if (!heads.length) return null;"]], ['C35']],
   ['two sides are one', [["(r.side && said && r.side !== said) || dp2Said_", 'false || dp2Said_']], ['C23']],
   ['one order in two rows covers twice', [['if (!a.why && rows.some(', 'if (false && rows.some(']], ['C23']],
   ['the finished rows are not asked', [['return i !== j && !two(a, b);', 'return i !== j && !b.over && !two(a, b);']], ['C23']],

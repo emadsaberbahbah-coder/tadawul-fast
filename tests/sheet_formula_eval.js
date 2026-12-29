@@ -1,7 +1,7 @@
 /* tests/sheet_formula_eval.js
  * A small evaluator of the sheet formulas that the Apps Script files of this project write into their own cells and
  * conditional rules (31_Final_Decision_Column 1.7.0, 28_Plan_Of_Record 1.0.3 and 27_Decision_Pages_v2 1.4.18, [FEED-GUARD]): IF, OR, AND, NOT, IFERROR,
- * VLOOKUP, INDEX, INDIRECT, TRIM, TO_TEXT, ROW, NOW, N, ISNUMBER, SEARCH, LEN, LEFT, VALUE, SUBSTITUTE, COUNTA, SUMPRODUCT with
+ * VLOOKUP, INDEX, INDIRECT, TRIM, TO_TEXT, ROW, ROWS, NOW, N, ISNUMBER, SEARCH, LEN, LEFT, VALUE, SUBSTITUTE, COUNTA, SUMPRODUCT with
  * EXACT, TO_TEXT and LEFT over whole ranges (one value beside a range counts for each of its cells), CHAR, unary minus, & and the comparisons. It lets a harness ask
  * what a cell or a rule shows at a later minute WITHOUT another run of the script. NOW() is the workbook's clock: the
  * instant on the workbook's own time zone.
@@ -105,6 +105,7 @@ function fEval(formula, env) {   // env = { book, sheet, row, col, nowMs, shift 
       case 'N': { const v = scalar(a[0]); return typeof v === 'number' ? v : v === true ? 1 : 0; }
       case 'SEARCH': { const p = text(a[1]).toUpperCase().indexOf(text(a[0]).toUpperCase()); if (p < 0) throw new FErr('#VALUE!'); return p + 1; }
       case 'ROW': return env.row;
+      case 'ROWS': return (a[0].r2 || env.lastRow(a[0].sheet)) - a[0].r1 + 1;   // to its last line for an open end, as grid() reads it
       case 'NOW': return env.nowSerial !== undefined ? env.nowSerial : env.nowMs / 86400000 + 25569 + tzMin(env.tz) / 1440;
       case 'INDEX': return cellOf(a[0].sheet, a[0].r1 + num(a[1]) - 1, a[0].c1 + num(a[2]) - 1);
       case 'INDIRECT': { const t = text(a[0]), rc = /^R(\d+)C(\d+)$/.exec(t); return rc ? cellOf(env.sheet, +rc[1], +rc[2]) : fRange(t, env.sheet, 0); }
