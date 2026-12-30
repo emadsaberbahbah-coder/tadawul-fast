@@ -20,26 +20,26 @@
         "exact_exchange_code": "ADVB",
         "security_class": "Common Stock"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt",
-          "sha256": "3502703a2c1428a5c07979de302f31986f935ab2f9bf5e6fa89ca84264edc9de",
-          "captured_at_utc": "2026-12-28T01:36:32.449278+00:00"
+          "sha256": "9032bf7a1bc23d06aad4de36822202d88703497de013f014062fbdc441cbda8f",
+          "captured_at_utc": "2026-12-30T02:09:25.812820+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         }
       ],
-      "review_receipt_sha256": "d1679f55f9d765d02a483d5a3ccca87603350599c6a938f45351d67966ce8726"
+      "review_receipt_sha256": "238812e3c2e50c2391a5c0455732bac3f3ae5f0fcd53749d530e6baa54bceab2"
     },
     {
       "page": "Global_Markets",
@@ -58,36 +58,36 @@
         "exact_exchange_code": "AVNS",
         "security_class": "Common Stock - $0.01 Par Value"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:33.090204+00:00",
-      "expires_at_utc": "2027-01-04T01:36:33.090204+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:27.103328+00:00",
+      "expires_at_utc": "2027-01-06T02:09:27.103328+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1606498/000160649826000115/avns-20260727.htm",
-          "sha256": "1d79f26f24861c65f103099a4272fb0031c15c2fb488514179e3601863092278",
-          "captured_at_utc": "2026-12-28T01:36:32.725669+00:00"
+          "sha256": "8d5351e8da07413b7c9b81ebb949e184f0e2c2343b3fa90b32a0c05247aa36cc",
+          "captured_at_utc": "2026-12-30T02:09:26.247091+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1606498/000160649826000115/avnsform8k_07272026xex32.htm",
-          "sha256": "22cee21e5d647073dd88fa957156a291f45aa36b1fdd6239db8d956972cb4239",
-          "captured_at_utc": "2026-12-28T01:36:32.847306+00:00"
+          "sha256": "0a5ea2ac9385a33b6010834f69bd6de16fa729cf200b9e0057a2fb59a09f6e0c",
+          "captured_at_utc": "2026-12-30T02:09:26.361329+00:00"
         },
         {
           "url": "https://avanos.com/former-shareholder-information/",
-          "sha256": "c3f40527a8fb5f3f3042a19a04bbd05cfb75bf81ab4fed13baff5cfd19fed6b8",
-          "captured_at_utc": "2026-12-28T01:36:33.021273+00:00"
+          "sha256": "1a84788da29d5e6f1d963ad733aa58f18203a99a7445af300272648e16fbb895",
+          "captured_at_utc": "2026-12-30T02:09:26.809774+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001606498.json",
           "sha256": "08d89e1595670ffbc34afda56b7fe4f3307bdd904f844b44cfcfa03b5ace22fd",
-          "captured_at_utc": "2026-12-28T01:36:33.090204+00:00"
+          "captured_at_utc": "2026-12-30T02:09:27.103328+00:00"
         }
       ],
-      "review_receipt_sha256": "ec96d5666be395da2253ae6908348263aa5e1f2447ec560d26f8065470c3a380"
+      "review_receipt_sha256": "4e1322cb85888e1ccc32a469778e40e4ab837c2d5a31826ab64aaa3db6ad6629"
     },
     {
       "page": "Global_Markets",
@@ -106,36 +106,36 @@
         "exact_exchange_code": "CCRN",
         "security_class": "Common Stock, par value $0.0001 per share"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:33.769969+00:00",
-      "expires_at_utc": "2027-01-04T01:36:33.769969+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:28.141808+00:00",
+      "expires_at_utc": "2027-01-06T02:09:28.141808+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1141103/000095010326011218/dp250670_8k.htm",
-          "sha256": "966b7c17355e385ffc7636606da2da2c476d4289270f1e5f702409d5392d710b",
-          "captured_at_utc": "2026-12-28T01:36:33.183059+00:00"
+          "sha256": "76bd8f99f939ec7a5603f3955dd6df27edefd930674937c54a34109ec26e5e02",
+          "captured_at_utc": "2026-12-30T02:09:27.317092+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1141103/000095010326011218/dp250670_ex0301.htm",
-          "sha256": "e1bcd310db077db4946e28aae0ac564e073519cd366c947ae2049b29d1d29929",
-          "captured_at_utc": "2026-12-28T01:36:33.230255+00:00"
+          "sha256": "480fec1033ba2622feb87f1a531547bf9ab74e889c7b9a5bfe510f02d5907c51",
+          "captured_at_utc": "2026-12-30T02:09:27.395216+00:00"
         },
         {
           "url": "https://www.crosscountry.com/blog/knox-lane-completes-acquisition-of-cross-country-healthcare",
-          "sha256": "a59f45c9e8ad1ba3c1bfc2e27ede943630f3b21e7ee8a93edf5795f8c9d22421",
-          "captured_at_utc": "2026-12-28T01:36:33.590228+00:00"
+          "sha256": "5004de11ab68647ff3d8592098f7dcf2a48d159a67ca8f4b4982b46a35a67a16",
+          "captured_at_utc": "2026-12-30T02:09:27.787062+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001141103.json",
           "sha256": "eb80d15fba9fb4191d589e2a49b7ae66015dacde2b21a88647fb82885dc8647f",
-          "captured_at_utc": "2026-12-28T01:36:33.769969+00:00"
+          "captured_at_utc": "2026-12-30T02:09:28.141808+00:00"
         }
       ],
-      "review_receipt_sha256": "cce5fddead519773ecbfe7ceca74185bfba5f00bc40a752d7a49496560baab1a"
+      "review_receipt_sha256": "ef95cdaa9d4910fa4e554685bbaca401534acbe7edc1b8ddb415504dc9204ea0"
     },
     {
       "page": "Global_Markets",
@@ -154,36 +154,36 @@
         "exact_exchange_code": "HEES",
         "security_class": "Common Stock, $0.01 par value"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:35.485298+00:00",
-      "expires_at_utc": "2027-01-04T01:36:35.485298+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:30.588340+00:00",
+      "expires_at_utc": "2027-01-06T02:09:30.588340+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1339605/000119312525133372/d92977d8k.htm",
-          "sha256": "98c82b3717cb558d340b723ac7d1261a508dd4a626fc4bff35982120641a98d1",
-          "captured_at_utc": "2026-12-28T01:36:33.913890+00:00"
+          "sha256": "0b2387a5bc8ec119c73d3fb87b2ed4e8f126ffa74fff33936508b658d5f4be28",
+          "captured_at_utc": "2026-12-30T02:09:28.370088+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001339605.json",
           "sha256": "e4ea3791dbc4e3bb9c3bf78b3e94db29e854ef2f527524d177a78b48d19968b5",
-          "captured_at_utc": "2026-12-28T01:36:34.114854+00:00"
+          "captured_at_utc": "2026-12-30T02:09:28.806104+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://api.gleif.org/api/v1/lei-records/254900KVLRCDMQRYY541",
-          "sha256": "3de2121647613e98afe39d39941878ace1e3408a0b334525e4cb8d87657bf501",
-          "captured_at_utc": "2026-12-28T01:36:34.541488+00:00"
+          "sha256": "a3710bc647bcba75f3f3d1dcc0486d732f6ba264a52ac578e67734a8a63061a4",
+          "captured_at_utc": "2026-12-30T02:09:29.854508+00:00"
         },
         {
           "url": "https://heequipment.gcs-web.com/financial-information/sec-filings",
-          "sha256": "967e3283c480a7c36c9a4fc282416d3e891b6bec4dfbfc1263a97830f74c4757",
-          "captured_at_utc": "2026-12-28T01:36:35.485298+00:00"
+          "sha256": "9709bc9a9ff650de44c2df8cddd29f92bfe2a27bf2d822be7c9b4e0b5b594dff",
+          "captured_at_utc": "2026-12-30T02:09:30.588340+00:00"
         }
       ],
-      "review_receipt_sha256": "4124edb1b1717de04278f31eff3a45d6c1e3a06091a6ecd9011f9a27b27ee8f3"
+      "review_receipt_sha256": "2094fac7410e8f44ba3385a897d11d5d07e6ff2f6ec452626d973c6ba725da49"
     },
     {
       "page": "Global_Markets",
@@ -202,36 +202,36 @@
         "exact_exchange_code": "NVEI",
         "security_class": "Subordinate voting shares quoted in CAD on TSX; multiple-voting shares are separately identified and not the native listed class"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:40.962449+00:00",
-      "expires_at_utc": "2027-01-04T01:36:40.962449+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:32.968539+00:00",
+      "expires_at_utc": "2027-01-06T02:09:32.968539+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1765159/000176515924000007/nuvei-aifx2023xfvcleanv2.htm",
-          "sha256": "dace435b7bfc84a78dbf4945489abe2fff2254f9cfaae2b963ff731d60b36f33",
-          "captured_at_utc": "2026-12-28T01:36:35.645536+00:00"
+          "sha256": "898abad4e5ca0322afe6117e06ab6c801ad449a65f0654f989ed3586df5413c7",
+          "captured_at_utc": "2026-12-30T02:09:31.513363+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1765159/000095010324016364/dp220747_ex9901.htm",
-          "sha256": "41920308e98d048fb9545b31e7c6ebf6b418d112fcee29f4a09859f445f5f11b",
-          "captured_at_utc": "2026-12-28T01:36:35.689913+00:00"
+          "sha256": "8f11b83f9b0524ba74f6937331be2ba1a6a2e3d6a7ffb3beb7dd1411adbacb36",
+          "captured_at_utc": "2026-12-30T02:09:32.059261+00:00"
         },
         {
           "url": "https://www.nuvei.com/posts/nuvei-announces-completion-of-going-private-transaction",
           "sha256": "d564e105322899bbb47155260f7c7853e6dcad167be002ea093990a4e2ece248",
-          "captured_at_utc": "2026-12-28T01:36:38.407943+00:00"
+          "captured_at_utc": "2026-12-30T02:09:32.278808+00:00"
         },
         {
           "url": "https://www.m-x.ca/f_circulaires_en/134-24_en.pdf",
           "sha256": "d4e1358d207656834bec0a2c96cfe13de8f978ec84adab3325d9ace85532d25e",
-          "captured_at_utc": "2026-12-28T01:36:38.471851+00:00"
+          "captured_at_utc": "2026-12-30T02:09:32.781748+00:00"
         },
         {
           "url": "https://www.nuvei.com/service-pages/anti-modern-slavery-reporting-uk",
           "sha256": "6961dca31790882f42a764f94254084ff8025ec672f8d940157bc0877bbfc3b5",
-          "captured_at_utc": "2026-12-28T01:36:40.962449+00:00"
+          "captured_at_utc": "2026-12-30T02:09:32.968539+00:00"
         }
       ],
-      "review_receipt_sha256": "7daa5ecc2eb7060ba880073e186f58c69c195330cf15396c1c31f4cbbd7e264c"
+      "review_receipt_sha256": "1916076d7f38b36e1477025bda2d61d18549b5e5de242058eb81a3f6c3a919cf"
     },
     {
       "page": "Global_Markets",
@@ -250,41 +250,41 @@
         "exact_exchange_code": "PDCO",
         "security_class": "Common Stock, par value $.01"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:42.566367+00:00",
-      "expires_at_utc": "2027-01-04T01:36:42.566367+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:34.672011+00:00",
+      "expires_at_utc": "2027-01-06T02:09:34.672011+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/891024/000119312525083614/d904320d8k.htm",
-          "sha256": "649afdae7d5bea308723e6f327260400aa2cccb2018c6b0462dfce25e64d853f",
-          "captured_at_utc": "2026-12-28T01:36:41.055538+00:00"
+          "sha256": "647d0d633ae028e1dd920213bb178e8c58a2cf7a20a43582ce4d060a8c46f2be",
+          "captured_at_utc": "2026-12-30T02:09:33.150604+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0000891024.json",
           "sha256": "84f344febc792b2f7432a93a7d010544ce251c3453949d64a51e6f9da28d2782",
-          "captured_at_utc": "2026-12-28T01:36:41.244142+00:00"
+          "captured_at_utc": "2026-12-30T02:09:33.507288+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://ourpattersonfoundation.org/global-privacy-notice/",
-          "sha256": "7322625d6e0e7ad4fe64e4a3577a58d8cf88048a10c4b005faed4e8f956398ef",
-          "captured_at_utc": "2026-12-28T01:36:41.869553+00:00"
+          "sha256": "50bb59b231b5317fedf77ce0cf66d0bd9982ba65a8ca1026f46b8917f02d16cf",
+          "captured_at_utc": "2026-12-30T02:09:33.690039+00:00"
         },
         {
           "url": "https://jobs.pattersoncompanies.com/intern",
-          "sha256": "d18393c3ca74d99abe277de163e1920724375b4d11519e9e60b57c538fa96eec",
-          "captured_at_utc": "2026-12-28T01:36:42.459988+00:00"
+          "sha256": "e173f272e16634a6f6dbc00437eb485a581552e4bacb3e5e5bf2bfb27e845030",
+          "captured_at_utc": "2026-12-30T02:09:34.564105+00:00"
         },
         {
           "url": "https://www.pattersoncompanies.com/news/patterson-companies-completes-aaquisition-by-patient-square-capital/",
           "sha256": "fd4a4a83e44e658d6ce429caa0860ba87d4b7bfaf46496cfea8203d51dd8cb6b",
-          "captured_at_utc": "2026-12-28T01:36:42.566367+00:00"
+          "captured_at_utc": "2026-12-30T02:09:34.672011+00:00"
         }
       ],
-      "review_receipt_sha256": "398a86dd0abbe6f8058f73b5d12643888b9f670d8d140afdea7fb5fa807858c3"
+      "review_receipt_sha256": "ff28d130ac1bc45f2de108177197604c1210f1b4815830d95e63190492b8dcb4"
     },
     {
       "page": "Global_Markets",
@@ -383,26 +383,26 @@
         "exact_exchange_code": "RYOJ",
         "security_class": "Common Shares (official Nasdaq directory label; caption only)"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt",
-          "sha256": "3502703a2c1428a5c07979de302f31986f935ab2f9bf5e6fa89ca84264edc9de",
-          "captured_at_utc": "2026-12-28T01:36:32.449278+00:00"
+          "sha256": "9032bf7a1bc23d06aad4de36822202d88703497de013f014062fbdc441cbda8f",
+          "captured_at_utc": "2026-12-30T02:09:25.812820+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         }
       ],
-      "review_receipt_sha256": "1352a3524d6e0b727c8c6925a213f8c745e435055f23b4be70f71dfc8489fd23"
+      "review_receipt_sha256": "e2bb1066a4cd278ec961e9f804451de2a6644dd89573d40add656d87c58c27f5"
     },
     {
       "page": "Global_Markets",
@@ -421,26 +421,26 @@
         "exact_exchange_code": "SEM",
         "security_class": "Common Stock, par value $0.001 per share"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:44.580799+00:00",
-      "expires_at_utc": "2027-01-04T01:36:44.580799+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:37.410209+00:00",
+      "expires_at_utc": "2027-01-06T02:09:37.410209+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1320414/000110465926079643/tm2619266d7_8k.htm",
-          "sha256": "823ccfb5284ced55b819590446cbc1f8d9b946bddd36149ec87278270e1d22b6",
-          "captured_at_utc": "2026-12-28T01:36:44.367553+00:00"
+          "sha256": "105f214d74cfc3054e1bb3ebffe4b14fc2d1b5a6bf4386f28d35f76cffcb506e",
+          "captured_at_utc": "2026-12-30T02:09:37.206653+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001320414.json",
           "sha256": "1194c2f1da3ebc755f82d914174d771cbda15795a68c856f95dbd8dba0049680",
-          "captured_at_utc": "2026-12-28T01:36:44.580799+00:00"
+          "captured_at_utc": "2026-12-30T02:09:37.410209+00:00"
         }
       ],
-      "review_receipt_sha256": "319d68fe3edf6763d4e4fbc861be2833ccda05dc2ae7409391fcf36e61e22b04"
+      "review_receipt_sha256": "e07d1715820a17bae527d710e9ce832d3e70d33319f6f2e754a02710bbec6a1a"
     },
     {
       "page": "Global_Markets",
@@ -512,36 +512,36 @@
         "exact_exchange_code": "SMAR",
         "security_class": "Class A common stock, no par value per share"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:46.064328+00:00",
-      "expires_at_utc": "2027-01-04T01:36:46.064328+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:39.469002+00:00",
+      "expires_at_utc": "2027-01-06T02:09:39.469002+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1366561/000162828025002101/smar-20250122.htm",
-          "sha256": "20a958458afaf3bb4ee45a959864087cca20a5dc98e2a965ec448743c3b93595",
-          "captured_at_utc": "2026-12-28T01:36:45.652791+00:00"
+          "sha256": "ff5c6cb5b4459473c311d08646f4b4f0b1eb0a42c334e1417ec976ba9616f57c",
+          "captured_at_utc": "2026-12-30T02:09:38.933351+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001366561.json",
           "sha256": "dac518df475ad3eb8c023ceb20c88b68d5e4f575143448ea081ce0a7bef2e621",
-          "captured_at_utc": "2026-12-28T01:36:45.924849+00:00"
+          "captured_at_utc": "2026-12-30T02:09:39.341849+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.smartsheet.com/legal/user-agreement",
-          "sha256": "c2883a85207ce5011229ba86c2b0c7fb5607ced8f822b0ac65ad1b0cff158c4c",
-          "captured_at_utc": "2026-12-28T01:36:46.035324+00:00"
+          "sha256": "78768503fcf970fcff6a7c4f6f4bfbbf525a18c72a948998a3e15b2ebd15664d",
+          "captured_at_utc": "2026-12-30T02:09:39.419214+00:00"
         },
         {
           "url": "https://www.smartsheet.com/sites/default/files/2026-05/modern-slavery-act-statement-2026.pdf",
           "sha256": "d224d68d641f51a8b3ffe57a22a0941d063524c50d1018e26f2f4392152d51cc",
-          "captured_at_utc": "2026-12-28T01:36:46.064328+00:00"
+          "captured_at_utc": "2026-12-30T02:09:39.469002+00:00"
         }
       ],
-      "review_receipt_sha256": "0036f436d1c846c48fde745f152693e6a44f67f54f45e44e312c40f58a9ee3e3"
+      "review_receipt_sha256": "f40ffc911cdc3ee3f0de23a81ca378dcf9beffc4a3c3c7cc04afcb9cce1ab558"
     },
     {
       "page": "Global_Markets",
@@ -560,26 +560,26 @@
         "exact_exchange_code": "SVA",
         "security_class": "caption only; security class not certified"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt",
-          "sha256": "3502703a2c1428a5c07979de302f31986f935ab2f9bf5e6fa89ca84264edc9de",
-          "captured_at_utc": "2026-12-28T01:36:32.449278+00:00"
+          "sha256": "9032bf7a1bc23d06aad4de36822202d88703497de013f014062fbdc441cbda8f",
+          "captured_at_utc": "2026-12-30T02:09:25.812820+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         }
       ],
-      "review_receipt_sha256": "89576acb1b316505f72af98c94e7421c06058bccd99fe071754f43ed9d822438"
+      "review_receipt_sha256": "816e6bef295032476fe92543d7c6f0a491319364e55f06f427995138f4a7c349"
     },
     {
       "page": "Global_Markets",
@@ -598,36 +598,36 @@
         "exact_exchange_code": "THS",
         "security_class": "Common Stock, $0.01 par value"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:47.045093+00:00",
-      "expires_at_utc": "2027-01-04T01:36:47.045093+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:41.238401+00:00",
+      "expires_at_utc": "2027-01-06T02:09:41.238401+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1320695/000132069526000014/ths-20260211.htm",
-          "sha256": "e90fa8ddd8e61050e4c48803cd90e32d9268a723c214353dbb4f18f70ff291b4",
-          "captured_at_utc": "2026-12-28T01:36:46.276762+00:00"
+          "sha256": "bb93ac220b2ee75da750ec2243b205ae648293b7b6e085290ee5709911c29418",
+          "captured_at_utc": "2026-12-30T02:09:39.704043+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1320695/000132069526000014/projecttaste-arcertificate.htm",
-          "sha256": "03299577a75276b1a726c94acbd4d2472972f188617cfef180667fe9be7cdf48",
-          "captured_at_utc": "2026-12-28T01:36:46.732338+00:00"
+          "sha256": "c229d74c13582fbae512d1500a8d248da8fb9ac8c5c534eec18f47069499ac16",
+          "captured_at_utc": "2026-12-30T02:09:39.821327+00:00"
         },
         {
           "url": "https://www.treehousefoods.com/about-us/contingent-value-right--cvr/default.aspx",
-          "sha256": "ec89e158a804af1911a1d43da80ad9013df7392f853a3cfcd1ccefed1276fb10",
-          "captured_at_utc": "2026-12-28T01:36:46.850952+00:00"
+          "sha256": "06a449340bac1879813a195dbcc88a70ebfbec9ddbe065d3b145b885598b10ee",
+          "captured_at_utc": "2026-12-30T02:09:40.847763+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001320695.json",
           "sha256": "a658e01e9d59c4c1608d633ec54c83d4e895b80298da9e9f48b929c0be0ce64d",
-          "captured_at_utc": "2026-12-28T01:36:47.045093+00:00"
+          "captured_at_utc": "2026-12-30T02:09:41.238401+00:00"
         }
       ],
-      "review_receipt_sha256": "e84a944ff9825d8b6c773809c9fae6c91148732b692270f274ace748bd56bd90"
+      "review_receipt_sha256": "cf17193f8910a9c078abf486891dae8bc16165e488212afecce0fda6328b3e50"
     },
     {
       "page": "Global_Markets",
@@ -646,41 +646,41 @@
         "exact_exchange_code": "TRTN",
         "security_class": "Common shares, $0.01 par value per share"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:48.113910+00:00",
-      "expires_at_utc": "2027-01-04T01:36:48.113910+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:42.457925+00:00",
+      "expires_at_utc": "2027-01-06T02:09:42.457925+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1660734/000119312523245616/d551781d8k.htm",
-          "sha256": "6f3b270ddb7b850ca56bf742e89fc1a47307bd6550b00af1495217996a03a74c",
-          "captured_at_utc": "2026-12-28T01:36:47.124046+00:00"
+          "sha256": "9d72d5d130b052d0105064a5d1f6d39874bbc9380a07f8a5ce23b31da61f36ec",
+          "captured_at_utc": "2026-12-30T02:09:41.356752+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0001660734.json",
           "sha256": "edc9ab6a664c75d8e03792bc3c1f0c5f7971ac2fdef88d8f83cc4e7ce80c5baa",
-          "captured_at_utc": "2026-12-28T01:36:47.354994+00:00"
+          "captured_at_utc": "2026-12-30T02:09:41.586374+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1660734/000162828026051232/trtn-20260630.htm",
-          "sha256": "af407290a8c4306f9c8066b6956ef2686f898695a760375d4f216a8ea8ead424",
-          "captured_at_utc": "2026-12-28T01:36:47.511210+00:00"
+          "sha256": "2805e2c24c2373e6ffbb35accff8f5043e12a7b735d2ec172574ce264b951c18",
+          "captured_at_utc": "2026-12-30T02:09:41.841789+00:00"
         },
         {
           "url": "https://www.tritoninternational.com/company/investors-resources",
           "sha256": "3769b718f50874f3781e320c8b11f98bd6c43f0462d78bed2eda6283b410b69d",
-          "captured_at_utc": "2026-12-28T01:36:47.599814+00:00"
+          "captured_at_utc": "2026-12-30T02:09:42.093402+00:00"
         },
         {
           "url": "https://www.tritoninternational.com/news/press-release/91229/triton-international-announces-preliminary-election-results-in-connection-with-acquisition-by-brookfield-infrastructure",
           "sha256": "1e233bd81cb10f86b4c4c0a24c01341231583b9348313dd315dc10d5823e65dc",
-          "captured_at_utc": "2026-12-28T01:36:48.113910+00:00"
+          "captured_at_utc": "2026-12-30T02:09:42.457925+00:00"
         }
       ],
-      "review_receipt_sha256": "5c286b85fed161a4558a60a9c8b1b72d2cd1b1b3526d26206f94d5e7c738b620"
+      "review_receipt_sha256": "4ef87d23c5c57a787e938dfd89cf94b952baef238cc79b2084b52d68ddcad591"
     },
     {
       "page": "Mutual_Funds",
@@ -702,36 +702,36 @@
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker",
         "CIK": "1976322"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:50.179997+00:00",
-      "expires_at_utc": "2027-01-04T01:36:50.179997+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:47.645490+00:00",
+      "expires_at_utc": "2027-01-06T02:09:47.645490+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000182912626007289/themesetftrust_497.htm",
-          "sha256": "336a77f0276aed28b899e0fabe67738100c1f4553a522e53ec2c8a1e38595682",
-          "captured_at_utc": "2026-12-28T01:36:48.646899+00:00"
+          "sha256": "0b7bad5fc9e3d6ae60990de584c2d634e0015a476384da25802ded9f17910d36",
+          "captured_at_utc": "2026-12-30T02:09:42.717398+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2023/InfoCircular/CZAR_Circular_NQ.pdf",
           "sha256": "1c9b51a2d61373ac192ec7b94def81f08da5120e3d4acfdf3f9b1093de5119e3",
-          "captured_at_utc": "2026-12-28T01:36:49.541135+00:00"
+          "captured_at_utc": "2026-12-30T02:09:46.770844+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000089418926001971/0000894189-26-001971-index.html",
           "sha256": "64dd591d2f77b0708042938aba0de14828400b85e36fdebf931664f1c89638cb",
-          "captured_at_utc": "2026-12-28T01:36:49.728303+00:00"
+          "captured_at_utc": "2026-12-30T02:09:47.066926+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000182912626007289/0001829126-26-007289-index.html",
           "sha256": "48c3de77a10950d523dc6f937f1bc477911ffd66634f6f81c5325763b3fed8bd",
-          "captured_at_utc": "2026-12-28T01:36:49.852408+00:00"
+          "captured_at_utc": "2026-12-30T02:09:47.233042+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_mf.json",
-          "sha256": "5b837412559b1b501a31d0a83b5cace9cbfd98141889c6493bef3f13d5a93cd6",
-          "captured_at_utc": "2026-12-28T01:36:50.179997+00:00"
+          "sha256": "b81cfe14af33071d6d94730fc0d9e369dd21786783705149b08ab31a746cf344",
+          "captured_at_utc": "2026-12-30T02:09:47.645490+00:00"
         }
       ],
-      "review_receipt_sha256": "38d65f5a319f5eff9c5ca39354003d88091254a784efd42e5e5b86b6a6e7fc67"
+      "review_receipt_sha256": "5bcf6a2022f5d8aee0f99b2d375c827fb8f8653aa3871f967ac25dde5b8465e9"
     },
     {
       "page": "Mutual_Funds",
@@ -753,26 +753,26 @@
         "exact_exchange_code": "DEFA",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:51.416812+00:00",
-      "expires_at_utc": "2027-01-04T01:36:51.416812+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:49.945492+00:00",
+      "expires_at_utc": "2027-01-06T02:09:49.945492+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2016/infocircular/ishares01072016.pdf",
           "sha256": "ab4b4602c51664618bc1eb483168c74fa104539a78a5b406a6145902607eb7bc",
-          "captured_at_utc": "2026-12-28T01:36:51.416812+00:00"
+          "captured_at_utc": "2026-12-30T02:09:49.945492+00:00"
         }
       ],
-      "review_receipt_sha256": "04513835209ace5f28840f913102941611f0276b54eb6a3da2572bc92b538bff"
+      "review_receipt_sha256": "40fc42db9c9b4011e93729e0f4aacabedbefae3186b966c9018b26c0f755b596"
     },
     {
       "page": "Mutual_Funds",
@@ -794,31 +794,31 @@
         "exact_exchange_code": "EMBH",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:52.265470+00:00",
-      "expires_at_utc": "2027-01-04T01:36:52.265470+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:50.567577+00:00",
+      "expires_at_utc": "2027-01-06T02:09:50.567577+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312522229997/0001193125-22-229997-index.html",
           "sha256": "a04cfedc1e30e021279cab65d5dcab74f32a1bdd2249fbdf510552e06ba56a64",
-          "captured_at_utc": "2026-12-28T01:36:51.633376+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.125717+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2015/infocircular/ishares07232015.pdf",
           "sha256": "9f25539585ecc5d202c5dcb137b6c306b02bb812c07f0534670887f305ebb966",
-          "captured_at_utc": "2026-12-28T01:36:52.265470+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.567577+00:00"
         }
       ],
-      "review_receipt_sha256": "408cfe1bac763d1d612636ade8a6c3f32be620f3785f145c8304bf74af3dab55"
+      "review_receipt_sha256": "ddc153f84b333dd4d7c8cb3c39300fcd1f42618f8a99c1a382a9dfce287a0974"
     },
     {
       "page": "Mutual_Funds",
@@ -840,31 +840,31 @@
         "exact_exchange_code": "EWGS",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:52.871819+00:00",
-      "expires_at_utc": "2027-01-04T01:36:52.871819+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:51.754209+00:00",
+      "expires_at_utc": "2027-01-06T02:09:51.754209+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312523216004/0001193125-23-216004-index.htm",
           "sha256": "4d645b4a05c89cce631c20310f6ca72df71c1078a06e33e253b11acdfeddad0c",
-          "captured_at_utc": "2026-12-28T01:36:52.555729+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.719071+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2012/infocirculars/iShares01242012.pdf",
           "sha256": "ba9d93b38793c9de6eba98f886b16d0c08d3a73e470bfe681ede3a242ee9db51",
-          "captured_at_utc": "2026-12-28T01:36:52.871819+00:00"
+          "captured_at_utc": "2026-12-30T02:09:51.754209+00:00"
         }
       ],
-      "review_receipt_sha256": "c5053494da51116b1668fa00292fa96f3a62e4fc028615ee7263cc1a4de5f077"
+      "review_receipt_sha256": "239bfc19d917f13632757b0dced8d670a8c87a940b99fd4d0e08c0a1085fddf7"
     },
     {
       "page": "Mutual_Funds",
@@ -885,36 +885,36 @@
         "exact_exchange_code": "FLFR",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:53.991475+00:00",
-      "expires_at_utc": "2027-01-04T01:36:53.991475+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:52.718350+00:00",
+      "expires_at_utc": "2027-01-06T02:09:52.718350+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1655589/000174177323003133/c497k.htm",
-          "sha256": "b83cc5a87db2d1963f4d8dbfefb240e19b9260393caaecac860da4e939a00df5",
-          "captured_at_utc": "2026-12-28T01:36:52.993930+00:00"
+          "sha256": "014ccbaf28109a4625beb0c086ac7e7bbc6326cc98e733dfc8dc03ff780ea61e",
+          "captured_at_utc": "2026-12-30T02:09:51.858734+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2017/infocircular/Franklin11062017.pdf",
           "sha256": "97f4a657c0b72a487dd172056d9a6e1fe2068ea008059d7c3561569dc89d57a7",
-          "captured_at_utc": "2026-12-28T01:36:53.511825+00:00"
+          "captured_at_utc": "2026-12-30T02:09:52.272007+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1655589/000174177323003133/0001741773-23-003133-index.html",
           "sha256": "7416427234cfd8a08be435822ba2889000e8b766caa2dcf783e4dce425cdf3ee",
-          "captured_at_utc": "2026-12-28T01:36:53.734608+00:00"
+          "captured_at_utc": "2026-12-30T02:09:52.463744+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1655589/000175272425135528/0001752724-25-135528-index.html",
           "sha256": "37e3f49d54b283ecc2e0e4558d9371f541475d7d2a0890b4818afa45ad5d9d0f",
-          "captured_at_utc": "2026-12-28T01:36:53.991475+00:00"
+          "captured_at_utc": "2026-12-30T02:09:52.718350+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_mf.json",
-          "sha256": "5b837412559b1b501a31d0a83b5cace9cbfd98141889c6493bef3f13d5a93cd6",
-          "captured_at_utc": "2026-12-28T01:36:50.179997+00:00"
+          "sha256": "b81cfe14af33071d6d94730fc0d9e369dd21786783705149b08ab31a746cf344",
+          "captured_at_utc": "2026-12-30T02:09:47.645490+00:00"
         }
       ],
-      "review_receipt_sha256": "523e45a653ea48c89053f9acccc39a64b90a713a3f4f5f9bc04eaba5ee289776"
+      "review_receipt_sha256": "50619926bedf7eb24a91d0baccb197abadb91fc59730ac21f5fe358388b033c2"
     },
     {
       "page": "Mutual_Funds",
@@ -936,31 +936,31 @@
         "exact_exchange_code": "HEWC",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:54.332676+00:00",
-      "expires_at_utc": "2027-01-04T01:36:54.332676+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:53.287396+00:00",
+      "expires_at_utc": "2027-01-06T02:09:53.287396+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312523216004/0001193125-23-216004-index.htm",
           "sha256": "4d645b4a05c89cce631c20310f6ca72df71c1078a06e33e253b11acdfeddad0c",
-          "captured_at_utc": "2026-12-28T01:36:52.555729+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.719071+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2015/infocircular/ishares07012015.pdf",
           "sha256": "31ec0f42d49d3ec3875e5885853e11c090cea15942d6e70f402d732fbfbcc835",
-          "captured_at_utc": "2026-12-28T01:36:54.332676+00:00"
+          "captured_at_utc": "2026-12-30T02:09:53.287396+00:00"
         }
       ],
-      "review_receipt_sha256": "9c3464122055f715cb7521b2723cd7239942f66a9bd1b75f912b461199ee5e6c"
+      "review_receipt_sha256": "ae948a0c413726e18f8e05dc4aa0ba32287472a7fa8c605f799afb3e23cb3e32"
     },
     {
       "page": "Mutual_Funds",
@@ -982,31 +982,31 @@
         "exact_exchange_code": "HEWG",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:54.868394+00:00",
-      "expires_at_utc": "2027-01-04T01:36:54.868394+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:54.240906+00:00",
+      "expires_at_utc": "2027-01-06T02:09:54.240906+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312524157424/0001193125-24-157424-index.html",
           "sha256": "fe598e7ef8e8624413a939698b111019c0eb978d619b680101519b626e815766",
-          "captured_at_utc": "2026-12-28T01:36:54.510671+00:00"
+          "captured_at_utc": "2026-12-30T02:09:53.516183+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2014/infocircular/iShares02032014.pdf",
           "sha256": "7abaf066770e4874895d684ccbca8992df81fee5b2ad3114a215ef71ba5ef3c2",
-          "captured_at_utc": "2026-12-28T01:36:54.868394+00:00"
+          "captured_at_utc": "2026-12-30T02:09:54.240906+00:00"
         }
       ],
-      "review_receipt_sha256": "c9ca65ad8c63f810bd3ac4c594f590a3f454d2fe2009b0bcfa7efac481df1e37"
+      "review_receipt_sha256": "d549621f574f49c5652b65a9f4cae10473992eae6c8ea1f8db26e28204430991"
     },
     {
       "page": "Mutual_Funds",
@@ -1028,31 +1028,31 @@
         "exact_exchange_code": "HEWU",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:54.332676+00:00",
-      "expires_at_utc": "2027-01-04T01:36:54.332676+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:53.287396+00:00",
+      "expires_at_utc": "2027-01-06T02:09:53.287396+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312523216004/0001193125-23-216004-index.htm",
           "sha256": "4d645b4a05c89cce631c20310f6ca72df71c1078a06e33e253b11acdfeddad0c",
-          "captured_at_utc": "2026-12-28T01:36:52.555729+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.719071+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2015/infocircular/ishares07012015.pdf",
           "sha256": "31ec0f42d49d3ec3875e5885853e11c090cea15942d6e70f402d732fbfbcc835",
-          "captured_at_utc": "2026-12-28T01:36:54.332676+00:00"
+          "captured_at_utc": "2026-12-30T02:09:53.287396+00:00"
         }
       ],
-      "review_receipt_sha256": "d99baac87e29b1ca6c27677d03fde5c554c54ae0d959c55c23c45e14bb554a1e"
+      "review_receipt_sha256": "2fef96cf00ec36681e6fd4772b810d8ca9452b7cd38cdfd969da9ce3f52d20af"
     },
     {
       "page": "Mutual_Funds",
@@ -1074,26 +1074,26 @@
         "exact_exchange_code": "HEWW",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:54.332676+00:00",
-      "expires_at_utc": "2027-01-04T01:36:54.332676+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:53.287396+00:00",
+      "expires_at_utc": "2027-01-06T02:09:53.287396+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2015/infocircular/ishares07012015.pdf",
           "sha256": "31ec0f42d49d3ec3875e5885853e11c090cea15942d6e70f402d732fbfbcc835",
-          "captured_at_utc": "2026-12-28T01:36:54.332676+00:00"
+          "captured_at_utc": "2026-12-30T02:09:53.287396+00:00"
         }
       ],
-      "review_receipt_sha256": "40745852e604b8a634c0de89c28eac2c2ee2b18a3732bc624e16efe238ce80ea"
+      "review_receipt_sha256": "90bc83be009f00bc548ce61662af200d2352c044542774db8a741cce2a814896"
     },
     {
       "page": "Mutual_Funds",
@@ -1115,31 +1115,31 @@
         "exact_exchange_code": "HJPX",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:55.199115+00:00",
-      "expires_at_utc": "2027-01-04T01:36:55.199115+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:54.720014+00:00",
+      "expires_at_utc": "2027-01-06T02:09:54.720014+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312522229997/0001193125-22-229997-index.html",
           "sha256": "a04cfedc1e30e021279cab65d5dcab74f32a1bdd2249fbdf510552e06ba56a64",
-          "captured_at_utc": "2026-12-28T01:36:51.633376+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.125717+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2015/infocircular/HJPXcircular.pdf",
           "sha256": "cd797369c0854b158dd229cb7dbc92acbdeeda285fc54d72d2ecabdc71556bdb",
-          "captured_at_utc": "2026-12-28T01:36:55.199115+00:00"
+          "captured_at_utc": "2026-12-30T02:09:54.720014+00:00"
         }
       ],
-      "review_receipt_sha256": "2e57ba44ae025f0a95aa209a9f1f3a25c821e2a7d093a6c2f4ee18f2d91fe45d"
+      "review_receipt_sha256": "58f42748f1efbf5623afb7340bf5d087c992efcf26069a1e281869f734ca4a19"
     },
     {
       "page": "Mutual_Funds",
@@ -1161,36 +1161,36 @@
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker",
         "CIK": "1976322"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:55.289337+00:00",
-      "expires_at_utc": "2027-01-04T01:36:55.289337+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:55.203306+00:00",
+      "expires_at_utc": "2027-01-06T02:09:55.203306+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000182912626007289/themesetftrust_497.htm",
-          "sha256": "336a77f0276aed28b899e0fabe67738100c1f4553a522e53ec2c8a1e38595682",
-          "captured_at_utc": "2026-12-28T01:36:48.646899+00:00"
+          "sha256": "0b7bad5fc9e3d6ae60990de584c2d634e0015a476384da25802ded9f17910d36",
+          "captured_at_utc": "2026-12-30T02:09:42.717398+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2024/InfoCircular/HWAY_Circular_NQ.pdf",
-          "sha256": "d02032286070b4dd9d8fbd985a7bdca8af8edf52b89ff177db3bfcb2c8a9c43d",
-          "captured_at_utc": "2026-12-28T01:36:55.289337+00:00"
+          "sha256": "4a08fa5703a2914840b98b70581df402207e1a9cfa8bf26ab6be0c1fc9a1f78e",
+          "captured_at_utc": "2026-12-30T02:09:55.203306+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000089418926001971/0000894189-26-001971-index.html",
           "sha256": "64dd591d2f77b0708042938aba0de14828400b85e36fdebf931664f1c89638cb",
-          "captured_at_utc": "2026-12-28T01:36:49.728303+00:00"
+          "captured_at_utc": "2026-12-30T02:09:47.066926+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000182912626007289/0001829126-26-007289-index.html",
           "sha256": "48c3de77a10950d523dc6f937f1bc477911ffd66634f6f81c5325763b3fed8bd",
-          "captured_at_utc": "2026-12-28T01:36:49.852408+00:00"
+          "captured_at_utc": "2026-12-30T02:09:47.233042+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_mf.json",
-          "sha256": "5b837412559b1b501a31d0a83b5cace9cbfd98141889c6493bef3f13d5a93cd6",
-          "captured_at_utc": "2026-12-28T01:36:50.179997+00:00"
+          "sha256": "b81cfe14af33071d6d94730fc0d9e369dd21786783705149b08ab31a746cf344",
+          "captured_at_utc": "2026-12-30T02:09:47.645490+00:00"
         }
       ],
-      "review_receipt_sha256": "c03a348dd78081ae95059e703ce978ad16481363a62c0d813f10492e5e6496c5"
+      "review_receipt_sha256": "23c2065e52a13115ee23083e74462bdff7e6a7508208120ece8e1ad5e3ee4810"
     },
     {
       "page": "Mutual_Funds",
@@ -1212,31 +1212,31 @@
         "exact_exchange_code": "IAUF",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:55.392287+00:00",
-      "expires_at_utc": "2027-01-04T01:36:55.392287+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:55.649474+00:00",
+      "expires_at_utc": "2027-01-06T02:09:55.649474+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312524157424/0001193125-24-157424-index.html",
           "sha256": "fe598e7ef8e8624413a939698b111019c0eb978d619b680101519b626e815766",
-          "captured_at_utc": "2026-12-28T01:36:54.510671+00:00"
+          "captured_at_utc": "2026-12-30T02:09:53.516183+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2018/infocircular/IAUFcircular.pdf",
-          "sha256": "d02032286070b4dd9d8fbd985a7bdca8af8edf52b89ff177db3bfcb2c8a9c43d",
-          "captured_at_utc": "2026-12-28T01:36:55.392287+00:00"
+          "sha256": "03062918251eed0042c1516560e85577d632b1897145b816d23d07ba72c900ff",
+          "captured_at_utc": "2026-12-30T02:09:55.649474+00:00"
         }
       ],
-      "review_receipt_sha256": "8d65fcc53edaed0cb659ff5956f40f5b65dc3500d9c0ba6e7d096f4b6443106f"
+      "review_receipt_sha256": "b9b475dd12ab268f22f1e9506ea3bcddf53d8b94a1447d3f1f9a686ad2281c3c"
     },
     {
       "page": "Mutual_Funds",
@@ -2373,31 +2373,31 @@
         "exact_exchange_code": "ICOL",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:35.735777+00:00",
-      "expires_at_utc": "2027-01-01T01:43:35.735777+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:56.404044+00:00",
+      "expires_at_utc": "2027-01-06T02:09:56.404044+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "391124e42d9f09722a95426eea24fd1f0ef70d8c852ee390bfd89dff7b9a608c",
-          "captured_at_utc": "2026-12-25T01:43:27.165075+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-25T01:43:27.521145+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312522229997/0001193125-22-229997-index.html",
           "sha256": "a04cfedc1e30e021279cab65d5dcab74f32a1bdd2249fbdf510552e06ba56a64",
-          "captured_at_utc": "2026-12-25T01:43:28.462534+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.125717+00:00"
         },
         {
           "url": "https://classic.nasdaqtrader.com/content/newsalerts/2013/infocircular/ICOLcircular.pdf",
           "sha256": "906e64a95f4a9cfd0eb0b2b69ddad9f4a3dc0f3ef201e4a7dd04d3396a2482dc",
-          "captured_at_utc": "2026-12-25T01:43:35.735777+00:00"
+          "captured_at_utc": "2026-12-30T02:09:56.404044+00:00"
         }
       ],
-      "review_receipt_sha256": "ebb11bc1106a22419f55fdd18d6cf4d1e3b16d381a194b4ba3b9eb55fc37dce1"
+      "review_receipt_sha256": "93fdd146f2c740d09d1e72eca412186333b8418bb2246c03ffa1471fbb42d35b"
     },
     {
       "page": "Mutual_Funds",
@@ -2419,31 +2419,31 @@
         "exact_exchange_code": "IECS",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:56.104478+00:00",
-      "expires_at_utc": "2027-01-04T01:36:56.104478+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:56.903278+00:00",
+      "expires_at_utc": "2027-01-06T02:09:56.903278+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312522229997/0001193125-22-229997-index.html",
           "sha256": "a04cfedc1e30e021279cab65d5dcab74f32a1bdd2249fbdf510552e06ba56a64",
-          "captured_at_utc": "2026-12-28T01:36:51.633376+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.125717+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2018/infocircular/iShares03232018.pdf",
-          "sha256": "d02032286070b4dd9d8fbd985a7bdca8af8edf52b89ff177db3bfcb2c8a9c43d",
-          "captured_at_utc": "2026-12-28T01:36:56.104478+00:00"
+          "sha256": "579ebfabbffb104e70bc6bae6415d96f866e0a6a01886bab72c49fefbc8d2e7d",
+          "captured_at_utc": "2026-12-30T02:09:56.903278+00:00"
         }
       ],
-      "review_receipt_sha256": "d99f4cb19a1f292d74db0cf088768cfbbbf7635a414e78d118888794ed32b6b6"
+      "review_receipt_sha256": "379cf0fed04b5df3e58589ed4834220b2dc4c36153dc9c03651e4accc9431ddd"
     },
     {
       "page": "Mutual_Funds",
@@ -2465,41 +2465,41 @@
         "exact_exchange_code": "JKH",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:58.482064+00:00",
-      "expires_at_utc": "2027-01-04T01:36:58.482064+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:58.841854+00:00",
+      "expires_at_utc": "2027-01-06T02:09:58.841854+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/239583/ishares-morningstar-mid-cap-growth-etf",
-          "sha256": "922b16d8aee350b136d9406ffc9b0b381b5a9e3283178e08657f5be3ca8bc22e",
-          "captured_at_utc": "2026-12-28T01:36:56.548794+00:00"
+          "sha256": "778c08554e0652954fddd993df8e2c1485cb7b7a30e7114c76d8a92e46f251d2",
+          "captured_at_utc": "2026-12-30T02:09:57.244001+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312513350187/0001193125-13-350187-index.htm",
           "sha256": "465404898662bc616d58b0fa239d45f56746715b36d2d31aad40f439b11c9c60",
-          "captured_at_utc": "2026-12-28T01:36:56.664751+00:00"
+          "captured_at_utc": "2026-12-30T02:09:57.457915+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312520317481/d221060d497.htm",
-          "sha256": "b7ad344f7bf0904f130a65e518d6f3ebb4918e3f43586e4d58b6d8f4cc9a3afe",
-          "captured_at_utc": "2026-12-28T01:36:56.787502+00:00"
+          "sha256": "6677e4709fb1d5273baf49e3d74be5aedc42fec07ef94af9dffa9289111e070a",
+          "captured_at_utc": "2026-12-30T02:09:57.530825+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312520318198/d73267ddefa14a.htm",
-          "sha256": "6f1b9cfc2706b3b5bbc5fa29400b87bc36b3b45581fe09cc1301a64b180dd91f",
-          "captured_at_utc": "2026-12-28T01:36:56.912071+00:00"
+          "sha256": "edd091dd9c40ecf3ad10dc4765b65b2af780da074432ccc66782e1f6ba5dbe76",
+          "captured_at_utc": "2026-12-30T02:09:57.774294+00:00"
         },
         {
           "url": "https://www.ishares.com/ch/professionals/en/products/239583/ishares-morningstar-mid-cap-growth-etf",
-          "sha256": "56afaa0d40bee98e91cf0ff935d61632b6840180baac99fa72f47a5655b3dbd0",
-          "captured_at_utc": "2026-12-28T01:36:58.482064+00:00"
+          "sha256": "131c7d4aa630e43cae2960ce2aef8137ed081ff0e56395e9a38d3a2ffb768ffa",
+          "captured_at_utc": "2026-12-30T02:09:58.841854+00:00"
         }
       ],
-      "review_receipt_sha256": "9d94f1e95a509a8e4edfd5b512aef8bb8e8eae3e10f2ae17269b80cc9effa164"
+      "review_receipt_sha256": "d7e18e31e9ce74b9f1cb203c342a84896bc54ffb272f170797e89865e26c298e"
     },
     {
       "page": "Mutual_Funds",
@@ -2521,41 +2521,41 @@
         "exact_exchange_code": "JKK",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:00.077120+00:00",
-      "expires_at_utc": "2027-01-04T01:37:00.077120+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:00.737537+00:00",
+      "expires_at_utc": "2027-01-06T02:10:00.737537+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/239587/ishares-morningstar-small-cap-growth-etf",
-          "sha256": "39a988a66787c702264aa735c818b1d1c7cc993a2ccc667c41b85c5b35a26149",
-          "captured_at_utc": "2026-12-28T01:36:58.915983+00:00"
+          "sha256": "01294ad8f7360281b7906efcc602b9df79ae253d47f12678b2522cbbe681e173",
+          "captured_at_utc": "2026-12-30T02:09:59.539858+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312513350187/0001193125-13-350187-index.htm",
           "sha256": "465404898662bc616d58b0fa239d45f56746715b36d2d31aad40f439b11c9c60",
-          "captured_at_utc": "2026-12-28T01:36:56.664751+00:00"
+          "captured_at_utc": "2026-12-30T02:09:57.457915+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312520317481/d221060d497.htm",
-          "sha256": "b7ad344f7bf0904f130a65e518d6f3ebb4918e3f43586e4d58b6d8f4cc9a3afe",
-          "captured_at_utc": "2026-12-28T01:36:56.787502+00:00"
+          "sha256": "6677e4709fb1d5273baf49e3d74be5aedc42fec07ef94af9dffa9289111e070a",
+          "captured_at_utc": "2026-12-30T02:09:57.530825+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312520318198/d73267ddefa14a.htm",
-          "sha256": "6f1b9cfc2706b3b5bbc5fa29400b87bc36b3b45581fe09cc1301a64b180dd91f",
-          "captured_at_utc": "2026-12-28T01:36:56.912071+00:00"
+          "sha256": "edd091dd9c40ecf3ad10dc4765b65b2af780da074432ccc66782e1f6ba5dbe76",
+          "captured_at_utc": "2026-12-30T02:09:57.774294+00:00"
         },
         {
           "url": "https://www.ishares.com/ch/professionals/en/products/239587/ishares-morningstar-small-cap-growth-etf",
-          "sha256": "23a8fc32d99469d217108d35dfb6ca5d00ee8a36f8f9f7007510cf732c6cf769",
-          "captured_at_utc": "2026-12-28T01:37:00.077120+00:00"
+          "sha256": "3d9d114d7231d9739f4d7e211ce1190c5918c69ee7389b467726e88272701193",
+          "captured_at_utc": "2026-12-30T02:10:00.737537+00:00"
         }
       ],
-      "review_receipt_sha256": "179693dd83e3f9739b8d6b29ec17fb655a8b2c41b2d19db44c29533bafa43d23"
+      "review_receipt_sha256": "6c3f1c6698cc0a64e139fc3c909eca5337db974dcc866bff8371cb9294e8b48f"
     },
     {
       "page": "Mutual_Funds",
@@ -2577,31 +2577,31 @@
         "exact_exchange_code": "MIDF",
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:00.176404+00:00",
-      "expires_at_utc": "2027-01-04T01:37:00.176404+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:01.568942+00:00",
+      "expires_at_utc": "2027-01-06T02:10:01.568942+00:00",
       "sources": [
         {
           "url": "https://www.ishares.com/us/products/closed-funds/updates",
-          "sha256": "243f17d8626a6912c35700276ae1af251b74d8c749371b380da904b5feaa8a12",
-          "captured_at_utc": "2026-12-28T01:36:50.425286+00:00"
+          "sha256": "5b6749f35b1962b76b9d6c635afb16e18ae8f02df82d80febc1f586ddd352089",
+          "captured_at_utc": "2026-12-30T02:09:48.198883+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521213714/0001193125-21-213714-index.htm",
           "sha256": "73c148167ea5329cae21e3a71c6256b24a77965f5600e53289e518379d50618e",
-          "captured_at_utc": "2026-12-28T01:36:50.627861+00:00"
+          "captured_at_utc": "2026-12-30T02:09:48.418546+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1524513/000119312522229997/0001193125-22-229997-index.html",
           "sha256": "a04cfedc1e30e021279cab65d5dcab74f32a1bdd2249fbdf510552e06ba56a64",
-          "captured_at_utc": "2026-12-28T01:36:51.633376+00:00"
+          "captured_at_utc": "2026-12-30T02:09:50.125717+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2019/infocircular/MIDFcircular.pdf",
-          "sha256": "d02032286070b4dd9d8fbd985a7bdca8af8edf52b89ff177db3bfcb2c8a9c43d",
-          "captured_at_utc": "2026-12-28T01:37:00.176404+00:00"
+          "sha256": "23cbec8f4a59026375e9290ef7cd46a5915975b36d47737d28f398eaa5503920",
+          "captured_at_utc": "2026-12-30T02:10:01.568942+00:00"
         }
       ],
-      "review_receipt_sha256": "e4d8effecbe190635f4393912b31e07f9d5e4a2d86a7f918a6c3f67e03f95fd3"
+      "review_receipt_sha256": "c70525f20328099cd035782039ab4ede42f57a235b46336ed0a7b05a36533835"
     },
     {
       "page": "Mutual_Funds",
@@ -2623,36 +2623,36 @@
         "security_class": "ETF shares identified by exact SEC series/class and exchange ticker",
         "CIK": "1976322"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:00.254720+00:00",
-      "expires_at_utc": "2027-01-04T01:37:00.254720+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:02.681151+00:00",
+      "expires_at_utc": "2027-01-06T02:10:02.681151+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000182912626007289/themesetftrust_497.htm",
-          "sha256": "336a77f0276aed28b899e0fabe67738100c1f4553a522e53ec2c8a1e38595682",
-          "captured_at_utc": "2026-12-28T01:36:48.646899+00:00"
+          "sha256": "0b7bad5fc9e3d6ae60990de584c2d634e0015a476384da25802ded9f17910d36",
+          "captured_at_utc": "2026-12-30T02:09:42.717398+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/content/newsalerts/2023/InfoCircular/USRD_Circular_NQ.pdf",
-          "sha256": "d02032286070b4dd9d8fbd985a7bdca8af8edf52b89ff177db3bfcb2c8a9c43d",
-          "captured_at_utc": "2026-12-28T01:37:00.254720+00:00"
+          "sha256": "7e55f014ab12496e4a32b5718117f7888597d214eb08b130053db6ad0c56af31",
+          "captured_at_utc": "2026-12-30T02:10:02.681151+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000089418926001971/0000894189-26-001971-index.html",
           "sha256": "64dd591d2f77b0708042938aba0de14828400b85e36fdebf931664f1c89638cb",
-          "captured_at_utc": "2026-12-28T01:36:49.728303+00:00"
+          "captured_at_utc": "2026-12-30T02:09:47.066926+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1976322/000182912626007289/0001829126-26-007289-index.html",
           "sha256": "48c3de77a10950d523dc6f937f1bc477911ffd66634f6f81c5325763b3fed8bd",
-          "captured_at_utc": "2026-12-28T01:36:49.852408+00:00"
+          "captured_at_utc": "2026-12-30T02:09:47.233042+00:00"
         },
         {
           "url": "https://www.sec.gov/files/company_tickers_mf.json",
-          "sha256": "5b837412559b1b501a31d0a83b5cace9cbfd98141889c6493bef3f13d5a93cd6",
-          "captured_at_utc": "2026-12-28T01:36:50.179997+00:00"
+          "sha256": "b81cfe14af33071d6d94730fc0d9e369dd21786783705149b08ab31a746cf344",
+          "captured_at_utc": "2026-12-30T02:09:47.645490+00:00"
         }
       ],
-      "review_receipt_sha256": "57f59adca085bd4781c88917f95eed68ac4f3cfbbe1b9490a20e58b08bfb3569"
+      "review_receipt_sha256": "bab69e112c2965a8482cb8898693d4dda3c500ed48edf0f4f6e2c8bcc88836b3"
     },
     {
       "page": "Mutual_Funds",
@@ -2676,21 +2676,21 @@
         "successor_symbol": "SPYM.US",
         "lifecycle_time_precision": "date_start_bound_not_observed_event_time"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:00.459661+00:00",
-      "expires_at_utc": "2027-01-04T01:37:00.459661+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:03.158766+00:00",
+      "expires_at_utc": "2027-01-06T02:10:03.158766+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1064642/000119312525245719/d96457d497k.htm",
-          "sha256": "411fff656f3b6b1f224aac2eb871d26c0f1832cc2de772eb22027fa6ade66b63",
-          "captured_at_utc": "2026-12-28T01:37:00.378694+00:00"
+          "sha256": "a6e92f26e587bf929370bbf5577360c7b10321e9d2b22abfb787feefa4c63ec5",
+          "captured_at_utc": "2026-12-30T02:10:02.852003+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1064642/000119312526155136/0001193125-26-155136-index.htm",
           "sha256": "78edbd2c154b7fb07a419a512d94e9cdda69b90687c47e4f1fad36a26f2a85f5",
-          "captured_at_utc": "2026-12-28T01:37:00.459661+00:00"
+          "captured_at_utc": "2026-12-30T02:10:03.158766+00:00"
         }
       ],
-      "review_receipt_sha256": "201bc5c79b21db005b8a8e33187854265f883aadf3f42acfefcb4e8e0645e1cf"
+      "review_receipt_sha256": "2102b999e20b3b0aae8fadf65c8198585e1375e2cd35630bed96568e233f4b4e"
     },
     {
       "page": "Mutual_Funds",
@@ -2755,36 +2755,36 @@
         "namespace_bridge_evidence_artifact_sha256": "2480db90686447ad648208706760495f277e641caf9cc49010c796cdeeec6ae9",
         "namespace_bridge_limitation": "Original catalog body not retained; SHA256 is genuine producer-reported only and has not been independently rehashed."
       },
-      "reviewed_at_utc": "2026-12-28T01:37:02.219315+00:00",
-      "expires_at_utc": "2027-01-04T01:37:02.219315+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:05.702122+00:00",
+      "expires_at_utc": "2027-01-06T02:10:05.702122+00:00",
       "sources": [
         {
           "url": "https://live.euronext.com/en/product/equities/NL0000226223-XPAR",
-          "sha256": "98997d7311ea0aa11e01a7f2d47b867a711402f245974b47980830fe61126b7e",
-          "captured_at_utc": "2026-12-28T01:37:01.318460+00:00"
+          "sha256": "04716f9e5b9c63a0ecd55ddc23b28206acd24c5d582f330d182f3abbdfa51d94",
+          "captured_at_utc": "2026-12-30T02:10:04.600992+00:00"
         },
         {
           "url": "https://investors.st.com/resources/faqs",
           "sha256": "f919ff1286dc44a8351ed8087d53a359cf413fec026d3b26a908dc01ba06b991",
-          "captured_at_utc": "2026-12-28T01:37:01.681451+00:00"
+          "captured_at_utc": "2026-12-30T02:10:04.906450+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/932787/000093278726000009/stm-20251231.htm",
-          "sha256": "754d97cddc41ae653500bfe00a100fbc902d0639ae45caf927186b2fb045e37d",
-          "captured_at_utc": "2026-12-28T01:37:02.001748+00:00"
+          "sha256": "61e21b108b0b61f4ec19b377a5ffc7688c80a3c75fc7e8e8b58caa5e6c75989a",
+          "captured_at_utc": "2026-12-30T02:10:05.205465+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/932787/000093278726000069/stm_sarxmaster-semiannual2.htm",
-          "sha256": "b724752497ac3640fe54493dd91e5c0956ab83dba24277cbd51128c2e1d7d27b",
-          "captured_at_utc": "2026-12-28T01:37:02.141947+00:00"
+          "sha256": "3d3160c9d65191b47f5baabc1ed67eedc19c2b049735e5d1ad39fef9d6771237",
+          "captured_at_utc": "2026-12-30T02:10:05.484344+00:00"
         },
         {
           "url": "https://data.sec.gov/submissions/CIK0000932787.json",
           "sha256": "70b149f686165f5db10203c27bc46e07589fbbe47df111d506c438f481fe33c8",
-          "captured_at_utc": "2026-12-28T01:37:02.219315+00:00"
+          "captured_at_utc": "2026-12-30T02:10:05.702122+00:00"
         }
       ],
-      "review_receipt_sha256": "5aad0c9a6f46f021f8d7739c5c891d26b2973162acb27727b5a9a64feb46b66a"
+      "review_receipt_sha256": "25c3f40f51f50733ba06e39fcadb2181fd01ce5b5c7b057326c56858ee52f5c3"
     },
     {
       "page": "Global_Markets",
@@ -2805,23 +2805,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "7f05e176768b43f61827f2a63108dadb8f95defbc7a56bfc027b92e989270d96"
+      "review_receipt_sha256": "85d715ee2eca06980b04fe86662d002c1cd1281684b8e45a69e907bbb00d4dea"
     },
     {
       "page": "Global_Markets",
@@ -2842,23 +2842,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "36ad71268187d43f993c137007b91e7de3e99b6ae5bbad8c48fef7592c37c14c"
+      "review_receipt_sha256": "1333cfc6b3dc5d77f423cbce82a62e6fb55d1b2c28de9d8192b800322fc18d7d"
     },
     {
       "page": "Global_Markets",
@@ -2879,23 +2879,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "ad345dc3b11796eef13e2b4de35131b5b32f51b8a6ac6e97fd72643d26a8ba99"
+      "review_receipt_sha256": "b3bdb4f008bf1eb1d817c1ed16739a400741046c8bee4ac90497c9b3aba0ab42"
     },
     {
       "page": "Global_Markets",
@@ -2916,23 +2916,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "71404a13ae957c3a5402f228fa4073020cf47eed595985ae3df5a478f72e50d3"
+      "review_receipt_sha256": "599a1a29780f980a852aa9010947dbcd471bbb409562f6f6dc915e66eb639d9f"
     },
     {
       "page": "Global_Markets",
@@ -2953,23 +2953,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "d1355672c12dfe9c86644b950999f952937accf6a25e51a0a36c737223f4290e"
+      "review_receipt_sha256": "3eee4aa2664b3185584c3e1bf32ba35ae593efd346ffeddeb6265fbbd55af17d"
     },
     {
       "page": "Global_Markets",
@@ -2990,23 +2990,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "d4cf9c169b3f55fc0b8ddb1484d20f2e945259b5ac77d406f43d614ed6358cfa"
+      "review_receipt_sha256": "446cd009587ad93bb7f9ffb9f0faa318ae86ed764c872e3234fcd0330936f6d5"
     },
     {
       "page": "Global_Markets",
@@ -3027,23 +3027,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "9f4c8179dcdb38d69d378690e8edbba940263c694562d8e86c1f001815e72b7e"
+      "review_receipt_sha256": "7dd24d136ebfc8a6ed8a0ebb7475738ca4b93fac7e0e56952bd3f597ac5b3ef7"
     },
     {
       "page": "Global_Markets",
@@ -3064,23 +3064,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "D",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "d8584c0e16cd16f1d3d7bb22969887b3308e21fbfca1663483e2d9125dbfb3be"
+      "review_receipt_sha256": "199683fed25969188de7dd5acb8166b5191838b00b4558ed7daaadcba3781abf"
     },
     {
       "page": "Global_Markets",
@@ -3101,23 +3101,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "acaa7c2257dfb807993b1d170cd501715788466c4c005125ac43d7b20102ac8c"
+      "review_receipt_sha256": "c1ec9fd7b75bce24f064d896304509f8bbde7f5ebd39de38945bbdba5d5cd5ba"
     },
     {
       "page": "Global_Markets",
@@ -3138,23 +3138,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "de5421b1d3e283c4ab5705577b341519062287039ac7b91a11921d0477ab16df"
+      "review_receipt_sha256": "4f1ccc9105bda5b8450b5b2d222eea725278dfcf9d7013c19a7aa2b4190f99c7"
     },
     {
       "page": "Global_Markets",
@@ -3175,23 +3175,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "8161cebc8321263e5fc16244a6311c8f702064741605d63ef1169c3f0af97b2c"
+      "review_receipt_sha256": "8d2b4c23c5c5e1c96a0bed2eb317f8de3156815d8a5a1640e61edf3ff98c0753"
     },
     {
       "page": "Global_Markets",
@@ -3212,23 +3212,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "24d465ac7d3914be7a192de5a1d3070ff29c763a9353f0dbb2633bcf607b6f53"
+      "review_receipt_sha256": "09f6247f99d1b95d02efc2e0da774eedf99f8291d29e7ce53fb384fc86848b2c"
     },
     {
       "page": "Global_Markets",
@@ -3249,23 +3249,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "e5a88a3ee6c7bd29dba94b21594aaf0fbf5b97f853903a8e0a6306a8ed0a5bd8"
+      "review_receipt_sha256": "46f869d4deb86a64417616998de267c46d445e2747b79a9b77a11ebff51ff490"
     },
     {
       "page": "Global_Markets",
@@ -3286,23 +3286,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "e5fee26c5c800cf6cbcc19d63133f7d376efa3acda39f3512eee0bdcb77c2629"
+      "review_receipt_sha256": "dc13c0c89a134f2b5bb5c0ebc9e04b5ed8b0e1b814b5c2ca212d56c4989750ae"
     },
     {
       "page": "Global_Markets",
@@ -3323,23 +3323,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "A",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "4c16f2689e37d4139c65a416f5a1b158d4cc3000569884a9ff974998ad2eb5e9"
+      "review_receipt_sha256": "618888ab34ded5c69938ad2dacb0660b42de52c910588e0ac38bad96322185fd"
     },
     {
       "page": "Global_Markets",
@@ -3360,23 +3360,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "f0a7f75376d81c6e77f64c314b4aa092f6a6317662ce6cff2934c25f3893895a"
+      "review_receipt_sha256": "1eb2a6bbb08148b1f3c86c7b21da9798267d1e2309f6530e047c9b3702dbd05e"
     },
     {
       "page": "Global_Markets",
@@ -3397,23 +3397,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "47e0e8ff2670b613d05b2bc2a2c6096345be651afc67569bfa461a4ce63f57c9"
+      "review_receipt_sha256": "c17068e4b845c8890ee056f1f9ccda1b43d907592241e62c6092aab2d9f0f516"
     },
     {
       "page": "Global_Markets",
@@ -3434,23 +3434,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "10df0bb25094d717f6c30bc66fcc7cb93ff122a564d4a60d8258645e562e46b9"
+      "review_receipt_sha256": "b2c22570f6f4ea87ecf7b65accda1c2f3df696340edaf1309b022c418416c0b3"
     },
     {
       "page": "Global_Markets",
@@ -3471,23 +3471,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "5e4a67f51507f0be233db97d5dda82d44d522baf1ef8dd389dee2c2eba4eed29"
+      "review_receipt_sha256": "b3720786ac97afee2b708a5fc5a70b34cfae085f5ca71cd66979323ac7cbe134"
     },
     {
       "page": "Global_Markets",
@@ -3508,23 +3508,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "74497823fa026f831e0ebd8ac04cb132584bd5c4e6cc02a5651d77cd543248da"
+      "review_receipt_sha256": "21766bce7df76de111128814a2a6baa26466aca11594456af2eac9b5a99dd2f3"
     },
     {
       "page": "Global_Markets",
@@ -3545,23 +3545,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "1053e141faa912fad7fe455bc6c743158f413d898a73903f0b505c20a5736309"
+      "review_receipt_sha256": "7810ba407722aaaf32b3e540df9151d0b9687ddf48e437a7b18be49b54cdf43e"
     },
     {
       "page": "Global_Markets",
@@ -3582,23 +3582,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "8bcdb81b80528f9b0cb2efee1d425f57fe05d7f0611e3c8af331c15f1b3eadbc"
+      "review_receipt_sha256": "886dfa48ac1aa7f5cd94513d721403d08248725866de2af32e27832346f246c6"
     },
     {
       "page": "Global_Markets",
@@ -3619,23 +3619,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "a478559c42d92c61b231954f3555a844dcf1539b91722b3b7fc3890f90270ca1"
+      "review_receipt_sha256": "68f20220f768cd017c256a1b7cacc49d388a4fa7b335eb479eb1b9eb7091542c"
     },
     {
       "page": "Global_Markets",
@@ -3656,23 +3656,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "67848ecd27a86f4c1d115590fab912654316a6a8cfd4e9a002b7595de8de8f6e"
+      "review_receipt_sha256": "98cd283b7d8ef5ea97996ea1b40b0c5f9e14510bcbfd13887483824edc61f635"
     },
     {
       "page": "Global_Markets",
@@ -3693,23 +3693,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "56483fdddfd979f9bbb8f36e5770898559c2cb08c91f80f22685b0fb0b6876c2"
+      "review_receipt_sha256": "099aedd3fc3132c9806697bcb1bd455f347ff1750047f7f33d1829cd5f9638e2"
     },
     {
       "page": "Global_Markets",
@@ -3730,23 +3730,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "f084baf0852c92ce8f40f1902c1e7415f1fbc35dedc5f21579d5bd917e3db254"
+      "review_receipt_sha256": "b077c74c46a8414edd9da3fc01a2af97a1fb770acb172649e8732834e33d63d4"
     },
     {
       "page": "Global_Markets",
@@ -3767,23 +3767,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "9cf4ac5bea0e4cb1e2159ac9489559ffa6484c36ae489225f398b97fc784b02e"
+      "review_receipt_sha256": "3e1c9030c8a3b73e39a2c1c354ea316f559781826efe3a3a6f1b4bf20bc3e1ef"
     },
     {
       "page": "Global_Markets",
@@ -3804,23 +3804,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "b4042fb487a7e89106cf6c4fea3371c869e3371d40dc6c5f0f39c865400821fb"
+      "review_receipt_sha256": "c403d9a92a6ea57636fab926a819253589268b7fb87f794b2e715ffcfe3b0399"
     },
     {
       "page": "Global_Markets",
@@ -3841,23 +3841,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "c6d4b4dd8117dbe18633451d33e8f2e2ec17a03c00afbef965b9b5e3b1b260c3"
+      "review_receipt_sha256": "b64c041948f1bb970d6b11ee20d0fe8e3cd15ce2f0a8cea43ce64ce4dee8c482"
     },
     {
       "page": "Global_Markets",
@@ -3878,23 +3878,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "91988226f23316d0ca5c905c1e5328ae3643833c8edfb17760b07b65208204c0"
+      "review_receipt_sha256": "8bbe856d3cfdd5dfbf59d6038e4a6aec3adf9a6f515d0f30ee98eea188c4bde2"
     },
     {
       "page": "Global_Markets",
@@ -3915,23 +3915,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "A",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "6c302fb5d887648cfcc01dc7853b00de16a8ec894b0425dbd30d8a73d6b175d0"
+      "review_receipt_sha256": "f97219545edb796f611121455e4cc7b8f065b6bcfc43ad4929dd3cfe53a639aa"
     },
     {
       "page": "Global_Markets",
@@ -3952,23 +3952,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "e7a6825558dc3ae26cebfcb20f1fa0d2ee005f25be8204884efd059c5426c262"
+      "review_receipt_sha256": "2f8e87c81f5a3bb9ee326fc70bf7fe5d2f4356f6b91adbe834d5554b0d74ec99"
     },
     {
       "page": "Global_Markets",
@@ -3989,23 +3989,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "1af98e9532faf8d5498d99ff082082eaf8e10ee015817d9531e794be40ee3e9a"
+      "review_receipt_sha256": "21075cad9260c54374f5d706a7256f44bc285022d3728f6591f660a9bcf5b132"
     },
     {
       "page": "Global_Markets",
@@ -4063,23 +4063,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "A",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "4b98d40e32a9da2d74a1fde7d486cc6c4cb64f7a9a3be5acfa05588c46a0d28a"
+      "review_receipt_sha256": "40abd6ff483a23433ca4b66ebfb404258c4ac2b6a6c64fdf159b2a2d3124b3b4"
     },
     {
       "page": "Global_Markets",
@@ -4100,23 +4100,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "ffb4ed0910df32205bce187bbde8aa9bca29b26e069021bd4f00171cf3fa3e3c"
+      "review_receipt_sha256": "b82e715dddd93d2f70b482c8514e1d4c06b0eab9cf5629fb8449d8d6399cbef3"
     },
     {
       "page": "Global_Markets",
@@ -4137,23 +4137,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "8df6569e599678ec575608e08d631fd4f9ac5e05b97ecae849880fe5d41f6b4b"
+      "review_receipt_sha256": "145e00f8fd17f3343e4ccf51bd788b522f56324302d997dfeef238dbf6ac8059"
     },
     {
       "page": "Global_Markets",
@@ -4174,23 +4174,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "b2c2c31af0e2e546c1e1c6d0354532bf90f0973ffa1ed826e7a2d29f3c207884"
+      "review_receipt_sha256": "332789f84c6aebbd815fd35fb16cf5214bb0628d8bb1d84466c19876faff460f"
     },
     {
       "page": "Global_Markets",
@@ -4211,23 +4211,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "6b13bba850318a619d6e7166ac25598276517b154da6cbc6294a3a5fa9360666"
+      "review_receipt_sha256": "ee88eb8ef6dc7927bbedd298fc974a0a71870904ad2c01f3f282d2ec940230d1"
     },
     {
       "page": "Global_Markets",
@@ -4248,23 +4248,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "75f19e173bd01677614da102b7448c379c557f44d0d8d80214a6de9aaa8d79e2"
+      "review_receipt_sha256": "015d23d94b78a8080e4cee16d2f958aa33e8cfaf89bfa45d902d31e0d97dbe62"
     },
     {
       "page": "Global_Markets",
@@ -4285,23 +4285,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "47c6975ef51cb39d2dd297b123db3f0eef131ea5db8e9586c1bb882617b74167"
+      "review_receipt_sha256": "95a7db697a2d44472408dadcfbd2afd255a3b593b724386dc7d5714e4d2c3151"
     },
     {
       "page": "Global_Markets",
@@ -4322,23 +4322,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "79de958c0846e871a82ae2e145fbc9b5481e4e8695ff2d2829fa25b426decb64"
+      "review_receipt_sha256": "8274688d16b56ac928ae78c38553599c1fd1ea6881ce1f4decb1bf29b97b44c5"
     },
     {
       "page": "Global_Markets",
@@ -4359,23 +4359,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "734fa8518ed95c925132b1ea2434a49fd8afe0a284c95e9e3f16a73e84a7023b"
+      "review_receipt_sha256": "9ae0dc7cf3678b44ef346cb6ddf505c897bda0677e3eabb5638b3fea6b57a872"
     },
     {
       "page": "Global_Markets",
@@ -4396,23 +4396,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "f3572144585d89859cdb088833575eef2809cdb8daa006adf96a9931efa9c0f3"
+      "review_receipt_sha256": "a66d4d9b51fe91351bc38e6dfb13d8d6a0affaee4975d58c543c77165eea16e6"
     },
     {
       "page": "Global_Markets",
@@ -4433,23 +4433,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "cced8099568e3bea2ce1d36546a83e551fb2f4b479e8aba5dd6dc87d367d8759"
+      "review_receipt_sha256": "1c7095e426f64745f0dba883db0c55741232c39f4490ad7778cca8d31bccbd65"
     },
     {
       "page": "Global_Markets",
@@ -4470,23 +4470,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "100f874bfd06ddb7b51090bb671cef2a98b7edc870e4186178261368876778be"
+      "review_receipt_sha256": "46fe778c712a52bed9a3951db24121e39ab3c8967dff25f09602563de642b2a3"
     },
     {
       "page": "Global_Markets",
@@ -4507,23 +4507,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "f45e32f16fff86ad813106685fac072e18fed29bf283336681a0a8f110ae3547"
+      "review_receipt_sha256": "e73fd8c2ecf1ce8c87640974b1f98eba449241f7a7d4f97ba7577992d70b4234"
     },
     {
       "page": "Global_Markets",
@@ -4544,23 +4544,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "A",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "6e05cc9b6e1f26b1e54198d419cab828f8ab253676548b854a7d420f843436ce"
+      "review_receipt_sha256": "86999189c2ddb3db39928b482766941b6069ec943fe20939e77a90bdfe82d11a"
     },
     {
       "page": "Global_Markets",
@@ -4581,23 +4581,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "6d4d988437f585472a39875379b9a137e0eedcb8c576eb6727bf1e9b644ea168"
+      "review_receipt_sha256": "748c2a55a0d117aeca62427bb137681ceaede404bd7c210ef339adf244e943d0"
     },
     {
       "page": "Global_Markets",
@@ -4618,23 +4618,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "c877fcf0685ab8fb0217d42ce7240328b253477eae85b9badb5809689d8fa861"
+      "review_receipt_sha256": "d635b52401c65103720b59a0d2df15768958ac0cae81372ecc2252605342e962"
     },
     {
       "page": "Global_Markets",
@@ -4655,23 +4655,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "28fa12469c5f27bc67a789ed2bd96f1fa5165f7bfccb2cdb2450c486805866d6"
+      "review_receipt_sha256": "962b9dae484046916c290f267d5ab287cd83ba8745d486488dc38623a1b94f04"
     },
     {
       "page": "Global_Markets",
@@ -4692,23 +4692,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "6a6a9cec3cc549e3ce8ee266173d0fa546af56c109940f8018e7c62121135bf6"
+      "review_receipt_sha256": "48ca50b301453b6042360f0de1a2fc29b0b64daa7507c590b9f60e8631322d8c"
     },
     {
       "page": "Global_Markets",
@@ -4729,23 +4729,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "5dceec605e697cec4820e0e3589e71426e5baf84d6af2c338526de0b393f6795"
+      "review_receipt_sha256": "e5bb5b12ee631c080c53d758359b5ac780ab3d67158d08c8ee533f6d54293f56"
     },
     {
       "page": "Global_Markets",
@@ -4766,23 +4766,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "e605a1e20207cb2300ea92d3fa997bcc016ac21c4fd1081e3806e5ae2a459347"
+      "review_receipt_sha256": "a2e9d3666e41380f60c8c01e85d16287453bd7c0758b696912aa2aea95dc92d2"
     },
     {
       "page": "Global_Markets",
@@ -4803,23 +4803,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "6d0e7659f9399900298289d855382f6dba755a2f79ff09cd9849e348d4ad0234"
+      "review_receipt_sha256": "cd3b040c54fa4ff6816c53a1d119d12b1d828e86efc4400cbaffb314a3aa28e1"
     },
     {
       "page": "Global_Markets",
@@ -4840,23 +4840,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "f40ea2481b45b681ff768973067c4c3808344a1650e821da49a7c75c1c22425c"
+      "review_receipt_sha256": "6f19e1d82ce34d83485eef807cd122895e85dfafa7e8e5694e7a2a610c318f8c"
     },
     {
       "page": "Global_Markets",
@@ -4877,23 +4877,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "27c19356dbe2193ecf542b95ac88cbc50f61cec81122a9f0f83f031284f1a27c"
+      "review_receipt_sha256": "39ac914e8f4d4c895be7c7fc8ff3b445e9524920f2037ecd6bd0b91f538700c6"
     },
     {
       "page": "Global_Markets",
@@ -4914,23 +4914,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "3d93a9e58c2e145c4c2bbc6e81c1ed3be9b90ce6cf49b7d515fb53200fb18274"
+      "review_receipt_sha256": "d8aaf3a4de81ec36e6157c654788d9a3bc66f08a7281ca54211f39bd661f75f5"
     },
     {
       "page": "Global_Markets",
@@ -4951,23 +4951,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "274df7aa3b8e7d7857441100344c00a4f790d2bcf30e1c55adf0a8fb49a62e66"
+      "review_receipt_sha256": "399e17f85daa314fc7a730f13b37ffc2442962df767b8d339f7b06c209618281"
     },
     {
       "page": "Global_Markets",
@@ -4988,23 +4988,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "d8f217681c3b42f407131bd4aa621ec11df0b24f75d07b194d333632c8b146c1"
+      "review_receipt_sha256": "ddfb16c98e1e8099436fc3776e0fa2a13c485064edaa36f55a299b07c83f7951"
     },
     {
       "page": "Global_Markets",
@@ -5025,23 +5025,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "501113b0767a576861200db6a77f76a5a5673cf0b4c68ab8848cb544f4cc3827"
+      "review_receipt_sha256": "c11a1780b33796e1acee58a42e7927e2d1d4a7fc2a6e414f87455825cf21237d"
     },
     {
       "page": "Global_Markets",
@@ -5062,23 +5062,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "6b25009fda11a31ed99bc6380f1284b85888e73210a7b86e2f10ce0105697ab6"
+      "review_receipt_sha256": "5ff1050016dbb27f239682cd0a033cb5cbb1b949464eb175fe8aab2ea2316601"
     },
     {
       "page": "Global_Markets",
@@ -5136,23 +5136,23 @@
         "SEC_exchange_group": "NYSE",
         "directory_venue": "N",
         "directory_financial_status": "not supplied",
-        "directory_creation_time": "1224202618:01"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-25T01:43:45.834847+00:00",
-      "expires_at_utc": "2027-01-01T01:43:45.834847+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:08.324576+00:00",
+      "expires_at_utc": "2027-01-06T02:10:08.324576+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-25T01:43:09.692532+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt",
-          "sha256": "3cfbf2ca4f4eec516238d14caa7e8b7713fa5b7deea7df106ba28bc24d82b009",
-          "captured_at_utc": "2026-12-25T01:43:45.834847+00:00"
+          "sha256": "d8faa42cf9b9701a44422009be2f49c277a4a9270d49bed79282c3f74c5f3a23",
+          "captured_at_utc": "2026-12-30T02:10:08.324576+00:00"
         }
       ],
-      "review_receipt_sha256": "8f46ef1ad2c3045ea9d4b4b7a87b99b2c7dec8f04c992af678d4fd933012f367"
+      "review_receipt_sha256": "ce2d51f42efb0e0db3742881ec0ba987af1bd9b8044a8ba913b5b72b8253b503"
     },
     {
       "page": "Global_Markets",
@@ -5173,23 +5173,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "8cfd471a55fee96cb840831bcab47dbad844b399bc707637c33d92ca3568fa1b"
+      "review_receipt_sha256": "3b3f4f453531df239b4348d166e876529b0ebf980f08a4422fb6410b9b14d466"
     },
     {
       "page": "Global_Markets",
@@ -5210,23 +5210,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "3b38c8950139ac7c9c28bcd5fd32fa30145a1c6270b473daf901ff24051ceccf"
+      "review_receipt_sha256": "ca996af9fe3537a5f31b8090f98ec0dd3dc8cf595931eb9a1e3cbbbec9ce16a1"
     },
     {
       "page": "Global_Markets",
@@ -5247,23 +5247,23 @@
         "SEC_exchange_group": "Nasdaq",
         "directory_venue": "Nasdaq",
         "directory_financial_status": "N",
-        "directory_creation_time": "1227202620:32"
+        "directory_creation_time": "1229202620:56"
       },
-      "reviewed_at_utc": "2026-12-28T01:36:32.602139+00:00",
-      "expires_at_utc": "2027-01-04T01:36:32.602139+00:00",
+      "reviewed_at_utc": "2026-12-30T02:09:26.039736+00:00",
+      "expires_at_utc": "2027-01-06T02:09:26.039736+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/files/company_tickers_exchange.json",
-          "sha256": "960da091e7c4ef77afc0362d6a89b084e399d1bde7104faf5cf9a9973dc11fcd",
-          "captured_at_utc": "2026-12-28T01:36:32.602139+00:00"
+          "sha256": "e9e87a6f8a8a678a7072636fa0c0f67db8a77d603ccf74402ac339bbf151cf33",
+          "captured_at_utc": "2026-12-30T02:09:26.039736+00:00"
         },
         {
           "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt",
-          "sha256": "ee5c3a92c546f9baaeb838c3550da92dc4fcdba7f5a27454c680e350f53f11f3",
-          "captured_at_utc": "2026-12-28T01:36:31.606576+00:00"
+          "sha256": "7b786d483497cfaf481823973518ef6ce3930d9ed0dae0ebfde50e0beec1b7d9",
+          "captured_at_utc": "2026-12-30T02:09:25.030719+00:00"
         }
       ],
-      "review_receipt_sha256": "6a93005e57d695b436d0a9e69820600910fbf6d2eca7c12875314d479cec0450"
+      "review_receipt_sha256": "7af4a143b222b3e2eddbba5f50218331bda6bc536de1dc8427d166fcee8e28c7"
     },
     {
       "page": "Global_Markets",
@@ -5285,21 +5285,21 @@
         "successor_symbol": "ROP.SW",
         "successor_isin": "CH1499059983"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:02.845730+00:00",
-      "expires_at_utc": "2027-01-04T01:37:02.845730+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:11.150974+00:00",
+      "expires_at_utc": "2027-01-06T02:10:11.150974+00:00",
       "sources": [
         {
           "url": "https://www.roche.com/media/releases/med-cor-2025-07-22",
           "sha256": "da1d817d93fd35054e8005e978ed51df5d7682c8f16dad013b8b393e1e9728b6",
-          "captured_at_utc": "2026-12-28T01:37:02.789223+00:00"
+          "captured_at_utc": "2026-12-30T02:10:11.086199+00:00"
         },
         {
           "url": "https://www.roche.com/investors/updates/inv-update-2026-03-16",
           "sha256": "c308b182fb196e01afa3ad85d812974eb9b1c18fe38f7c5c12d9f4154fc0ac92",
-          "captured_at_utc": "2026-12-28T01:37:02.845730+00:00"
+          "captured_at_utc": "2026-12-30T02:10:11.150974+00:00"
         }
       ],
-      "review_receipt_sha256": "21c927376e33b60bbbef41893b72948d6452ebca13e15ca7a6e6dcc4e3d79848"
+      "review_receipt_sha256": "992677460a5eb64203b839331f204871af95bf83c5eb169d82e61f6d0685ec8d"
     },
     {
       "page": "Mutual_Funds",
@@ -5360,21 +5360,21 @@
         "lifecycle_time_precision": "date_start_bound_not_observed_event_time",
         "successor_symbol": "ARTY.US"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:03.090651+00:00",
-      "expires_at_utc": "2027-01-04T01:37:03.090651+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:11.713124+00:00",
+      "expires_at_utc": "2027-01-06T02:10:11.713124+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312524223753/filename9.htm",
-          "sha256": "582272f68ac469229c7a77c74fcb356d969afb46aae607f88214a9efb5b7a88b",
-          "captured_at_utc": "2026-12-28T01:37:03.034939+00:00"
+          "sha256": "bd73945e56489a549af49089aec1dddf617b2acc03eec273fd3fd77bfc286cca",
+          "captured_at_utc": "2026-12-30T02:10:11.543158+00:00"
         },
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312524159938/d420147d497.htm",
-          "sha256": "e0a05cf979566c97d2967eec2d620c2505545a024e64dc343ec45098662c9e82",
-          "captured_at_utc": "2026-12-28T01:37:03.090651+00:00"
+          "sha256": "1bc0f1fcb3b43ec68e6110333a2334b4ed9720269100756c216c8d555ddd67c6",
+          "captured_at_utc": "2026-12-30T02:10:11.713124+00:00"
         }
       ],
-      "review_receipt_sha256": "057ee837f146a66b6659d98b7d3d9f76fe4bc6d987431a707d8a93e54135f323"
+      "review_receipt_sha256": "3a44fe5ff2d4b43c5f2592a34104daf597c65626bf84baef7590b21204d71c50"
     },
     {
       "page": "Mutual_Funds",
@@ -5399,21 +5399,21 @@
         "exchange_handling_date": "2021-03-23",
         "successor_symbol": "ILCG.US"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:03.398594+00:00",
-      "expires_at_utc": "2027-01-04T01:37:03.398594+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:12.625915+00:00",
+      "expires_at_utc": "2027-01-06T02:10:12.625915+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521087773/d114683d497.htm",
-          "sha256": "5fa13fb4f313a99df84fdfb014333a22f54a11d631190088a5ee34300638efa6",
-          "captured_at_utc": "2026-12-28T01:37:03.206289+00:00"
+          "sha256": "012124060c19a589d6a6b75800b5e9e1aebfdec498576a67600beee8566b77cf",
+          "captured_at_utc": "2026-12-30T02:10:11.959347+00:00"
         },
         {
           "url": "https://www.miaxglobal.com/sites/default/files/circular-files/MIAX_Pearl_Equities_PC_2021_2505.pdf",
           "sha256": "26ee5ad0e0e14bfae7ca7938bf4a0a65cd049437f75203d5496fff5ae4d0944c",
-          "captured_at_utc": "2026-12-28T01:37:03.398594+00:00"
+          "captured_at_utc": "2026-12-30T02:10:12.625915+00:00"
         }
       ],
-      "review_receipt_sha256": "c02b7a55239dfc7aa693997da3d80ba19ae84ac3d85d4a30c679c9a72db0638d"
+      "review_receipt_sha256": "d5473cf18c109358fae27cf362241e5d8ebed82e059044fe3013ac88e96fc550"
     },
     {
       "page": "Mutual_Funds",
@@ -5438,21 +5438,21 @@
         "exchange_handling_date": "2021-03-23",
         "successor_symbol": "ISCB.US"
       },
-      "reviewed_at_utc": "2026-12-28T01:37:03.398594+00:00",
-      "expires_at_utc": "2027-01-04T01:37:03.398594+00:00",
+      "reviewed_at_utc": "2026-12-30T02:10:12.625915+00:00",
+      "expires_at_utc": "2027-01-06T02:10:12.625915+00:00",
       "sources": [
         {
           "url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312521087773/d114683d497.htm",
-          "sha256": "5fa13fb4f313a99df84fdfb014333a22f54a11d631190088a5ee34300638efa6",
-          "captured_at_utc": "2026-12-28T01:37:03.206289+00:00"
+          "sha256": "012124060c19a589d6a6b75800b5e9e1aebfdec498576a67600beee8566b77cf",
+          "captured_at_utc": "2026-12-30T02:10:11.959347+00:00"
         },
         {
           "url": "https://www.miaxglobal.com/sites/default/files/circular-files/MIAX_Pearl_Equities_PC_2021_2505.pdf",
           "sha256": "26ee5ad0e0e14bfae7ca7938bf4a0a65cd049437f75203d5496fff5ae4d0944c",
-          "captured_at_utc": "2026-12-28T01:37:03.398594+00:00"
+          "captured_at_utc": "2026-12-30T02:10:12.625915+00:00"
         }
       ],
-      "review_receipt_sha256": "cdf39ba6c88dcd630bf1063762adf80ea679703ab1f2b5cd90c22691e7ae2a99"
+      "review_receipt_sha256": "5b2299a3b339abfea01c489121cd59e48deaa1677be8f27656976fb8cd367f2e"
     }
   ]
 }
