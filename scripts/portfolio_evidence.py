@@ -31,6 +31,16 @@ Always: the report (counts and statistics only) as JSON at --out. Symbols never 
 
 SWITCH: repository Variable TFB_PORTFOLIO_EVIDENCE=off reads nothing (default on).
 
+v1.0.5 (2026-12-31)  A report is unreadable when it is not JSON, not when BigQuery's default number mode refuses one
+                     of its numbers. The check of a committed run's report read it with SAFE.PARSE_JSON(report), whose
+                     default mode, exact, is an error on a number it cannot keep without loss of precision. The report
+                     of 29 Dec carries one number that it refuses, a return of -4.132965 (read on the archive on
+                     31 Dec: exact refuses it, round reads it as -4.1329650000000004), so the runs of 30 and 31 Dec
+                     stopped with "a committed run's report is unreadable" before anything was computed or written,
+                     and every later run would have. The check now reads with wide_number_mode => 'round'. Nothing
+                     else changes: the decision claim is taken from the stored text as before (JSON_QUERY), text that
+                     is not JSON is refused in either mode and still stops, a claim without a readable clock still
+                     stops, and no stored row, report or digest is written again.
 v1.0.4 (2026-12-19)  The registered vetoes, as ChatGPT ruled on 19 Dec and the config's dated 1.0.2 amendment records:
                      the scenario matrix (optimistic D0/D0, pessimistic D2/D2 and the adverse veto C-3 D2 against C-2
                      D0, each an independent replay against C-3's own matched book under its C-3 scenario, each held to
@@ -151,7 +161,7 @@ import archive_symbol_deep as asd    # same folder: table and load helpers
 import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: schema helper, env, where()
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
@@ -992,10 +1002,13 @@ def check_decision_origin(decisions: Sequence[Dict[str, Any]], runs: Sequence[Di
 def sql_decision_claims(p: str, d: str) -> str:
     """Every committed run with the decision value its report carries, as JSON text so a blank or non-string value is
     seen as such, and whether the report itself parses (R2 of the reviews of a1859e8b and 4006fb6b). Every row, so a
-    duplicate run of any content is seen."""
+    duplicate run of any content is seen. 1.0.5: the parse is in round mode, for this check only - the default, exact,
+    refuses a report that is JSON when it cannot keep one of its numbers without loss of precision (-4.132965 is one
+    it refused). The claim is read from the stored text, not from the parsed value, so nothing of it is rounded."""
     return (f"SELECT run, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', decided_at, 'UTC') AS decided_at, "
             f"JSON_QUERY(report, '{CLAIM_PATH}') AS decision_claim_json, "
-            f"SAFE.PARSE_JSON(report) IS NULL AS report_unreadable FROM `{p}.{d}.{T_RUNS}`")
+            f"SAFE.PARSE_JSON(report, wide_number_mode => 'round') IS NULL AS report_unreadable "
+            f"FROM `{p}.{d}.{T_RUNS}`")
 
 
 def decision_lock(forms: Sequence[Tuple[str, Optional[str]]], cal: "Calendar") -> Optional[_dt.datetime]:
