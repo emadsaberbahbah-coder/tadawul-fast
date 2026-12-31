@@ -1083,9 +1083,84 @@ def test_a_decision_record_and_its_originating_run_must_agree(decisions, runs, s
 def test_the_decision_claims_are_read_from_the_committed_reports():
     sql = pe.sql_decision_claims("p", "d")
     assert f"`p.d.{pe.T_RUNS}`" in sql and f"JSON_QUERY(report, '{pe.CLAIM_PATH}') AS decision_claim_json" in sql
-    assert "SAFE.PARSE_JSON(report) IS NULL AS report_unreadable" in sql and "decided_at" in sql
+    assert "SAFE.PARSE_JSON(report, wide_number_mode => 'round') IS NULL AS report_unreadable" in sql   # 1.0.5
+    assert "decided_at" in sql
     assert "WHERE" not in sql                                                  # every run row, duplicates included
     assert pe.CLAIM_PATH == "$.periods.forward.audit.decision_recorded_at"
+
+
+# --------------------------------------------------------------------------- 1.0.5 a number is not an unreadable report
+# The runs of 30 and 31 Dec 2026 stopped with "a committed run's report is unreadable": the archive query read the
+# reports in BigQuery's default number mode (exact), an error on a number it cannot keep without loss of precision,
+# and the report of 29 Dec carries one that it refuses, -4.132965 (read on the archive on 31 Dec: exact refuses it,
+# round reads it as -4.1329650000000004, and text that is not JSON is refused in both modes).
+OFFENDING = "-4.132965"                                                        # the literal itself; nothing else is kept
+
+
+def _report(audit=None, number=OFFENDING):
+    """A committed report's text as the archive stores it: compact JSON holding the number, synthetic otherwise."""
+    forward = {"held": "forward record held"} if audit is None else {"audit": audit}
+    text = json.dumps({"periods": {"forward": forward, "history": {"arms": {"c2": {"return_stress_pct": 0}}}}},
+                      sort_keys=True, separators=(",", ":"))
+    assert text.count('"return_stress_pct":0') == 1
+    return text.replace('"return_stress_pct":0', '"return_stress_pct":' + number)
+
+
+def test_the_readability_check_and_nothing_else_reads_in_round_mode():
+    sql = pe.sql_decision_claims("p", "d")
+    assert sql.count("PARSE_JSON") == 1 and sql.count("wide_number_mode") == 1          # one parse, the check
+    assert "SAFE.PARSE_JSON(report, wide_number_mode => 'round') IS NULL AS report_unreadable" in sql
+    assert "SAFE.PARSE_JSON(report) IS NULL" not in sql                                 # the exact mode is gone from it
+    assert f"JSON_QUERY(report, '{pe.CLAIM_PATH}') AS decision_claim_json" in sql        # the claim: the stored text
+    assert "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', decided_at, 'UTC') AS decided_at" in sql
+    assert sql.startswith("SELECT run, ") and sql.endswith(f"FROM `p.d.{pe.T_RUNS}`") and "WHERE" not in sql
+    source = (ROOT / "scripts" / "portfolio_evidence.py").read_text(encoding="utf-8")
+    in_code = [ln.strip() for ln in source.splitlines() if "PARSE_JSON" in ln and ln.lstrip().startswith('f"')]
+    assert in_code == ["f\"SAFE.PARSE_JSON(report, wide_number_mode => 'round') IS NULL AS report_unreadable \""]
+
+
+def test_the_offending_number_is_json_and_its_report_is_read():
+    assert json.dumps(json.loads(OFFENDING)) == OFFENDING                      # ordinary JSON: it comes back as written
+    assert "%.17g" % float(OFFENDING) == "-4.1329650000000004"                 # at 17 digits: the round mode's reading
+    held, at = _report(), "2029-01-09T22:00:00.000000Z"
+    assert json.loads(held)["periods"]["history"]["arms"]["c2"]["return_stress_pct"] == -4.132965
+    assert OFFENDING in held and hashlib.sha256(held.encode()).hexdigest() == hashlib.sha256(_report().encode()).hexdigest()
+    # a report without a decision: the row as the archive query projects it, and the row carrying the whole report
+    projected = {"run": "pe-20290110T220000Z-0123abce", "decided_at": "2029-01-10T22:00:00.000000Z",
+                 "decision_claim_json": None, "report_unreadable": False}
+    whole = {"run": projected["run"], "decided_at": projected["decided_at"], "report": held}
+    assert pe._claimed(projected) is None and pe._claimed(whole) is None
+    pe.check_decision_origin([], [projected]), pe.check_decision_origin([], [whole])
+    pe.check_decision_origin([], [projected, whole])                           # one run, read twice, says the same
+    # a report with a decision and the number: the claim is the clock, whichever way the row is read
+    deciding = _report({"decision_recorded_at": at})
+    both = [{"run": "pe-20290109T220000Z-0123abcd", "decided_at": at, "report": deciding}, _claim()]
+    assert [pe._claimed(r) for r in both] == [at, at]
+    pe.check_decision_origin([_record()], both)
+    with pytest.raises(pe.Stop, match="record is missing"):                    # the guard itself is as it was
+        pe.check_decision_origin([], both[:1])
+
+
+@pytest.mark.parametrize("row,stops", [
+    ({"run": "r", "decided_at": "x", "decision_claim_json": None, "report_unreadable": True}, "unreadable"),
+    ({"run": "r", "decided_at": "x", "decision_claim_json": None, "report_unreadable": "true"}, "unreadable"),
+    ({"run": "r", "decided_at": "x", "report": _report()[:-1]}, "unreadable"),                    # cut short
+    ({"run": "r", "decided_at": "x", "report": _report(number="-4.132965.1")}, "unreadable"),     # not a number
+    ({"run": "r", "decided_at": "x", "report": _report(number="NaN")[:-2]}, "unreadable"),
+    ({"run": "r", "decided_at": "x", "report": "[]"}, "unreadable"),                              # JSON, not a report
+    ({"run": "r", "decided_at": "x", "decision_claim_json": '"2029-01-09T22:00', "report_unreadable": False},
+     "unreadable"),
+    ({"run": "r", "decided_at": "x", "report": _report({"decision_recorded_at": "never"})}, "readable clock"),
+    ({"run": "r", "decided_at": "x", "report": _report({"decision_recorded_at": ""})}, "readable clock"),
+    ({"run": "r", "decided_at": "x", "report": _report({"decision_recorded_at": -4.132965})}, "readable clock"),
+    ({"run": "r", "decided_at": "x", "decision_claim_json": OFFENDING, "report_unreadable": False},
+     "readable clock"),
+    ({"run": "r", "decided_at": "x", "decision_claim_json": '"2029-13-41T22:00:00Z"', "report_unreadable": False},
+     "readable clock"),
+])
+def test_what_is_not_json_or_not_a_clock_still_stops(row, stops):
+    with pytest.raises(pe.Stop, match=stops):
+        pe.check_decision_origin([], [row])
 
 
 def test_ownership_first_frozen_after_the_lock_never_decides_and_is_counted():
