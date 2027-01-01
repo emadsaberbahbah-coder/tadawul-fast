@@ -1,4 +1,4 @@
-# Commit sheet — plan-ledger backup verifier 1.0.0 and plan-ledger archive 1.0.0 (1 Jan 2027, revised after the review of 6dee7951)
+# Commit sheet — plan-ledger backup verifier 1.0.0 and plan-ledger archive 1.0.0 (1 Jan 2027, revised after the reviews of 6dee7951 and 9cd7e2f8)
 
 ## Why
 
@@ -10,7 +10,7 @@ The nightly workbook backup exports the whole workbook, and a monthly copy is ke
 
 The rows of 8 December leave the live tab after 7 January.
 
-ChatGPT's review of 1 Jan approved one pull request with two isolated parts: a read-only verifier for the January monthly backup, and a separately disabled writer for a ledger table of its own. Its review of the first head (6dee7951) held the pull request: synthetic changes of a backup passed the verifier against unchanged evidence. This sheet describes the revised head. "What the review found" below lists each finding and how it is closed.
+ChatGPT's review of 1 Jan approved one pull request with two isolated parts: a read-only verifier for the January monthly backup, and a separately disabled writer for a ledger table of its own. Its review of the first head (6dee7951) held the pull request: synthetic changes of a backup passed the verifier against unchanged evidence. Its review of the second head (9cd7e2f8) found those six closed and held it again for three gaps: the class of a receipt, the receipt side of the comparison, and the completeness of the archive. This sheet describes the third head. "What the reviews found" below lists each finding and how it is closed.
 
 ## The shared rule — `scripts/plan_ledger_shape.py` 1.0.0 (pure)
 
@@ -26,6 +26,7 @@ What a row of the ledger may hold, exactly. No file, no network, no clock, no im
 - A DIAGNOSTIC row has its entry, no quantity, amount or risk, waits for nothing, and its labels begin with the technical-day label.
 - A cell is text, a number or nothing. A date cell, a truth value and a cell that reads as a spreadsheet error are faults.
 - A plan date never stands under a later one: the plan writes a new day's rows under the rows of the days before.
+- A day is cut once: all its rows hold one cut time, one source render and one cut quality. No two rows hold the same plan date, kind and symbol.
 
 These rules are a floor: they are the ones that held in every version of the Daily Plan since November 2026. Its ledger writer was read as of 30 November and of 8, 16 and 24 December to confirm that.
 
@@ -51,10 +52,10 @@ Not pinned yet: the store's version number and the head revision. They are known
 **The verification.** Steps 1 and 2 stop the run. From step 3 on every check runs and every fault is listed.
 1. **The object.** The listing is read to its last page, and a listing the store calls incomplete is refused. Exactly one file has the pinned name, and it is the pinned object by id, size, times, version and head revision. Another object is not downloaded.
 2. **The bytes.** Read once and never past the pinned size. Size and SHA-256 are the pinned ones. Other bytes are not opened as a workbook.
-3. **The tab, read twice.** Once without the workbook library, row by row of the tab's own part: every row numbered once and in order, every cell placed once and in order. Once with the library, every row, whatever size the sheet declares. Then: the 29 headings, no formula, no error cell, no cell the reader warned about, no row after an empty row, no value beyond the 29 columns, every row in the ledger's form, no plan date under a later one, the pinned plan dates, the pinned 516 rows and the pinned diagnostic row.
+3. **The tab, read twice.** Once without the workbook library, row by row of the tab's own part: every row numbered once and in order, every cell placed once and in order. Once with the library, every row, whatever size the sheet declares. Then: the 29 headings, no formula, no error cell, no warning that is not on the list of harmless ones, no row after an empty row, no value beyond the 29 columns, every row in the ledger's form, no plan date under a later one, one cut and no repeated key per plan date, the pinned plan dates, the pinned 516 rows and the pinned diagnostic row.
 4. **The pinned day.** 8 December holds 20 rows, one of them a pick.
-5. **The plan table.** The backup's pick and pipeline rows are exactly the 515 keys of the pinned snapshot, on both sides, none twice. The cells as written are compared: cut time, cut quality and currency as text; rank and quantity exactly; entry, zone and stop by the plan's own rule for a number the workbook shows; labels by digest.
-6. **The receipts.** Each of the five sessions has exactly one receipt body that both expected seals name. The backup's rows of the day are the rows that body froze at the cut, in their order, in all 24 columns that no later run writes. All five must reconcile, with 57 rows.
+5. **The plan table.** The backup's pick and pipeline rows are exactly the 515 keys of the pinned snapshot, on both sides, none twice. The cells as written are compared: cut time, cut quality and currency as text; rank and quantity exactly; entry, zone and stop by the plan's own rule for a number the workbook shows; labels by digest. The table's side is read as strictly: a value that is not an INTEGER or a FLOAT as BigQuery answers it differs.
+6. **The receipts.** Each of the five sessions has exactly one receipt body that both expected seals name. That body says the pinned class and the pinned kind itself, exactly: `rehearsal` and `economic`. A missing class, any other class and a decision of record are all faults. Its layout is checked inside BigQuery before a cell is compared: 28 headings, each the ledger's own and compared by itself, and rows of 28 cells that are all JSON strings. The backup's rows of the day are the rows that body froze at the cut, in their order, in all 24 columns that no later run writes. A number is compared only when both cells are plain numbers as written: no comma, no leading zero, no blank. All five must reconcile, with 57 rows.
 
 No forgiving reader is used anywhere. The plan table's own parser is no longer imported: it reads `12.75x` as 12.75 and fills a missing currency with a guess.
 
@@ -63,14 +64,18 @@ No forgiving reader is used anywhere. The plan table's own parser is no longer i
 - Text is compared without the blanks around it, because both second records keep it that way. A number cell and a text cell that hold the same number are the same.
 - Last Price and Filled are written by later runs. Nothing verifies them on any day. The same holds for Status, Status Reason and Status At.
 - The one diagnostic row has no second record. It is shown to be in form and counted.
+- The same number written with one more zero after the point (12.5 and 12.50) is the same number, on both sides, in the columns compared by what the workbook shows. Rank and quantity are compared exactly.
 - The receipts are taken as sealed, not as proved.
 - Nothing is verified until the script has run.
 
 **Safety.**
 - The store is reached through a session that refuses every method but GET. Signing in is the auth library's own request to the token service.
 - BigQuery is asked two SELECTs through `evidence_board.bq_query`, which refuses anything else. That helper asks a SELECT again after a passing fault, twice at most; nothing else is tried again.
-- No name, no label and no protected cell leaves BigQuery as text. Keys and those cells come as SHA-256.
-- Whatever the workbook library says while it opens and reads is caught and counted, never printed.
+- No name, no label and no protected cell leaves BigQuery as text. Keys and those cells come as SHA-256. Of a receipt body nothing leaves as text but plain numbers: its cut rows are returned only when its layout is the ledger's, and then a cell in a number's place that is not a plain number comes as SHA-256 too. That holds for a sealed body and for an abandoned one.
+- Whatever is said while the workbook is opened and read is caught and counted, never printed. Only what stands on an explicit list is a note:
+  - four texts of the library about a file's dress, matched whole and in the library's own category: no default style, no stylesheet, one of its nine named sheet extensions not supported, a conditional-formatting rule discarded;
+  - the interpreter's ResourceWarning: its notice that this process left a file or a connection of its own to the collector. It is raised wherever the program happens to be and says nothing about the workbook. The library raises none.
+- Every other warning, of any category, withholds the verification. The log names its category and the place it was raised at, never its text. The library is loaded before the recording starts.
 - The workbook is not opened. No folder, file, tab, table or artifact is created, and `_Run_Log` gets no line. The restore-test entry point is not used.
 - The log holds counts and digests only. It does not count the five columns a later run writes.
 - Exit codes: 0 = the act asked for was done and every check of it passed; 1 = at least one did not; 2 = it could not be read, or the act is refused.
@@ -90,7 +95,7 @@ A table of its own, `plan_ledger_snapshots`, for the ledger as a whole. The gene
 - it stores a tab as a page, with no check of its headings or rows;
 - its tab list also drives the coherent snapshot and the completion records of other jobs.
 
-**Taken only when whole.** The tab is read twice: once as the cells are stored and once as they are valued. The two reads must be the same grid, cell for cell. Then the tab holds no formula and did not change between the reads. After that the same rules as the verifier's apply: the 29 headings, no row after an empty row, no value beyond the 29 columns, every row in the ledger's form.
+**Taken only when whole.** The tab is read twice: once as the cells are stored and once as they are valued. The two reads must be the same grid, cell for cell and type for type: a truth value is not the number 1, and a whole number is not a number with a fraction. Then the tab holds no formula and did not change between the reads. After that the same rules as the verifier's apply: the 29 headings, no row after an empty row, no value beyond the 29 columns, every row in the ledger's form, no plan date under a later one, one cut and no repeated key per plan date.
 
 **A snapshot** is every row with its 29 cells as written, its sheet row, the cut and status times as the plan wrote them, the capture time, a digest of the row and a digest of the whole snapshot.
 
@@ -103,16 +108,30 @@ A table of its own, `plan_ledger_snapshots`, for the ledger as a whole. The gene
 **One load, and a complete read-back.**
 - The load job's name is the snapshot's whole digest. BigQuery takes a job name once, so two runs that overlap cannot both append the same snapshot.
 - Before the load the table is asked what it holds of this snapshot, and after it again. One SELECT returns one row, always.
-- The answer must show: the rows counted, and every one declaring that count; the sheet rows exactly 2, 3, … with none twice; one capture id, one capture time and one run (after this run's own load: this run's); the capture date equal to the date of the capture time; every row with 29 cells and its digest rebuilt from its stored cells; the plan date, cut time, kind and status time of every row equal to its own cells; and the snapshot's digest over the row digests in sheet order.
-- An answer that is missing or malformed stops the run.
+- The answer must show: the rows counted, and every one declaring that count; the sheet rows exactly 2, 3, … with none twice; every row naming its capture; one capture id, one capture time and one run; the capture id being the one its stored capture time and its stored run give (after this run's own load: this run's capture); the capture date equal to the date of the capture time; every row with 29 cells and its digest rebuilt from its stored cells; the plan date, cut time, kind and status time of every row equal to its own cells; and the snapshot's digest over the row digests in sheet order.
+- An answer that is missing, malformed or not coherent stops the run. "No row of this snapshot" is believed only when every count is zero and every value is null.
 - A snapshot the table already holds counts as archived only when it reads back whole in all of this. One that does not is a fault, and nothing is loaded over it.
 - A load that fails or gives no answer is not tried again.
 
 **Off.** Without `--write`, or with `TFB_PLAN_LEDGER_ARCHIVE` other than `on` (the default is off), nothing is created or loaded. With both and no private dataset, the write is refused. No workflow calls the script, names the switch or names the dataset, and the frozen operating registry knows none of them. Turning the writer on is a separate reviewed change.
 
-## What the review found, and how each finding is closed
+## What the reviews found, and how each finding is closed
 
-| Finding of the review of 6dee7951 | Closed by |
+| Finding of the review of 9cd7e2f8 | Closed by |
+|---|---|
+| P1-1. Every class other than of record was read as rehearsal: a missing class and an invalid one were VERIFIED | The pin names the class and the kind of the document (`rehearsal`, `economic`) and must agree with the row kind. BigQuery answers whether the body says exactly those. Missing, invalid, another case, a list, a decision of record, a technical day: each is a fault. |
+| P1-2. The receipt side forgave: `4,0` for 40, `1,2.5` for 12.5, `01` for 1, a JSON object read as an empty cell, 27 headings that joined to the same text | Each is a test. Headings are compared one by one inside BigQuery; a cell that is no JSON string is counted there; a number is compared only when both sides are plain numbers as written. |
+| P1-2. A layout must never carry protected text out through a number's place | The cut rows are returned only when the layout is the ledger's, for sealed and abandoned bodies alike, and a cell in a number's place that is not a plain number is returned as SHA-256. The query was run on BigQuery against eighteen invented bodies; its answers are recorded in a test. |
+| P1-3. A repeated first pick was archived; two cut times on one plan date were archived | The shared rule between rows. Both are NOT TAKEN, and the verifier applies the same rule to the backup. |
+| P1-3. A truth value on the first read and the number 1 on the second were archived | The two reads are compared cell for cell and type for type. |
+| P1-3. An answer of no rows with one capture and three distinct rows let the load proceed | Believed only when every count is zero and every value is null. Otherwise the run stops and nothing is loaded. |
+| P1-3. A stored snapshot under the capture id INVALID was accepted as whole | The stored capture id must be the one its stored capture time and its stored run give, before a load and after it. A row that names no capture is counted. |
+| Q2. Every warning without the cell prefix was classified as harmless | The explicit list above. The extension text names the library's own nine extension names and no other word. |
+
+An unclosed workbook of one test reached the collector inside a later test's read and was recorded there as a ResourceWarning: once in the first runs, and in 299 of 300 runs of a loop on a frozen copy. That test now closes what it opens, and the category is on the list for the reason given above.
+
+
+| Finding of the review of 6dee7951 (closed at 9cd7e2f8) | Closed by |
 |---|---|
 | P1-1. The verifier kept reading after an identity fault and after a byte fault | Identity fault: stop before the download. Byte fault: stop before the workbook is opened. Tests count the requests: one listing, no download, no query. |
 | P1-1. Listing | Read to its last page; `incompleteSearch` refused; a listing that does not end in 20 pages refused. |
@@ -140,20 +159,22 @@ The two findings of the automated review on the first head are covered by the sa
 - The five sessions: one receipt body each, its digest its own, two seals on it, 57 rows together, every text cell hashed inside BigQuery. The verifier's two SELECTs were run as they are written.
 - The 57 rows agree with the plan table on every compared field. So the two existing records agree with each other; the backup is the third, and it has not been read.
 - The digests that Python computes equal BigQuery's: a key, a label with a middle dot, an empty cell, and a row with Arabic letters, quotes and a backslash.
-- The writer's read-back SELECT was run on invented rows: a whole capture, a damaged one and none. BigQuery's three answers equal the test model's.
+- The writer's read-back SELECT was run on invented rows: a whole capture, a damaged one, one with rows that name no capture, one under an id no capture has, two captures together, one without a run, and none. BigQuery's seven answers equal the test model's.
+- The receipts query of this head was run on the real table, counts only: five bodies, each saying the pinned session, class, kind, plan date and a cut; 28 headings, none off; no row and no cell off; 57 rows returned in all, every hashed cell 64 hex digits, every other cell a plain number or empty, the four later columns blank.
+- The backup run that made the pinned file also opened those very bytes with the same library version and read every row of every tab. Its log holds no warning of the library.
 - The numbers of the 57 receipt rows are all written plainly, with no leading zero.
 
-**A check of the checker, outside the tests.** Every single cell of a synthetic backup was changed, in up to six ways each, against unchanged evidence. The only changes that still passed were the ones listed under "What a pass does not show". Rows removed, added, repeated, renamed, moved to another day or put out of order were all NOT VERIFIED.
+**A check of the checker, outside the tests.** Every single cell of a synthetic backup was changed, in up to six ways each, against unchanged evidence. The only changes that still passed were the ones listed under "What a pass does not show". Rows removed, added, repeated, renamed, moved to another day or put out of order were all NOT VERIFIED. On the receipt side, every cell of a sealed receipt was changed against an unchanged workbook, 1,368 changes in all. The 16 that still passed are the same number with one more zero after the point.
 
 ## Tests
 
-- `tests/test_plan_ledger_shape.py`: 78 cases.
-- `tests/test_plan_ledger_backup_verify.py`: 117 cases. 16 of them open a workbook file and need openpyxl.
-- `tests/test_plan_ledger_archive.py`: 42 cases.
+- `tests/test_plan_ledger_shape.py`: 79 cases.
+- `tests/test_plan_ledger_backup_verify.py`: 131 cases. 17 of them open a workbook file and need openpyxl.
+- `tests/test_plan_ledger_archive.py`: 44 cases.
 - Every symbol, price and label in them is invented.
 
 `ci.yml` 1.1.241:
-- the three files run in the lean job, where the 16 openpyxl cases skip;
+- the three files run in the lean job, where the 17 openpyxl cases skip;
 - one new step of the blocking data-engine job runs the verifier's file again with openpyxl installed.
 
 No other step changes.

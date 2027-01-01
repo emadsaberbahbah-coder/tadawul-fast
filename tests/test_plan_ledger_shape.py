@@ -133,6 +133,28 @@ def test_s05b_a_plan_date_never_stands_under_a_later_one():
     assert S.order_faults(days("2026-12-08", "8 Dec", "2026-12-09") + [row("PIPELINE")[:-1]]) == []      # a row without its plan date is a fault of its form
 
 
+def test_s05c_a_day_is_cut_once_and_no_row_repeats_another():
+    pick, other, queue = row("PICK"), row("PIPELINE"), row("PIPELINE", Symbol="ZZC.XX", Rank="3")
+    later = lambda r: [v.replace("2026-12-08", "2026-12-09") if isinstance(v, str) else v for v in r]  # noqa: E731 - the same row on the next day
+    assert S.grid_faults([]) == [] and S.grid_faults([pick, other, queue, later(pick), later(other)]) == []
+    assert S.grid_faults([pick, list(pick), other]) == ["1 row(s) repeat the plan date, the kind and the symbol of another row"]       # the first pick once more
+    assert S.grid_faults([pick, list(pick), list(pick), other, list(other)]) == ["3 row(s) repeat the plan date, the kind and the symbol of another row"]
+    assert S.grid_faults([pick, row("PIPELINE", Symbol="ZZA.XX")]) == []                           # the same symbol under another kind is another key
+    assert S.grid_faults([pick, row("PICK", Rank="2", Entry="13", Name="Another name")]) == ["1 row(s) repeat the plan date, the kind and the symbol of another row"]
+    for column, value in (("Cut At (Riyadh)", "2026-12-08 09:15"), ("Source Render", "2026-12-08 09:12"), ("Source Render", None), ("Cut Quality", "UNVERIFIED")):
+        recut = row("PIPELINE", Symbol="ZZC.XX", **{column: value})
+        assert S.grid_faults([pick, other, recut]) == ["1 plan date(s) hold more than one cut time, source render or cut quality"], column
+        assert S.grid_faults([pick, other, recut, later(pick), later(other)]) == ["1 plan date(s) hold more than one cut time, source render or cut quality"]
+        assert S.grid_faults([pick, recut, later(pick), later(recut)]) == ["2 plan date(s) hold more than one cut time, source render or cut quality"]
+    bare = lambda r, v: r[:COL["Source Render"]] + [v] + r[COL["Source Render"] + 1:]              # noqa: E731
+    assert S.grid_faults([bare(pick, None), bare(other, ""), bare(queue, None)]) == []              # no source render is one value, as an empty text or as no cell
+    assert S.grid_faults([bare(pick, None), bare(queue, "  ")]) == ["1 plan date(s) hold more than one cut time, source render or cut quality"]      # blanks are not empty
+    both = S.grid_faults([pick, list(pick), row("PIPELINE", **{"Cut Quality": "UNVERIFIED"})])
+    assert both == ["1 row(s) repeat the plan date, the kind and the symbol of another row", "1 plan date(s) hold more than one cut time, source render or cut quality"]
+    assert S.grid_faults([pick, row("PICK", **{"Plan Date": "8 Dec"}), row("PICK", **{"Plan Date": "8 Dec"}), pick[:-1], pick[:-1]]) == []    # a row without its plan date is a fault of its form
+    assert not any(word in " ".join(both) for word in ("ZZA", "2026", "07:34", "VERIFIED", "PICK"))  # counts, and no value
+
+
 def test_s06_faults_are_counted_by_column_and_name_no_value():
     rows = [row("PICK"), row("PIPELINE", Entry="12.75x", Rank="1.9"), row("PIPELINE", Entry="secret 99.125"), row(S.DIAGNOSTIC), row("PIPELINE")[:-1]]
     faults, by_column = S.form_faults(rows)

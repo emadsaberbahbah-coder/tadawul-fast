@@ -48,6 +48,8 @@ record of the plan table and of the decision receipts shows it)
     cell is taken too, by the same rule.
     The rows stand in the order the plan writes them: a new day's rows under
     the rows of the days before, so a plan date never stands under a later one.
+    A day is cut once: all its rows hold one cut time, one source render and
+    one cut quality, and no two rows hold the same plan date, kind and symbol.
     These rules are a floor, not the whole of what the plan writes: they are
     the ones that held in every version of the Daily Plan since November 2026
     (its ledger writer was read as of 30 November and of 8, 16 and 24 December).
@@ -216,6 +218,24 @@ def order_faults(rows: Sequence[Sequence[Any]]) -> List[str]:
         back += day < latest
         latest = max(latest, day)
     return ["%d row(s) stand under a later plan date" % back] if back else []
+
+
+def grid_faults(rows: Sequence[Sequence[Any]]) -> List[str]:
+    """PURE: what must hold between rows. A day is cut once - one cut time, one source render and one cut quality on all its rows -
+    and no two rows hold the same plan date, kind and symbol. It names counts only."""
+    keys: Dict[Tuple[Any, Any, Any], int] = {}
+    cuts: Dict[str, set] = {}
+    for r in rows:
+        day = r[COL["Plan Date"]] if len(r) == WIDTH else None
+        if not is_day(day):
+            continue                                                # counted as a fault of its form
+        key = (day, r[COL["Kind"]], r[COL["Symbol"]])
+        keys[key] = keys.get(key, 0) + 1
+        cuts.setdefault(day, set()).add(tuple("" if blank(r[COL[name]]) else r[COL[name]] for name in ("Cut At (Riyadh)", "Source Render", "Cut Quality")))
+    twice = sum(n - 1 for n in keys.values() if n > 1)
+    split = sum(1 for cut in cuts.values() if len(cut) > 1)
+    return (["%d row(s) repeat the plan date, the kind and the symbol of another row" % twice] if twice else []) + \
+        (["%d plan date(s) hold more than one cut time, source render or cut quality" % split] if split else [])
 
 
 def form_faults(rows: Sequence[Sequence[Any]]) -> Tuple[List[str], Dict[str, int]]:

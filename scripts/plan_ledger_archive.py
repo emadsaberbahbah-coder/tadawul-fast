@@ -20,15 +20,19 @@ WHY
 WHAT
     Two reads of the hidden ledger tab (the read-only scope of the archive's own
     session): once as the cells are stored - a formula as its formula - and once
-    as they are valued. The two must be the same grid, cell for cell: then the
-    tab holds no formula and did not change between the reads.
+    as they are valued. The two must be the same grid, cell for cell, each cell
+    the same value of the same type (a truth value is not the number 1): then
+    the tab holds no formula and did not change between the reads.
     It is taken only when it is whole, by the rules the backup verifier also
     applies (scripts/plan_ledger_shape.py; neither script imports the other):
       - exactly the ledger's 29 headings;
       - no row after an empty row and no value beyond the 29 columns;
       - every row in the ledger's form: exact dates and clocks, whole ranks and
         quantities, plain numbers, a known kind, a symbol, no cell that reads
-        as a spreadsheet error; and no plan date under a later one.
+        as a spreadsheet error;
+      - between the rows: no plan date under a later one; one cut per plan
+        date - one cut time, one source render, one cut quality; and no two
+        rows with the same plan date, kind and symbol.
     A snapshot is every row with its 29 cells as written (text as text, a
     number in its shortest exact form), its sheet row, the cut and status
     stamps as the plan wrote them, the capture time, a digest of the row and a
@@ -58,17 +62,21 @@ THE WRITER IS OFF
     holds of this snapshot, and after it again. The answer must be complete:
       - the rows counted, and every one declaring that count;
       - the sheet rows exactly 2, 3, ... with none twice and none missing;
-      - one capture: one capture id, one capture time, one run - after this
-        run's own load: this run's;
+      - one capture: every row names it - one capture id, one capture time,
+        one run; the capture id is the one its stored capture time and its
+        stored run give; and after this run's own load the capture is this
+        run's;
       - the capture date equal to the date of the capture time;
       - every row with 29 cells, and its digest rebuilt from its stored cells;
       - the plan date, the cut time, the kind and the status time of every row
         equal to its own cells;
       - the digest of the row digests, in sheet order, equal to the snapshot's.
-    An answer that is missing or malformed stops the run. A snapshot the table
-    already holds counts as archived only when it reads back whole in all of
-    this; one that does not is a fault, and nothing is loaded over it. A load
-    that fails or gives no answer is not tried again.
+    An answer that is missing, malformed or not coherent stops the run: "no
+    row of this snapshot" is believed only when every count is zero and every
+    value is null. A snapshot the table already holds counts as archived only
+    when it reads back whole in all of this; one that does not is a fault, and
+    nothing is loaded over it. A load that fails or gives no answer is not
+    tried again.
 
 SAFETY
     Table plan_ledger_snapshots is read by no producer, no plan and no page. It
@@ -117,7 +125,8 @@ SEP = "\x1f"                                                    # joins a row's 
 RENDERS = ("FORMULA", "UNFORMATTED_VALUE")                      # a cell as it is stored, and as it is valued
 _NAME = re.compile(r"[A-Za-z0-9_]{1,1024}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-COUNTS = ("n", "captures", "stamps", "runs", "dates_off", "declared_off", "distinct_rows", "odd", "bad", "projected_off")
+COUNTS = ("n", "captures", "stamps", "runs", "unnamed", "dates_off", "declared_off", "distinct_rows", "odd", "bad", "projected_off")
+VALUES = ("capture_id", "captured_micros", "run_id", "first_row", "last_row", "d")      # null when the table holds no row of the snapshot
 SCHEMA: List[Dict[str, str]] = [
     {"name": "snapshot_date", "type": "DATE", "mode": "REQUIRED", "description": "UTC calendar date of the capture (one partition per day)"},
     {"name": "captured_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "when the ledger tab had been read twice"},
@@ -201,12 +210,19 @@ def read_grid(session: Any, sid: str, tab: str, render: str) -> List[List[Any]]:
     return list((resp.json() or {}).get("values") or [])
 
 
+def same_grid(a: Sequence[Sequence[Any]], b: Sequence[Sequence[Any]]) -> bool:
+    """PURE: are the two reads the same grid - every cell the same value OF THE SAME TYPE? In Python True == 1 and 1 == 1.0; here a
+    truth value, a whole number and a number with a fraction are three different cells."""
+    a, b = [list(r) for r in a], [list(r) for r in b]
+    return len(a) == len(b) and all(len(x) == len(y) and all(type(p) is type(q) and p == q for p, q in zip(x, y)) for x, y in zip(a, b))
+
+
 def check_grid(stored: Sequence[Sequence[Any]], valued: Sequence[Sequence[Any]]) -> Tuple[List[Tuple[int, List[str]]], List[str], Dict[str, int]]:
     """PURE: ([(sheet row, 29 cells as written)], faults, counts). `stored` and `valued` are the two reads. A fault names columns
     and counts only."""
     counts = {"rows": 0, "picks": 0, "pipeline": 0, "diagnostic": 0}
-    if [list(r) for r in stored] != [list(r) for r in valued]:
-        return [], ["the tab as stored and the tab as valued are not the same grid: it holds a formula, or it changed between the two reads"], counts
+    if not same_grid(stored, valued):
+        return [], ["the tab as stored and the tab as valued are not the same grid, cell for cell and type for type: it holds a formula, or it changed between the two reads"], counts
     grid = [list(r) for r in valued]
     head = list(grid[0]) if grid else []
     while head and S.blank(head[-1]):
@@ -231,7 +247,7 @@ def check_grid(stored: Sequence[Sequence[Any]], valued: Sequence[Sequence[Any]])
         faults.append("%d row(s) hold a value beyond the %d columns" % (wide, WIDTH))
     if len(rows) > MAX_ROWS:
         faults.append("%d row(s) stand beyond the %d a ledger can hold" % (len(rows) - MAX_ROWS, MAX_ROWS))
-    faults += S.form_faults([c for _n, c in rows])[0] + S.order_faults([c for _n, c in rows])
+    faults += S.form_faults([c for _n, c in rows])[0] + S.order_faults([c for _n, c in rows]) + S.grid_faults([c for _n, c in rows])
     marked = sum(1 for _n, c in rows if any(isinstance(x, str) and SEP in x for x in c))
     if marked:
         faults.append("%d row(s) hold the character that joins a row's cells for its digest" % marked)
@@ -280,6 +296,7 @@ def sql_stored(ds: str, snapshot: str, rows: int) -> str:
         ("CAST(plan_date AS STRING)", "Plan Date"), ("cut_at", "Cut At (Riyadh)"), ("kind", "Kind"), ("IFNULL(status_at, '')", "Status At (Riyadh)")))
     return ("SELECT COUNT(*) AS n, COUNT(DISTINCT capture_id) AS captures, MIN(capture_id) AS capture_id, COUNT(DISTINCT captured_at) AS stamps, "
             "UNIX_MICROS(MIN(captured_at)) AS captured_micros, COUNT(DISTINCT IFNULL(run_id, '')) AS runs, MIN(IFNULL(run_id, '')) AS run_id, "
+            "COUNTIF(capture_id IS NULL OR captured_at IS NULL) AS unnamed, "
             "COUNTIF(snapshot_date IS DISTINCT FROM DATE(captured_at)) AS dates_off, COUNTIF(rows_in_snapshot IS DISTINCT FROM %d) AS declared_off, "
             "MIN(row_num) AS first_row, MAX(row_num) AS last_row, COUNT(DISTINCT row_num) AS distinct_rows, "
             "COUNTIF(ARRAY_LENGTH(cells) IS DISTINCT FROM %d) AS odd, "
@@ -288,52 +305,65 @@ def sql_stored(ds: str, snapshot: str, rows: int) -> str:
             % (rows, WIDTH, projected, ds, TABLE, snapshot))
 
 
+def _whole(v: Any) -> Optional[int]:
+    """A whole number from zero as BigQuery answers it - or None."""
+    return int(str(v)) if isinstance(v, (str, int)) and not isinstance(v, bool) and re.fullmatch(r"[0-9]{1,18}", str(v)) else None
+
+
 def stored_count(answer: Any) -> Optional[int]:
-    """How many rows of the snapshot the table holds - or None when its answer is missing or malformed: not one row, or a count that
-    is no whole number from zero."""
+    """How many rows of the snapshot the table holds - or None when its answer is missing, malformed or not coherent:
+      - not exactly one row, or a count that is no whole number from zero;
+      - with no row: anything but the empty answer - every count zero and every value null;
+      - with rows: a value that is missing or has not its form (the capture id, its time, its run, the first and last sheet row,
+        the digest)."""
     if not (isinstance(answer, list) and len(answer) == 1 and isinstance(answer[0], dict)):
         return None
-    got = {}
-    for key in COUNTS:
-        v = answer[0].get(key)
-        if not (isinstance(v, (str, int)) and not isinstance(v, bool) and re.fullmatch(r"[0-9]{1,12}", str(v))):
-            return None
-        got[key] = int(str(v))
-    return got["n"]
+    back = answer[0]
+    got = {key: _whole(back.get(key)) for key in COUNTS}
+    if any(v is None for v in got.values()):
+        return None
+    if got["n"] == 0:
+        return 0 if not any(got.values()) and all(back.get(key) is None for key in VALUES) else None
+    whole = (isinstance(back.get("capture_id"), str) and back["capture_id"] != "" and isinstance(back.get("run_id"), str)
+             and all(_whole(back.get(key)) is not None for key in ("captured_micros", "first_row", "last_row"))
+             and isinstance(back.get("d"), str) and bool(_DIGEST.fullmatch(back["d"])))
+    return got["n"] if whole else None
 
 
 def read_back_faults(answer: Any, rows: int, snapshot: str, mine: Optional[Dict[str, Any]] = None) -> List[str]:
     """PURE: does the table hold the snapshot, whole? `mine` = this run's capture identity, after its own load: then the one stored
     capture must be this run's. A fault names counts only."""
-    if stored_count(answer) is None:
-        return ["the table's answer about this snapshot is missing or malformed"]
+    if not stored_count(answer):
+        return ["the table's answer about this snapshot is missing, malformed or not coherent" if stored_count(answer) is None else "the table holds no row of this snapshot"]
     back = answer[0]
-
-    def count(key: str) -> int:
-        try:
-            return int(str(back.get(key)))
-        except (TypeError, ValueError):
-            return -1
+    count = {key: _whole(back[key]) for key in COUNTS + ("captured_micros", "first_row", "last_row")}
     faults = []
-    if count("n") != rows:
-        faults.append("%d row(s) stored against %d in the snapshot" % (count("n"), rows))
-    if count("declared_off"):
-        faults.append("%d stored row(s) declare another number of rows than %d" % (count("declared_off"), rows))
-    if (count("first_row"), count("last_row"), count("distinct_rows")) != (2, rows + 1, rows):
+    if count["n"] != rows:
+        faults.append("%d row(s) stored against %d in the snapshot" % (count["n"], rows))
+    if count["declared_off"]:
+        faults.append("%d stored row(s) declare another number of rows than %d" % (count["declared_off"], rows))
+    if (count["first_row"], count["last_row"], count["distinct_rows"]) != (2, rows + 1, rows):
         faults.append("the stored sheet rows are not 2 to %d, each once" % (rows + 1))
-    if (count("captures"), count("stamps"), count("runs")) != (1, 1, 1):
-        faults.append("the stored rows are of %d capture(s), %d capture time(s) and %d run(s); one of each is needed" % (count("captures"), count("stamps"), count("runs")))
-    elif mine is not None and (back.get("capture_id"), count("captured_micros"), str(back.get("run_id") or "")) != (mine["capture_id"], mine["captured_micros"], mine["run_id"]):
-        faults.append("the stored capture is not this run's, by its id, its time or its run")
-    if count("dates_off"):
-        faults.append("%d stored row(s) hold a capture date that is not the date of their capture time" % count("dates_off"))
-    if count("odd"):
-        faults.append("%d stored row(s) do not hold %d cells" % (count("odd"), WIDTH))
-    if count("bad"):
-        faults.append("%d stored row(s) do not rebuild to their own digest" % count("bad"))
-    if count("projected_off"):
-        faults.append("%d stored row(s) hold a plan date, a cut time, a kind or a status time that is not their own cell's" % count("projected_off"))
-    if str(back.get("d") or "") != snapshot:
+    if count["unnamed"]:
+        faults.append("%d stored row(s) name no capture or no capture time" % count["unnamed"])
+    if (count["captures"], count["stamps"], count["runs"]) != (1, 1, 1):
+        faults.append("the stored rows are of %d capture(s), %d capture time(s) and %d run(s); one of each is needed" % (count["captures"], count["stamps"], count["runs"]))
+    else:
+        micros = count["captured_micros"]
+        named = capture_name(_dt.datetime.fromtimestamp(micros // 1000000, _dt.timezone.utc), back["run_id"]) if micros < 32503680000000000 else ""
+        if micros % 1000000 or back["capture_id"] != named:
+            faults.append("the stored capture's id is not the one its capture time and its run give")
+        elif mine is not None and (back["capture_id"], micros, back["run_id"]) != (mine["capture_id"], mine["captured_micros"], mine["run_id"]):
+            faults.append("the stored capture is not this run's, by its id, its time or its run")
+    if count["dates_off"]:
+        faults.append("%d stored row(s) hold a capture date that is not the date of their capture time" % count["dates_off"])
+    if count["odd"]:
+        faults.append("%d stored row(s) do not hold %d cells" % (count["odd"], WIDTH))
+    if count["bad"]:
+        faults.append("%d stored row(s) do not rebuild to their own digest" % count["bad"])
+    if count["projected_off"]:
+        faults.append("%d stored row(s) hold a plan date, a cut time, a kind or a status time that is not their own cell's" % count["projected_off"])
+    if back["d"] != snapshot:
         faults.append("the stored rows do not make the snapshot's digest")
     return faults
 
@@ -392,7 +422,7 @@ def run(stored: Sequence[Sequence[Any]], valued: Sequence[Sequence[Any]], *, wri
     before = store["stored"](snapshot, len(records))
     held = stored_count(before)
     if held is None:
-        _out("STOPPED: the table's answer about this snapshot is missing or malformed. Nothing was loaded.")
+        _out("STOPPED: the table's answer about this snapshot is missing, malformed or not coherent. Nothing was loaded.")
         return 1
     if held:
         found = read_back_faults(before, len(records), snapshot)

@@ -73,6 +73,8 @@
         "2026-12-30",
         "2026-12-31"
       ],
+      "doc_class": "rehearsal",
+      "doc_kind": "economic",
       "body_kind": "rehearsal-economic",
       "seal_kinds": [
         "rehearsal-primary",

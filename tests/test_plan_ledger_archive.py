@@ -22,6 +22,7 @@ from scripts import plan_ledger_shape as S  # noqa: E402
 H = A.LEDGER_HEADINGS
 COL = A.COL
 NOW = dt.datetime(2027, 1, 2, 4, 40, 5, 123456, tzinfo=dt.timezone.utc)
+OTHER = {"capture_id": "pl-20270102T074005Z-10", "captured_micros": "1798875605000000", "run_id": "10"}     # a capture of another run, its id its own time's and run's
 TRIAL_LABEL = "[observe] trial 15: 22 share(s), limit 50.50, stop 46"
 LABELS_1 = "evidence rule PASS \u00b7 " + TRIAL_LABEL
 NAME_1 = "\u0634\u0631\u0643\u0629 \"quoted\" \\ back"
@@ -53,20 +54,23 @@ def micros(stamp):
 
 
 def answer(stored, rows):
-    """sql_stored's ONE row for the stored rows of one snapshot, computed as BigQuery computes it: every value a string, or None."""
+    """sql_stored's ONE row for the stored rows of one snapshot, computed as BigQuery computes it: every value a string, or None; a
+    null is left out of a count of distinct values and of a least value."""
     def rebuilt(r):
         return hashlib.sha256("\x1f".join(r["cells"]).encode("utf-8")).hexdigest()
 
     def cell(r, i):
         return r["cells"][i] if i < len(r["cells"]) else None
     if not stored:
-        return [{"n": "0", "captures": "0", "capture_id": None, "stamps": "0", "captured_micros": None, "runs": "0", "run_id": None, "dates_off": "0",
+        return [{"n": "0", "captures": "0", "capture_id": None, "stamps": "0", "captured_micros": None, "runs": "0", "run_id": None, "unnamed": "0", "dates_off": "0",
                  "declared_off": "0", "first_row": None, "last_row": None, "distinct_rows": "0", "odd": "0", "bad": "0", "projected_off": "0", "d": None}]
     ordered = sorted(stored, key=lambda r: r["row_num"])
-    return [{"n": str(len(stored)), "captures": str(len({r["capture_id"] for r in stored})), "capture_id": min(r["capture_id"] for r in stored),
-             "stamps": str(len({r["captured_at"] for r in stored})), "captured_micros": str(min(micros(r["captured_at"]) for r in stored)),
+    ids, stamps = [r["capture_id"] for r in stored if r["capture_id"] is not None], [r["captured_at"] for r in stored if r["captured_at"] is not None]
+    return [{"n": str(len(stored)), "captures": str(len(set(ids))), "capture_id": min(ids) if ids else None,
+             "stamps": str(len(set(stamps))), "captured_micros": str(min(micros(s) for s in stamps)) if stamps else None,
              "runs": str(len({r["run_id"] or "" for r in stored})), "run_id": min(r["run_id"] or "" for r in stored),
-             "dates_off": str(sum(1 for r in stored if r["snapshot_date"] != r["captured_at"][:10])),
+             "unnamed": str(sum(1 for r in stored if r["capture_id"] is None or r["captured_at"] is None)),
+             "dates_off": str(sum(1 for r in stored if r["captured_at"] is None or r["snapshot_date"] != r["captured_at"][:10])),
              "declared_off": str(sum(1 for r in stored if r["rows_in_snapshot"] != rows)),
              "first_row": str(min(r["row_num"] for r in stored)), "last_row": str(max(r["row_num"] for r in stored)), "distinct_rows": str(len({r["row_num"] for r in stored})),
              "odd": str(sum(1 for r in stored if len(r["cells"]) != 29)), "bad": str(sum(1 for r in stored if rebuilt(r) != r["row_sha256"])),
@@ -173,7 +177,7 @@ def test_a02b_a_formula_or_a_tab_that_changed_between_the_two_reads_is_not_taken
     monkeypatch.setenv(A.SWITCH, "on")
     as_stored = grid()
     as_stored[2][COL["Entry"]] = "=3.5*2"                                                          # the cell as it is stored; its value is the 7.0 the other read gives
-    words = "the tab as stored and the tab as valued are not the same grid: it holds a formula, or it changed between the two reads"
+    words = "the tab as stored and the tab as valued are not the same grid, cell for cell and type for type: it holds a formula, or it changed between the two reads"
     assert A.check_grid(as_stored, grid())[1] == [words] and A.check_grid(as_stored, grid())[0] == []
     later = grid() + [row("2026-12-09", "PIPELINE", "2", "ZZD.XX", "3")]                           # a run of the plan wrote between the reads
     assert A.check_grid(grid(), later)[1] == [words]
@@ -185,6 +189,42 @@ def test_a02b_a_formula_or_a_tab_that_changed_between_the_two_reads_is_not_taken
 
 
 # -------------------------------------------------------------------------------------------------------- the snapshot
+def test_a02c_the_two_reads_are_the_same_cell_for_cell_and_type_for_type(capsys, monkeypatch):
+    monkeypatch.setenv(A.SWITCH, "on")
+    words = "the tab as stored and the tab as valued are not the same grid, cell for cell and type for type: it holds a formula, or it changed between the two reads"
+    assert A.same_grid(grid(), grid()) and A.same_grid([], []) and A.same_grid([[1, "a", 2.5, True, ""]], [[1, "a", 2.5, True, ""]])
+    for mine, theirs in ((True, 1), (1, True), (1, 1.0), (7.0, 7), (False, 0), (0, False), ("1", 1), (1, "1"), ("", None), (None, ""), (True, "TRUE"), (2.5, "2.5")):
+        assert not A.same_grid([[mine]], [[theirs]]), (mine, theirs)                               # equal to Python, and not the same cell
+    assert not A.same_grid([[1, 2]], [[1]]) and not A.same_grid([[1]], [[1], []]) and not A.same_grid([[1], [2]], [[2], [1]])
+    first, second = grid(), grid()
+    first[2][COL["Rank"]], second[2][COL["Rank"]] = True, 1                                         # a truth value on the first read, the number 1 on the second
+    assert A.check_grid(first, second) == ([], [words], {"rows": 0, "picks": 0, "pipeline": 0, "diagnostic": 0})
+    store = Store()
+    assert run(first, store, valued=second) == 1 and store.calls == [] and "NOT TAKEN" in capsys.readouterr().out
+    first[2][COL["Rank"]], second[2][COL["Rank"]] = 2, 2.0                                          # a whole number on one read, a number with a fraction on the other
+    assert A.check_grid(first, second)[1] == [words]
+    both = grid()
+    both[2][COL["Rank"]] = True                                                                     # a truth value on both reads is no rank
+    assert A.check_grid(both, [list(r) for r in both])[1] == ["1 row(s) do not hold what a ledger row may hold: Rank 1"]
+
+
+def test_a02d_a_day_is_cut_once_and_no_row_repeats_another(capsys, monkeypatch):
+    monkeypatch.setenv(A.SWITCH, "on")
+    twice = grid()[:2] + [list(grid()[1])] + grid()[2:]                                             # the first pick once more
+    assert A.check_grid(twice, twice)[1] == ["1 row(s) repeat the plan date, the kind and the symbol of another row"]
+    store = Store()
+    assert run(twice, store) == 1 and store.calls == []
+    out = capsys.readouterr().out
+    assert "NOT TAKEN: the ledger is not whole. Nothing was created or loaded." in out and "1 row(s) repeat the plan date, the kind and the symbol of another row" in out
+    for column, value in (("Cut At (Riyadh)", "2026-12-08 09:15"), ("Source Render", "2026-12-08 09:12"), ("Source Render", ""), ("Cut Quality", "UNVERIFIED")):
+        recut = grid()
+        recut[2][COL[column]] = value                                                               # two cuts on one plan date
+        assert A.check_grid(recut, recut)[1] == ["1 plan date(s) hold more than one cut time, source render or cut quality"], column
+        store = Store()
+        assert run(recut, store) == 1 and store.calls == [] and "NOT TAKEN" in capsys.readouterr().out
+    assert "ZZ" not in out and "12.5" not in out and "trial" not in out
+
+
 def test_a03_a_snapshot_keeps_every_cell_the_stamps_and_the_digests():
     rows, _f, _c = A.check_grid(grid(), grid())
     records, snapshot, mine = A.build_snapshot(rows, NOW, "77")
@@ -269,29 +309,39 @@ def test_a06_a_write_is_one_load_named_by_the_snapshot_and_a_complete_read_back(
 
     def spoiled(**change):
         return [dict(good[0], **change)]
+    assert A.read_back_faults(spoiled(**OTHER), 3, snapshot) == []                                  # stored by another run, and whole: its id is its own time's and run's
     for change, word in (({"n": "2"}, "2 row(s) stored against 3 in the snapshot"), ({"n": "6"}, "6 row(s) stored against 3 in the snapshot"),
                          ({"declared_off": "1"}, "1 stored row(s) declare another number of rows than 3"),
                          ({"first_row": "3"}, "the stored sheet rows are not 2 to 4, each once"), ({"last_row": "5"}, "the stored sheet rows are not 2 to 4, each once"),
-                         ({"distinct_rows": "2"}, "the stored sheet rows are not 2 to 4, each once"), ({"first_row": None}, "the stored sheet rows are not 2 to 4, each once"),
+                         ({"distinct_rows": "2"}, "the stored sheet rows are not 2 to 4, each once"),
+                         ({"unnamed": "1"}, "1 stored row(s) name no capture or no capture time"),
                          ({"captures": "2"}, "the stored rows are of 2 capture(s), 1 capture time(s) and 1 run(s); one of each is needed"),
                          ({"stamps": "2"}, "of 1 capture(s), 2 capture time(s) and 1 run(s)"), ({"runs": "2"}, "of 1 capture(s), 1 capture time(s) and 2 run(s)"),
-                         ({"capture_id": "pl-another"}, "the stored capture is not this run's, by its id, its time or its run"),
-                         ({"captured_micros": "1"}, "the stored capture is not this run's"), ({"run_id": "10"}, "the stored capture is not this run's"),
-                         ({"run_id": None}, "the stored capture is not this run's"),
+                         ({"capture_id": "pl-another"}, "the stored capture's id is not the one its capture time and its run give"),
+                         ({"capture_id": "INVALID"}, "the stored capture's id is not the one its capture time and its run give"),
+                         ({"captured_micros": "1"}, "the stored capture's id is not the one its capture time and its run give"),
+                         ({"captured_micros": str(mine["captured_micros"] + 1)}, "the stored capture's id is not the one its capture time and its run give"),
+                         ({"captured_micros": "99999999999999999"}, "the stored capture's id is not the one its capture time and its run give"),
+                         ({"run_id": "10"}, "the stored capture's id is not the one its capture time and its run give"),
+                         ({"run_id": ""}, "the stored capture's id is not the one its capture time and its run give"),
+                         (OTHER, "the stored capture is not this run's, by its id, its time or its run"),            # a whole capture of another run
                          ({"dates_off": "3"}, "3 stored row(s) hold a capture date that is not the date of their capture time"),
                          ({"odd": "1"}, "1 stored row(s) do not hold 29 cells"), ({"bad": "1"}, "1 stored row(s) do not rebuild to their own digest"),
                          ({"projected_off": "2"}, "2 stored row(s) hold a plan date, a cut time, a kind or a status time that is not their own cell's"),
-                         ({"d": "0" * 64}, "the stored rows do not make the snapshot's digest"), ({"d": None}, "the stored rows do not make the snapshot's digest")):
+                         ({"d": "0" * 64}, "the stored rows do not make the snapshot's digest")):
         assert word in " ".join(A.read_back_faults(spoiled(**change), 3, snapshot, mine)), change
         after = Store(answers=[answer([], 3), spoiled(**change)])                                   # nothing stored before; the read-back after the load says otherwise
         assert run(store=after) == 1 and after.calls == ["ensure", "stored", "held", "load", "stored"], change
         out = capsys.readouterr().out
         assert "READ-BACK DIFFERS: " in out and word in out and "ARCHIVED pl-" not in out and "Nothing is tried again." in out
     for malformed in ([], None, [good[0], good[0]], ["a row"], spoiled(n=None), spoiled(n="three"), spoiled(n="-1"), spoiled(bad=None), spoiled(bad=""), spoiled(n=3.0),
-                      spoiled(odd=True), [{k: v for k, v in good[0].items() if k != "projected_off"}]):
-        assert A.stored_count(malformed) is None and A.read_back_faults(malformed, 3, snapshot, mine) == ["the table's answer about this snapshot is missing or malformed"]
+                      spoiled(odd=True), [{k: v for k, v in good[0].items() if k != "projected_off"}], [{k: v for k, v in good[0].items() if k != "unnamed"}],
+                      spoiled(first_row=None), spoiled(last_row="four"), spoiled(d=None), spoiled(d="0" * 63), spoiled(d="Z" * 64), spoiled(run_id=None), spoiled(run_id=9),
+                      spoiled(capture_id=None), spoiled(capture_id=""), spoiled(captured_micros=None), spoiled(captured_micros="soon"), spoiled(captures=None)):
+        assert A.stored_count(malformed) is None
+        assert A.read_back_faults(malformed, 3, snapshot, mine) == ["the table's answer about this snapshot is missing, malformed or not coherent"]
         after = Store(answers=[answer([], 3), malformed])
-        assert run(store=after) == 1 and "READ-BACK DIFFERS: the table's answer about this snapshot is missing or malformed" in capsys.readouterr().out
+        assert run(store=after) == 1 and "READ-BACK DIFFERS: the table's answer about this snapshot is missing, malformed or not coherent" in capsys.readouterr().out
     assert A.stored_count(spoiled(n=3)) == 3                                                       # a whole number as a number is one too
 
 
@@ -346,10 +396,29 @@ def test_a07_a_stored_snapshot_counts_only_when_it_reads_back_whole(monkeypatch,
         assert run(store=broken, now=NOW + dt.timedelta(hours=3), run_id="10") == 1 and broken.calls == ["ensure", "stored"], words   # verified, and nothing loaded over it
         out = capsys.readouterr().out
         assert all(w in out for w in words) and "STORED BUT NOT WHOLE: " in out and "Nothing was loaded over them." in out and "ARCHIVED pl-" not in out, words
-    for malformed in ([], None, [{"n": None}], [{"n": "3"}], ["a row"], [dict(answer([], 3)[0], n="many")]):
+    invalid = [dict(r, capture_id="INVALID") for r in first.table]                                   # whole in every count, under an id no capture has
+    unnamed = [dict(first.table[0], capture_id=None)] + first.table[1:]                             # one row names no capture
+    late = [dict(r, captured_at="2027-01-02T04:40:06Z") for r in first.table]                       # an id that is not its capture time's
+    for table, words in ((invalid, ["the stored capture's id is not the one its capture time and its run give"]),
+                         (late, ["the stored capture's id is not the one its capture time and its run give"]),
+                         ([dict(r, run_id="11") for r in first.table], ["the stored capture's id is not the one its capture time and its run give"]),
+                         (unnamed, ["1 stored row(s) name no capture or no capture time"])):
+        broken = Store(table=table)
+        assert run(store=broken, now=NOW + dt.timedelta(hours=3), run_id="10") == 1 and broken.calls == ["ensure", "stored"], words
+        out = capsys.readouterr().out
+        assert all(w in out for w in words) and "STORED BUT NOT WHOLE: " in out and "Nothing was loaded over them." in out and "ARCHIVED pl-" not in out, words
+    assert A.read_back_faults(answer(other_capture, 3), 3, first.table[0]["snapshot_sha256"]) == []  # another run's whole capture is whole
+    nothing = answer([], 3)[0]
+    assert A.stored_count([nothing]) == 0
+    for malformed in ([], None, [{"n": None}], [{"n": "3"}], ["a row"], [dict(nothing, n="many")],
+                      [dict(nothing, captures="1", distinct_rows="3")],                             # "no row", and yet a capture and three sheet rows
+                      [dict(nothing, captures="1")], [dict(nothing, distinct_rows="3")], [dict(nothing, bad="1")], [dict(nothing, unnamed="1")],
+                      [dict(nothing, capture_id="pl-20270102T044005Z-9")], [dict(nothing, run_id="")], [dict(nothing, d="0" * 64)], [dict(nothing, first_row="2")],
+                      [dict(nothing, captured_micros="0")], [dict(nothing, last_row="4")], [{k: v for k, v in nothing.items() if k != "stamps"}]):
+        assert A.stored_count(malformed) is None, malformed
         silent = Store(answers=[malformed])
         assert run(store=silent) == 1 and silent.calls == ["ensure", "stored"]                      # no answer is not "nothing stored": the run stops
-        assert "STOPPED: the table's answer about this snapshot is missing or malformed. Nothing was loaded." in capsys.readouterr().out
+        assert "STOPPED: the table's answer about this snapshot is missing, malformed or not coherent. Nothing was loaded." in capsys.readouterr().out
 
 
 def test_a08_one_load_of_a_snapshot_and_none_tried_again(monkeypatch, capsys):
