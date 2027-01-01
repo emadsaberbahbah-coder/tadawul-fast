@@ -1,14 +1,14 @@
 /* tests/sheet_formula_eval.js
  * A small evaluator of the sheet formulas that the Apps Script files of this project write into their own cells and
- * conditional rules (31_Final_Decision_Column 1.7.0 and 28_Plan_Of_Record 1.0.3, [FEED-GUARD]): IF, OR, AND, NOT, IFERROR,
- * VLOOKUP, INDEX, INDIRECT, TRIM, TO_TEXT, ROW, NOW, N, ISNUMBER, SEARCH, LEN, VALUE, SUBSTITUTE, COUNTA, SUMPRODUCT with
- * EXACT and TO_TEXT over whole ranges, unary minus, & and the comparisons. It lets a harness ask
+ * conditional rules (31_Final_Decision_Column 1.7.0, 28_Plan_Of_Record 1.0.3 and 27_Decision_Pages_v2 1.4.18, [FEED-GUARD]): IF, OR, AND, NOT, IFERROR,
+ * VLOOKUP, INDEX, INDIRECT, TRIM, TO_TEXT, ROW, ROWS, NOW, N, ISNUMBER, SEARCH, LEN, LEFT, VALUE, SUBSTITUTE, COUNTA, SUMPRODUCT with
+ * EXACT, TO_TEXT and LEFT over whole ranges (one value beside a range counts for each of its cells), CHAR, unary minus, & and the comparisons. It lets a harness ask
  * what a cell or a rule shows at a later minute WITHOUT another run of the script. NOW() is the workbook's clock: the
  * instant on the workbook's own time zone.
  * env = { read(sheet, row, col) -> the cell's value ('' when empty; it may itself evaluate a formula; it throws FErr('#REF!')
  *         for a sheet that is not there), lastRow(sheet), tz (IANA name of TZ) with nowMs - or nowSerial, the workbook's
  *         clock as its own date number -, sheet, row, col (the cell the formula stands in), shift (rows between the cell
- *         and the first row of its rule's range; 0 for a cell) }.
+ *         and the first row of its rule's range; 0 for a cell), across (the same for the columns) }.
  */
 'use strict';
 const TZ = { 'Asia/Riyadh': '+0300', 'Etc/UTC': '+0000', 'America/New_York': '-0500' };
@@ -29,14 +29,16 @@ function fTokens(src) {
   return out;
 }
 const colNo = s => s.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
-function fRange(text, here, shift) {   // 'Sheet!$A:$C', '$B20' (its row moves with the rule's row), '$A$3'
+function fRange(text, here, shift, across) {   // 'Sheet!$A:$C', '$B20' (its row moves with the rule's row), '$A$3'
   const m = /^(?:([A-Za-z_][A-Za-z0-9_]*)!)?(\$?)([A-Z]{1,2})(\$?)(\d*)(?::(\$?)([A-Z]{1,2})(\$?)(\d*))?$/.exec(text);
   if (!m) throw new FErr('#REF!');
-  const row = (abs, d) => d === '' ? null : +d + (abs ? 0 : shift);
-  return { range: true, sheet: m[1] || here, r1: row(m[4], m[5]) || 1, c1: colNo(m[3]), r2: m[7] ? row(m[8], m[9]) : row(m[4], m[5]), c2: m[7] ? colNo(m[7]) : colNo(m[3]) };
+  const row = (abs, d) => d === '' ? null : +d + (abs ? 0 : shift), col = (abs, s) => colNo(s) + (abs ? 0 : across || 0);
+  return { range: true, sheet: m[1] || here, r1: row(m[4], m[5]) || 1, c1: col(m[2], m[3]), r2: m[7] ? row(m[8], m[9]) : row(m[4], m[5]), c2: m[7] ? col(m[6], m[7]) : col(m[2], m[3]) };
 }
+const READ = new Map();   // a formula is taken apart once
 function fEval(formula, env) {   // env = { book, sheet, row, col, nowMs, shift }
-  const toks = fTokens(formula.replace(/^=/, '')); let i = 0;
+  if (!READ.has(formula)) { if (READ.size > 20000) READ.clear(); READ.set(formula, fTokens(formula.replace(/^=/, ''))); }
+  const toks = READ.get(formula); let i = 0;
   const peek = () => toks[i], take = v => { const k = toks[i++]; if (v !== undefined && (!k || k.v !== v)) throw new Error('expected ' + v + ' in ' + formula.slice(0, 80)); return k; };
   const cellOf = (sheet, r, c) => env.read(sheet, r, c);
   const scalar = v => v && v.range ? cellOf(v.sheet, v.r1, v.c1) : v;
@@ -68,7 +70,8 @@ function fEval(formula, env) {   // env = { book, sheet, row, col, nowMs, shift 
   let arrays = 0;   // inside SUMPRODUCT a range is taken cell by cell
   const each = (f, ...vs) => {
     if (!arrays) return f(...vs.map(scalar));
-    const gs = vs.map(grid), h = Math.max(...gs.map(g => g.length)), w = Math.max(...gs.map(g => g[0].length));
+    let gs = vs.map(grid); const h = Math.max(...gs.map(g => g.length)), w = Math.max(...gs.map(g => g[0].length));
+    gs = gs.map(g => (g.length === 1 && g[0].length === 1 ? Array.from({ length: h }, () => Array(w).fill(g[0][0])) : g));   // one value beside a range stands for every cell of it
     if (gs.some(g => g.length !== h || g.some(row => row.length !== w))) throw new FErr('#N/A');
     return { arr: gs[0].map((row, r) => row.map((x, c) => f(...gs.map(g => g[r][c])))) };
   };
@@ -77,10 +80,10 @@ function fEval(formula, env) {   // env = { book, sheet, row, col, nowMs, shift 
     const k = take();
     if (!k) throw new Error('formula ends early: ' + formula.slice(0, 80));
     if (k.t === 'str' || k.t === 'num') return k.v;
-    if (k.t === 'ref') return fRange(k.v, env.sheet, env.shift || 0);
+    if (k.t === 'ref') return fRange(k.v, env.sheet, env.shift || 0, env.across || 0);
     if (k.t === 'op' && k.v === '(') { const v = expr(); take(')'); return v; }
     if (k.t === 'op' && k.v === '-') return each(x => -num(x), prim());
-    if (k.v === 'SUMPRODUCT') { arrays++; try { return grid(args(false)[0]).reduce((n, row) => row.reduce((m, x) => m + (typeof x === 'number' ? x : 0), n), 0); } finally { arrays--; } }
+    if (k.v === 'SUMPRODUCT') { arrays++; try { const g = args(false).map(grid); if (g.some(x => x.length !== g[0].length || x[0].length !== g[0][0].length)) throw new FErr('#VALUE!'); return g[0].reduce((n, row, r) => row.reduce((m, _, k) => m + g.reduce((p, x) => p * (typeof x[r][k] === 'number' ? x[r][k] : 0), 1), n), 0); } finally { arrays--; } }
     if (k.t !== 'id') throw new Error('unexpected ' + k.v);
     if (k.v === 'TRUE') return true; if (k.v === 'FALSE') return false;
     if (k.v === 'IF') { const a = args(true); return truth(at(a[0])) ? at(a[1]) : at(a[2]); }
@@ -97,9 +100,12 @@ function fEval(formula, env) {   // env = { book, sheet, row, col, nowMs, shift 
       case 'SUBSTITUTE': return text(a[0]).split(text(a[1])).join(text(a[2]));
       case 'VALUE': { const t = text(a[0]); if (!/^-?\d+(\.\d+)?$/.test(t)) throw new FErr('#VALUE!'); return +t; }
       case 'LEN': return text(a[0]).length;
+      case 'LEFT': return each((x, y) => text(x).slice(0, num(y)), a[0], a[1]);
+      case 'CHAR': return String.fromCharCode(num(a[0]));
       case 'N': { const v = scalar(a[0]); return typeof v === 'number' ? v : v === true ? 1 : 0; }
       case 'SEARCH': { const p = text(a[1]).toUpperCase().indexOf(text(a[0]).toUpperCase()); if (p < 0) throw new FErr('#VALUE!'); return p + 1; }
       case 'ROW': return env.row;
+      case 'ROWS': return (a[0].r2 || env.lastRow(a[0].sheet)) - a[0].r1 + 1;   // to its last line for an open end, as grid() reads it
       case 'NOW': return env.nowSerial !== undefined ? env.nowSerial : env.nowMs / 86400000 + 25569 + tzMin(env.tz) / 1440;
       case 'INDEX': return cellOf(a[0].sheet, a[0].r1 + num(a[1]) - 1, a[0].c1 + num(a[2]) - 1);
       case 'INDIRECT': { const t = text(a[0]), rc = /^R(\d+)C(\d+)$/.exec(t); return rc ? cellOf(env.sheet, +rc[1], +rc[2]) : fRange(t, env.sheet, 0); }

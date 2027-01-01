@@ -1,5 +1,7 @@
 'use strict';
 /* tests/js/dp2_history.js - the reviewed 27_Decision_Pages_v2.gs files rebuilt from the delivered one.
+ * 2026-12-28: v1.4.18 [FEED-GUARD] is delivered; the v1.4.17 harness reads the v1.4.17 file rebuilt by reversing the
+ * enumerated v1.4.18 hunks (tests/js/dp2_edits_v14180.json), SHA-256 pinned; the older harnesses chain through it.
  * 2026-12-25: v1.4.17 [INCEPTION-TWR] is delivered; the v1.4.16 harness reads the v1.4.16 file rebuilt by reversing the
  * enumerated v1.4.17 hunks (tests/js/dp2_edits_v14170.json), SHA-256 pinned; the older harnesses chain through it.
  * 2026-12-16: v1.4.16 [EVIDENCE-REST] is delivered; the v1.4.15 harness reads the v1.4.15 file rebuilt by reversing the
@@ -50,6 +52,7 @@
  */
 const crypto = require('crypto');
 const assert = require('assert');
+const V14170_SHA256 = 'd7ed21e9b72d6c4edb5c8d613071650987c9408c45874858e70ff0b37891aa6a';   // v1.4.17 (origin/main 884b9ad)
 const V14160_SHA256 = '4cbac1640c9da542c955d2eac9c1259ccb2cd4a1463ff97a2213cc6696a1f0dc';   // v1.4.16 (origin/main 167307a)
 const V14150_SHA256 = '4c811a13ed1bedac5f34f4872b50faefd75c40bdbf1daec0979b8e1cd259f20a';   // v1.4.15 (origin/main 9830308)
 const V14140_SHA256 = '8c79b242bb0b6e5b7aa23ccd57f345d88836fba0e37187787687991c0c507bd4';   // v1.4.14 (origin/main afcabf9)
@@ -90,6 +93,10 @@ const EDITS_V1430 = require('./dp2_edits_v1430.json');
 const EDITS_V1420 = require('./dp2_edits_v1420.json');
 const EDITS_V1410 = require('./dp2_edits_v1410.json');
 const EDITS_V1400 = require('./dp2_edits_v1400.json');
+// v1.4.18 rewrites the self-test of the final decisions, which had not changed since v1.4.0: its old text is not repeated in
+// dp2_edits_v14180.json but read from the v1.4.0 hunks
+const CORE_V1400 = (() => { const t = EDITS_V1400.map(e => e[0]).find(x => x.includes('function dp2FinalCoreOk_() {')), i = t.indexOf('function dp2FinalCoreOk_() {'); return t.slice(i, t.indexOf('\n}\n', i) + 3); })();
+const EDITS_V14180 = require('./dp2_edits_v14180.json').map(([current, previous]) => [current, /^<dp2FinalCoreOk_ of v1\.4\.0, /.test(previous) ? CORE_V1400 : previous]);
 const EDITS_V1301 = require('./dp2_edits_v1301.json');
 const EDITS_V1300 = require('./dp2_edits_v1300.json');
 const EDITS_V1236 = require('./dp2_edits_v1236.json');
@@ -104,7 +111,13 @@ function reverse(source, edits, label, pin) {
   assert.equal(sha(prior), pin, label + ' may change only its enumerated hunks');
   return prior;
 }
+function v14170Source(source) {
+  const h = sha(source);
+  if (h === V14170_SHA256 || h === V14160_SHA256 || h === V14150_SHA256 || h === V14140_SHA256 || h === V14130_SHA256 || h === V14120_SHA256 || h === V14110_SHA256 || h === V14100_SHA256 || h === V1490_SHA256 || h === V1480_SHA256 || h === V1470_SHA256 || h === V1460_SHA256 || h === V1450_SHA256 || h === V1440_SHA256 || h === V1430_SHA256 || h === V1420_SHA256 || h === V1410_SHA256 || h === V1400_SHA256 || h === V1301_SHA256 || h === V1300_SHA256 || h === V1236_SHA256 || h === V1235_SHA256 || h === V1234_SHA256) return source;
+  return reverse(source, EDITS_V14180, 'v1.4.18', V14170_SHA256);
+}
 function v14160Source(source) {
+  source = v14170Source(source);   // 2026-12-28: the v1.4.18 hunks come off first
   const h = sha(source);
   if (h === V14160_SHA256 || h === V14150_SHA256 || h === V14140_SHA256 || h === V14130_SHA256 || h === V14120_SHA256 || h === V14110_SHA256 || h === V14100_SHA256 || h === V1490_SHA256 || h === V1480_SHA256 || h === V1470_SHA256 || h === V1460_SHA256 || h === V1450_SHA256 || h === V1440_SHA256 || h === V1430_SHA256 || h === V1420_SHA256 || h === V1410_SHA256 || h === V1400_SHA256 || h === V1301_SHA256 || h === V1300_SHA256 || h === V1236_SHA256 || h === V1235_SHA256 || h === V1234_SHA256) return source;
   return reverse(source, EDITS_V14170, 'v1.4.17', V14160_SHA256);
@@ -228,4 +241,4 @@ function v1234Source(source) {
   if (sha(source) === V1234_SHA256) return source;
   return reverse(v1235Source(source), EDITS_V1235, 'v1.2.35', V1234_SHA256);
 }
-module.exports = { v14160Source, V14160_SHA256, EDITS_V14170, v14150Source, V14150_SHA256, EDITS_V14160, v14140Source, V14140_SHA256, EDITS_V14150, v14130Source, V14130_SHA256, EDITS_V14140, v14120Source, V14120_SHA256, EDITS_V14130, v14110Source, V14110_SHA256, EDITS_V14120, v14100Source, V14100_SHA256, EDITS_V14110, v1490Source, V1490_SHA256, EDITS_V14100, v1480Source, V1480_SHA256, EDITS_V1490, v1470Source, V1470_SHA256, EDITS_V1480, v1460Source, V1460_SHA256, EDITS_V1470, v1450Source, V1450_SHA256, EDITS_V1460, v1440Source, V1440_SHA256, EDITS_V1450, v1430Source, V1430_SHA256, EDITS_V1440, v1420Source, V1420_SHA256, EDITS_V1430, v1410Source, V1410_SHA256, EDITS_V1420, v1400Source, V1400_SHA256, EDITS_V1410, v1301Source, V1301_SHA256, EDITS_V1400, v1300Source, v1236Source, v1235Source, v1234Source, V1300_SHA256, V1236_SHA256, V1235_SHA256, V1234_SHA256, EDITS_V1301, EDITS_V1300, EDITS_V1236, EDITS_V1235 };
+module.exports = { v14170Source, V14170_SHA256, EDITS_V14180, v14160Source, V14160_SHA256, EDITS_V14170, v14150Source, V14150_SHA256, EDITS_V14160, v14140Source, V14140_SHA256, EDITS_V14150, v14130Source, V14130_SHA256, EDITS_V14140, v14120Source, V14120_SHA256, EDITS_V14130, v14110Source, V14110_SHA256, EDITS_V14120, v14100Source, V14100_SHA256, EDITS_V14110, v1490Source, V1490_SHA256, EDITS_V14100, v1480Source, V1480_SHA256, EDITS_V1490, v1470Source, V1470_SHA256, EDITS_V1480, v1460Source, V1460_SHA256, EDITS_V1470, v1450Source, V1450_SHA256, EDITS_V1460, v1440Source, V1440_SHA256, EDITS_V1450, v1430Source, V1430_SHA256, EDITS_V1440, v1420Source, V1420_SHA256, EDITS_V1430, v1410Source, V1410_SHA256, EDITS_V1420, v1400Source, V1400_SHA256, EDITS_V1410, v1301Source, V1301_SHA256, EDITS_V1400, v1300Source, v1236Source, v1235Source, v1234Source, V1300_SHA256, V1236_SHA256, V1235_SHA256, V1234_SHA256, EDITS_V1301, EDITS_V1300, EDITS_V1236, EDITS_V1235 };
