@@ -65,6 +65,7 @@ No forgiving reader is used anywhere. The plan table's own parser is no longer i
 - Last Price and Filled are written by later runs. Nothing verifies them on any day. The same holds for Status, Status Reason and Status At.
 - The one diagnostic row has no second record. It is shown to be in form and counted.
 - The same number written with one more zero after the point (12.5 and 12.50) is the same number, on both sides, in the columns compared by what the workbook shows. Rank and quantity are compared exactly.
+- In those columns the plan's own rule for a shown number (`plan_publication.same_cell`) also accepts a small difference: at most one part in a hundred million of the value, and never less than 0.00000001. 12.5 against 12.50000001 passes; 12.5 against 12.500001 does not. The workbook shows about ten digits of a number.
 - The receipts are taken as sealed, not as proved.
 - Nothing is verified until the script has run.
 
@@ -185,3 +186,20 @@ No other step changes.
 - No download of the backup.
 - No dataset, no table, no view, no load, no writer activation.
 - No repository variable and no change to a frozen file.
+
+## After the merge — the discovery of 1 January, and what it pins
+
+The pull request was merged as `63663227828c88ffa2df0d9126afa0a04fa2546e` after the review of its third head (cd9515f9). The merged tree is that head's tree, and none of the 36 frozen files changed.
+
+The owner then dispatched the workflow once, on `main`, with the act `discover` (run 53212618436, attempt 1, 1 Jan 2027, 22:56 UTC). Its log shows:
+
+- the dispatch was of `refs/heads/main`, and the commit that ran is the dispatched one, `63663227828c88ffa2df0d9126afa0a04fa2546e`;
+- the act: PIN DISCOVERY ONLY;
+- one file of the pinned name, the pinned object, not changed since it was made; size 88,438,278; made 2027-01-01T03:52:54.924Z;
+- **version 2** and **head revision SHA-256 `7f9252ee6988bab629078fb0417467e34e9fb6586932d7df9cdec3ccc7ca5395`**;
+- the store's own SHA-256 of the file equals all 64 digits of the pinned one;
+- no byte of the file was read, BigQuery was not asked, nothing was written, and the verification step was skipped.
+
+**Nothing is verified by this.** A discovery lists one file's metadata. It says which version and which revision the later verification must find, and no more.
+
+This change pins those two values in `config/plan_ledger_backup_pin_v1.json` and corrects the pin test, which until now required them to be absent. No script and no workflow changes. The verification itself stays a separate dispatch, by the owner, after this change has been reviewed and merged.
