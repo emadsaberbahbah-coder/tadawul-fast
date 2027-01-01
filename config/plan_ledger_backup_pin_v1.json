@@ -7,8 +7,10 @@
   "created_time": "2027-01-01T03:52:54.924Z",
   "modified_time": "2027-01-01T03:52:54.924Z",
   "sha256": "3a832ccccb138a591d076c492456e6b55091d0401e62bfc49e78fb6c754716ca",
+  "store_version": "2",
+  "head_revision_sha256": "7f9252ee6988bab629078fb0417467e34e9fb6586932d7df9cdec3ccc7ca5395",
   "made_by_run": "53084785541",
-  "sources": "Size, times and the object's id: the store's own listing, read 2027-01-01. SHA-256: all 64 digits as the outside reviewer read them in the audit file of the backup run that exported these bytes (dq_report.json of run 53084785541, artifact 18379194246); their first 16 also stand in that run's public log. The monthly copy itself has not been read: the verifier compares the bytes it reads with all 64 digits, so a wrong digit fails the check. NOT PINNED YET, and the verification is refused until both are: store_version and head_revision_sha256. They are known from the store alone; a run with --discover prints them, and a reviewed change adds them here.",
+  "sources": "Size, times and the object's id: the store's own listing, read 2027-01-01. SHA-256: all 64 digits as the outside reviewer read them in the audit file of the backup run that exported these bytes (dq_report.json of run 53084785541, artifact 18379194246); their first 16 also stand in that run's public log. The monthly copy itself has not been read: the verifier compares the bytes it reads with all 64 digits, so a wrong digit fails the check. store_version and head_revision_sha256 (the SHA-256 of the store's head revision id; the id itself is not written here): as the store's own listing gave them to the discovery of 1 Jan 2027 (run 53212618436, attempt 1, of main 63663227828c88ffa2df0d9126afa0a04fa2546e), which found one file of the pinned name, the pinned object, unchanged since it was made. That discovery read no byte of the file, asked BigQuery nothing and verified nothing.",
   "ledger": {
     "tab": "_Daily_Plan",
     "headings": [

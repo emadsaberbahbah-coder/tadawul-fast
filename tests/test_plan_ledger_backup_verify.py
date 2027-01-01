@@ -249,7 +249,7 @@ def test_v01_the_columns_are_the_ledgers_and_no_forgiving_reader_is_imported():
     assert V.REHEARSAL == decision_receipt.REHEARSAL
 
 
-def test_v02_the_repository_pin_is_whole_names_no_object_id_and_waits_for_the_discovery():
+def test_v02_the_repository_pin_is_whole_names_no_object_id_and_holds_what_the_discovery_read():
     p = V.load_pin()
     text = (ROOT / V.PIN_PATH).read_text(encoding="utf-8")
     assert p["size"] == 88438278 and p["created_time"] == p["modified_time"] == "2027-01-01T03:52:54.924Z"
@@ -264,7 +264,9 @@ def test_v02_the_repository_pin_is_whole_names_no_object_id_and_waits_for_the_di
     assert ev["receipts"] == {"sessions": ["2026-12-24", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"], "doc_class": "rehearsal", "doc_kind": "economic",
                               "body_kind": "rehearsal-economic", "seal_kinds": ["rehearsal-primary", "rehearsal-rebound_list"], "rows": 57}
     assert re.fullmatch(r"[0-9a-f]{64}", p["file_id_sha256"]) and "drive.google" not in text and '"id"' not in text and "@" not in text
-    assert not set(V.DISCOVERED) & set(p)                                                           # known from the store alone: the discovery reads them
+    assert set(V.DISCOVERED) <= set(p)                                                              # known from the store alone: the discovery of 1 Jan read them
+    assert p["store_version"] == "2" and p["head_revision_sha256"] == "7f9252ee6988bab629078fb0417467e34e9fb6586932d7df9cdec3ccc7ca5395"
+    assert "53212618436" in p["sources"] and "verified nothing" in p["sources"] and "md5" not in p   # where they come from; a discovery is no verification
 
 
 @pytest.mark.parametrize("change", [
