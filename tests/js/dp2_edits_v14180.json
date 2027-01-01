@@ -1,0 +1,30 @@
+[
+ [
+  " * Version: 1.4.18 (2027-01-01)\n *   1.4.18: [NO-SAMPLE] THE MENU ACTION CREATES THE IBKR TABS WITH THEIR HEADINGS AND WRITES NO ROW (joint review of\n *          1 Jan 2027, item D9: a figure that is not a read of the account must not reach a page). Until 1.4.17 the\n *          explicit action Seed IBKR Tabs filled a missing or empty _IBKR_Account, _IBKR_Orders, _IBKR_Trades and\n *          _IBKR_NAV_History with a connector read typed on 17 Oct. A refresh never did (1.2.1) and such orders read\n *          as unknown once the snapshot is old (1.2.5), but the tabs then held rows that no read of the account had\n *          written, and Portfolio_Decision_v2 is built from those tabs. The action now writes the heading row of a\n *          missing or empty tab and nothing else; a tab that holds rows is kept as it is. A page built after it is\n *          the page of a workbook without the tabs. The two hints that named the action as a way out of 'broker\n *          orders unknown' name the connector read and the IBKR capture instead. No code reads the four DP2_SEED_*\n *          constants any more; their lines stay as they were because the reviewed history of this file is rebuilt\n *          from it line by line (tests/js/dp2_history.js). No other cell, tile, chart, limit, gate, alert or e-mail\n *          changes and Top_10_Investments_v2 is untouched.\n",
+  " * Version: 1.4.17 (2026-12-25)\n"
+ ],
+ [
+  " *   buildTop10V2()           dp2SeedIbkrTabs() (explicit menu action only: creates the four\n *   IBKR tabs with their headings when they are missing or empty and writes no row, 1.4.18)\n",
+  " *   buildTop10V2()           dp2SeedIbkrTabs() (explicit menu action only: seeds the four\n *   IBKR tabs with the 17 Oct 2026 connector read when they are empty; a refresh never seeds)\n"
+ ],
+ [
+  "var DP2_VERSION = '1.4.18';   // lockstep with the header",
+  "var DP2_VERSION = '1.4.17';   // lockstep with the header"
+ ],
+ [
+  "  var msg = 'IBKR tabs: ' + seeded.join(', ') + ' - no sample row is written (1.4.18): the figures come from the IBKR capture or a pasted connector read';\n",
+  "  var msg = 'IBKR tabs: ' + seeded.join(', ');\n"
+ ],
+ [
+  "    [DP2.IB_ACCOUNT, ['key', 'value']],   // v1.4.18 [NO-SAMPLE]: a tab and its headings - no row is written here\n    [DP2.IB_ORDERS, ['symbol', 'side', 'type', 'qty', 'price', 'status', 'placed_utc']],\n    [DP2.IB_TRADES, ['symbol', 'name', 'ccy', 'exit_type', 'span', 'realized_usd']],\n    [DP2.IB_NAV, ['date', 'twr_cum_since_inception']]\n  ];\n  for (var i = 0; i < specs.length; i++) {\n    var sh = ss.getSheetByName(specs[i][0]);\n    var fresh = false;\n    if (!sh) { sh = ss.insertSheet(specs[i][0]); fresh = true; }\n    if (fresh || sh.getLastRow() === 0) {\n      var data = [specs[i][1]];\n      sh.getRange(1, 1, data.length, specs[i][1].length).setValues(data);\n      sh.getRange(1, 1, 1, specs[i][1].length).setFontWeight('bold').setBackground(DP2C.headerBg);\n      sh.setFrozenRows(1);\n      seeded.push(specs[i][0] + ' (created with its headings, no rows)');\n",
+  "    [DP2.IB_ACCOUNT, ['key', 'value'], DP2_SEED_ACCOUNT_],\n    [DP2.IB_ORDERS, ['symbol', 'side', 'type', 'qty', 'price', 'status', 'placed_utc'], DP2_SEED_ORDERS_],\n    [DP2.IB_TRADES, ['symbol', 'name', 'ccy', 'exit_type', 'span', 'realized_usd'], DP2_SEED_TRADES_],\n    [DP2.IB_NAV, ['date', 'twr_cum_since_inception'], DP2_SEED_NAV_]\n  ];\n  for (var i = 0; i < specs.length; i++) {\n    var sh = ss.getSheetByName(specs[i][0]);\n    var fresh = false;\n    if (!sh) { sh = ss.insertSheet(specs[i][0]); fresh = true; }\n    if (fresh || sh.getLastRow() === 0) {\n      var data = [specs[i][1]].concat(specs[i][2]);\n      sh.getRange(1, 1, data.length, specs[i][1].length).setValues(data);\n      sh.getRange(1, 1, 1, specs[i][1].length).setFontWeight('bold').setBackground(DP2C.headerBg);\n      sh.setFrozenRows(1);\n      seeded.push(specs[i][0] + ' (seeded ' + specs[i][2].length + ' rows)');\n"
+ ],
+ [
+  "'broker orders unknown \\u2014 ' + ib.unknownWhy + ' (paste the connector read, or wait for the IBKR capture)'; }",
+  "'broker orders unknown \u2014 ' + ib.unknownWhy + ' (\ud83c\udf31 Seed IBKR Tabs, or paste the connector read)'; }"
+ ],
+ [
+  "' \\u2014 _IBKR_Orders missing/empty: refresh renders \"broker orders unknown\" (paste the connector read, or wait for the IBKR capture)'), ok: ib.ordersKnown && !ib.stale });",
+  "' \u2014 _IBKR_Orders missing/empty: refresh renders \"broker orders unknown\" (\ud83c\udf31 Seed IBKR Tabs or paste the connector read)'), ok: ib.ordersKnown && !ib.stale });"
+ ]
+]
