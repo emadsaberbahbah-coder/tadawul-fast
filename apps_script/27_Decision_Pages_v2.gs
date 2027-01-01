@@ -1,7 +1,19 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.17 (2026-12-25)
+ * Version: 1.4.18 (2027-01-01)
+ *   1.4.18: [NO-SAMPLE] THE MENU ACTION CREATES THE IBKR TABS WITH THEIR HEADINGS AND WRITES NO ROW (joint review of
+ *          1 Jan 2027, item D9: a figure that is not a read of the account must not reach a page). Until 1.4.17 the
+ *          explicit action Seed IBKR Tabs filled a missing or empty _IBKR_Account, _IBKR_Orders, _IBKR_Trades and
+ *          _IBKR_NAV_History with a connector read typed on 17 Oct. A refresh never did (1.2.1) and such orders read
+ *          as unknown once the snapshot is old (1.2.5), but the tabs then held rows that no read of the account had
+ *          written, and Portfolio_Decision_v2 is built from those tabs. The action now writes the heading row of a
+ *          missing or empty tab and nothing else; a tab that holds rows is kept as it is. A page built after it is
+ *          the page of a workbook without the tabs. The two hints that named the action as a way out of 'broker
+ *          orders unknown' name the connector read and the IBKR capture instead. No code reads the four DP2_SEED_*
+ *          constants any more; their lines stay as they were because the reviewed history of this file is rebuilt
+ *          from it line by line (tests/js/dp2_history.js). No other cell, tile, chart, limit, gate, alert or e-mail
+ *          changes and Top_10_Investments_v2 is untouched.
  *   1.4.17: [INCEPTION-TWR] THE RETURN SINCE INCEPTION IS THE BROKER'S FIGURE OF ITS LAST DAY, NOT ONE TYPED IN OCTOBER
  *          (found in the review of the owner's workbook of 25 Dec 2026). The tile RETURN (TWR) of Portfolio_Decision_v2
  *          shows two figures: the return since the first day of _IBKR_NAV_History, computed from that tab, and
@@ -671,8 +683,8 @@
  *
  * ENTRY POINTS
  *   buildDecisionPagesV2()   both pages        buildPortfolioDecisionV2()
- *   buildTop10V2()           dp2SeedIbkrTabs() (explicit menu action only: seeds the four
- *   IBKR tabs with the 17 Oct 2026 connector read when they are empty; a refresh never seeds)
+ *   buildTop10V2()           dp2SeedIbkrTabs() (explicit menu action only: creates the four
+ *   IBKR tabs with their headings when they are missing or empty and writes no row, 1.4.18)
  *   dp2InstallTrigger() / dp2RemoveTrigger()  hourly rebuild (+ exit alerts)
  *   dp2ExitStatus() / dp2ExitTestAlert() / dp2ExitAlertsToggle()
  *   dp2SelfTest()            dp2_addMenuItems(menu) (Today submenu, 01_Menu v2.20.2)
@@ -692,7 +704,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.17';   // lockstep with the header
+var DP2_VERSION = '1.4.18';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -1446,7 +1458,7 @@ function buildDecisionPagesV2() {
 function dp2SeedIbkrTabs() {
   var ss = SpreadsheetApp.getActive();
   var seeded = dp2EnsureIbkrTabs_(ss);
-  var msg = 'IBKR tabs: ' + seeded.join(', ');
+  var msg = 'IBKR tabs: ' + seeded.join(', ') + ' - no sample row is written (1.4.18): the figures come from the IBKR capture or a pasted connector read';
   dp2Notify_(msg);
   return seeded;
 }
@@ -2486,21 +2498,21 @@ function dp2ReadShadowSwitch_() {
 function dp2EnsureIbkrTabs_(ss) {
   var seeded = [];
   var specs = [
-    [DP2.IB_ACCOUNT, ['key', 'value'], DP2_SEED_ACCOUNT_],
-    [DP2.IB_ORDERS, ['symbol', 'side', 'type', 'qty', 'price', 'status', 'placed_utc'], DP2_SEED_ORDERS_],
-    [DP2.IB_TRADES, ['symbol', 'name', 'ccy', 'exit_type', 'span', 'realized_usd'], DP2_SEED_TRADES_],
-    [DP2.IB_NAV, ['date', 'twr_cum_since_inception'], DP2_SEED_NAV_]
+    [DP2.IB_ACCOUNT, ['key', 'value']],   // v1.4.18 [NO-SAMPLE]: a tab and its headings - no row is written here
+    [DP2.IB_ORDERS, ['symbol', 'side', 'type', 'qty', 'price', 'status', 'placed_utc']],
+    [DP2.IB_TRADES, ['symbol', 'name', 'ccy', 'exit_type', 'span', 'realized_usd']],
+    [DP2.IB_NAV, ['date', 'twr_cum_since_inception']]
   ];
   for (var i = 0; i < specs.length; i++) {
     var sh = ss.getSheetByName(specs[i][0]);
     var fresh = false;
     if (!sh) { sh = ss.insertSheet(specs[i][0]); fresh = true; }
     if (fresh || sh.getLastRow() === 0) {
-      var data = [specs[i][1]].concat(specs[i][2]);
+      var data = [specs[i][1]];
       sh.getRange(1, 1, data.length, specs[i][1].length).setValues(data);
       sh.getRange(1, 1, 1, specs[i][1].length).setFontWeight('bold').setBackground(DP2C.headerBg);
       sh.setFrozenRows(1);
-      seeded.push(specs[i][0] + ' (seeded ' + specs[i][2].length + ' rows)');
+      seeded.push(specs[i][0] + ' (created with its headings, no rows)');
     } else {
       seeded.push(specs[i][0] + ' (kept, ' + (sh.getLastRow() - 1) + ' rows)');
     }
@@ -4902,7 +4914,7 @@ function buildPortfolioDecisionV2() {
     else if (br.state === 'working') { ostat = 'working since ' + br.placed; workingBrackets++; }
     else if (br.state === 'replaced') { ostat = 'REPLACED — no working successor listed → verify at the broker'; actions.push({ p: 1, t: l.symbol + ' bracket: IBKR lists the ' + dp2Fmt_(br.lastTp, 2) + ' / ' + dp2Fmt_(br.lastStop, 2) + ' pair as REPLACED with no working successor. If nothing is working, ' + dp2Fmt_(l.mvSar) + ' SAR is unprotected — verify before the next US open' + (x ? '; the rule\'s stop is ' + dp2Fmt_(x.stop, 2) : '') + '.' }); }
     else if (br.state === 'inactive') { ostat = 'no active sell order — ' + br.n + ' listed (' + br.statuses.join(', ') + ') → verify at the broker'; actions.push({ p: 1, t: l.symbol + ': every sell order in _IBKR_Orders is ' + br.statuses.join(' / ') + ' — nothing active protects ' + dp2Fmt_(l.mvSar) + ' SAR' + (x ? '; the rule\'s stop is ' + dp2Fmt_(x.stop, 2) : '') + '. Verify at the broker.' }); }
-    else if (br.state === 'none') { ostat = ib.ordersKnown ? 'no orders in _IBKR_Orders' : 'broker orders unknown — ' + ib.unknownWhy + ' (🌱 Seed IBKR Tabs, or paste the connector read)'; }
+    else if (br.state === 'none') { ostat = ib.ordersKnown ? 'no orders in _IBKR_Orders' : 'broker orders unknown \u2014 ' + ib.unknownWhy + ' (paste the connector read, or wait for the IBKR capture)'; }
     else { ostat = 'partial — ' + (brokerStop ? 'stop working, no take-profit' : 'take-profit working, NO STOP') + ' (' + br.active + ' active of ' + br.n + ')'; }
     var actLen0 = actions.length;   // v1.4.0 [ONE-DECISION]: the page's own exit lines below are analysis when the final decision is on
     // actions from the exit signal
@@ -5520,7 +5532,7 @@ function dp2SelfTest() {
   var gm = dp2ReadGmInvestability_(); checks.push({ name: 'Global_Markets Investability Status (' + gm.total + ' rows)', ok: gm.total > 0 });
   var hit = dp2ReadHitRates_(); checks.push({ name: 'Performance_Log matured hit rates', ok: hit.ok && hit.labels.length > 0 && hit.labels[3].n > 0 });
   var kv = dp2ReadStatusKV_(); checks.push({ name: '_Status Decision Feed key', ok: !!kv['TFB Decision Feed'] });
-  var ib = dp2ReadIbkr_(); checks.push({ name: 'IBKR tabs (orders ' + ib.orders.length + ', trades ' + ib.trades.length + ', nav ' + ib.nav.length + (ib.ageH !== null ? ', snapshot ' + dp2Fmt_(ib.ageH, 0) + ' h old' + (ib.stale ? ' STALE' : '') : '') + ')' + (ib.ordersKnown ? '' : ' — _IBKR_Orders missing/empty: refresh renders "broker orders unknown" (🌱 Seed IBKR Tabs or paste the connector read)'), ok: ib.ordersKnown && !ib.stale });
+  var ib = dp2ReadIbkr_(); checks.push({ name: 'IBKR tabs (orders ' + ib.orders.length + ', trades ' + ib.trades.length + ', nav ' + ib.nav.length + (ib.ageH !== null ? ', snapshot ' + dp2Fmt_(ib.ageH, 0) + ' h old' + (ib.stale ? ' STALE' : '') : '') + ')' + (ib.ordersKnown ? '' : ' \u2014 _IBKR_Orders missing/empty: refresh renders "broker orders unknown" (paste the connector read, or wait for the IBKR capture)'), ok: ib.ordersKnown && !ib.stale });
   // dynamic exits: the rule replayed on the embedded YUM fixture (24 sh @ 144.61, 12 Aug 2026; fixed stop 136.01 filled 1 Oct)
   var yb = dp2FixtureBars_(DP2_FIXTURE_YUM_);
   var yx = dp2ExitCompute_(yb, 144.61, '2026-08-12', null);
