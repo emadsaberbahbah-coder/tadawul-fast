@@ -35,9 +35,8 @@ Rulings 194 and 195 set what each of the first four entries had to record.
   among the top 100 by chance: 18.65 % (computed by the reviewer).
 - **Later labels:** zero subsequent buy labels observed among the top 100. Coverage: each of the 100 names was seen
   on all 57 intervening archive days.
-- **Departure from the written specification:** the separation check named the risk bucket; the reading reported
-  the middle risk score of each set instead (universe 49, top 100 69, top 25 82, bottom 100 85, bottom 25 91).
-  Recorded here as ruled.
+- **Departure from the written specification:** The separation check specified risk buckets. Median risk scores
+  were calculated instead and retained in the private review record.
 - **Limits:** one falling two-month sample; an assigned universe; a price-return convention; hindsight. The
   conclusion is limited to this sample.
 - **Prior exposure:** label-level results of the same two months had been released; the two-month review of the
@@ -103,11 +102,14 @@ Rulings 194 and 195 set what each of the first four entries had to record.
 - **How to read the median (ruling 196):** among the falls that were back within 252 sessions the median is 38
   sessions (57 and 59 in the two other groups). That figure is conditional on recovery. Across all falls of the
   first group only 47.5 % were back by session 60, so the unconditional median lies between sessions 61 and 126.
-- **Observation window, checked 2027-01-01 15:39 UTC:** the history holds 527 distinct bar dates after 2024-11-29
-  (about 512 exchange sessions), which is more than the 251 + 252 = 503 needed. Every fall of a series that runs
-  to the end of the history therefore has its full 252 sessions counted from the day the fall started.
+- **Observation window:** The overall history appears long enough for the 251-session start window and 252-session
+  follow-up. Coverage of individual episodes against the exchange calendar remains unverified. The verification
+  will be appended as a dated line under this entry, distinguishing missing observations, actual series
+  termination and insufficient follow-up.
 - **Open point:** whether the two right-hand columns count a fall whose first qualifying close was itself already
-  20 % or 30 % under the high has not been verified. It will be settled by a dated line under this entry.
+  20 % or 30 % under the high has not been verified. When it is settled, the names already beyond the deeper
+  threshold on the first day are distinguished from those that reached it later; the original calculation is
+  preserved and the reconciliation is appended as a dated line under this entry.
 - **Limits:** falls cluster in time, so they are not independent and no interval is stated. A description of the
   past, not a rule.
 - **Prior exposure:** ER-003.
