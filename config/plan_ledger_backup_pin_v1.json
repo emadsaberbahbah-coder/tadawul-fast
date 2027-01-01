@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "what": "The January 2027 monthly copy of the workbook backup, pinned for one read-only check that a kept backup holds the plan's hidden ledger tab with all its columns.",
+  "name": "MONTHLY_TFB_Workbook_2027-01.xlsx",
+  "file_id_sha256": "6985477c4f590b172dde4ab17937f3a6a5a3bc4d7b3119ae56d3fe90809105d8",
+  "size": 88438278,
+  "created_time": "2027-01-01T03:52:54.924Z",
+  "modified_time": "2027-01-01T03:52:54.924Z",
+  "sha256_prefix": "3a832ccccb138a59",
+  "made_by_run": "53084785541",
+  "sources": "Size, times and the object's id: the store's own listing, read 2027-01-01. SHA-256 prefix: the public log of the backup run, which exported these bytes and copied them into the monthly file. Not known until the verifier's first read, and enforced once a reviewed change adds them here: sha256 (all 64 digits), md5, store_version, head_revision_sha256.",
+  "ledger": {
+    "tab": "_Daily_Plan",
+    "headings": [
+      "Plan Date",
+      "Cut At (Riyadh)",
+      "Source Render",
+      "Cut Quality",
+      "Kind",
+      "Rank",
+      "Symbol",
+      "Name",
+      "Market",
+      "Sector",
+      "Ccy",
+      "Entry",
+      "Zone Low",
+      "Zone High",
+      "Qty",
+      "Alloc SAR",
+      "Stop",
+      "TP1",
+      "TP2",
+      "Risk SAR",
+      "Score",
+      "ROI 12M %",
+      "Labels",
+      "Waiting For",
+      "Status",
+      "Status Reason",
+      "Last Price",
+      "Status At (Riyadh)",
+      "Filled"
+    ],
+    "coverage": {
+      "first": "2026-12-01",
+      "last": "2026-12-31",
+      "plan_dates": 31
+    },
+    "required_day": {
+      "plan_date": "2026-12-08",
+      "rows": 20,
+      "picks": 1
+    }
+  },
+  "evidence": {
+    "plan_table_snapshot": "2026-12-31",
+    "receipt_sessions": [
+      "2026-12-24",
+      "2026-12-28",
+      "2026-12-29",
+      "2026-12-30",
+      "2026-12-31"
+    ],
+    "why": "The plan table's snapshot of 31 December was captured at 07:00 UTC, after that day's cut and about 21 hours before the backup was made. In the table's December snapshots no ledger row of a day was ever added or removed after that day's snapshot, and no cut field ever changed. The five sessions are the ones whose sealed decision receipt holds the day's rows as first cut."
+  }
+}

@@ -1,0 +1,74 @@
+# .github/workflows/plan_ledger_backup_verify.yml
+# ============================================================================
+# TFB - IS THE PLAN'S LEDGER IN THE PINNED WORKBOOK BACKUP?        (read only)
+# ============================================================================
+# VERSION 1.0.0 (2027-01-01)
+#
+# WHY: the Daily Plan's ledger lives on a hidden workbook tab that keeps 30
+# days. The private plan table keeps 16 of its 29 columns; the 13 others are in
+# the workbook and, for a few sessions, in the day's decision receipt. The
+# nightly backup exports the whole workbook and a copy is kept for twelve
+# months, but its restore test asserts the core tabs only. Whether a kept
+# backup holds the ledger with all its columns had never been read.
+#
+# WHAT: scripts/plan_ledger_backup_verify.py reads ONE backup, pinned in
+# config/plan_ledger_backup_pin_v1.json by the digest of its object id, its
+# size, its creation time and the SHA-256 of its bytes. It checks the object,
+# the bytes, the hidden tab's 29 headings, the pinned day, the rows and cut
+# fields of the private plan table's snapshot taken before the backup, and -
+# for the pinned sessions - every cut column against the rows the sealed
+# decision receipts froze. The log holds counts and digests only.
+#
+# IT WRITES NOTHING. The store is reached through a session that refuses every
+# method but GET; BigQuery by two SELECTs; the workbook not at all. No folder,
+# file, tab, table or artifact is created, and _Run_Log gets no line. The
+# restore test of the backup workflow is not used.
+#
+# IT HAS NO SCHEDULE. It runs only when it is dispatched, and a dispatch is a
+# reviewed act of its own. Nothing else reads its result.
+# ============================================================================
+name: "🔎 Plan Ledger Backup Verify"
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: tfb-plan-ledger-backup-verify
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 🔎 Read the pinned backup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Pinned to main; the job token is not persisted into .git.
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # Pinned - keep in step with requirements.txt on main.
+      - name: Install deps
+        run: pip install --quiet "google-auth==2.49.2" "requests==2.33.1" "openpyxl==3.1.5"
+
+      - name: Read the pinned backup (nothing is written)
+        env:
+          # The backup's own grant, scoped to drive.file: it can reach only the files the backup made.
+          TFB_BACKUP_OAUTH_CLIENT_ID: ${{ secrets.TFB_BACKUP_OAUTH_CLIENT_ID }}
+          TFB_BACKUP_OAUTH_CLIENT_SECRET: ${{ secrets.TFB_BACKUP_OAUTH_CLIENT_SECRET }}
+          TFB_BACKUP_OAUTH_REFRESH_TOKEN: ${{ secrets.TFB_BACKUP_OAUTH_REFRESH_TOKEN }}
+          # The archive's service account, for the two SELECTs on the private tables.
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+        run: python scripts/plan_ledger_backup_verify.py
