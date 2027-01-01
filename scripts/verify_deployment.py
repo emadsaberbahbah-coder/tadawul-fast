@@ -602,7 +602,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # reading of the quality inputs by score v6's reader (new script, pinned on arrival).
     # 2026-12-26: 1.1.0 -> 1.1.1 (a rehearsal that passed says so in a row of selection_arms_rehearsal_passes; a week's record is as it was).
     # 2026-12-27: 1.1.1 -> 1.1.2 (and that its pass held every check, in a row of selection_arms_rehearsal_completions; a week's record is as it was).
-    ("selection_arms", "1.1.2", "selection arms"),
+    ("selection_arms", "1.1.3", "selection arms"),
     ("selection_arms_capture", "1.0.0", "selection arms reading"),
     # 2026-12-22 (new script, pinned on arrival): every paper recommendation sold by the Exit Plan's own rule, beside
     # the four weeks held and SPY (config/exit_replay_v1.json, registered before its first run). Read only.

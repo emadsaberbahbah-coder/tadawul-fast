@@ -1087,7 +1087,7 @@ def test_r9_a_whole_rehearsal_leaves_one_pass_bound_to_its_run_and_to_both_recor
     assert (row["weekly_run"], row["weekly_sha256"], row["v6_run"], row["v6_sha256"]) == (weekly["run"], weekly["payload_sha256"], own["run"], own["payload_sha256"])
     assert (row["repository"], row["run_id"], row["run_attempt"], row["code_commit"]) == tuple(RUN.values()) and row["formation"] == "2026-12-24"
     assert (weekly["run_id"], weekly["code_commit"]) == (own["run_id"], own["code_commit"]) == (row["run_id"], row["code_commit"])
-    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.1.2"
+    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.1.3"
     # the clock was read anew: neither the passes' moment nor the second after it
     assert pr._ts(row["made_at"]) == CHRISTMAS + dt.timedelta(seconds=40) and [pr._ts(r["made_at"]) for r in (weekly, own)] == [CHRISTMAS, CHRISTMAS + dt.timedelta(seconds=1)]
     # its own load job and read-back, in the rehearsal's commit rows, under its own id

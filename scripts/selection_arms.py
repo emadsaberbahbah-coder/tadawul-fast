@@ -70,6 +70,14 @@ HOW IT IS READ
   that a rehearsal writes, one row goes to selection_arms_rehearsal_completions: the pass by id and digest, and its commit row
   word for word - the job, that job's end, the clock of the read-back. It too must be loaded before the entry open, and it is read back whole.
   Without it the rehearsal has not passed.
+1.1.3 - A NAME THE MARKET HOLD TOOK IS NOT A CONTRADICTION (one-time audit, 2 Jan 2027). The registry leaves the engine's market-hold
+  gate out of the live rule ("a question of timing, the same for every arm"), yet the check of the labels asked the pages' labels of
+  every name the rule labels. From the close of 31 Dec 2026 the US read "weak", the hold (TFB_MARKET_GATE_HOLD=weak, enforce) demoted
+  every US row that was still INVESTABLE, and the record of the first confirmation week stopped: "the rule does not give the page's
+  own labels" (runs of 1 Jan 2027, 13:43 and 18:59 UTC). A name whose row the engine held says so in its Block Reason ("Market on
+  hold: ..."); such a name is now left out of both sides of the comparison, and only such a name. Every other difference still
+  stops the run; the digests, the lists, the arms and the registry are as they were (the Block Reason is read beside the rows and is
+  in no digest). Rollback: TFB_SELECTION_ARMS_HOLD_AWARE=off gives 1.1.2's check.
 
 GATE
   TFB_SELECTION_ARMS=off stops it. --counts reads the lists and no return. The log and the file hold counts, sector names
@@ -92,7 +100,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.2"
+__version__ = "1.1.3"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -499,7 +507,7 @@ def sql_rows(p: str, d: str, spans: Sequence[Tuple[str, str, str]]) -> str:
     return f"""WITH f AS (SELECT * FROM UNNEST([
     {at}]))
 SELECT CAST(f.formation AS STRING) AS formation, v.source_page, v.symbol, UPPER(CAST(v.asset_class AS STRING)) AS asset_class, v.sector, v.industry,
-  {', '.join('v.' + k for k in FIELDS)}
+  {', '.join('v.' + k for k in FIELDS)}, CAST(v.block_reason AS STRING) AS block_reason
 FROM `{p}.{d}.v_universe` v JOIN f ON v.source_page = f.page AND v.captured_at = f.captured_at
 WHERE v.source_page IN ('Global_Markets', 'Market_Leaders') AND v.snapshot_date >= DATE_SUB(DATE '{first}', INTERVAL 1 DAY) AND ENDS_WITH(v.symbol, '.US')
 QUALIFY RANK() OVER (PARTITION BY v.source_page, v.symbol, v.captured_at ORDER BY v.snapshot_date DESC) = 1"""
@@ -552,6 +560,7 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
         n["bank"] = v6.is_bank(n, proto)
         n["conflict"], n["numbered"] = False, n["symbol"] in issuers
         n["issuer"] = issuers.get(n["symbol"]) or n["symbol"]                    # the replay's rule: without a number, for itself
+        n[HELD] = market_held(r.get("block_reason"))                             # 1.1.3: read beside the rows, in no digest and no conflict
         seen.setdefault(str(r["formation"])[:10], {}).setdefault(n["symbol"], {}).setdefault(str(r["source_page"]), []).append(n)
     out: Dict[str, Dict[str, Name]] = {}
     for f, names in seen.items():
@@ -559,15 +568,36 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
             for pg in pr.PAGES:
                 got = pages.get(pg, [])
                 if got and all(x["ok"] for x in got) and len({(x["asset"], x["current_price"], x["avg_volume_30d"]) for x in got}) == 1:
-                    split = [k for k in got[0] if any(x[k] != got[0][k] for x in got)]
-                    out.setdefault(f, {})[s] = {**got[0], **{k: "none" if k in ("sector", "industry") else None for k in split}, "conflict": bool(split), **({"copies": got} if split else {})}
+                    split = [k for k in got[0] if k != HELD and any(x[k] != got[0][k] for x in got)]
+                    out.setdefault(f, {})[s] = {**got[0], **{k: "none" if k in ("sector", "industry") else None for k in split}, "conflict": bool(split), **({"copies": got} if split else {}),
+                                                HELD: any(x[HELD] for x in got)}    # the page labels a name only when every row of it is labelled
                     break
     return out
 
 
+HELD = "_market_held"
+MARKET_HOLD_PREFIX = "Market on hold:"                   # core/data_engine_v2.py [MARKET-HOLD]: reason = "Market on hold: %s"
+
+
+def market_held(block_reason: Any) -> bool:
+    """Whether the engine's market-hold gate demoted the row (its own Block Reason says so)."""
+    return isinstance(block_reason, str) and block_reason.strip().startswith(MARKET_HOLD_PREFIX)
+
+
+def hold_aware() -> bool:
+    return (os.environ.get("TFB_SELECTION_ARMS_HOLD_AWARE") or "on").strip().lower() != "off"
+
+
 def same_labels(names: Dict[str, Name], reg: Dict[str, Any], told: Sequence[Sequence[str]]) -> bool:
-    """Whether the rule gives the page's own labels, name by name."""
-    return {s for s, n in names.items() if has_label(n, reg["live_rule"])} == {s for s, _pages in told}
+    """Whether the rule gives the page's own labels, name by name. 1.1.3: the live rule leaves out the market hold, so a name
+    that the hold took from the page (and only such a name) is left out of both sides; a held name the page still labels is a
+    contradiction."""
+    rule = {s for s, n in names.items() if has_label(n, reg["live_rule"])}
+    page = {s for s, _pages in told}
+    if not hold_aware():
+        return rule == page
+    held = {s for s, n in names.items() if n.get(HELD)}
+    return not (page & held) and rule - held == page
 
 
 def lost(week: Dict[str, Any], digest: Optional[str]) -> str:

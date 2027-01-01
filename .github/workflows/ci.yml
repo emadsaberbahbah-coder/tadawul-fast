@@ -4,6 +4,8 @@
 # ============================================================================
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
+# v1.1.241: run tests/test_selection_arms_v113_market_hold.py (scripts/selection_arms.py 1.1.3: a name that the market hold took from the
+# page is not a contradiction). No other test, step or verdict changes.
 # v1.1.240: whole-suite timeout-minutes 60 -> 90. On 1 Jan 2027 the advisory whole-suite job ran twice on one tree: the pull-request run
 # (53150299837) passed in 47:18 (25,686 passed, 56 skipped, 284 subtests) and the push run (53150282540) was cut by its 60-minute limit at
 # 95 % with no test failed. The job stays advisory (continue-on-error). No test, step, required check or verdict changes.
@@ -2502,6 +2504,7 @@ jobs:
             tests/test_selection_arms.py \
             tests/test_selection_arms_record.py \
             tests/test_selection_arms_review_499ec9de.py \
+            tests/test_selection_arms_v113_market_hold.py \
             tests/test_exit_replay.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
