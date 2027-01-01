@@ -226,5 +226,5 @@ lxml==6.1.0
 feedparser==6.0.12
 
 # --- Async file / cache IO ---------------------------------------------------
-aiofiles==24.1.0
+aiofiles==25.1.0
 aiocache==0.12.3
