@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "what": "The January 2027 monthly copy of the workbook backup, pinned for one read-only check that a kept backup holds the plan's hidden ledger tab, whole, with all its 29 columns.",
+  "name": "MONTHLY_TFB_Workbook_2027-01.xlsx",
+  "file_id_sha256": "6985477c4f590b172dde4ab17937f3a6a5a3bc4d7b3119ae56d3fe90809105d8",
+  "size": 88438278,
+  "created_time": "2027-01-01T03:52:54.924Z",
+  "modified_time": "2027-01-01T03:52:54.924Z",
+  "sha256": "3a832ccccb138a591d076c492456e6b55091d0401e62bfc49e78fb6c754716ca",
+  "made_by_run": "53084785541",
+  "sources": "Size, times and the object's id: the store's own listing, read 2027-01-01. SHA-256: all 64 digits as the outside reviewer read them in the audit file of the backup run that exported these bytes (dq_report.json of run 53084785541, artifact 18379194246); their first 16 also stand in that run's public log. The monthly copy itself has not been read: the verifier compares the bytes it reads with all 64 digits, so a wrong digit fails the check. NOT PINNED YET, and the verification is refused until both are: store_version and head_revision_sha256. They are known from the store alone; a run with --discover prints them, and a reviewed change adds them here.",
+  "ledger": {
+    "tab": "_Daily_Plan",
+    "headings": [
+      "Plan Date",
+      "Cut At (Riyadh)",
+      "Source Render",
+      "Cut Quality",
+      "Kind",
+      "Rank",
+      "Symbol",
+      "Name",
+      "Market",
+      "Sector",
+      "Ccy",
+      "Entry",
+      "Zone Low",
+      "Zone High",
+      "Qty",
+      "Alloc SAR",
+      "Stop",
+      "TP1",
+      "TP2",
+      "Risk SAR",
+      "Score",
+      "ROI 12M %",
+      "Labels",
+      "Waiting For",
+      "Status",
+      "Status Reason",
+      "Last Price",
+      "Status At (Riyadh)",
+      "Filled"
+    ],
+    "coverage": {
+      "first": "2026-12-01",
+      "last": "2026-12-31",
+      "plan_dates": 31
+    },
+    "required_day": {
+      "plan_date": "2026-12-08",
+      "rows": 20,
+      "picks": 1
+    },
+    "physical_rows": 516,
+    "diagnostic_rows": {
+      "2026-12-26": 1
+    },
+    "why": "Every row has an explanation: 515 are pick and pipeline rows, the keys of the plan table's snapshot below; 1 is a diagnostic row of 26 December (a name a list would have picked on a day when its evidence was not whole), which the plan table does not take. The diagnostic kind exists since 24 December 2026; the live tab, read on 1 January for its kind and date columns only, holds that one."
+  },
+  "evidence": {
+    "plan_table": {
+      "snapshot_date": "2026-12-31",
+      "captured_at": "2026-12-31T07:00:16.000000Z",
+      "run_id": "52919948848",
+      "keys": 515
+    },
+    "receipts": {
+      "sessions": [
+        "2026-12-24",
+        "2026-12-28",
+        "2026-12-29",
+        "2026-12-30",
+        "2026-12-31"
+      ],
+      "doc_class": "rehearsal",
+      "doc_kind": "economic",
+      "body_kind": "rehearsal-economic",
+      "seal_kinds": [
+        "rehearsal-primary",
+        "rehearsal-rebound_list"
+      ],
+      "rows": 57
+    },
+    "why": "The plan table's snapshot of 31 December was captured at 07:00 UTC, after that day's cut and about 21 hours before the backup was made; it is named by its date, its capture time and its run. In the table's December snapshots no ledger row of a day was ever added or removed after that day's snapshot, and no cut field ever changed. The five sessions are the ones whose decision receipt holds the day's rows as first cut: each has one receipt body that both seals name, and together they hold 57 rows."
+  }
+}

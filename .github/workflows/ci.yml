@@ -4,6 +4,13 @@
 # ============================================================================
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
+# v1.1.241: run tests/test_plan_ledger_shape.py, tests/test_plan_ledger_backup_verify.py and tests/test_plan_ledger_archive.py
+# with the decision-layer suites (scripts/plan_ledger_shape.py 1.0.0: what a row of the plan's ledger may hold, exactly;
+# scripts/plan_ledger_backup_verify.py 1.0.0: one pinned workbook backup read through a GET-only session and compared, cell
+# by cell as written, with the plan table and the sealed receipts - nothing written; scripts/plan_ledger_archive.py 1.0.0:
+# the plan's ledger into a private table of its own, writer off, called by no workflow). The cases that open a workbook
+# file need openpyxl: they skip in the lean job, and one new step of the blocking data-engine job runs the verifier's file
+# again with openpyxl installed. No other step changes.
 # v1.1.240: whole-suite timeout-minutes 60 -> 90. On 1 Jan 2027 the advisory whole-suite job ran twice on one tree: the pull-request run
 # (53150299837) passed in 47:18 (25,686 passed, 56 skipped, 284 subtests) and the push run (53150282540) was cut by its 60-minute limit at
 # 95 % with no test failed. The job stays advisory (continue-on-error). No test, step, required check or verdict changes.
@@ -2408,6 +2415,9 @@ jobs:
             tests/test_research_daily_bulk_review_a21f893e.py \
             tests/test_research_daily_bulk_review_24633ad4.py \
             tests/test_research_daily_bulk_review_2325d260.py \
+            tests/test_plan_ledger_shape.py \
+            tests/test_plan_ledger_backup_verify.py \
+            tests/test_plan_ledger_archive.py \
             tests/test_sel_q4_seal.py \
             tests/test_sel_q4_seal_review_f5fcb4fc.py \
             tests/test_sel_q4_seal_review_b712b538.py \
@@ -3002,6 +3012,11 @@ jobs:
         # The golden run on the real export (P12) is skipped here: the export is
         # never committed. P1-P11 exercise the checks on synthetic workbooks.
         run: python -m pytest -q tests/test_workbook_dq_audit.py tests/test_validator_full_scope.py
+
+      - name: 📒 Run the plan-ledger backup verifier on workbook files
+        # v1.1.241: the cases that open a workbook file need openpyxl, so they skip in the
+        # lean job. Here they run and block: a synthetic file, read through the whole check.
+        run: python -m pytest -q tests/test_plan_ledger_backup_verify.py
 
       - name: ⚙️ Run outcome evidence with production calendars
         run: python -m pytest -q tests/test_outcome_price_evidence.py
