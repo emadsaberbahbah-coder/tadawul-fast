@@ -11,26 +11,49 @@
 # months, but its restore test asserts the core tabs only. Whether a kept
 # backup holds the ledger with all its columns had never been read.
 #
-# WHAT: scripts/plan_ledger_backup_verify.py reads ONE backup, pinned in
-# config/plan_ledger_backup_pin_v1.json by the digest of its object id, its
-# size, its creation time and the SHA-256 of its bytes. It checks the object,
-# the bytes, the hidden tab's 29 headings, the pinned day, the rows and cut
-# fields of the private plan table's snapshot taken before the backup, and -
-# for the pinned sessions - every cut column against the rows the sealed
-# decision receipts froze. The log holds counts and digests only.
+# TWO ACTS. EACH IS ASKED FOR BY NAME, AND EACH IS A REVIEWED DISPATCH OF ITS
+# OWN - BY THE OWNER:
+#   discover  PIN DISCOVERY ONLY. One listing of the store: is the file of the
+#             pinned name the pinned object, and what are its version number
+#             and its head revision (printed as a whole SHA-256)? No byte of
+#             the file is read, BigQuery is not asked and gets no key, and
+#             NOTHING IS VERIFIED. A reviewed change then writes the two values
+#             into config/plan_ledger_backup_pin_v1.json.
+#   verify    THE VERIFICATION. The script refuses it while the pin lacks the
+#             version number or the head revision. It checks the object (and
+#             stops before the download when it is another), the bytes (and
+#             stops before the workbook is opened when they are others), the
+#             hidden tab row by row with nothing forgiven, the pinned day, the
+#             keys and cut fields of the private plan table's pinned snapshot,
+#             and - for the pinned sessions - every cut column against the rows
+#             the sealed decision receipts froze. The log holds counts and
+#             digests only.
+#
+# THE COMMIT THAT RUNS IS THE DISPATCHED COMMIT OF MAIN. A dispatch from any
+# other branch or tag is refused before a secret is named, and the checkout
+# takes the dispatched commit itself, not whatever main is when the job starts.
 #
 # IT WRITES NOTHING. The store is reached through a session that refuses every
 # method but GET; BigQuery by two SELECTs; the workbook not at all. No folder,
 # file, tab, table or artifact is created, and _Run_Log gets no line. The
 # restore test of the backup workflow is not used.
 #
-# IT HAS NO SCHEDULE. It runs only when it is dispatched, and a dispatch is a
-# reviewed act of its own. Nothing else reads its result.
+# IT HAS NO SCHEDULE AND NOTHING IS TRIED AGAIN. It runs only when it is
+# dispatched. Nothing else reads its result.
 # ============================================================================
 name: "🔎 Plan Ledger Backup Verify"
 
 on:
   workflow_dispatch:
+    inputs:
+      act:
+        description: "discover = list the pinned file and print its version and head revision (NOTHING IS VERIFIED). verify = the verification (refused until both are pinned)."
+        required: true
+        type: choice
+        default: discover
+        options:
+          - discover
+          - verify
 
 concurrency:
   group: tfb-plan-ledger-backup-verify
@@ -45,12 +68,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      # Pinned to main; the job token is not persisted into .git.
+      # Before anything else, and before a secret is named: only main is run.
+      - name: Refuse a dispatch that is not of main
+        run: |
+          if ! test "$GITHUB_REF" = "refs/heads/main"; then
+            echo "Refused: this workflow runs the dispatched commit of main only."
+            exit 1
+          fi
+
+      # The dispatched commit itself; the job token is not persisted into .git.
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+
+      - name: The commit that runs is the dispatched one
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Running commit $GITHUB_SHA of $GITHUB_REF"
 
       - uses: actions/setup-python@v6
         with:
@@ -60,7 +96,17 @@ jobs:
       - name: Install deps
         run: pip install --quiet "google-auth==2.49.2" "requests==2.33.1" "openpyxl==3.1.5"
 
-      - name: Read the pinned backup (nothing is written)
+      - name: PIN DISCOVERY ONLY - list the pinned file (nothing is read, nothing is verified, nothing is written)
+        if: inputs.act == 'discover'
+        env:
+          # The backup's own grant, scoped to drive.file: it can reach only the files the backup made.
+          TFB_BACKUP_OAUTH_CLIENT_ID: ${{ secrets.TFB_BACKUP_OAUTH_CLIENT_ID }}
+          TFB_BACKUP_OAUTH_CLIENT_SECRET: ${{ secrets.TFB_BACKUP_OAUTH_CLIENT_SECRET }}
+          TFB_BACKUP_OAUTH_REFRESH_TOKEN: ${{ secrets.TFB_BACKUP_OAUTH_REFRESH_TOKEN }}
+        run: python scripts/plan_ledger_backup_verify.py --discover
+
+      - name: THE VERIFICATION - read the pinned backup (nothing is written)
+        if: inputs.act == 'verify'
         env:
           # The backup's own grant, scoped to drive.file: it can reach only the files the backup made.
           TFB_BACKUP_OAUTH_CLIENT_ID: ${{ secrets.TFB_BACKUP_OAUTH_CLIENT_ID }}

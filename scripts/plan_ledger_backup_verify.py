@@ -18,111 +18,159 @@ WHY
     ledger tab. Whether a kept backup holds the ledger with all its columns had
     never been read.
 
-WHAT
-    One pinned backup is read and nothing is written, anywhere:
-      1. THE OBJECT. The store lists exactly one file of the pinned name, and it
-         is the pinned object: the digest of its id, its size, its creation
-         time, and a last change equal to its creation (never changed since it
-         was made). The store's version number and head revision are printed
-         (the revision as a digest); once the pin names them they are enforced.
-      2. THE BYTES, read once: the size and the SHA-256 are the pinned ones, and
-         the SHA-256 and the MD5 equal the store's own where the store gives
-         them. The full SHA-256 is printed; once the pin names it, it is
-         enforced whole.
-      3. THE TAB. The hidden ledger tab is in the file with exactly the ledger's
-         29 headings, no row after an empty row, no value beyond the 29
-         columns, and every row with its plan date, cut time, kind and symbol.
-         Its plan dates are the pinned ones: the first, the last and how many.
-         How many cells of each column are filled is printed.
-      4. THE PINNED DAY is whole (its rows and its picks), counted as the plan
-         table counts them.
-      5. THE PLAN TABLE. The backup is parsed by the plan table's own parser
-         (scripts/paper_book.parse_ledger) and must hold exactly the rows of the
-         table's snapshot taken before the backup was made - no row more, none
-         less - with the same cut time, cut quality, rank, currency, entry,
-         zone, quantity, stop and labels (the labels by digest; a number by
-         the plan's own tolerance, because the table was filled from the cells
-         as shown). These are fields the cut writes and no later run changes.
-      6. THE RECEIPTS. For each pinned session the sealed decision receipt holds
-         the day's rows as they were first cut, 28 columns. The backup's rows of
-         that day must be those rows, in their order, in all 24 columns that no
-         later run writes - by the plan's own rule for a cell
-         (scripts/plan_publication.same_cell). This is the only independent
-         record of the columns the plan table does not keep.
-    The log carries counts and digests only: no name of a share, no price, no
-    label, no row.
+TWO ACTS, AND EACH IS ASKED FOR BY NAME
+    --discover   PIN DISCOVERY ONLY. One listing of the store: is the file of
+                 the pinned name the pinned object, and what are its version
+                 number and its head revision (printed as a whole SHA-256)? No
+                 byte of the file is read, BigQuery is not asked, and the run
+                 gives no verdict on the backup. A reviewed change then writes
+                 the two values into the pin.
+    (no flag)    THE VERIFICATION. It is refused while the pin lacks the
+                 store's version number or its head revision.
 
-WHAT IT DOES NOT SHOW
-    For the days without a receipt, the columns the plan table does not keep are
-    shown to be present and filled, not to be right: no second record of them
-    exists. And a pass is a fact about one run of this script: until it has run,
-    nothing is verified.
+THE VERIFICATION, IN ORDER
+    Steps 1 and 2 stop the run. From step 3 on every check runs and every
+    fault is listed, so that one run says all there is to say - except that
+    without the ledger's headings no row can be compared, and the run stops.
+      1. THE OBJECT. The store's listing is read to its last page; a listing the
+         store calls incomplete is refused. Exactly one file has the pinned
+         name, and it is the pinned object: the digest of its id, its size, its
+         creation time, a last change equal to its creation, its version number
+         and its head revision. ANOTHER OBJECT IS NOT DOWNLOADED.
+      2. THE BYTES, read once and never past the pinned size: the size and the
+         whole SHA-256 are the pinned ones, and the SHA-256 and the MD5 equal
+         the store's own where the store gives them. OTHER BYTES ARE NOT OPENED
+         AS A WORKBOOK.
+      3. THE TAB, as the file holds it, read twice. Once without the workbook
+         library, row by row of the tab's own part: every row numbered once and
+         in order, every cell placed once, in order, on its own row - so that
+         the library cannot drop a row or a cell unseen. Once with the library,
+         every row, whatever size the sheet declares. Exactly the ledger's 29
+         headings; no formula, no error cell, no cell the reader had to warn
+         about; no row after an empty row; no value beyond the 29 columns; and
+         every row in the ledger's form (scripts/plan_ledger_shape.py: exact
+         dates and clocks, whole ranks and quantities, plain numbers, a known
+         kind, a symbol), with no plan date under a later one. NO FORGIVING
+         READER IS USED ANYWHERE: each cell is what the Daily Plan writes,
+         exactly, or it is a fault.
+         The pinned plan dates, the pinned number of rows and the pinned
+         diagnostic rows: every row is a pick or a pipeline row that the plan
+         table holds, or a diagnostic row that the pin counts.
+      4. THE PINNED DAY is whole (its rows and its picks).
+      5. THE PLAN TABLE. The backup's pick and pipeline rows are exactly the
+         keys of the table's pinned snapshot - taken before the backup was
+         made, named by its date, its capture time and its run - no key more,
+         none less, none twice, and the pinned number of them on both sides.
+         The cells as written are compared: cut time, cut quality and currency
+         are equal as text (a currency the table had to guess is a
+         difference); rank and quantity are equal exactly; entry, zone and stop
+         are equal by the plan's own rule for a number the workbook shows; the
+         labels are equal by digest.
+      6. THE RECEIPTS. Each pinned session has exactly one receipt body that
+         both expected seals name, by its id and its digest; the body's digest
+         is its own, its id is the one its day and digest give, and it was
+         written before its seals. A seal that names no body, a second seal of
+         a kind or a second sealed body is a fault. A body that no seal names
+         does not count and is counted apart. The backup's rows of the day are
+         the rows the receipt froze at the cut, in their order, in all 24
+         columns that no later run writes: text by digest, rank and quantity
+         exactly, every other number by the plan's own rule for a cell. All
+         pinned sessions must reconcile, with the pinned number of rows.
+    The log carries counts and digests only: no name of a share, no price, no
+    label, no row. No name, no label and no cell that ordinary research does
+    not read leaves BigQuery as text: keys and those cells come as digests.
+
+WHAT A PASS DOES NOT SHOW
+    The receipts are the only second record of 11 of the 13 columns the plan
+    table does not keep, and only for the pinned sessions. For every other day
+    those 11 are shown to be present and in form, not to be right. Last Price
+    and Filled are written by later runs: nothing verifies them on any day,
+    and the same holds for Status, Status Reason and Status At. A diagnostic
+    row has no second record at all: it is shown to be in form and counted.
+    The receipts are taken as sealed, not as proved: the proof rule is about
+    the authority of a decision inside the window before the open, which a
+    record of the cut rows does not need. And a pass is a fact about one run
+    of this script: until it has run, nothing is verified.
 
 SAFETY
     - The store is reached through a session that refuses every method but GET:
       no folder can be created and no file changed, copied, moved or deleted.
       (Signing in is the auth library's own request to Google's token service.)
     - BigQuery is asked two SELECTs (scripts/evidence_board.bq_query refuses
-      anything else). Nothing in the dataset is created or changed.
+      anything else; each is a query job). Nothing in the dataset is created
+      or changed.
     - The workbook itself is not opened: no tab of it is read or written and
       _Run_Log gets no line. The restore test of scripts/backup_workbook.py is
       not used: that entry point can create a folder and append to _Run_Log.
     - The downloaded copy lives in the runner's temporary directory and is
       removed when the run ends. It is never uploaded as an artifact.
-    - Exit 0 = every check passed; 1 = at least one did not; 2 = it could not
-      be read (no credentials, no file, a refused request).
+    - Whatever the workbook library says while it opens and reads is caught
+      and counted, never printed: a warning of it can quote a cell. A warning
+      about a cell is a fault; so is the error cell it leaves behind.
+    - Exit 0 = the act asked for was done and every check of it passed;
+      1 = at least one check did not; 2 = it could not be read, or the act
+      is refused.
 
 ENV
     TFB_BACKUP_OAUTH_CLIENT_ID, TFB_BACKUP_OAUTH_CLIENT_SECRET,
     TFB_BACKUP_OAUTH_REFRESH_TOKEN (the backup's own drive.file grant),
     GOOGLE_SHEETS_CREDENTIALS (for the two SELECTs), TFB_BQ_PROJECT,
-    TFB_BQ_DATASET (default tfb_archive), TFB_BQ_LOCATION (default US).
+    TFB_BQ_DATASET (default tfb_archive), TFB_BQ_LOCATION (default US),
+    GITHUB_SHA (printed: the commit that ran).
 ================================================================================
 """
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
+import warnings
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import paper_book as PB            # noqa: E402 - read only: the plan table's own parser of the ledger
-from scripts import plan_publication as PP      # noqa: E402 - read only: which columns a later run writes; the plan's rule for a cell
+from scripts import plan_ledger_shape as S      # noqa: E402 - the ledger's columns and what a row may hold
+from scripts import plan_publication as PP      # noqa: E402 - read only: the plan's rule for a cell, the name of a receipt
 
 __version__ = "1.0.0"
 SCRIPT = "plan_ledger_backup_verify"
 PIN_PATH = "config/plan_ledger_backup_pin_v1.json"
 DRIVE_FILES = "https://www.googleapis.com/drive/v3/files"
-DRIVE_FIELDS = "files(id,name,size,md5Checksum,sha256Checksum,version,headRevisionId,createdTime,modifiedTime)"
-# The ledger's 29 headings, in order. tests/test_plan_ledger_backup_verify.py holds them equal to the Daily Plan's own
-# list (scripts/daily_plan.LEDGER_HEADERS), so a new column there fails a test here before it can pass unseen.
-LEDGER_HEADINGS: Tuple[str, ...] = (
-    "Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kind", "Rank", "Symbol", "Name", "Market",
-    "Sector", "Ccy", "Entry", "Zone Low", "Zone High", "Qty", "Alloc SAR", "Stop", "TP1", "TP2", "Risk SAR", "Score",
-    "ROI 12M %", "Labels", "Waiting For", "Status", "Status Reason", "Last Price", "Status At (Riyadh)", "Filled")
-WIDTH = len(LEDGER_HEADINGS)
-COL = {n: i for i, n in enumerate(LEDGER_HEADINGS)}
-CUT_COLUMNS: Tuple[str, ...] = tuple(h for h in LEDGER_HEADINGS[:PP.COLUMNS] if h not in PP.MUTABLE)   # the 24 a cut writes and no later run changes
+DRIVE_FIELDS = "nextPageToken,incompleteSearch,files(id,name,size,md5Checksum,sha256Checksum,version,headRevisionId,createdTime,modifiedTime)"
+LIST_PAGES = 20                                                     # a listing by exact name that does not end in this many pages is refused
+LEDGER_HEADINGS, WIDTH, COL = S.LEDGER_HEADINGS, S.WIDTH, S.COL
+CUT_WIDTH = PP.COLUMNS                                              # a receipt holds the first 28 columns: all but Filled
 MAX_ROWS = 2100                                                     # the ledger keeps at most 2,000 rows
-PIN_KEYS = ("version", "name", "file_id_sha256", "size", "created_time", "modified_time", "sha256_prefix", "ledger", "evidence")
-PLAN_TEXT, PLAN_NUMBERS = ("cut_at", "cut_quality", "ccy"), ("rank", "entry", "zone_low", "zone_high", "qty", "stop")
-PLAN_FIELDS = PLAN_TEXT + PLAN_NUMBERS + ("labels",)
+PIN_KEYS = ("version", "name", "file_id_sha256", "size", "created_time", "modified_time", "sha256", "ledger", "evidence")
+DISCOVERED = ("store_version", "head_revision_sha256")             # known from the store alone: the discovery prints them, a reviewed change pins them
+# the plan table's cut fields and the ledger column each was read from
+PLAN_TEXT = (("cut_at", "Cut At (Riyadh)"), ("cut_quality", "Cut Quality"), ("ccy", "Ccy"))
+PLAN_WHOLE = (("rank", "Rank"), ("qty", "Qty"))
+PLAN_SHOWN = (("entry", "Entry"), ("zone_low", "Zone Low"), ("zone_high", "Zone High"), ("stop", "Stop"))
+PLAN_FIELDS = tuple(f for f, _column in PLAN_TEXT + PLAN_WHOLE + PLAN_SHOWN) + ("labels",)
+REHEARSAL = "rehearsal-"                                            # scripts/decision_receipt.REHEARSAL: how the kinds of a rehearsal begin
 _HEX = re.compile(r"[0-9a-f]+")
+_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z")
+_WORD = re.compile(r"[a-z][a-z_-]{0,40}")
+_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_SHEET_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+_RELATION = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
+_CELL_AT = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
 
 
 class Unreadable(RuntimeError):
-    """The backup or the evidence could not be read at all (exit 2): nothing was checked."""
+    """The backup or the evidence could not be read, or the act is refused (exit 2): nothing was checked."""
 
 
 def _out(msg: str) -> None:
@@ -137,16 +185,16 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _is_day(v: Any) -> bool:
-    try:
-        _dt.date.fromisoformat(str(v))
-        return len(str(v)) == 10
-    except ValueError:
-        return False
+def sha_text(v: Any) -> str:
+    return sha(("" if v is None else str(v)).encode("utf-8"))
 
 
 def _is_hex(v: Any, n: int) -> bool:
     return isinstance(v, str) and len(v) == n and bool(_HEX.fullmatch(v))
+
+
+def _count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -159,26 +207,33 @@ def load_pin(path: Optional[Path] = None) -> Dict[str, Any]:
     if missing:
         raise ValueError("the pin lacks: " + ", ".join(missing))
     led, ev = pin["ledger"], pin["evidence"]
-    if tuple(led.get("headings") or ()) != LEDGER_HEADINGS:
-        raise ValueError("the pin's headings are not the ledger's 29")
-    day, cover = led.get("required_day") or {}, led.get("coverage") or {}
-    if not (_is_day(day.get("plan_date")) and isinstance(day.get("rows"), int) and isinstance(day.get("picks"), int)):
+    if not (isinstance(pin["name"], str) and pin["name"].strip() == pin["name"] != ""):
+        raise ValueError("the pin names no file")
+    if led.get("tab") != S.LEDGER_TAB or tuple(led.get("headings") or ()) != LEDGER_HEADINGS:
+        raise ValueError("the pin's tab or its headings are not the ledger's")
+    day, cover, diag = led.get("required_day") or {}, led.get("coverage") or {}, led.get("diagnostic_rows")
+    if not (S.is_day(day.get("plan_date")) and _count(day.get("rows")) and isinstance(day.get("picks"), int) and 0 <= day["picks"] <= day["rows"]):
         raise ValueError("the pin names no required day")
-    if not (_is_day(cover.get("first")) and _is_day(cover.get("last")) and cover["first"] <= day["plan_date"] <= cover["last"]
-            and isinstance(cover.get("plan_dates"), int) and cover["plan_dates"] > 0):
+    if not (S.is_day(cover.get("first")) and S.is_day(cover.get("last")) and cover["first"] <= day["plan_date"] <= cover["last"] and _count(cover.get("plan_dates"))):
         raise ValueError("the pin names no plan dates that hold its required day")
-    prefix = pin["sha256_prefix"]
-    if not (isinstance(pin["size"], int) and pin["size"] > 0 and isinstance(prefix, str) and len(prefix) >= 12
-            and _HEX.fullmatch(prefix) and _is_hex(pin["file_id_sha256"], 64) and pin["created_time"] and pin["modified_time"]):
+    if not (isinstance(diag, dict) and all(S.is_day(d) and cover["first"] <= d <= cover["last"] and _count(n) for d, n in diag.items()) and _count(led.get("physical_rows"))):
+        raise ValueError("the pin does not count the ledger's rows and its diagnostic rows")
+    if not (_count(pin["size"]) and _is_hex(pin["sha256"], 64) and _is_hex(pin["file_id_sha256"], 64) and pin["created_time"] and pin["modified_time"]):
         raise ValueError("the pin's size, times or digests are not whole")
-    if "sha256" in pin and not (_is_hex(pin["sha256"], 64) and pin["sha256"].startswith(prefix)):
-        raise ValueError("the pin's full SHA-256 is not 64 hex digits that begin with its prefix")
-    if ("md5" in pin and not _is_hex(pin["md5"], 32)) or ("head_revision_sha256" in pin and not _is_hex(pin["head_revision_sha256"], 64)):
-        raise ValueError("the pin's MD5 or head revision digest is not whole")
-    sessions = ev.get("receipt_sessions")
-    if not (_is_day(ev.get("plan_table_snapshot")) and isinstance(sessions, list) and sessions and all(_is_day(s) for s in sessions)
-            and len(set(sessions)) == len(sessions)):
-        raise ValueError("the pin names no evidence")
+    if ("md5" in pin and not _is_hex(pin["md5"], 32)) or ("head_revision_sha256" in pin and not _is_hex(pin["head_revision_sha256"], 64)) \
+            or ("store_version" in pin and not (isinstance(pin["store_version"], str) and pin["store_version"].isdigit())):
+        raise ValueError("the pin's MD5, version number or head revision digest is not whole")
+    table, rec = ev.get("plan_table") or {}, ev.get("receipts") or {}
+    if not (S.is_day(table.get("snapshot_date")) and isinstance(table.get("captured_at"), str) and _STAMP.fullmatch(table["captured_at"])
+            and isinstance(table.get("run_id"), str) and table["run_id"].isdigit() and _count(table.get("keys"))):
+        raise ValueError("the pin does not name the plan table's snapshot by its date, its capture time, its run and its keys")
+    sessions, seals = rec.get("sessions"), rec.get("seal_kinds")
+    if not (isinstance(sessions, list) and sessions and all(S.is_day(s) for s in sessions) and len(set(sessions)) == len(sessions)
+            and isinstance(seals, list) and len(seals) == 2 and len(set(seals)) == 2 and all(isinstance(k, str) and _WORD.fullmatch(k) for k in seals)
+            and isinstance(rec.get("body_kind"), str) and _WORD.fullmatch(rec["body_kind"]) and _count(rec.get("rows"))):
+        raise ValueError("the pin does not name the receipts: their sessions, the body's kind, the two seal kinds and the rows")
+    if led["physical_rows"] != table["keys"] + sum(diag.values()):
+        raise ValueError("the pin's rows are not its plan-table keys and its diagnostic rows together")
     return pin
 
 
@@ -199,21 +254,41 @@ class ReadOnlySession:
 
 
 def find_backup(sess: Any, name: str) -> Dict[str, Any]:
-    """The one file of that name the store lists. Raises Unreadable on a refusal, none, or more than one."""
+    """The one file of that name in the store's whole listing. Raises Unreadable on a refusal, an incomplete listing, a listing
+    that does not end, none, or more than one."""
     q = "name='%s' and trashed=false" % name.replace("\\", "\\\\").replace("'", "\\'")
-    resp = sess.get(DRIVE_FILES, params={"q": q, "fields": DRIVE_FIELDS, "pageSize": 10}, timeout=60)
-    if getattr(resp, "status_code", 500) != 200:
-        raise Unreadable("the store refused the listing (HTTP %s)" % getattr(resp, "status_code", "?"))
-    hits = [f for f in (resp.json() or {}).get("files", []) if f.get("name") == name]
+    hits: List[Dict[str, Any]] = []
+    token = None
+    for _page in range(LIST_PAGES):
+        params = {"q": q, "fields": DRIVE_FIELDS, "pageSize": 100, "corpora": "user", "spaces": "drive"}
+        if token:
+            params["pageToken"] = token
+        resp = sess.get(DRIVE_FILES, params=params, timeout=60)
+        if getattr(resp, "status_code", 500) != 200:
+            raise Unreadable("the store refused the listing (HTTP %s)" % getattr(resp, "status_code", "?"))
+        body = resp.json() or {}
+        if body.get("incompleteSearch"):
+            raise Unreadable("the store calls its listing incomplete: a file of the pinned name may be missing from it")
+        hits += [f for f in body.get("files") or [] if f.get("name") == name]
+        token = body.get("nextPageToken")
+        if not token:
+            break
+    else:
+        raise Unreadable("the store's listing did not end in %d pages" % LIST_PAGES)
     if len(hits) != 1:
         raise Unreadable("the store lists %d file(s) of the pinned name; exactly one is needed" % len(hits))
     return hits[0]
 
 
-def identity_faults(meta: Dict[str, Any], pin: Dict[str, Any]) -> List[str]:
-    """PURE: is the listed file the pinned object, unchanged since it was made?"""
+def revision_digest(meta: Dict[str, Any]) -> str:
+    """The head revision as a whole SHA-256 ('' when the store gives none): its id is the store's, its digest may be printed."""
+    return sha_text(meta["headRevisionId"]) if meta.get("headRevisionId") else ""
+
+
+def identity_faults(meta: Dict[str, Any], pin: Dict[str, Any], discover: bool = False) -> List[str]:
+    """PURE: is the listed file the pinned object, unchanged since it was made? A discovery does not yet know the version and the revision."""
     faults = []
-    if sha(str(meta.get("id") or "").encode("utf-8")) != pin["file_id_sha256"]:
+    if sha_text(meta.get("id") or "") != pin["file_id_sha256"]:
         faults.append("the file of that name is another object than the pinned one")
     if str(meta.get("size") or "") != str(pin["size"]):
         faults.append("the store's size is not the pinned size")
@@ -221,18 +296,20 @@ def identity_faults(meta: Dict[str, Any], pin: Dict[str, Any]) -> List[str]:
         faults.append("the creation time is not the pinned one")
     if meta.get("modifiedTime") != pin["modified_time"] or meta.get("modifiedTime") != meta.get("createdTime"):
         faults.append("the file was changed after it was made")
-    if "store_version" in pin and str(meta.get("version") or "") != str(pin["store_version"]):
-        faults.append("the store's version is not the pinned one")
-    if "head_revision_sha256" in pin and sha(str(meta.get("headRevisionId") or "").encode("utf-8")) != pin["head_revision_sha256"]:
-        faults.append("the head revision is not the pinned one")
-    known = str(meta.get("sha256Checksum") or "")
-    if known and not known.startswith(pin["sha256_prefix"]):
+    if meta.get("sha256Checksum") and meta["sha256Checksum"] != pin["sha256"]:
         faults.append("the store's SHA-256 is not the pinned one")
+    if meta.get("md5Checksum") and meta["md5Checksum"] != pin.get("md5", meta["md5Checksum"]):
+        faults.append("the store's MD5 is not the pinned one")
+    if not discover:
+        if str(meta.get("version") or "") != str(pin.get("store_version")):
+            faults.append("the store's version is not the pinned one")
+        if revision_digest(meta) != pin.get("head_revision_sha256"):
+            faults.append("the head revision is not the pinned one")
     return faults
 
 
-def download(sess: Any, file_id: str, dest: Path, chunk: int = 1 << 20) -> Tuple[int, str, str]:
-    """The file's bytes, once, into dest. Returns (size, sha256, md5)."""
+def download(sess: Any, file_id: str, dest: Path, limit: int, chunk: int = 1 << 20) -> Tuple[int, str, str]:
+    """The file's bytes, once, into dest - never past `limit`, the pinned size. Returns (size, sha256, md5)."""
     resp = sess.get("%s/%s" % (DRIVE_FILES, file_id), params={"alt": "media", "supportsAllDrives": "true"}, stream=True, timeout=900)
     if getattr(resp, "status_code", 500) != 200:
         raise Unreadable("the store refused the download (HTTP %s)" % getattr(resp, "status_code", "?"))
@@ -240,10 +317,12 @@ def download(sess: Any, file_id: str, dest: Path, chunk: int = 1 << 20) -> Tuple
     with open(dest, "wb") as out:
         for part in resp.iter_content(chunk):
             if part:
+                size += len(part)
+                if size > limit:
+                    raise Unreadable("the store sent more bytes than the pinned size: the reading was stopped")
                 out.write(part)
                 h256.update(part)
                 h5.update(part)
-                size += len(part)
     return size, h256.hexdigest(), h5.hexdigest()
 
 
@@ -252,7 +331,7 @@ def content_faults(size: int, sha256: str, md5: str, meta: Dict[str, Any], pin: 
     faults = []
     if size != pin["size"]:
         faults.append("the bytes read are not the pinned size")
-    if not sha256.startswith(pin["sha256_prefix"]) or sha256 != pin.get("sha256", sha256):
+    if sha256 != pin["sha256"]:
         faults.append("the SHA-256 of the bytes read is not the pinned one")
     if md5 != pin.get("md5", md5):
         faults.append("the MD5 of the bytes read is not the pinned one")
@@ -266,56 +345,117 @@ def content_faults(size: int, sha256: str, md5: str, meta: Dict[str, Any], pin: 
 # ------------------------------------------------------------------------------------------------------------------
 # the ledger in the backup
 # ------------------------------------------------------------------------------------------------------------------
-def text_of(v: Any) -> str:
-    """A cell as text, the same for a whole number and for its text."""
-    if v is None:
-        return ""
-    if isinstance(v, bool):
-        return "TRUE" if v else "FALSE"
-    if isinstance(v, _dt.datetime):
-        return v.strftime("%Y-%m-%d %H:%M") if (v.hour or v.minute) else v.strftime("%Y-%m-%d")
-    if isinstance(v, _dt.date):
-        return v.isoformat()
-    if isinstance(v, float) and v == int(v) and abs(v) < 1e15:
-        return str(int(v))
-    return str(v).strip()
+def _column(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n
 
 
-def read_ledger(path: Path, tab: str) -> Tuple[List[str], List[List[Any]], Dict[str, Any]]:
-    """(headings, rows as the file holds them, what was seen) of the ledger tab. Raises Unreadable when the file holds no such tab."""
-    from openpyxl import load_workbook                      # noqa: PLC0415 - only a run that opens a backup needs it
-    book = load_workbook(str(path), read_only=True, data_only=True)
+def sheet_part(archive: zipfile.ZipFile, tab: str) -> str:
+    """The name, inside the file, of the tab's own part."""
+    book = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+    ids = [e.get(_SHEET_ID) for e in book.iter(_MAIN + "sheet") if e.get("name") == tab]
+    links = ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    targets = [e.get("Target") or "" for e in links.iter(_RELATION) if len(ids) == 1 and ids[0] and e.get("Id") == ids[0]]
+    if len(targets) != 1 or not targets[0]:
+        raise Unreadable("the file names %d tab(s) of the ledger's name and %d part(s) for it" % (len(ids), len(targets)))
+    return targets[0].lstrip("/") if targets[0].startswith("/") else posixpath.normpath(posixpath.join("xl", targets[0]))
+
+
+def grid_order(path: Path, tab: str) -> Dict[str, int]:
+    """The tab's own part read row by row WITHOUT the workbook library: {"parts": its row elements, "rows_out": rows numbered out of
+    order or twice, "cells_out": cells placed out of order, twice or on another row}. The library keeps one of two rows of a number and
+    drops a cell that stands after its row's last one: with both counts at zero it can have dropped nothing. Raises Unreadable - with the
+    kind of the fault, never its text."""
+    out = {"parts": 0, "rows_out": 0, "cells_out": 0}
     try:
-        names = list(book.sheetnames)
-        if tab not in names:
-            raise Unreadable("the backup holds %d tab(s) and none is the ledger tab" % len(names))
-        sheet = book[tab]
-        seen: Dict[str, Any] = {"tabs": len(names), "state": str(getattr(sheet, "sheet_state", "") or "visible"), "after_gap": 0, "beyond": 0, "over": 0}
-        head: List[str] = []
-        rows: List[List[Any]] = []
-        gap = False
-        for n, r in enumerate(sheet.iter_rows(values_only=True)):
-            cells = list(r)
-            if n == 0:
-                head = [text_of(c) for c in cells]
-                while head and not head[-1]:
-                    head.pop()
-                continue
-            if any(text_of(c) for c in cells[WIDTH:]):
-                seen["beyond"] += 1
-            cells = (cells + [None] * WIDTH)[:WIDTH]
-            if not any(text_of(c) for c in cells):
-                gap = True
-                continue
-            if gap:
-                seen["after_gap"] += 1
-            if len(rows) >= MAX_ROWS:
-                seen["over"] += 1
-                continue
-            rows.append(cells)
-        return head, rows, seen
-    finally:
-        book.close()
+        with zipfile.ZipFile(str(path)) as archive:
+            with archive.open(sheet_part(archive, tab)) as part:
+                last = 0
+                for _event, el in ElementTree.iterparse(part):
+                    if el.tag != _MAIN + "row":
+                        continue
+                    number = el.get("r") or ""
+                    n = int(number) if number.isdigit() and len(number) < 8 else 0
+                    out["parts"] += 1
+                    out["rows_out"] += n <= last
+                    last = max(last, n)
+                    column = 0
+                    for cell in el.findall(_MAIN + "c"):
+                        m = _CELL_AT.fullmatch(cell.get("r") or "")
+                        at = _column(m.group(1)) if m and int(m.group(2)) == n else 0
+                        out["cells_out"] += at <= column
+                        column = max(column, at)
+                    el.clear()
+    except Unreadable:
+        raise
+    except Exception as e:  # noqa: BLE001 - its kind, never its text
+        raise Unreadable("the ledger tab's own part could not be read (%s)" % type(e).__name__) from None
+    return out
+
+
+def read_ledger(path: Path, tab: str) -> Tuple[List[Any], List[List[Any]], Dict[str, Any]]:
+    """(headings, rows as the file holds them, what was seen) of the ledger tab. Every row the file holds is read, whatever size the
+    sheet declares. Whatever the library says while it opens and reads is caught and counted, never printed. Raises Unreadable - with
+    the kind of the fault, never its text - when the file is no workbook, holds no such tab or cannot be read to its end."""
+    seen: Dict[str, Any] = {"tabs": 0, "state": "", "after_gap": 0, "beyond": 0, "over": 0, "formulas": 0, "errors": 0,
+                            "cell_warnings": 0, "open_notes": 0, "read_notes": 0}
+    head: List[Any] = []
+    rows: List[List[Any]] = []
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        try:
+            from openpyxl import load_workbook              # noqa: PLC0415 - only a run that opens a backup needs it
+            book = load_workbook(str(path), read_only=True, data_only=False)
+        except Exception as e:  # noqa: BLE001 - its kind, never its text
+            raise Unreadable("the backup could not be opened as a workbook (%s)" % type(e).__name__) from None
+        opened = len(said)
+        try:
+            names = list(book.sheetnames)
+            seen["tabs"] = len(names)
+            if tab not in names:
+                raise Unreadable("the backup holds %d tab(s) and none is the ledger tab" % len(names))
+            sheet = book[tab]
+            seen["state"] = str(getattr(sheet, "sheet_state", "") or "visible")
+            sheet.reset_dimensions()                        # the size a sheet declares can hide rows: read what the file holds
+            gap = False
+            for n, cells in enumerate(sheet.iter_rows()):
+                values = []
+                for cell in cells:
+                    kind = getattr(cell, "data_type", "n")
+                    seen["formulas"] += kind == "f"
+                    seen["errors"] += kind == "e"
+                    values.append(getattr(cell, "value", None))
+                if n == 0:
+                    head = list(values)
+                    while head and S.blank(head[-1]):
+                        head.pop()
+                    continue
+                seen["beyond"] += any(not S.blank(v) for v in values[WIDTH:])
+                values = (values + [None] * WIDTH)[:WIDTH]
+                if all(S.blank(v) for v in values):
+                    gap = True
+                    continue
+                seen["after_gap"] += gap
+                if len(rows) >= MAX_ROWS:
+                    seen["over"] += 1
+                    continue
+                rows.append(values)
+        except Unreadable:
+            raise
+        except Exception as e:  # noqa: BLE001 - a cell the library cannot convert: its kind, never its text
+            raise Unreadable("the ledger tab could not be read to its end (%s)" % type(e).__name__) from None
+        finally:
+            book.close()
+        # a warning that names a cell is the library saying it could not take the cell as it is; any other is about the sheet's dress
+        seen["cell_warnings"] = sum(1 for w in said[opened:] if str(w.message).startswith("Cell "))
+        seen["open_notes"], seen["read_notes"] = opened, len(said) - opened - seen["cell_warnings"]
+    return head, rows, seen
+
+
+def text_of(v: Any) -> str:
+    return "" if v is None else str(v)
 
 
 def ledger_digest(rows: Sequence[Sequence[Any]]) -> str:
@@ -323,50 +463,45 @@ def ledger_digest(rows: Sequence[Sequence[Any]]) -> str:
     return sha(json.dumps([[text_of(c) for c in r] for r in rows], ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def ledger_faults(head: Sequence[str], rows: Sequence[Sequence[Any]], seen: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
-    """PURE: the tab's shape. Returns (faults, counts for the log)."""
-    faults: List[str] = []
-    if tuple(head) != LEDGER_HEADINGS:
-        faults.append("the tab has %d heading(s) and they are not the ledger's %d" % (len(head), WIDTH))
-    if seen.get("after_gap"):
-        faults.append("%d row(s) stand after an empty row" % seen["after_gap"])
-    if seen.get("beyond"):
-        faults.append("%d row(s) hold a value beyond the %d columns" % (seen["beyond"], WIDTH))
-    if seen.get("over"):
-        faults.append("%d row(s) stand beyond the %d a ledger can hold" % (seen["over"], MAX_ROWS))
-    days = Counter(text_of(r[COL["Plan Date"]])[:10] for r in rows)
-    unwhole = sum(1 for r in rows if not (_is_day(text_of(r[COL["Plan Date"]])[:10]) and text_of(r[COL["Cut At (Riyadh)"]])
-                                          and text_of(r[COL["Kind"]]) and text_of(r[COL["Symbol"]])))
-    if unwhole:
-        faults.append("%d row(s) lack a plan date, a cut time, a kind or a symbol" % unwhole)
-    if not rows:
-        faults.append("the ledger holds no row")
-    good = sorted(d for d in days if _is_day(d))
-    kinds = Counter(text_of(r[COL["Kind"]]).upper() for r in rows)
-    counts = {"rows": len(rows), "days": len(good), "first": good[0] if good else "", "last": good[-1] if good else "",
-              "picks": kinds.get("PICK", 0), "pipeline": kinds.get("PIPELINE", 0),
-              "other": len(rows) - kinds.get("PICK", 0) - kinds.get("PIPELINE", 0),
-              "filled": [sum(1 for r in rows if text_of(r[i]) != "") for i in range(WIDTH)]}
+def ledger_faults(head: Sequence[Any], rows: Sequence[Sequence[Any]], seen: Dict[str, Any], need: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
+    """PURE: the tab's form and its rows against the pin's ledger section. `seen` = what both readings of the tab saw. Returns
+    (faults, counts for the log)."""
+    faults: List[str] = list(S.head_faults(head))
+    for key, words in (("rows_out", "%d row(s) of the tab's own part are numbered out of order or twice"),
+                       ("cells_out", "%d cell(s) of the tab's own part are placed out of order, twice or on another row"),
+                       ("formulas", "%d cell(s) hold a formula"), ("errors", "%d cell(s) hold an error"),
+                       ("cell_warnings", "the reader warned about %d cell(s)"), ("after_gap", "%d row(s) stand after an empty row"),
+                       ("beyond", "%d row(s) hold a value beyond the 29 columns"),
+                       ("over", "%d row(s) stand beyond the " + str(MAX_ROWS) + " a ledger can hold")):
+        if seen.get(key):
+            faults.append(words % seen[key])
+    if seen.get("parts", 0) < 1 + len(rows) + seen.get("over", 0):
+        faults.append("the two readings of the tab do not agree: %d row(s) in its own part, %d read by the library" % (seen.get("parts", 0), 1 + len(rows) + seen.get("over", 0)))
+    form, _by = S.form_faults(rows)
+    faults += form + S.order_faults(rows)
+    days = sorted({r[COL["Plan Date"]] for r in rows if S.is_day(r[COL["Plan Date"]])})
+    kinds = Counter(r[COL["Kind"]] if isinstance(r[COL["Kind"]], str) else "" for r in rows)
+    diagnostic = Counter(r[COL["Plan Date"]] for r in rows if r[COL["Kind"]] == S.DIAGNOSTIC and S.is_day(r[COL["Plan Date"]]))
+    counts = {"rows": len(rows), "days": len(days), "first": days[0] if days else "", "last": days[-1] if days else "",
+              "picks": kinds.get("PICK", 0), "pipeline": kinds.get("PIPELINE", 0), "diagnostic": kinds.get(S.DIAGNOSTIC, 0),
+              "other": len(rows) - sum(kinds.get(k, 0) for k in S.KINDS),
+              "filled": {name: sum(1 for r in rows if not S.blank(r[COL[name]])) for name in S.CUT_COLUMNS}}
+    cover = need["coverage"]
+    if (counts["first"], counts["last"], counts["days"]) != (cover["first"], cover["last"], cover["plan_dates"]):
+        faults.append("the ledger runs from %s to %s over %d plan date(s); %s to %s over %d are needed"
+                      % (counts["first"] or "no day", counts["last"] or "no day", counts["days"], cover["first"], cover["last"], cover["plan_dates"]))
+    if len(rows) != need["physical_rows"]:
+        faults.append("the ledger holds %d row(s); %d are needed" % (len(rows), need["physical_rows"]))
+    if dict(diagnostic) != need["diagnostic_rows"]:
+        faults.append("the diagnostic rows are not the pinned ones: %d on %d plan date(s), %d on %d are needed"
+                      % (sum(diagnostic.values()), len(diagnostic), sum(need["diagnostic_rows"].values()), len(need["diagnostic_rows"])))
     return faults, counts
 
 
-def coverage_faults(led: Dict[str, Any], cover: Dict[str, Any]) -> List[str]:
-    """PURE: does the ledger run over the pinned plan dates?"""
-    if (led["first"], led["last"], led["days"]) != (cover["first"], cover["last"], cover["plan_dates"]):
-        return ["the ledger runs from %s to %s over %d plan date(s); %s to %s over %d are needed"
-                % (led["first"] or "no day", led["last"] or "no day", led["days"], cover["first"], cover["last"], cover["plan_dates"])]
-    return []
-
-
-def plan_rows(head: Sequence[str], rows: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
-    """The backup's ledger as the plan table's own writer reads a ledger: its picks and its pipeline, cell by cell as that writer takes them."""
-    return PB.parse_ledger([list(head)] + [list(r) for r in rows])
-
-
-def day_faults(plan: Sequence[Dict[str, Any]], need: Dict[str, Any]) -> Tuple[List[str], Tuple[int, int]]:
-    """PURE: is the pinned day whole?"""
-    of_day = [r for r in plan if r["plan_date"] == need["plan_date"]]
-    picks = sum(1 for r in of_day if r["kind"] == "PICK")
+def day_faults(rows: Sequence[Sequence[Any]], need: Dict[str, Any]) -> Tuple[List[str], Tuple[int, int]]:
+    """PURE: is the pinned day whole - its rows, and its picks among them?"""
+    of_day = [r for r in rows if r[COL["Plan Date"]] == need["plan_date"]]
+    picks = sum(1 for r in of_day if r[COL["Kind"]] == "PICK")
     if (len(of_day), picks) != (need["rows"], need["picks"]):
         return ["the pinned day holds %d row(s) and %d pick(s); %d and %d are needed" % (len(of_day), picks, need["rows"], need["picks"])], (len(of_day), picks)
     return [], (len(of_day), picks)
@@ -375,223 +510,325 @@ def day_faults(plan: Sequence[Dict[str, Any]], need: Dict[str, Any]) -> Tuple[Li
 # ------------------------------------------------------------------------------------------------------------------
 # the private plan table
 # ------------------------------------------------------------------------------------------------------------------
-def sql_plan_table(ds: str, snapshot: str) -> str:
-    """Per plan date, kind and symbol: what one snapshot of the plan table holds of the cut's own fields. The labels leave as a digest."""
-    if not _is_day(snapshot):
-        raise ValueError("not a day")
-    return ("SELECT CAST(plan_date AS STRING) AS d, kind, symbol, COUNT(*) AS n, ANY_VALUE(cut_at) AS cut_at, "
+def plan_key(plan_date: Any, kind: Any, symbol: Any) -> str:
+    """A row's key as a digest: BigQuery computes the same, so no name leaves it."""
+    return sha_text("%s|%s|%s" % (plan_date, kind, symbol))
+
+
+def sql_plan_table(ds: str, table: Dict[str, Any]) -> str:
+    """Per key (as a digest of plan date, kind and symbol): what one snapshot of the plan table - named by its date, its capture time
+    and its run - holds of the cut's own fields. The labels leave as a digest."""
+    if not (S.is_day(table.get("snapshot_date")) and _STAMP.fullmatch(str(table.get("captured_at"))) and str(table.get("run_id")).isdigit()):
+        raise ValueError("not a snapshot's date, capture time and run")
+    return ("SELECT TO_HEX(SHA256(CONCAT(CAST(plan_date AS STRING), '|', kind, '|', symbol))) AS k, COUNT(*) AS n, ANY_VALUE(cut_at) AS cut_at, "
             "ANY_VALUE(cut_quality) AS cut_quality, ANY_VALUE(`rank`) AS `rank`, ANY_VALUE(ccy) AS ccy, ANY_VALUE(entry) AS entry, "
             "ANY_VALUE(zone_low) AS zone_low, ANY_VALUE(zone_high) AS zone_high, ANY_VALUE(qty) AS qty, ANY_VALUE(stop) AS stop, "
             "TO_HEX(SHA256(IFNULL(ANY_VALUE(labels), ''))) AS labels "
-            "FROM `%s.paper_book_plans` WHERE snapshot_date = '%s' GROUP BY d, kind, symbol" % (ds, snapshot))
+            "FROM `%s.paper_book_plans` WHERE snapshot_date = '%s' AND captured_at = TIMESTAMP '%s' AND run_id = '%s' GROUP BY k"
+            % (ds, table["snapshot_date"], table["captured_at"], table["run_id"]))
 
 
-def number_of(v: Any) -> Optional[float]:
-    if v is None or isinstance(v, bool) or v == "":
-        return None
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
+def same_whole(mine: Any, theirs: Any) -> bool:
+    """Both empty, or the cell as written holds a whole number and it is the table's, exactly (the plan's own rule for shares:
+    scripts/plan_publication.same_cell with exact=True). Nothing is rounded: 40.0000003 is not 40."""
+    if S.blank(mine) or S.blank(theirs):
+        return S.blank(mine) and S.blank(theirs)
+    a = S.integer_of(mine)
+    return a is not None and PP.same_cell(a, str(theirs), exact=True)
 
 
-def same_number(a: Any, b: Any) -> bool:
-    """Both empty, or the same number by the plan's own rule for a number the workbook shows (scripts/plan_publication.same_cell):
-    the plan table was filled from the cells as shown, about ten digits; the backup holds them in full."""
-    x, y = number_of(a), number_of(b)
-    if x is None or y is None:
-        return x is None and y is None
-    return abs(x - y) <= 1e-8 * max(1.0, abs(x))
+def same_shown(mine: Any, theirs: Any) -> bool:
+    """Both empty, or the cell as written is a plain number and it is the table's by the plan's own rule for a number the workbook
+    shows (scripts/plan_publication.same_cell): the table was filled from the cells as shown, about ten digits; a cell that is still a
+    number holds more. A cell that is not a plain number ("12.75x") is the same as nothing."""
+    if S.blank(mine) or S.blank(theirs):
+        return S.blank(mine) and S.blank(theirs)
+    return S.number_of(mine) is not None and PP.same_cell(mine, str(theirs))
 
 
-def plan_table_faults(plan: Sequence[Dict[str, Any]], evidence: Iterable[Dict[str, Any]]) -> Tuple[List[str], Dict[str, Any]]:
-    """PURE: the backup's picks and pipeline against one snapshot of the plan table: the same rows, the same cut fields.
-    Returns (faults, counts). A fault names no share: plan dates and counts only."""
-    mine: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
-    for r in plan:
-        mine.setdefault((r["plan_date"], r["kind"], r["symbol"]), []).append(r)
-    theirs: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+def plan_table_faults(rows: Sequence[Sequence[Any]], evidence: Iterable[Dict[str, Any]], keys: int) -> Tuple[List[str], Dict[str, Any]]:
+    """PURE: the backup's pick and pipeline rows - the cells as written, read by the strict rules - against the plan table's pinned
+    snapshot: the same keys, the pinned number of them on both sides, the same cut fields. Returns (faults, counts). A fault names
+    no share: counts only."""
+    mine: Dict[str, List[Sequence[Any]]] = {}
+    for r in rows:
+        if r[COL["Kind"]] in S.PLAN_KINDS:
+            mine.setdefault(plan_key(r[COL["Plan Date"]], r[COL["Kind"]], r[COL["Symbol"]]), []).append(r)
+    theirs: Dict[str, Dict[str, Any]] = {}
     twice_there = 0
     for e in evidence:
-        key = (str(e.get("d") or ""), str(e.get("kind") or "").upper(), str(e.get("symbol") or "").upper())
-        twice_there += int(key in theirs or int(number_of(e.get("n")) or 1) > 1)
+        key = str(e.get("k") or "")
+        twice_there += int(key in theirs or str(e.get("n")) != "1")
         theirs[key] = e
     twice_here = sum(1 for v in mine.values() if len(v) > 1)
     only_mine, only_theirs = set(mine) - set(theirs), set(theirs) - set(mine)
     differ = dict.fromkeys(PLAN_FIELDS, 0)
     for k in set(mine) & set(theirs):
         r, e = mine[k][0], theirs[k]
-        for f in PLAN_TEXT:
-            differ[f] += int(str(r.get(f) or "") != str(e.get(f) or ""))
-        for f in PLAN_NUMBERS:
-            differ[f] += int(not same_number(r.get(f), e.get(f)))
-        differ["labels"] += int(sha(str(r.get("labels") or "").encode("utf-8")) != str(e.get("labels") or ""))
+        for f, column in PLAN_TEXT:
+            differ[f] += int(text_of(r[COL[column]]) != text_of(e.get(f)))
+        for f, column in PLAN_WHOLE:
+            differ[f] += int(not same_whole(r[COL[column]], e.get(f)))
+        for f, column in PLAN_SHOWN:
+            differ[f] += int(not same_shown(r[COL[column]], e.get(f)))
+        differ["labels"] += int(sha_text(text_of(r[COL["Labels"]]).strip()) != str(e.get("labels") or ""))
     faults: List[str] = []
-    if not theirs:
-        faults.append("the plan table holds no row in the pinned snapshot")
     if twice_here:
         faults.append("%d plan date-kind-name key(s) stand twice in the backup" % twice_here)
     if twice_there:
         faults.append("%d plan date-kind-name key(s) stand twice in the plan table's snapshot" % twice_there)
-    if theirs and (only_mine or only_theirs):
-        faults.append("the rows of %d plan date(s) are not the plan table's (%d only in the backup, %d only in the table)"
-                      % (len({k[0] for k in only_mine | only_theirs}), len(only_mine), len(only_theirs)))
+    if len(mine) != keys or len(theirs) != keys:
+        faults.append("the backup holds %d distinct pick and pipeline key(s) and the plan table's snapshot %d; %d are needed on both sides" % (len(mine), len(theirs), keys))
+    if only_mine or only_theirs:
+        faults.append("the keys are not the plan table's: %d only in the backup, %d only in the table" % (len(only_mine), len(only_theirs)))
     if any(differ.values()):
         faults.append("cut fields differ from the plan table: " + ", ".join("%s %d" % (f, differ[f]) for f in PLAN_FIELDS if differ[f]))
-    return faults, {"mine": len(mine), "theirs": len(theirs), "matched": len(set(mine) & set(theirs)), "differ": differ,
-                    "days": len({k[0] for k in theirs})}
+    return faults, {"mine": len(mine), "theirs": len(theirs), "matched": len(set(mine) & set(theirs)), "differ": differ}
 
 
 # ------------------------------------------------------------------------------------------------------------------
 # the sealed decision receipts
 # ------------------------------------------------------------------------------------------------------------------
+# the receipt cells that leave BigQuery as digests only: every text cell, and every cell that ordinary research does not read
+HASHED_OFFSETS: Tuple[int, ...] = tuple(i for i, h in enumerate(LEDGER_HEADINGS[:CUT_WIDTH]) if h in S.TEXT_COLUMNS or h in S.PROTECTED)
+
+
+def header_digest() -> str:
+    return sha_text("|".join(LEDGER_HEADINGS[:CUT_WIDTH]))
+
+
 def sql_receipts(ds: str, sessions: Sequence[str]) -> str:
-    """Per session: each receipt body, whether its digest is its own, how many seals name it, and the day's rows as first cut."""
-    if not sessions or not all(_is_day(s) for s in sessions):
+    """Every body and seal row of the sessions. Of a body: whether its digest is its own, what it says of its session, class and kind,
+    and the rows its cut froze - each cell of HASHED_OFFSETS as a SHA-256, each other number as written. No name, no label and no
+    cell that ordinary research does not read leaves BigQuery as text."""
+    if not sessions or not all(S.is_day(s) for s in sessions):
         raise ValueError("not a list of days")
-    return ("SELECT CAST(b.session AS STRING) AS session, ANY_VALUE(TO_HEX(SHA256(b.body)) = b.sha256) AS whole, COUNT(s.sha256) AS seals, "
-            "ANY_VALUE(JSON_VALUE(b.body, '$.evidence.publication.plan_date')) AS plan_date, "
-            "ANY_VALUE(JSON_VALUE(b.body, '$.evidence.publication.cut.state')) AS state, "
-            "ANY_VALUE(JSON_QUERY(b.body, '$.evidence.publication.cut.original')) AS original "
-            "FROM `%s.decision_receipts` AS b LEFT JOIN `%s.decision_receipts` AS s "
-            "ON s.row_kind = 'seal' AND s.session = b.session AND s.receipt_id = b.receipt_id AND s.sha256 = b.sha256 "
-            "WHERE b.row_kind = 'body' AND b.session IN (%s) GROUP BY b.session, b.receipt_id, b.sha256"
-            % (ds, ds, ", ".join("'%s'" % s for s in sessions)))
+    cells = ("ARRAY(SELECT IF(o IN (%s), TO_HEX(SHA256(IFNULL(JSON_VALUE(c, '$'), ''))), IFNULL(JSON_VALUE(c, '$'), '')) "
+             "FROM UNNEST(JSON_QUERY_ARRAY(r, '$')) AS c WITH OFFSET o ORDER BY o)" % ", ".join(str(o) for o in HASHED_OFFSETS))
+    cut = ("TO_JSON_STRING(ARRAY(SELECT AS STRUCT %s AS c FROM UNNEST(JSON_QUERY_ARRAY(body, '$.evidence.publication.cut.original.rows')) "
+           "AS r WITH OFFSET p ORDER BY p))" % cells)
+    said = ", ".join("IF(row_kind = 'body', %s, NULL) AS %s" % (expr, name) for name, expr in (
+        ("whole", "TO_HEX(SHA256(body)) = sha256"), ("doc_session", "JSON_VALUE(body, '$.session')"), ("doc_class", "JSON_VALUE(body, '$.class')"),
+        ("doc_kind", "JSON_VALUE(body, '$.kind')"), ("plan_date", "JSON_VALUE(body, '$.evidence.publication.plan_date')"),
+        ("state", "JSON_VALUE(body, '$.evidence.publication.cut.state')"),
+        ("header", "TO_HEX(SHA256(ARRAY_TO_STRING(JSON_VALUE_ARRAY(body, '$.evidence.publication.cut.original.header'), '|')))"), ("cut_rows", cut)))
+    return ("SELECT CAST(session AS STRING) AS session, row_kind, kind, receipt_id, sha256, UNIX_MICROS(written_at) AS written_at, %s "
+            "FROM `%s.decision_receipts` WHERE session IN (%s) AND row_kind IN ('body', 'seal')"
+            % (said, ds, ", ".join("'%s'" % s for s in sessions)))
 
 
-def receipt_faults(rows: Sequence[Sequence[Any]], receipts: Iterable[Dict[str, Any]], sessions: Sequence[str]) -> Tuple[List[str], Dict[str, Any]]:
-    """PURE: for each pinned session, the backup's rows of the day against the rows its sealed receipt froze at the cut, in
-    their order, in the columns no later run writes. Returns (faults, counts). A fault names sessions, columns and counts only."""
+def same_cut_cell(name: str, mine: Any, theirs: Any) -> bool:
+    """A cell of the backup against the same cell of a receipt. Text: by digest (the receipt holds a cell without the blanks around
+    it). A number: the backup's cell must be a plain number as written, and then the plan's own rule for a cell decides - exactly for
+    rank and quantity, by what the workbook shows for every other number."""
+    if name in S.TEXT_COLUMNS:
+        return sha_text(text_of(mine).strip()) == theirs
+    given = text_of(theirs)
+    if S.blank(mine):
+        return given == ""
+    whole = name in S.INTEGER_COLUMNS
+    strict = S.integer_of(mine) if whole else S.number_of(mine)
+    return strict is not None and PP.same_cell(mine, given, exact=whole)
+
+
+def _micros(v: Any) -> int:
+    try:
+        return int(str(v))
+    except (TypeError, ValueError):
+        return -1
+
+
+def receipt_faults(rows: Sequence[Sequence[Any]], answer: Iterable[Dict[str, Any]], need: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:
+    """PURE: each pinned session's receipt rows reconciled - one body that both expected seals name - then the backup's rows of the
+    day against the rows that body froze at the cut. Returns (faults, counts). A fault names sessions, columns and counts only."""
     by_day: Dict[str, List[Dict[str, Any]]] = {}
-    for r in receipts:
+    for r in answer:
         by_day.setdefault(str(r.get("session") or ""), []).append(r)
+
+    def name(r: Dict[str, Any]) -> Tuple[Any, Any]:
+        return (r.get("receipt_id"), r.get("sha256"))
     faults: List[str] = []
     differ: Counter = Counter()
-    compared = {"sessions": 0, "rows": 0, "columns": len(CUT_COLUMNS)}
-    for day in sessions:
-        sealed = [r for r in by_day.get(day, []) if str(r.get("whole")).lower() == "true" and int(number_of(r.get("seals")) or 0) >= 1]
-        if not sealed or len(sealed) != len(by_day.get(day, [])):
-            faults.append("session %s: %d receipt(s), %d whole and sealed; every one must be" % (day, len(by_day.get(day, [])), len(sealed)))
-            continue
-        mine = [r for r in rows if text_of(r[COL["Plan Date"]])[:10] == day]
-        bad = ""
-        for r in sealed:
+    done = {"sessions": 0, "rows": 0, "columns": len(S.CUT_COLUMNS), "abandoned": 0}
+    for day in need["sessions"]:
+        found = by_day.get(day, [])
+        bodies = [r for r in found if r.get("row_kind") == "body"]
+        seals = [r for r in found if r.get("row_kind") == "seal"]
+        named = {name(s) for s in seals}
+        kinds = Counter(str(s.get("kind")) for s in seals)
+        sealed = [b for b in bodies if name(b) in named]
+        done["abandoned"] += len(bodies) - len(sealed)               # a body that no seal names does not count, and is no fault
+        orphans = sum(1 for s in seals if name(s) not in {name(b) for b in bodies})
+        wrong = []
+        if sorted(kinds) != sorted(need["seal_kinds"]) or any(n != 1 for n in kinds.values()):
+            wrong.append("its seals are not the two expected, once each (%d seal(s) of %d kind(s))" % (len(seals), len(kinds)))
+        if len(named) > 1:
+            wrong.append("its seals name %d receipts" % len(named))
+        if orphans:
+            wrong.append("%d seal(s) name no receipt body" % orphans)
+        if len(sealed) != len({name(b) for b in sealed}):
+            wrong.append("a sealed receipt body stands %d time(s) too many" % (len(sealed) - len({name(b) for b in sealed})))
+        if not wrong:
+            body = sealed[0]
+            digest = str(body.get("sha256") or "")
+            kind_said = ("" if body.get("doc_class") == "of record" else REHEARSAL) + str(body.get("doc_kind") or "")
+            if str(body.get("whole")).lower() != "true":
+                wrong.append("the sealed body's digest is not its own")
+            if body.get("receipt_id") != PP.receipt_name(day, digest) or body.get("doc_session") != day or not (body.get("kind") == kind_said == need["body_kind"]):
+                wrong.append("the sealed body is not the receipt of that session, by its id, its day or its kind")
+            if _micros(body.get("written_at")) < 0 or any(_micros(s.get("written_at")) < _micros(body.get("written_at")) for s in seals):
+                wrong.append("a seal was written before its body")
             try:
-                first = json.loads(r.get("original") or "null") or {}
-            except ValueError:
-                first = {}
-            head, cut = first.get("header"), first.get("rows")
-            if r.get("plan_date") != day or r.get("state") != "cut" or not isinstance(cut, list) or not cut:
-                bad = "its receipt holds no rows of a cut of that day"
-            elif tuple(head or ()) != LEDGER_HEADINGS[:PP.COLUMNS] or any(not isinstance(c, list) or len(c) != PP.COLUMNS for c in cut):
-                bad = "its receipt's columns are not the ledger's %d" % PP.COLUMNS
+                cut = [c.get("c") for c in json.loads(body.get("cut_rows") or "[]")]
+            except (ValueError, AttributeError):
+                cut = []
+            mine = [r for r in rows if r[COL["Plan Date"]] == day]
+            if body.get("plan_date") != day or body.get("state") != "cut" or not cut:
+                wrong.append("its receipt holds no rows of a cut of that day")
+            elif body.get("header") != header_digest() or any(not isinstance(c, list) or len(c) != CUT_WIDTH for c in cut):
+                wrong.append("its receipt's columns are not the ledger's %d" % CUT_WIDTH)
             elif len(cut) != len(mine):
-                bad = "the backup holds %d row(s) of the day and the receipt %d" % (len(mine), len(cut))
-            if bad:
-                break
-            for m, c in zip(mine, cut):
-                for name in CUT_COLUMNS:
-                    differ[name] += int(not PP.same_cell(m[COL[name]], "" if c[COL[name]] is None else str(c[COL[name]])))
-            compared["rows"] += len(cut)
-        if bad:
-            faults.append("session %s: %s" % (day, bad))
-        else:
-            compared["sessions"] += 1
+                wrong.append("the backup holds %d row(s) of the day and the receipt %d" % (len(mine), len(cut)))
+            if not wrong:
+                for m, c in zip(mine, cut):
+                    for column in S.CUT_COLUMNS:
+                        differ[column] += int(not same_cut_cell(column, m[COL[column]], c[COL[column]]))
+                done["sessions"] += 1
+                done["rows"] += len(cut)
+        if wrong:
+            faults.append("session %s: %s" % (day, "; ".join(wrong)))
+    if (done["sessions"], done["rows"]) != (len(need["sessions"]), need["rows"]):
+        faults.append("%d session(s) reconciled with %d row(s); %d with %d are needed" % (done["sessions"], done["rows"], len(need["sessions"]), need["rows"]))
     if any(differ.values()):
-        faults.append("cells differ from the receipts: " + ", ".join("%s %d" % (n, differ[n]) for n in CUT_COLUMNS if differ[n]))
-    return faults, dict(compared, differ={n: differ[n] for n in CUT_COLUMNS if differ[n]})
+        faults.append("cells differ from the receipts: " + ", ".join("%s %d" % (n, differ[n]) for n in S.CUT_COLUMNS if differ[n]))
+    return faults, dict(done, differ={n: differ[n] for n in S.CUT_COLUMNS if differ[n]})
 
 
 # ------------------------------------------------------------------------------------------------------------------
-# the run
+# the two acts
 # ------------------------------------------------------------------------------------------------------------------
-def verify(pin: Dict[str, Any], drive: Any, query: Callable[[str], List[Dict[str, Any]]], ds: str, workdir: Path) -> List[str]:
-    """Every check, in order. `drive` is a GET-only session, `query` a callable(sql) -> rows. Returns the faults."""
-    faults: List[str] = []
+def _store_line(meta: Dict[str, Any], held: bool) -> None:
+    _out("store: one file of the pinned name; %s; size %s; made %s; version %s; head revision sha256 %s; the store's own sha256 %s, md5 %s"
+         % ("the pinned object, not changed since" if held else "NOT as pinned", meta.get("size"), meta.get("createdTime"),
+            meta.get("version") or "not given", revision_digest(meta) or "not given", meta.get("sha256Checksum") or "not given", meta.get("md5Checksum") or "not given"))
+
+
+def discover(pin: Dict[str, Any], drive: Any) -> List[str]:
+    """PIN DISCOVERY ONLY: one listing. No byte of the file is read and BigQuery is not asked."""
     meta = find_backup(drive, pin["name"])
-    step = identity_faults(meta, pin)
-    faults += step
-    _out("store: one file of the pinned name; %s; size %s; made %s; version %s; head revision digest %s"
-         % ("the pinned object, not changed since" if not step else "NOT as pinned", meta.get("size"), meta.get("createdTime"),
-            meta.get("version") or "not given", sha(str(meta.get("headRevisionId") or "").encode("utf-8"))[:16] if meta.get("headRevisionId") else "not given"))
+    faults = identity_faults(meta, pin, discover=True)
+    _store_line(meta, not faults)
+    if not (meta.get("version") and meta.get("headRevisionId")):
+        faults.append("the store gives no version number or no head revision for the file")
+    return faults
+
+
+def verify(pin: Dict[str, Any], drive: Any, query: Callable[[str], List[Dict[str, Any]]], ds: str, workdir: Path) -> List[str]:
+    """THE VERIFICATION. `drive` is a GET-only session, `query` a callable(sql) -> rows. Returns the faults. It stops before the
+    download when the object is not the pinned one, and before the workbook is opened when the bytes are not the pinned ones."""
+    meta = find_backup(drive, pin["name"])
+    faults = identity_faults(meta, pin)
+    _store_line(meta, not faults)
+    if faults:
+        _out("STOPPED before the download: the object is not the pinned one. No byte was read and BigQuery was not asked.")
+        return faults
     path = workdir / "pinned_backup.xlsx"
-    size, digest, md5 = download(drive, str(meta["id"]), path)
-    step = content_faults(size, digest, md5, meta, pin)
-    faults += step
-    _out("bytes: %d read; sha256 %s; md5 %s; %s; the store's own sha256 %s, md5 %s"
-         % (size, digest, md5, "as pinned" if not step else "NOT as pinned or not the store's",
-            "equal" if meta.get("sha256Checksum") == digest else "not given" if not meta.get("sha256Checksum") else "DIFFERENT",
-            "equal" if meta.get("md5Checksum") == md5 else "not given" if not meta.get("md5Checksum") else "DIFFERENT"))
+    size, digest, md5 = download(drive, str(meta["id"]), path, pin["size"])
+    faults = content_faults(size, digest, md5, meta, pin)
+    _out("bytes: %d read; sha256 %s; md5 %s; %s" % (size, digest, md5, "the pinned bytes, and the store's own" if not faults else "NOT the pinned bytes, or not the store's"))
+    if faults:
+        _out("STOPPED before the workbook was opened: the bytes are not the pinned ones. BigQuery was not asked.")
+        return faults
+    order = grid_order(path, pin["ledger"]["tab"])
     head, rows, seen = read_ledger(path, pin["ledger"]["tab"])
-    step, led = ledger_faults(head, rows, seen)
-    faults += step
-    _out("ledger: found among %d tab(s), %s; %d heading(s); %d row(s) of %d plan date(s), %s to %s; %d pick(s), %d pipeline, %d of another kind; digest %s"
-         % (seen["tabs"], seen["state"], len(head), led["rows"], led["days"], led["first"], led["last"], led["picks"], led["pipeline"], led["other"], ledger_digest(rows)))
-    if tuple(head) != LEDGER_HEADINGS:
-        return faults                                       # without the ledger's columns no row can be compared
-    faults += coverage_faults(led, pin["ledger"]["coverage"])
-    _out("cells filled per column: " + ", ".join("%s %d" % (n, led["filled"][i]) for i, n in enumerate(LEDGER_HEADINGS)))
-    plan = plan_rows(head, rows)
+    seen.update(order)
+    faults, led = ledger_faults(head, rows, seen, pin["ledger"])
+    _out("ledger: found among %d tab(s), %s; %d heading(s); %d row(s) of %d plan date(s), %s to %s; %d pick(s), %d pipeline, %d diagnostic, %d of no known kind; "
+         "its own part: %d row(s), %d out of order, %d cell(s) out of place; %d formula(s), %d error cell(s), %d cell warning(s); "
+         "reader notes about the sheet's dress: %d while opening, %d while reading; digest %s"
+         % (seen["tabs"], seen["state"], len(head), led["rows"], led["days"], led["first"], led["last"], led["picks"], led["pipeline"], led["diagnostic"], led["other"],
+            seen["parts"], seen["rows_out"], seen["cells_out"], seen["formulas"], seen["errors"], seen["cell_warnings"], seen["open_notes"], seen["read_notes"],
+            ledger_digest(rows)))
+    if S.head_faults(head):
+        _out("STOPPED: without the ledger's columns no row can be compared. BigQuery was not asked.")
+        return faults
+    _out("cells filled per column a cut writes: " + ", ".join("%s %d" % (n, led["filled"][n]) for n in S.CUT_COLUMNS))
     need = pin["ledger"]["required_day"]
-    step, (day_rows_n, day_picks) = day_faults(plan, need)
+    step, (day_rows_n, day_picks) = day_faults(rows, need)
     faults += step
     _out("pinned day %s: %d row(s), %d pick(s) (needed %d and %d)" % (need["plan_date"], day_rows_n, day_picks, need["rows"], need["picks"]))
-    snapshot = pin["evidence"]["plan_table_snapshot"]
-    step, tab = plan_table_faults(plan, query(sql_plan_table(ds, snapshot)))
+    table = pin["evidence"]["plan_table"]
+    step, tab = plan_table_faults(rows, query(sql_plan_table(ds, table)), table["keys"])
     faults += step
-    _out("plan table, snapshot %s: %d key(s) in the backup, %d in the table over %d plan date(s), %d matched; differing cut fields: %s"
-         % (snapshot, tab["mine"], tab["theirs"], tab["days"], tab["matched"], ", ".join("%s %d" % (f, n) for f, n in tab["differ"].items() if n) or "none"))
-    sessions = pin["evidence"]["receipt_sessions"]
-    step, rec = receipt_faults(rows, query(sql_receipts(ds, sessions)), sessions)
+    _out("plan table, snapshot %s captured %s by run %s: %d key(s) in the backup, %d in the table, %d matched (needed %d); differing cut fields: %s"
+         % (table["snapshot_date"], table["captured_at"], table["run_id"], tab["mine"], tab["theirs"], tab["matched"], table["keys"],
+            ", ".join("%s %d" % (f, n) for f, n in tab["differ"].items() if n) or "none"))
+    need = pin["evidence"]["receipts"]
+    step, rec = receipt_faults(rows, query(sql_receipts(ds, need["sessions"])), need)
     faults += step
-    _out("receipts: %d of %d session(s) compared, %d row(s), %d column(s) each; differing cells: %s"
-         % (rec["sessions"], len(sessions), rec["rows"], rec["columns"], ", ".join("%s %d" % (n, c) for n, c in rec["differ"].items()) or "none"))
+    _out("receipts (sealed, not proved): %d of %d session(s) reconciled, %d row(s) (needed %d), %d column(s) each; %d body(ies) without a seal did not count; differing cells: %s"
+         % (rec["sessions"], len(need["sessions"]), rec["rows"], need["rows"], rec["columns"], rec["abandoned"],
+            ", ".join("%s %d" % (n, c) for n, c in rec["differ"].items()) or "none"))
     return faults
 
 
 def main(argv: Optional[Sequence[str]] = None, drive: Any = None, query: Optional[Callable[[str], List[Dict[str, Any]]]] = None) -> int:
     ap = argparse.ArgumentParser(description="Read-only check that one pinned workbook backup holds the plan's ledger.")
     ap.add_argument("--pin", default="", help="another pin file (default: %s)" % PIN_PATH)
+    ap.add_argument("--discover", action="store_true", help="PIN DISCOVERY ONLY: list the file and print its version and head revision; verify nothing")
     args = ap.parse_args(list(argv) if argv is not None else None)
     try:
         pin = load_pin(Path(args.pin) if args.pin else None)
     except (OSError, ValueError) as e:
         _out("NOT READ: %s" % e)
         return 2
-    _out("pin: %s, %d bytes, sha256 %s%s, made %s; evidence: the plan table's snapshot of %s and %d receipt session(s)"
-         % (pin["name"], pin["size"], pin["sha256_prefix"], "" if "sha256" in pin else ".. (the full digest is not pinned yet)", pin["created_time"],
-            pin["evidence"]["plan_table_snapshot"], len(pin["evidence"]["receipt_sessions"])))
+    _out("commit %s; act: %s" % (_env("GITHUB_SHA") or "not given", "PIN DISCOVERY ONLY" if args.discover else "verification"))
+    _out("pin: %s, %d bytes, sha256 %s, made %s; version %s; head revision sha256 %s; evidence: the plan table's snapshot of %s and %d receipt session(s)"
+         % (pin["name"], pin["size"], pin["sha256"], pin["created_time"], pin.get("store_version", "not pinned yet"), pin.get("head_revision_sha256", "not pinned yet"),
+            pin["evidence"]["plan_table"]["snapshot_date"], len(pin["evidence"]["receipts"]["sessions"])))
+    lacking = [k for k in DISCOVERED if k not in pin]
+    if lacking and not args.discover:
+        _out("NOT READ: the pin lacks %s. The verification is refused until a discovery has read them and a reviewed change has pinned them." % " and ".join(lacking))
+        return 2
     project, dataset, location = _env("TFB_BQ_PROJECT"), _env("TFB_BQ_DATASET", "tfb_archive"), _env("TFB_BQ_LOCATION", "US")
     stage = "signing in to the store"
     try:
         if drive is None:
             from scripts.backup_workbook import _oauth_session          # noqa: PLC0415 - the backup's own read grant
             drive = _oauth_session()
-        stage = "signing in to BigQuery"
-        if query is None:
-            from scripts import archive_to_bigquery as A, evidence_board as E   # noqa: PLC0415, N812
-            if not project:
-                raise Unreadable("TFB_BQ_PROJECT is not set")
-            session = A.make_session()
+        if args.discover:
+            stage = "reading the store's listing"
+            faults = discover(pin, ReadOnlySession(drive))
+        else:
+            stage = "signing in to BigQuery"
+            if query is None:
+                from scripts import archive_to_bigquery as A, evidence_board as E   # noqa: PLC0415, N812
+                if not project:
+                    raise Unreadable("TFB_BQ_PROJECT is not set")
+                session = A.make_session()
 
-            def query(sql: str) -> List[Dict[str, Any]]:
-                return E.bq_query(session, project, location, sql)
-        stage = "reading the backup and the evidence"
-        with tempfile.TemporaryDirectory(prefix="tfb_ledger_verify_", dir=_env("RUNNER_TEMP") or None) as tmp:
-            faults = verify(pin, ReadOnlySession(drive), query, "%s.%s" % (project or "project", dataset), Path(tmp))
+                def query(sql: str) -> List[Dict[str, Any]]:
+                    return E.bq_query(session, project, location, sql)
+            stage = "reading the backup and the evidence"
+            with tempfile.TemporaryDirectory(prefix="tfb_ledger_verify_", dir=_env("RUNNER_TEMP") or None) as tmp:
+                faults = verify(pin, ReadOnlySession(drive), query, "%s.%s" % (project or "project", dataset), Path(tmp))
     except Unreadable as e:
         _out("NOT READ: %s" % e)
         return 2
     except Exception as e:  # noqa: BLE001 - a refused request or a broken file is reported by its stage and kind, never its text
         _out("NOT READ while %s: %s" % (stage, type(e).__name__))
         return 2
+    for f in faults:
+        _out("FAULT: %s" % f)
+    if args.discover:
+        _out("PIN DISCOVERY ONLY: %s. No byte of the file was read, BigQuery was not asked, and NOTHING IS VERIFIED. Nothing was written."
+             % ("%d fault(s) in what the store lists" % len(faults) if faults else "the listed file is the pinned object; a reviewed change may now pin its version and head revision"))
+        return 1 if faults else 0
     if faults:
-        for f in faults:
-            _out("FAULT: %s" % f)
         _out("NOT VERIFIED: %d fault(s). Nothing was written." % len(faults))
         return 1
-    _out("VERIFIED: the pinned backup holds the ledger with its 29 columns, the pinned day whole, the plan table's rows and cut "
-         "fields, and the receipts' rows as first cut. Nothing was written.")
+    _out("VERIFIED: the pinned backup holds the ledger in its form with its 29 columns, every row accounted for, the pinned day whole, the plan "
+         "table's keys and cut fields, and the sealed receipts' rows as first cut. Nothing was written.")
     return 0
 
 

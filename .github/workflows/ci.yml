@@ -4,10 +4,11 @@
 # ============================================================================
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
-# v1.1.241: run tests/test_plan_ledger_backup_verify.py and tests/test_plan_ledger_archive.py with the decision-layer suites
-# (scripts/plan_ledger_backup_verify.py 1.0.0: one pinned workbook backup read through a GET-only session and compared with
-# the plan table and the sealed receipts, nothing written; scripts/plan_ledger_archive.py 1.0.0: the plan's ledger into a
-# table of its own with the labels kept apart, writer off, called by no workflow). The three cases that open a workbook
+# v1.1.241: run tests/test_plan_ledger_shape.py, tests/test_plan_ledger_backup_verify.py and tests/test_plan_ledger_archive.py
+# with the decision-layer suites (scripts/plan_ledger_shape.py 1.0.0: what a row of the plan's ledger may hold, exactly;
+# scripts/plan_ledger_backup_verify.py 1.0.0: one pinned workbook backup read through a GET-only session and compared, cell
+# by cell as written, with the plan table and the sealed receipts - nothing written; scripts/plan_ledger_archive.py 1.0.0:
+# the plan's ledger into a private table of its own, writer off, called by no workflow). The cases that open a workbook
 # file need openpyxl: they skip in the lean job, and one new step of the blocking data-engine job runs the verifier's file
 # again with openpyxl installed. No other step changes.
 # v1.1.240: whole-suite timeout-minutes 60 -> 90. On 1 Jan 2027 the advisory whole-suite job ran twice on one tree: the pull-request run
@@ -2414,6 +2415,7 @@ jobs:
             tests/test_research_daily_bulk_review_a21f893e.py \
             tests/test_research_daily_bulk_review_24633ad4.py \
             tests/test_research_daily_bulk_review_2325d260.py \
+            tests/test_plan_ledger_shape.py \
             tests/test_plan_ledger_backup_verify.py \
             tests/test_plan_ledger_archive.py \
             tests/test_sel_q4_seal.py \
