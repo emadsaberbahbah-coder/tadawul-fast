@@ -1,7 +1,7 @@
 {
   "protocol": "tfb-january-test",
-  "version": "0.9.3",
-  "status": "draft",
+  "version": "1.0.0",
+  "status": "frozen",
   "notes": [
     "The rules of a paper experiment: two rankings of the same covered set of US shares, each held as a 12-name paper book for 20 NYSE sessions, twice.",
     "A capture seals only while status is 'frozen'. A draft can be dry-run and never seals.",

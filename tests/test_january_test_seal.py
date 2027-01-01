@@ -179,9 +179,19 @@ def row(res, sym):
 
 
 # --------------------------------------------------------------------------- S1
-def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
+DRAFT_SHA256 = "4b2fae8d5aacc6521a794a0eb07d9e45dc2e6bec74ef4cc040d38b94b6a0199f"     # 0.9.3 (draft): the dry runs of 18 and 19 Dec
+
+
+def test_the_frozen_protocol_is_the_draft_of_the_dry_runs_but_for_its_status_and_version():
+    raw = jt.PROTOCOL_PATH.read_bytes()
+    assert raw.count(b'"version": "1.0.0"') == 1 and raw.count(b'"status": "frozen"') == 1
+    draft = raw.replace(b'"version": "1.0.0"', b'"version": "0.9.3"').replace(b'"status": "frozen"', b'"status": "draft"')
+    assert jt.sha(draft) == DRAFT_SHA256 and jt.sha(raw) != DRAFT_SHA256    # not a rule, a number or a date differs
+
+
+def test_s1_protocol_is_frozen_with_two_cohorts_of_twenty_sessions():
     p, digest = jt.load_protocol()
-    assert p["status"] == "draft" and p["version"] == "0.9.3"
+    assert p["status"] == "frozen" and p["version"] == "1.0.0"
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
     assert [c["id"] for c in p["cohorts"]] == [1, 2]
@@ -209,7 +219,7 @@ def test_s1_the_protocol_names_no_share():
 
 # --------------------------------------------------------------------------- S2
 def test_s2_decide():
-    p = proto()
+    p = proto(status="draft")                                          # the file is frozen since 1.0.0
     frozen = proto(status="frozen")
     at = lambda s: jt.parse_ts(s)  # noqa: E731
     assert jt.decide(p, at("2026-12-15T10:00:00Z"), [], False)[0] == "idle"
@@ -659,7 +669,7 @@ def test_s15_the_seal_is_written_last_appended_and_never_replaced(store, capsys)
 
 
 def test_s15_a_draft_protocol_never_seals(store):
-    assert store.go("2026-12-31T22:00:00Z", p=proto(), write=True) == 1
+    assert store.go("2026-12-31T22:00:00Z", p=proto(status="draft"), write=True) == 1
     assert store.tables == {} and store.sources == []
 
 
