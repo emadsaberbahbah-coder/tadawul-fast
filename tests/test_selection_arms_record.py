@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import inspect
 import json
 import random
 import re
@@ -1483,7 +1484,14 @@ NEITHER, ROW = WRONG + " (a name by the rule that the page neither labels nor ho
 CARRY, NO_ROW = WRONG + " (a label that the rows of its own page do not carry)", WRONG + " (a label without a row of its own page)"
 NOT_BY_RULE, NOT_HELD_SO = WRONG + " (a labelled row that the rule does not label)", WRONG + " (labelled rows that the ledger does not hold as labelled)"
 target = lambda n, up=None: n["current_price"] * (1 + (n["target_upside_pct"] if up is None else up) / 100)  # noqa: E731  the analyst target that gives the row's upside
+# Ruling 209: a series of closes, in units of its 250-close high, that shows the most a weak market can - 43 sessions at the high (more before them), then down
+# to 7.98 per cent under it, just inside the lines of a crash day (-2 on the day), of the five-close fall (-3) and of the 20-close volatility (25)
+WEAKEST = [100.0] * 43 + [98.672, 94.846, 98.029, 99.063, 97.696, 93.879, 92.02]
+mc_words = {"crash_day": "on a crash day", "drawdown": "in a drawdown", "stress": "under stress", "weak": "weak", "calm": "calm"}
 FIGURES = {"a weak market 8.1% under its average": "weak as of 2026-12-31 (S&P 500 fund 8.1% under its 50-close average)",
+           "a weak market 7.6% under its average": "weak as of 2026-12-31 (S&P 500 fund 7.6% under its 50-close average)",
+           "a fall of 12.0% over five closes with none from the high": "in a drawdown as of 2026-12-31 (S&P 500 fund -12.0% over 5 closes)",
+           "a fall of 20.0% over five closes, only 9.0% under the high": "in a drawdown as of 2026-12-31 (S&P 500 fund -20.0% over 5 closes, S&P 500 fund 9.0% under its 250-close high)",
            "a weak market 200.0% under its average": "weak as of 2026-12-31 (S&P 500 fund 200.0% under its 50-close average)",
            "stress at a VIX of 2.0": "under stress as of 2026-12-31 (VIX 2.0)",
            "a drawdown of +2.0% over five closes": "in a drawdown as of 2026-12-31 (S&P 500 fund +2.0% over 5 closes)",
@@ -1573,6 +1581,7 @@ def test_r11_a_week_that_is_held_in_part(lake):
     ("another state's reading", UNPROVEN), ("a second pair of brackets", UNPROVEN), ("a figure with two places", UNPROVEN), ("a sign where the state has none", UNPROVEN),
     ("another market's reading", UNPROVEN), ("a space after the sentence", UNPROVEN), ("a kind of asset that the market tier is not asked of", UNPROVEN),
     ("a weak market 8.1% under its average", UNPROVEN), ("a weak market 200.0% under its average", UNPROVEN), ("stress at a VIX of 2.0", UNPROVEN),
+    ("a weak market 7.6% under its average", UNPROVEN), ("a fall of 12.0% over five closes with none from the high", UNPROVEN), ("a fall of 20.0% over five closes, only 9.0% under the high", UNPROVEN),
     ("a drawdown of +2.0% over five closes", UNPROVEN), ("a crash day of +4.0%", UNPROVEN), ("a crash day of -1.9%", UNPROVEN), ("a drawdown 7.9% under the high", UNPROVEN),
     ("a held fund's copy that the rule leaves out for its risk", LEFT_OUT), ("the same of another kind of fund", LEFT_OUT),
     ("a rule's name without a word", ROW), ("a rule's name with another reason", ROW), ("a rule's name held in one copy only", ROW),
@@ -1813,61 +1822,97 @@ def test_r11_the_clarification_is_the_approved_text_of_this_registry_and_is_enfo
     proves = lambda sentence, days=("2026-12-31",): x.hold_of({**row, "block_reason": hold["reason"]["starts"] + sentence}, doc["terms"], days)  # noqa: E731
     assert hold["reason"]["starts"] + mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, day) == HELD and hold["reason"]["reading"] == mc.MARKETS["us"][1].split(" (")[0]
     assert hold["reason"]["market"] == mc.MARKET_NAMES["us"] and len(hold["reason"]["states"]) == 4 and len(x.hold_sentences(doc["terms"])) == 4 + 1 + 3 + 3 + 1
-    # ruling 208, P1-2: what the engine's own classification gives for the US market, and no more. Figures are drawn, classify() names the state,
-    # describe() writes the sentence: every such sentence proves a hold. (A state is never asked for by name here.)
-    dice, found = random.Random(208), {}
+    # rulings 208 (P1-2) and 209: only what a series of closes can make the engine say of the US market. Closes are drawn, the engine's own metrics() gives the
+    # figures, classify() names the state and describe() writes the sentence, as read() has it: every such sentence proves a hold. No state is asked for by name,
+    # and no figure is drawn by itself - a figure by itself need not be one that closes can give beside the others.
     limits = mc.limits(1.0)
     assert limits == {"r1": -2.0, "r5": -3.0, "dd": -8.0, "vol20": 25.0} and mc.metrics([100.0] * 60, 20.0, "us")["k"] == 1.0
-    for _ in range(20000):
-        m = {"k": 1.0, "r1": round(dice.uniform(-9, 6), 4), "r5": round(dice.uniform(-15, 8), 4), "dd": round(-abs(dice.gauss(0, 6)), 4), "vix": round(dice.uniform(9, 60), 2), "vol20": round(dice.uniform(5, 60), 4)}
-        m["vs50"] = round(max(m["dd"], dice.uniform(-9, 6)), 4)                              # the average of the last 50 closes is never above the highest of the last 250
-        for key in dice.sample(["r1", "r5", "vix", "vol20", "vs50"], dice.choice([0, 0, 0, 1, 2])):
-            m[key] = None
-        label = mc.classify(m)
-        found[label] = found.get(label, 0) + 1
-        if label != "calm":
-            assert proves(mc.describe("us", label, m, day)) is True, (m, label)
-            assert proves(mc.describe("us", label, m, day), ("2026-12-30",)) is False and proves(mc.describe("us", label, m, day).upper()) is False
-    assert set(found) == {"crash_day", "drawdown", "stress", "weak", "calm"} and min(found.values()) > 300
-    # the same from closes: the engine's own metrics() gives the figures, as read() has it. And the two facts that bound a weak market's figure:
-    # it is in no drawdown, and the average of the last 50 closes never stands above the highest of the last 250
-    walked = {}
-    for _ in range(3000):
-        sigma, drift = dice.choice([0.003, 0.01, 0.025]), dice.choice([-0.004, -0.0005, 0.0, 0.002])
+
+    def says(closes, vix=None):
+        m = mc.metrics(closes, vix, "us")
+        return mc.classify(m), mc.describe("us", mc.classify(m), m, day), m
+
+    dice, walked, both = random.Random(209), {}, 0
+    for _ in range(6000):
+        sigma, drift = dice.choice([0.002, 0.006, 0.012, 0.025]), dice.choice([-0.004, -0.001, 0.0, 0.002])
         closes = [100.0]
         for _step in range(dice.randint(49, 259)):
             closes.append(max(0.01, closes[-1] * (1 + dice.gauss(drift, sigma))))
-        m = mc.metrics(closes, dice.choice([None, round(dice.uniform(10, 40), 2)]), "us")
-        assert m["k"] == 1.0 and m["dd"] <= 0 and m["vs50"] >= m["dd"], m
-        label = mc.classify(m)
+        tail = dice.choice([[], [], [dice.uniform(-0.019, 0.0) for _ in range(dice.randint(1, 12))], [dice.uniform(-0.06, 0.01) for _ in range(4)] + [dice.uniform(-0.019, 0.005)]])
+        for change in tail:                                                                  # a slide that is no crash day, or four rough days and a quiet one
+            closes.append(closes[-1] * (1 + change))
+        label, sentence, m = says(closes, dice.choice([None, None, round(dice.uniform(10, 40), 2)]))
+        assert m["k"] == 1.0 and m["dd"] <= min(0, m["r1"], m["r5"], m["vs50"]), m             # nothing stands above the highest of the last 250 closes
         walked[label] = walked.get(label, 0) + 1
         if label != "calm":
-            assert proves(mc.describe("us", label, m, day)) is True, (m, label)
+            assert proves(sentence) is True, (m, sentence)
+            assert proves(sentence, ("2026-12-30",)) is False and proves(sentence.upper()) is False
         if label == "weak":
-            assert -8.0 < m["dd"] <= m["vs50"] < 0
-    assert set(walked) == {"crash_day", "drawdown", "stress", "weak", "calm"} and min(walked.values()) > 30, walked
+            assert -8.0 < m["dd"] <= m["vs50"] < 0 and -m["vs50"] < 7.55
+        both += label == "drawdown" and sentence.count("%") == 2
+    assert set(walked) == {"crash_day", "drawdown", "stress", "weak", "calm"} and min(walked.values()) > 100 and both > 100, (walked, both)
+    # the lines themselves, each reached by closes. At the 250-close high for a year, then:
+    flat, slide = [100.0] * 250, lambda total, n=5: [100.0 * (1 + total / 100.0) ** (i / n) for i in range(1, n + 1)]  # noqa: E731
+    for closes, vix, label, figures in (
+            (flat + [98.0], None, "crash_day", "S&P 500 fund -2.0% on the day"),
+            (flat + [98.01], None, "weak", "S&P 500 fund 2.0% under its 50-close average"),                  # just short of a crash day
+            (flat + slide(-3.0), None, "drawdown", "S&P 500 fund -3.0% over 5 closes"),
+            (flat + slide(-2.99), None, "weak", "S&P 500 fund 2.8% under its 50-close average"),             # just short of a drawdown
+            (flat + slide(-7.99), None, "drawdown", "S&P 500 fund -8.0% over 5 closes"),            # ruling 209: the five-close figure alone, at its most
+            (flat + slide(-8.0), None, "drawdown", "S&P 500 fund -8.0% over 5 closes, S&P 500 fund 8.0% under its 250-close high"),
+            (flat + slide(-9.0), None, "drawdown", "S&P 500 fund -9.0% over 5 closes, S&P 500 fund 9.0% under its 250-close high"),
+            (flat + slide(-12.0, 10), None, "drawdown", "S&P 500 fund -6.2% over 5 closes, S&P 500 fund 12.0% under its 250-close high"),   # a fall that began before the five closes
+            (flat + slide(-10.0, 8) + [90.0] * 5, None, "drawdown", "S&P 500 fund 10.0% under its 250-close high"),
+            (flat + [60.0, 60.0, 60.0, 60.0, 59.0], None, "drawdown", "S&P 500 fund -41.0% over 5 closes, S&P 500 fund 41.0% under its 250-close high"),
+            (flat, 25.0, "stress", "VIX 25.0"), (flat, 24.99, "calm", None),
+            (flat + [100.0, 125.0] + [125.0] * 6, 31.5, "stress", "VIX 31.5, S&P 500 fund 20-close volatility 88.7%"),
+            (flat + [100.0, 125.0] + [125.0] * 6, None, "stress", "S&P 500 fund 20-close volatility 88.7%"),
+            (flat + [99.98], None, "weak", "S&P 500 fund 0.0% under its 50-close average"),
+            (flat + WEAKEST, None, "weak", "S&P 500 fund 7.5% under its 50-close average")):        # ruling 209: the most that a weak market can show
+        state, sentence, m = says(closes, vix)
+        assert state == label and (figures is None or sentence == f"the US market {mc_words[label]} as of 2026-12-31 ({figures})"), (label, sentence, m)
+        assert proves(sentence) is (label != "calm"), sentence
+    m = says(flat + WEAKEST)[2]
+    assert (m["r1"], m["r5"], m["dd"], m["vol20"], m["vs50"]) == (-1.9802, -2.9796, -7.98, 24.9711, -7.5028)       # just inside every line that a weak market does not meet
     # the bounds are the engine's own lines for the US market, and classify() turns on them
     states = hold["reason"]["states"]
-    assert [len(v) for v in states.values()] == [1, 2, 2, 1] and all(set(x) <= {"text", "at_least", "at_most"} for v in states.values() for x in v)
-    assert states["on a crash day"][0]["at_most"] == limits["r1"] and states["in a drawdown"][0]["at_most"] == limits["r5"]
-    assert states["in a drawdown"][1]["at_least"] == -limits["dd"] == states["weak"][0]["at_most"] and states["weak"][0]["at_least"] == 0.0
-    assert states["under stress"][0]["at_least"] == states["under stress"][1]["at_least"] == limits["vol20"] == 25.0
+    texts = {state: [[part["text"] for part in way] for way in ways] for state, ways in states.items()}
+    assert texts == {"on a crash day": [["{reading} {signed}% on the day"]],
+                     "in a drawdown": [["{reading} {signed}% over 5 closes"], ["{reading} {plain}% under its 250-close high"], ["{reading} {signed}% over 5 closes", "{reading} {plain}% under its 250-close high"]],
+                     "under stress": [["VIX {plain}"], ["{reading} 20-close volatility {plain}%"], ["VIX {plain}", "{reading} 20-close volatility {plain}%"]],
+                     "weak": [["{reading} {plain}% under its 50-close average"]]}
+    source = inspect.getsource(mc.describe)                                                 # the engine's own formats, in its own order
+    for written in ('"%s %+.1f%% on the day"', '"%s %+.1f%% over 5 closes"', '"%s %.1f%% under its 250-close high"', '"VIX %.1f"', '"%s 20-close volatility %.1f%%"', '"%s %.1f%% under its 50-close average"'):
+        assert written in source
+    assert source.index('"%s %+.1f%% over 5 closes"') < source.index('"%s %.1f%% under its 250-close high"') and source.index('"VIX %.1f"') < source.index('"%s 20-close volatility %.1f%%"')
+    assert all(set(part) <= {"text", "at_least", "at_most", "at_least_the_fall_of_part"} for ways in states.values() for way in ways for part in way)
+    (day_fall,), (five_alone,), (high_alone,), (five, high) = states["on a crash day"][0], *states["in a drawdown"]
+    assert (day_fall["at_least"], day_fall["at_most"]) == (-100.0, limits["r1"]) and (five_alone["at_least"], five_alone["at_most"]) == (limits["dd"], limits["r5"])
+    assert (high_alone["at_least"], high_alone["at_most"]) == (-limits["dd"], 100.0) and (five["at_least"], five["at_most"]) == (-100.0, limits["r5"])
+    assert high == {**high_alone, "at_least_the_fall_of_part": 0} and "at_least_the_fall_of_part" not in {**day_fall, **five_alone, **high_alone, **five}
+    assert [[part.get("at_least") for part in way] for way in states["under stress"]] == [[25.0], [limits["vol20"]], [25.0, limits["vol20"]]]
+    assert all("at_most" not in part for way in states["under stress"] for part in way)
+    assert states["weak"] == [[{"text": "{reading} {plain}% under its 50-close average", "at_least": 0.0, "at_most": 7.5}]]
     assert mc.classify({"k": 1.0, "r1": -2.0}) == "crash_day" and mc.classify({"k": 1.0, "r1": -1.9999}) == "calm"
     assert mc.classify({"k": 1.0, "r5": -3.0}) == mc.classify({"k": 1.0, "dd": -8.0}) == "drawdown"
-    assert mc.classify({"k": 1.0, "r5": -2.9999, "dd": -7.9999, "vs50": -7.9999}) == "weak" and mc.classify({"k": 1.0, "vs50": -0.0001}) == "weak"
+    assert mc.classify({"k": 1.0, "r5": -2.9999, "dd": -7.9999, "vs50": -7.5}) == "weak" and mc.classify({"k": 1.0, "vs50": -0.0001}) == "weak"
     assert mc.classify({"k": 1.0, "vix": 25.0}) == mc.classify({"k": 1.0, "vol20": 25.0}) == "stress"
     assert mc.classify({"k": 1.0, "vix": 24.99, "vol20": 24.9999, "vs50": 0.0}) == "calm"
-    edge = {"on a crash day": ("S&P 500 fund -2.0% on the day", "S&P 500 fund -100.0% on the day"), "weak": ("S&P 500 fund 0.0% under its 50-close average", "S&P 500 fund 8.0% under its 50-close average"),
-            "under stress": ("VIX 25.0", "S&P 500 fund 20-close volatility 25.0%", "VIX 82.7, S&P 500 fund 20-close volatility 96.3%"),
-            "in a drawdown": ("S&P 500 fund -3.0% over 5 closes", "S&P 500 fund 8.0% under its 250-close high", "S&P 500 fund -3.0% over 5 closes, S&P 500 fund 100.0% under its 250-close high")}
-    for state, ok in edge.items():                                                           # the lines themselves, as they are shown, and the sentence without a figure
-        assert all(proves(f"the US market {state} as of 2026-12-31 ({figure})") is True for figure in ok) and proves(f"the US market {state} as of 2026-12-31") is True, state
+    for state in states:                                                                     # the sentence without a figure stays
+        assert proves(f"the US market {state} as of 2026-12-31") is True, state
     for sentence in (*FIGURES.values(), "under stress as of 2026-12-31 (S&P 500 fund 20-close volatility 24.9%)", "under stress as of 2026-12-31 (VIX 24.9, S&P 500 fund 20-close volatility 40.0%)",
                      "in a drawdown as of 2026-12-31 (S&P 500 fund -2.9% over 5 closes)", "in a drawdown as of 2026-12-31 (S&P 500 fund 100.1% under its 250-close high)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -8.1% over 5 closes)", "in a drawdown as of 2026-12-31 (S&P 500 fund -9.1% over 5 closes, S&P 500 fund 9.0% under its 250-close high)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -2.9% over 5 closes, S&P 500 fund 9.0% under its 250-close high)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -5.0% over 5 closes, S&P 500 fund 7.9% under its 250-close high)",
                      "on a crash day as of 2026-12-31 (S&P 500 fund -100.1% on the day)", "on a crash day as of 2026-12-31 (S&P 500 fund 3.1% on the day)",
                      "on a crash day as of 2026-12-31 (S&P 500 fund +3.1% on the day)", "on a crash day as of 2026-12-31 (S&P 500 fund -2.0% on the day, VIX 30.0)",
-                     "in a drawdown as of 2026-12-31 (S&P 500 fund 8.0% under its 250-close high, S&P 500 fund -3.0% over 5 closes)", "weak as of 2026-12-31 (S&P 500 fund -0.0% under its 50-close average)"):
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund 8.0% under its 250-close high, S&P 500 fund -3.0% over 5 closes)", "weak as of 2026-12-31 (S&P 500 fund -0.0% under its 50-close average)",
+                     "weak as of 2026-12-31 (S&P 500 fund 7.9% under its 50-close average)", "weak as of 2026-12-31 (S&P 500 fund 8.0% under its 50-close average)",
+                     "weak as of 2026-12-31 (S&P 500 fund 07.5% under its 50-close average)", "under stress as of 2026-12-31 (VIX 025.0)", "weak as of 2026-12-31 (S&P 500 fund .5% under its 50-close average)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -03.0% over 5 closes)", "on a crash day as of 2026-12-31 (S&P 500 fund -2.0% on the day )", "weak as of 2026-12-31 (S&P 500 fund 1.2% under its 50-close average)\n"):
         assert proves("the US market " + sentence) is False, sentence
+    assert x.figures_fit([], []) and not x.figures_fit(states["weak"][0], []) and not x.figures_fit([], [1.0])
     assert proves(mc.describe("sa", "weak", {"k": 1.0, "vs50": -1.2}, day)) is False and proves(mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, None)) is False
     assert proves(mc.describe("us", "calm", {"k": 1.0}, day)) is False
     assert x.hold_of({**row, "block_reason": "Selection gate: risk 41 >= 40"}, doc["terms"], ["2026-12-31"]) is None and x.hold_of({**row, "block_reason": None}, doc["terms"], []) is None

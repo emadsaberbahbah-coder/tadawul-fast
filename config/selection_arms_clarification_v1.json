@@ -10,7 +10,7 @@
   },
   "digest": {
     "of_this_file": "The SHA-256 of this file's bytes. It is pinned in scripts/selection_arms.py (CLARIFICATION_SHA256), written into every week's record beside this id and version, and required again when the week is reconciled.",
-    "terms_sha256": "68a3a83feff208bf8ff2d695f391386ef34f6724210c122b41bb08aed9bd348c",
+    "terms_sha256": "f8f211d5e503501f98346286bb33e58eea820aedee811e298e1266b294ccab19",
     "of_the_terms": "SHA-256 of the terms below as one canonical JSON text: sorted keys, no spaces, ASCII."
   },
   "pins": {
@@ -110,47 +110,82 @@
         "reading": "S&P 500 fund",
         "states": {
           "on a crash day": [
-            {
-              "text": "{reading} {signed}% on the day",
-              "at_least": -100.0,
-              "at_most": -2.0
-            }
+            [
+              {
+                "text": "{reading} {signed}% on the day",
+                "at_least": -100.0,
+                "at_most": -2.0
+              }
+            ]
           ],
           "in a drawdown": [
-            {
-              "text": "{reading} {signed}% over 5 closes",
-              "at_least": -100.0,
-              "at_most": -3.0
-            },
-            {
-              "text": "{reading} {plain}% under its 250-close high",
-              "at_least": 8.0,
-              "at_most": 100.0
-            }
+            [
+              {
+                "text": "{reading} {signed}% over 5 closes",
+                "at_least": -8.0,
+                "at_most": -3.0
+              }
+            ],
+            [
+              {
+                "text": "{reading} {plain}% under its 250-close high",
+                "at_least": 8.0,
+                "at_most": 100.0
+              }
+            ],
+            [
+              {
+                "text": "{reading} {signed}% over 5 closes",
+                "at_least": -100.0,
+                "at_most": -3.0
+              },
+              {
+                "text": "{reading} {plain}% under its 250-close high",
+                "at_least": 8.0,
+                "at_most": 100.0,
+                "at_least_the_fall_of_part": 0
+              }
+            ]
           ],
           "under stress": [
-            {
-              "text": "VIX {plain}",
-              "at_least": 25.0
-            },
-            {
-              "text": "{reading} 20-close volatility {plain}%",
-              "at_least": 25.0
-            }
+            [
+              {
+                "text": "VIX {plain}",
+                "at_least": 25.0
+              }
+            ],
+            [
+              {
+                "text": "{reading} 20-close volatility {plain}%",
+                "at_least": 25.0
+              }
+            ],
+            [
+              {
+                "text": "VIX {plain}",
+                "at_least": 25.0
+              },
+              {
+                "text": "{reading} 20-close volatility {plain}%",
+                "at_least": 25.0
+              }
+            ]
           ],
           "weak": [
-            {
-              "text": "{reading} {plain}% under its 50-close average",
-              "at_least": 0.0,
-              "at_most": 8.0
-            }
+            [
+              {
+                "text": "{reading} {plain}% under its 50-close average",
+                "at_least": 0.0,
+                "at_most": 7.5
+              }
+            ]
           ]
         },
-        "signed": "a plus or a minus sign and a number with one decimal place",
-        "plain": "a number with one decimal place and no sign",
-        "figures": "Nothing after the day, or one pair of round brackets that holds the state's own parts in their order, any of them left out, with a comma and a space between two. Nothing else may follow.",
+        "signed": "a plus or a minus sign and a number with one decimal place, written as the engine writes it: no zero before its whole part",
+        "plain": "a number with one decimal place and no sign, written as the engine writes it: no zero before its whole part",
+        "figures": "Nothing after the day, or one pair of round brackets that holds one of the ways in which the state is written, as listed: its parts in their order, with a comma and a space between two. Nothing else may follow.",
         "whole": "A reason that holds the words of speaks_of_a_hold, in whatever letters, speaks of a hold. It proves one only as this sentence from its first character to its last.",
-        "bounds": "Each figure, as it is shown to one place, must be one that the engine's own rule for the US market allows in that state: a crash day is a fall of 2 per cent or more on the day; a drawdown is a fall of 3 per cent or more over 5 closes or 8 per cent or more under the 250-close high, and shows each figure only when it is so; stress is a VIX of 25 or more or a 20-close volatility of 25 per cent or more, likewise; weak is a close under the 50-close average that is none of the three before, and the average of the last 50 closes cannot stand above the highest of the last 250, so the figure lies between 0.0 and 8.0. No fall is more than 100 per cent."
+        "bounds": "Each figure, as it is shown to one place, must be one that the engine's own rule for the US market can give in that state, alone and beside the other. A crash day is a fall of 2 per cent or more on the day. A drawdown is a fall of 3 per cent or more over 5 closes or of 8 per cent or more under the 250-close high, and shows each figure only when it is so; the highest of the last 250 closes is not under the close five sessions before, so the five-close figure alone is a fall of 8.0 at most, and where both stand the second is not under the first without its sign (at_least_the_fall_of_part). Stress is a VIX of 25 or more or a 20-close volatility of 25 per cent or more, likewise. Weak is a close under the 50-close average in a market that is none of the three before. Today's close is one of those 50 and none of them is above the 250-close high, which the close is less than 8 per cent under: that alone keeps the figure under 7.8526. The lines that a weak market does not meet (a fall of 2 per cent on the day, of 3 per cent over 5 closes, a 20-close volatility of 25 per cent) leave 7.5 as the most that a series of closes can show: each of the two reviewers searched for the largest reading on 2 January 2027 and found that 7.5 is shown and nothing above it (the largest reading of the second search is 7.5225), and a series that shows 7.5 is among the tests. No fall is more than 100 per cent."
       },
       "as_of": "A session of the exchange calendar, not before the session that precedes the formation (the engine's reading of a market may be one close behind) and not after the last session whose close, at that day's own hour by the calendar, was not after the page's selected capture."
     },

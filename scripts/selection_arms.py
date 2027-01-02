@@ -70,7 +70,7 @@ HOW IT IS READ
   that a rehearsal writes, one row goes to selection_arms_rehearsal_completions: the pass by id and digest, and its commit row
   word for word - the job, that job's end, the clock of the read-back. It too must be loaded before the entry open, and it is read back whole.
   Without it the rehearsal has not passed.
-1.2.0 - THE PAGE'S OWN LABELS IN A WEEK ON MARKET HOLD (2 Jan 2027; ChatGPT's rulings on messages 205, 206 and 208: a strengthened option B).
+1.2.0 - THE PAGE'S OWN LABELS IN A WEEK ON MARKET HOLD (2 Jan 2027; ChatGPT's rulings on messages 205, 206, 208 and 209: a strengthened option B).
   The scheduled runs of 1 and 2 Jan stopped on the open week of 31 Dec: "the rule does not give the page's own labels". The
   engine's market-hold tier had taken the buy label from every row that still had it, and the registry's rule leaves that gate
   out (live_rule.not_applied), so the two sets could not be equal. The registry is a frozen parent of the operating registry
@@ -79,12 +79,12 @@ HOW IT IS READ
   row by row    every row of an eligible name, on every selected page. A reason that speaks of a market hold, in whatever
                 letters and however short, must prove it: the held row's status, recommendation and final action, a kind of
                 asset of which the engine's market tier is asked, the engine's own sentence from its first character to its
-                last (the US market, one of its four states, the day, and that state's own figures or none, each figure one
-                that the engine's rule for the state allows), and a day that it can be as of - a session, from the one
-                before the formation to the last whose close, at that day's own hour by the calendar, was not after that
-                page's capture. On a proven row the rule must say what the engine's later checks would have said: its
-                selection tier, where the engine asks it of that kind of asset and industry, and its cap on a score that
-                did not settle. Where the archive cannot say, there is no record.
+                last (the US market, one of its four states, the day, and that state's own figures or none, such figures
+                as the engine's rule for the state can give, alone and together), and a day that it can be as of - a
+                session, from the one before the formation to the last whose close, at that day's own hour by the
+                calendar, was not after that page's capture. On a proven row the rule must say what the engine's later
+                checks would have said: its selection tier, where the engine asks it of that kind of asset and industry,
+                and its cap on a score that did not settle. Where the archive cannot say, there is no record.
                 Any other row that the ledger would count is a labelled row exactly when the rule labels it.
   page by page  the ledger holds a name as labelled by a page exactly when the name's rows there are eligible, agree and are
                 all labelled rows (the ledger's own word for which page gave the label is kept and held against them). A
@@ -112,7 +112,6 @@ import argparse
 import datetime as _dt
 import functools
 import hashlib
-import itertools
 import json
 import os
 import random
@@ -137,7 +136,7 @@ REGISTRY_SHA256 = "941c1a1374aa0dff026ae1d210b4497f9904fe8e5afb8c2e5e39eded9ce09
 # 1.2.0 of this script: how the rule is held against the page's own labels in a week on market hold. A reviewed text of its own, pinned
 # to the registry above, which is a frozen parent of the operating registry and is not edited (ChatGPT's ruling on message 205)
 CLARIFICATION = ROOT / "config" / "selection_arms_clarification_v1.json"
-CLARIFICATION_SHA256 = "c462ed0d00e8535eea9bd58f19de3562199e47be1e10d70dd9a902810b0e0301"
+CLARIFICATION_SHA256 = "7610d108b3a95371d88d255d0df56c5e5dac4a5f1e5963b7e575e0055f3fd340"
 # What the first reading rested on, 22 Dec 2026: every archived row of the past weeks' captures and the issuer map of 18 Dec
 ISSUERS_SHA256 = "d71202019925e3edc3a5992f859706563cccfe4ae4ddf5ee5fe2656ee567f5e2"
 ROWS_SHA256 = {
@@ -659,28 +658,36 @@ def hold_days(f: str, captured_at: Any) -> List[str]:
 
 def hold_sentences(terms: Dict[str, Any]) -> List[Tuple["re.Pattern[str]", List[Dict[str, Any]]]]:
     """The engine's sentence for a hold of the US market, as (pattern, its figures) for every way a state can be written:
-    the first words, the market, the state, the day (the pattern's first group) and either nothing more or that state's
-    own figures in one pair of round brackets - its parts in their order, any of them left out, with a comma and a space
-    between two. Each figure is a further group, and comes with the bounds that the state asks of it."""
+    the first words, the market, the state, the day (the pattern's first group) and either nothing more or, in one pair of
+    round brackets, one of the ways that the terms list for the state - its parts in their order, with a comma and a space
+    between two. Each figure is a further group, and comes with what that way asks of it."""
     words = terms["hold"]["reason"]
-    number = {"reading": re.escape(words["reading"]), "signed": r"([+-]\d+\.\d)", "plain": r"(\d+\.\d)"}
+    whole = r"(?:0|[1-9]\d*)\.\d"                                   # as "%.1f" writes a number: no zero before its whole part
+    number = {"reading": re.escape(words["reading"]), "signed": "([+-]" + whole + ")", "plain": "(" + whole + ")"}
     part = lambda text: re.sub(r"\\\{(\w+)\\\}", lambda m: number[m.group(1)], re.escape(text))  # noqa: E731
     out = []
-    for state, parts in words["states"].items():
+    for state, ways in words["states"].items():
         head = re.escape(words["starts"] + words["market"] + " " + state + words["then"]) + r"(\d{4}-\d{2}-\d{2})"
         out.append((re.compile(head), []))                          # without a figure
-        for n in range(1, len(parts) + 1):
-            for some in itertools.combinations(parts, n):
-                out.append((re.compile(head + r" \(" + ", ".join(part(x["text"]) for x in some) + r"\)"), list(some)))
+        out.extend((re.compile(head + r" \(" + ", ".join(part(x["text"]) for x in way) + r"\)"), list(way)) for way in ways)
     return out
+
+
+def figures_fit(figures: Sequence[Dict[str, Any]], shown: Sequence[float]) -> bool:
+    """Whether the figures of one sentence are such as the engine's rule can give in that state: each within its own bounds,
+    and a figure that is tied to another (the fall from the 250-close high beside the fall over 5 closes) not under that
+    other's fall."""
+    return len(figures) == len(shown) and all(
+        x.get("at_least", v) <= v <= x.get("at_most", v) and ("at_least_the_fall_of_part" not in x or v >= -shown[x["at_least_the_fall_of_part"]])
+        for x, v in zip(figures, shown))
 
 
 def hold_of(row: Dict[str, Any], terms: Dict[str, Any], days: Sequence[str]) -> Optional[bool]:
     """What a row says of a market hold. None: nothing. True: it is proven to be on one - the status, the recommendation and
     the final action of a held row, a kind of asset of which the engine's market tier is asked, the engine's own sentence
-    for a hold of the US market from its first character to its last, every figure in it one that the engine's own rule
-    for that state allows (as it is shown, to one place), and a day that it can be as of. False: its reason speaks of a
-    market hold, in whatever letters and however short, and does not prove it."""
+    for a hold of the US market from its first character to its last, figures that the engine's own rule for that state
+    can give, alone and together (as they are shown, to one place), and a day that it can be as of. False: its reason
+    speaks of a market hold, in whatever letters and however short, and does not prove it."""
     h = terms["hold"]
     reason = row.get("block_reason")
     if not isinstance(reason, str) or h["reason"]["speaks_of_a_hold"] not in reason.lower():
@@ -690,9 +697,7 @@ def hold_of(row: Dict[str, Any], terms: Dict[str, Any], days: Sequence[str]) -> 
     for pattern, figures in hold_sentences(terms):
         said = pattern.fullmatch(reason)
         if said:
-            shown = [float(x) for x in said.groups()[1:]]
-            fits = all(x.get("at_least", shown[i]) <= shown[i] <= x.get("at_most", shown[i]) for i, x in enumerate(figures))
-            return bool(held and asked and fits and said.group(1) in days)
+            return bool(held and asked and figures_fit(figures, [float(x) for x in said.groups()[1:]]) and said.group(1) in days)
     return False
 
 
