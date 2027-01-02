@@ -1,0 +1,148 @@
+{
+  "id": "selection-arms-clarification-1",
+  "version": "1.0.0",
+  "title": "Selection arms: how the rule is held against the page's own labels in a week on market hold",
+  "kind": "A research clarification of one check of the recorder (scripts/selection_arms.py). It is not an operating amendment and not a new version of the selection registry: no registered value, no frozen file and no operating record changes.",
+  "adopted": {
+    "ruled": "2027-01-02",
+    "by": "Joint ruling of the project's two reviewers: ChatGPT's ruling on message 205 of 2 January 2027 (a strengthened version of option B), adopted by Claude the same day under the owner's standing rule of 22 December 2026 for decisions of this kind. The owner was informed on 2 January 2027. No further owner decision was required for this narrowly defined paper-research correction.",
+    "in_force": "From the merge of this file with recorder 1.2.0 into main, after review of the implementation and before the entry open of the effective session."
+  },
+  "digest": {
+    "of_this_file": "The SHA-256 of this file's bytes. It is pinned in scripts/selection_arms.py (CLARIFICATION_SHA256), written into every week's record beside this id and version, and required again when the week is reconciled.",
+    "terms_sha256": "a4b46936d8421f3802ad0058ee8401ecd410618019728938ec91b5dc3038c567",
+    "of_the_terms": "SHA-256 of the terms below as one canonical JSON text: sorted keys, no spaces, ASCII."
+  },
+  "pins": {
+    "selection_registry": {
+      "path": "config/selection_arms_v1.json",
+      "version": "1.2.0",
+      "sha256": "941c1a1374aa0dff026ae1d210b4497f9904fe8e5afb8c2e5e39eded9ce09708"
+    },
+    "operating_registry": {
+      "path": "config/operating_registry_v1.json",
+      "sha256": "284e185c4f65c222d1a5b4b2d0b0c310168222f5bf688b94084ce42ff069cb45",
+      "parents": 36
+    }
+  },
+  "effective": {
+    "formation": "2026-12-31",
+    "entry_session": "2027-01-04",
+    "weeks": "Every week of the confirmation sample, from its first. A rehearsal by a recorder of this version runs the same check."
+  },
+  "occasion": {
+    "workflow": ".github/workflows/selection_arms_record.yml",
+    "open_week": {
+      "formation": "2026-12-31",
+      "entry": "2027-01-04"
+    },
+    "runs": [
+      {
+        "run_id": "53184401594",
+        "job_id": "164695257646",
+        "event": "schedule",
+        "started_at": "2027-01-01T18:59:35Z",
+        "commit": "bfd2e09b47478bdd9eac2402fb92466cdd95e061",
+        "recorder": "1.1.2"
+      },
+      {
+        "run_id": "53241257818",
+        "job_id": "164876838685",
+        "event": "workflow_run",
+        "started_at": "2027-01-02T03:20:12Z",
+        "commit": "9cd9f4d9e7a0606ffc48ad338a800b0a19cdf0d9",
+        "recorder": "1.1.2"
+      }
+    ],
+    "stopped_with": "Contradiction: the rule does not give the page's own labels: the live rule has changed, or a row was read wrong",
+    "written": "Nothing. Neither run wrote a row of a week, of a commitment or of a verdict. Nothing was rerun, dispatched, switched or backfilled.",
+    "contradiction": "The registry asks two things of the live rule. live_rule.check: on every capture from 8 December 2026 on, the rule must give the page's own labels, name by name, else the run stops. live_rule.not_applied: the market-hold gate is left out of the rule, as a question of timing that is the same for every arm. While the engine's market-hold tier is enforcing, a comparison of the two sets for equality cannot meet both: that tier takes the buy label from every row that still has it, before the selection tier is asked. The page then labels fewer names than the rule gives, and the rows that it holds include some that the selection tier would have taken out anyway. Recorder 1.1.2 compared for equality and stopped, as its stop rule says. The captures that it read were taken after the formation's close, while the engine held the US market."
+  },
+  "disclosure": {
+    "formation": "When this was ruled and written, the formation of the first confirmation week (2026-12-31) had closed and the pages' captures of that week had begun.",
+    "records": "No record, no commitment and no verdict of any confirmation week existed: the recorder's three tables for real weeks had not been created.",
+    "outcomes": "No outcome of any confirmation week existed or could exist: the first entry open, 4 January 2027 at 09:30 New York time, had not come. No return of any arm was read for this correction.",
+    "order": "The correction precedes that entry. A record of week 1 counts only if it is made under this clarification, loaded and proven before that open, and comes out the same when it is reconciled; else week 1 is lost under the registry's missing-week rule, with no extension and no reconstruction afterwards.",
+    "diagnostic": "The capture of 31 December 2026 that was taken before that day's close was read for diagnosis only. It is before the formation's close and is no evidence of the week."
+  },
+  "unchanged": {
+    "experiment": "The five arms, their weights, gates, ranking, the common pool, the costs, the 52 scheduled weeks, the missing-week rule and the statistical decision are as registered in the pinned registry. The matched and floor books B0 to B4 are made by the registered rule, as before.",
+    "files": "config/selection_arms_v1.json, config/operating_registry_v1.json and the 36 files that the operating registry pins are byte-identical before and after.",
+    "operating": "No operating record, recommendation, plan, receipt or order reads this file or the recorder. The operating recommendations of 4 January 2027 are independent of it, and on paper."
+  },
+  "terms": {
+    "population": "The formation's eligible names on the paper ledger's selected captures, as before. Nothing here changes who is eligible, which capture is selected, or how rows that disagree are treated.",
+    "sets": {
+      "I": "The names that the paper ledger holds as labelled for the formation.",
+      "R": "The names that the registered live rule gives, market timing left out (the recorder's has_label()).",
+      "H": "The eligible names every archived row of which, on every selected page and in every copy, is proven to be on a hold of the US market."
+    },
+    "require": [
+      "I lies within R.",
+      "R lies within I and H together.",
+      "No name is in both I and H.",
+      "Every row of an eligible name that speaks of a market hold proves it.",
+      "On every row of an eligible name that is proven on hold, the rule says what the checks after the market tier would have said: a held row that the rule leaves out is taken out by one of them, and a held row that the rule labels passes them all.",
+      "Where the archive cannot say, there is no record.",
+      "Without a held row this is the registry's own check: I equals R."
+    ],
+    "hold": {
+      "investability_status": "WATCHLIST",
+      "recommendation": "HOLD",
+      "final_action": "WATCH",
+      "reason": {
+        "starts": "Market on hold: ",
+        "market": "the US market",
+        "states": [
+          "on a crash day",
+          "in a drawdown",
+          "under stress",
+          "weak"
+        ],
+        "then": " as of ",
+        "day": "YYYY-MM-DD",
+        "figures": "optional: one pair of round brackets at the end"
+      },
+      "as_of": "A session of the exchange calendar, not before the session that precedes the formation (the engine's reading of a market may be one close behind) and not after the UTC day of the page's selected capture."
+    },
+    "after_the_hold": {
+      "selection": {
+        "not_for_industries": [
+          "etf",
+          "fund",
+          "mutual fund",
+          "closed-end fund",
+          "exchange traded fund",
+          "exchange-traded fund",
+          "money market fund"
+        ],
+        "target": "target_price over current_price, less one, times 100, rounded to `places`; no target price above zero is no analyst consensus price.",
+        "places": 4,
+        "agreement": 0.0002,
+        "upside_line": "live_rule.upside_least_pct of the pinned registry: an upside under it.",
+        "risk_line": "live_rule.risk_under of the pinned registry: a risk score at or over it.",
+        "cannot_say": "A row whose archived upside is not the one computed from its own prices within `agreement`, or a row without a risk score, unless another check takes the row out."
+      },
+      "score_unresolved": {
+        "warning_starts": "settle_unresolved:",
+        "warnings": "parts separated by a semicolon"
+      }
+    }
+  },
+  "record": {
+    "clarification": "This id and version and the SHA-256 of this file, in every week's record.",
+    "label_rows_sha256": "One digest of what every archived row of the week's captures says of its own label: status, recommendation, final action, reason and warnings word for word, and the analyst target, each under its page, that page's capture and its symbol. Every row is in it, eligible or not.",
+    "label_check": "The counts: labelled, by the rule, on hold, rows on hold, partly on hold, by the rule and not labelled, on hold outside the rule, and how many held rows each later check takes out. No name.",
+    "reference": "Today's label, its book and the count of labelled names left out of the pool are of the page's own labels. An empty set of labels gives an empty reference, whatever the arms hold.",
+    "reconciliation": "A week is kept only if all of it comes out the same again against the paper ledger's final membership. A record without the clarification's name, or without that digest, is not the same."
+  },
+  "engine": {
+    "read_at": [
+      "a632625165e3415fe7678168836a7604c989bb01 (data engine 5.169.0)",
+      "9cd9f4d9e7a0606ffc48ad338a800b0a19cdf0d9 (main on 2 January 2027)"
+    ],
+    "order": "core/data_engine_v2.py: the market-hold tier, then the selection tier, then the cap on a score that did not settle. Each only takes a buy label away. The order, the selection arithmetic and the fund industries are the same at both commits.",
+    "sentence": "core/market_condition.py, describe(): the same at both commits."
+  },
+  "limits": "This file explains how one registered check is read in a held week. It cannot change the registered experiment: if that were needed, the work stops and a formal operating amendment is asked for."
+}

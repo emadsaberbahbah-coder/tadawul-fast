@@ -245,6 +245,24 @@ def test_s4_the_books_of_a_week():
             assert all(names[s]["risk_score"] <= risks[passed - 1] for s in b["matched"]["B4"] if names[s]["sector"] == sec)
 
 
+def test_s4_todays_label_is_the_pages_own_when_the_page_is_asked():
+    """1.2.0 (ChatGPT's ruling on message 205, P1-3): the forward weeks hand over the names that the page itself labelled. The arms are
+    the rule's either way; today's label, its book and the count of labelled names left out are then the page's."""
+    names = market(3)
+    names["KD7.US"] = {**names["KD7.US"], "sector": "none"}                                  # left out of the pool, whatever its label
+    ruled = sorted(s for s, n in names.items() if x.labelled(n, RULE))
+    by_rule = books(names)
+    inputs = {s: x.archived_quality(n) for s, n in names.items()}
+    same = x.formation(names, inputs, REG, PROTO, told=ruled)
+    assert json.dumps(same, sort_keys=True, default=str) == json.dumps(by_rule, sort_keys=True, default=str) and by_rule["labels"] == ruled   # the page's labels are the rule's: nothing moves
+    none = x.formation(names, inputs, REG, PROTO, told=[])
+    assert none["labels"] == [] and none["reference"] == [] and "labelled_today" not in none["left_out"] and by_rule["reference"]
+    assert all(none[k] == by_rule[k] for k in ("matched", "floor", "fill", "pool", "scores", "marks", "risk_share", "risk_passed", "peers", "eligible"))
+    assert {k: v for k, v in none["left_out"].items() if k != "labelled_today"} == {k: v for k, v in by_rule["left_out"].items() if k != "labelled_today"}
+    few = x.formation(names, inputs, REG, PROTO, told=[s.lower() for s in ruled[:3]] + ["KD7.US"])
+    assert few["labels"] == sorted([*ruled[:3], "KD7.US"]) and set(few["reference"]) == set(few["labels"]) and few["left_out"]["labelled_today"] == 1 and few["matched"] == by_rule["matched"]
+
+
 def test_s4_the_risk_line_inside_a_sector_ties_together():
     names = {**group(4), **group(4, sector="Energy", tag="KE")}
     for s, v in {"KD0.US": 10, "KD1.US": 20, "KD2.US": 20, "KD3.US": 90, "KE0.US": 45, "KE1.US": 45, "KE2.US": 45, "KE3.US": 45}.items():
