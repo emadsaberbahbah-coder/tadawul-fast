@@ -1,4 +1,4 @@
-"""scripts/plan_ledger_archive.py 1.0.1: the plan's ledger, whole, into a private table of its own - nothing forgiven, the
+"""scripts/plan_ledger_archive.py 1.0.2: the plan's ledger, whole, into a private table of its own - nothing forgiven, the
 read-back complete, and the writer off. Every symbol, price and label here is invented."""
 from __future__ import annotations
 
@@ -54,20 +54,20 @@ def micros(stamp):
 
 
 def answer(stored, rows):
-    """sql_stored's ONE row for the stored rows of one snapshot, computed as BigQuery computes it: every value a string, or None; a
-    null is left out of a count of distinct values and of a least value."""
+    """sql_stored's ONE row for the stored rows of one snapshot, computed as BigQuery computes it: every field a string and none a
+    null - the query says "none" where a value does not exist; a null is left out of a count of distinct values and of a least value."""
     def rebuilt(r):
         return hashlib.sha256("\x1f".join(r["cells"]).encode("utf-8")).hexdigest()
 
     def cell(r, i):
         return r["cells"][i] if i < len(r["cells"]) else None
     if not stored:
-        return [{"n": "0", "captures": "0", "capture_id": None, "stamps": "0", "captured_micros": None, "runs": "0", "run_id": None, "unnamed": "0", "dates_off": "0",
-                 "declared_off": "0", "first_row": None, "last_row": None, "distinct_rows": "0", "odd": "0", "bad": "0", "projected_off": "0", "d": None}]
+        return [{"n": "0", "captures": "0", "capture_id": A.NONE, "stamps": "0", "captured_micros": A.NONE, "runs": "0", "run_id": A.NONE, "unnamed": "0", "dates_off": "0",
+                 "declared_off": "0", "first_row": A.NONE, "last_row": A.NONE, "distinct_rows": "0", "odd": "0", "bad": "0", "projected_off": "0", "d": A.NONE}]
     ordered = sorted(stored, key=lambda r: r["row_num"])
     ids, stamps = [r["capture_id"] for r in stored if r["capture_id"] is not None], [r["captured_at"] for r in stored if r["captured_at"] is not None]
-    return [{"n": str(len(stored)), "captures": str(len(set(ids))), "capture_id": min(ids) if ids else None,
-             "stamps": str(len(set(stamps))), "captured_micros": str(min(micros(s) for s in stamps)) if stamps else None,
+    return [{"n": str(len(stored)), "captures": str(len(set(ids))), "capture_id": min(ids) if ids else A.NONE,
+             "stamps": str(len(set(stamps))), "captured_micros": str(min(micros(s) for s in stamps)) if stamps else A.NONE,
              "runs": str(len({r["run_id"] or "" for r in stored})), "run_id": min(r["run_id"] or "" for r in stored),
              "unnamed": str(sum(1 for r in stored if r["capture_id"] is None or r["captured_at"] is None)),
              "dates_off": str(sum(1 for r in stored if r["captured_at"] is None or r["snapshot_date"] != r["captured_at"][:10])),
@@ -440,17 +440,56 @@ def test_a07b_the_answer_names_every_field_that_the_query_asks_for(monkeypatch, 
         assert "READ-BACK DIFFERS: the table's answer about this snapshot is missing, malformed or not coherent" in capsys.readouterr().out
 
 
-def test_a07c_the_fields_are_the_querys_own_and_a_null_arrives_by_name():
-    """The query names each field once, and the archive's own reader of BigQuery's answer keeps a null under its name: a true answer about
-    an empty table is still believed. An answer whose schema lacks the digest is not."""
+def told(row, names, cells=None):
+    """BigQuery's own JSON for one row of the query, with these cells in place of the row's, through the archive's shared reader."""
     from scripts import evidence_board as E
-    sql = A.sql_stored("p.d", "0" * 64, 3)
-    names = re.findall(r" AS ([a-z_]+)(?=,| FROM `)", sql)
+    return E.parse_result({"schema": {"fields": [{"name": n} for n in names]}, "rows": [{"f": [{"v": row[n]} for n in names] if cells is None else cells}]})
+
+
+def the_fields():
+    """The query's fields, in its order."""
+    return re.findall(r" AS ([a-z_]+)(?=,| FROM `)", A.sql_stored("p.d", "0" * 64, 3))
+
+
+def test_a07c_the_fields_are_the_querys_own_and_a_count_closes_the_row():
+    names = the_fields()
     assert sorted(names) == sorted(A.COUNTS + A.VALUES) and len(names) == len(set(names)) == 17
+    assert names[-1] == "projected_off" in A.COUNTS                                                  # ruling 214 C: a count that is never null comes last
+    sql = A.sql_stored("p.d", "0" * 64, 3)
+    assert all(re.search(r"IFNULL\(CAST\(.+? AS STRING\), 'none'\) AS %s[, ]" % v, sql) for v in A.VALUES) and sql.count("'none'") == len(A.VALUES)
     nothing = answer([], 3)[0]
-    payload = lambda keep: {"schema": {"fields": [{"name": n} for n in keep]}, "rows": [{"f": [{"v": nothing[n]} for n in keep]}]}  # noqa: E731
-    assert E.parse_result(payload(names)) == [nothing] and A.stored_count(E.parse_result(payload(names))) == 0
-    assert A.stored_count(E.parse_result(payload([n for n in names if n != "d"]))) is None
+    assert None not in nothing.values() and {k for k, v in nothing.items() if v == A.NONE} == set(A.VALUES)
+    assert told(nothing, names) == [nothing] and A.stored_count(told(nothing, names)) == 0           # a true answer about an empty table is believed
+    assert A.stored_count(told(nothing, [n for n in names if n != "d"])) is None
+
+
+def test_a07d_an_answer_cut_short_or_with_a_spoiled_cell_is_never_no_row(monkeypatch, capsys):
+    """1.0.2, ruling 214 C: the shared reader makes a null of a cell that the row lacks and of one that is not a cell. Every length from
+    0 to 16 of the 17 cells, and every cell spoiled in every way, for an empty and for a full answer: nothing is loaded, nothing is believed."""
+    monkeypatch.setenv(A.SWITCH, "on")
+    first, names = Store(), the_fields()
+    assert run(store=first) == 0
+    capsys.readouterr()
+    for row, count in ((answer([], 3)[0], 0), (answer(first.table, 3)[0], 3)):
+        cells = [{"v": row[n]} for n in names]
+        assert A.stored_count(told(row, names, cells)) == count
+        bad = [cells[:n] for n in range(17)]
+        bad += [cells[:i] + [spoilt] + cells[i + 1:] for i in range(17) for spoilt in (None, {}, {"v": None}, "0", 0, [], [{"v": "0"}], {"V": "0"}, {"v": {}}, {"v": ["0"]}, {"v": ""}, {"v": "NONE"})
+                if not (names[i] == "run_id" and count and spoilt in ({"v": ""}, {"v": "NONE"})) and not (names[i] == "capture_id" and count and spoilt == {"v": "NONE"})]
+        assert len(bad) == 17 + 17 * 12 - (3 if count else 0)
+        for cut in bad:
+            got = told(row, names, cut)
+            assert A.stored_count(got) is None, cut
+            silent = Store(answers=[got])
+            assert run(store=silent) == 1 and silent.calls == ["ensure", "stored"], cut
+            after = Store(answers=[answer([], 3), got])
+            assert run(store=after) == 1 and after.calls == ["ensure", "stored", "held", "load", "stored"], cut
+    assert "ARCHIVED pl-" not in capsys.readouterr().out
+    # the three left out above are well formed and false: a full answer that names no such run or capture fails its own check instead
+    _records, snapshot, mine = snapshot_of()
+    full = answer(first.table, 3)[0]
+    for change in ({"run_id": ""}, {"run_id": "NONE"}, {"capture_id": "NONE"}):
+        assert A.stored_count([dict(full, **change)]) == 3 and A.read_back_faults([dict(full, **change)], 3, snapshot, mine) != []
 
 
 def test_a08_one_load_of_a_snapshot_and_none_tried_again(monkeypatch, capsys):
@@ -485,12 +524,12 @@ def test_a08b_the_read_of_the_table_is_one_select_that_checks_every_row():
     from scripts import evidence_board as E
     sql = A.sql_stored("p.d", "a" * 64, 3)
     assert "`p.d.plan_ledger_snapshots`" in sql and sql.endswith("WHERE snapshot_sha256 = '" + "a" * 64 + "'") and "GROUP BY" not in sql      # one row, always
-    for part in ("COUNT(*) AS n", "COUNT(DISTINCT capture_id) AS captures", "UNIX_MICROS(MIN(captured_at)) AS captured_micros", "COUNT(DISTINCT IFNULL(run_id, '')) AS runs",
+    for part in ("COUNT(*) AS n", "COUNT(DISTINCT capture_id) AS captures", "IFNULL(CAST(UNIX_MICROS(MIN(captured_at)) AS STRING), 'none') AS captured_micros", "COUNT(DISTINCT IFNULL(run_id, '')) AS runs",
                  "COUNTIF(snapshot_date IS DISTINCT FROM DATE(captured_at)) AS dates_off", "COUNTIF(rows_in_snapshot IS DISTINCT FROM 3) AS declared_off",
-                 "MIN(row_num) AS first_row, MAX(row_num) AS last_row, COUNT(DISTINCT row_num) AS distinct_rows", "COUNTIF(ARRAY_LENGTH(cells) IS DISTINCT FROM 29) AS odd",
+                 "IFNULL(CAST(MIN(row_num) AS STRING), 'none') AS first_row, IFNULL(CAST(MAX(row_num) AS STRING), 'none') AS last_row, COUNT(DISTINCT row_num) AS distinct_rows", "COUNTIF(ARRAY_LENGTH(cells) IS DISTINCT FROM 29) AS odd",
                  "COUNTIF(row_sha256 IS DISTINCT FROM TO_HEX(SHA256(ARRAY_TO_STRING(cells, '\\x1f')))) AS bad",
                  "CAST(plan_date AS STRING) IS DISTINCT FROM cells[SAFE_OFFSET(0)] OR cut_at IS DISTINCT FROM cells[SAFE_OFFSET(1)] OR kind IS DISTINCT FROM cells[SAFE_OFFSET(4)] "
-                 "OR IFNULL(status_at, '') IS DISTINCT FROM cells[SAFE_OFFSET(27)]", "TO_HEX(SHA256(STRING_AGG(row_sha256, '\\n' ORDER BY row_num))) AS d"):
+                 "OR IFNULL(status_at, '') IS DISTINCT FROM cells[SAFE_OFFSET(27)]", "IFNULL(CAST(TO_HEX(SHA256(STRING_AGG(row_sha256, '\\n' ORDER BY row_num))) AS STRING), 'none') AS d"):
         assert part in sql, part
     assert set(A.COUNTS) <= set(re.findall(r" AS ([a-z_]+)", sql)) and set(answer([], 3)[0]) == set(re.findall(r" AS ([a-z_]+)", sql))
 

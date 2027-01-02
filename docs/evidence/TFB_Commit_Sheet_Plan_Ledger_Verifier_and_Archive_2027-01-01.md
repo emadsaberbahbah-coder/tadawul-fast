@@ -231,3 +231,14 @@ Nothing was written. The kept backup holds the December ledger with all its colu
 One limit: the shared reader of BigQuery's answers (`evidence_board.parse_result`) names a field for every column of the answer's schema, and gives a null where a row has fewer cells than the schema. Such a short row is therefore not seen here as an absent field.
 
 The writer stays off: no workflow calls the script, no dataset, table or view is made, and no variable changes.
+
+## plan_ledger_archive 1.0.2 — no field of a true answer is a null
+
+The limit named under 1.0.1 was real: with the shared reader, an answer about an empty snapshot that lacked its seventeenth cell still passed for "no row of this snapshot", because the missing digest became a null like the query's own. Two changes close it, without touching the shared reader:
+
+- the query says the word "none" where a value does not exist, so none of its seventeen fields is ever a null, and `stored_count()` refuses an answer with a null anywhere: a cell that did not arrive, or one that is not a cell, can no longer be taken for a value that does not exist;
+- `projected_off`, a count, closes the row.
+
+Tests: every length from 0 to 16 cells and every one of the seventeen cells spoiled in twelve ways, for an empty and for a full answer, through the archive's shared reader, before a load and after it. The query itself was also run once on BigQuery over two invented rows, with no table behind it: the full and the empty answer are as the tests have them.
+
+The writer stays off.
