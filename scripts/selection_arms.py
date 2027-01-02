@@ -70,24 +70,32 @@ HOW IT IS READ
   that a rehearsal writes, one row goes to selection_arms_rehearsal_completions: the pass by id and digest, and its commit row
   word for word - the job, that job's end, the clock of the read-back. It too must be loaded before the entry open, and it is read back whole.
   Without it the rehearsal has not passed.
-1.2.0 - THE PAGE'S OWN LABELS IN A WEEK ON MARKET HOLD (2 Jan 2027; ChatGPT's ruling on message 205: a strengthened option B).
+1.2.0 - THE PAGE'S OWN LABELS IN A WEEK ON MARKET HOLD (2 Jan 2027; ChatGPT's rulings on messages 205 and 206: a strengthened option B).
   The scheduled runs of 1 and 2 Jan stopped on the open week of 31 Dec: "the rule does not give the page's own labels". The
   engine's market-hold tier had taken the buy label from every row that still had it, and the registry's rule leaves that gate
   out (live_rule.not_applied), so the two sets could not be equal. The registry is a frozen parent of the operating registry
   and is not edited. A reviewed text of its own, config/selection_arms_clarification_v1.json, pinned to the registry by digest
   and pinned here by its own, says how the check is read in such a week, and this script enforces it:
-  the check     I, the names that the paper ledger holds as labelled; R, the rule's names; H, the eligible names every row of
-                which is proven to be on a US market hold. I must lie within R, and R within I and H together. A hold is
-                proven by the held row's status, recommendation and final action, the engine's whole sentence and a day that
-                it can be as of, on every page and in every copy; a row that speaks of a hold and does not prove it stops the
-                look. On every proven row the rule must say what the engine's later checks (its selection tier, its cap on a
-                score that did not settle) would have said; where the archive cannot say, there is no record. Without a held
-                row this is the registry's own check: I = R.
+  row by row    every row of an eligible name, on every selected page. A reason that speaks of a market hold, in whatever
+                letters and however short, must prove it: the held row's status, recommendation and final action, a kind of
+                asset of which the engine's market tier is asked, the engine's own sentence from its first character to its
+                last (the US market, one of its four states, the day, and that state's own figures or none), and a day that
+                it can be as of - a session, from the one before the formation to the last that was complete at that page's
+                capture. On a proven row the rule must say what the engine's later checks (its selection tier, its cap on a
+                score that did not settle) would have said; where the archive cannot say, there is no record.
+                Any other row that the ledger would count is a labelled row exactly when the rule labels it.
+  page by page  the ledger holds a name as labelled by a page exactly when the name's rows there are eligible, agree and are
+                all labelled rows (the ledger's own word for which page gave the label is kept and held against them). A
+                label or a hold on one page excuses nothing on another.
+  name by name  I, the names that the paper ledger holds as labelled; R, the rule's names, as the books use them; H, the
+                eligible names every row of which is proven on hold. I must lie within R, and R within I and H together.
+                Without a held row all of this is the registry's own check: on every capture the rule's labels are the page's.
   the label     today's label, its book and the count of labelled names that are left out are the page's own labels: in a
                 held week the reference is empty, whatever the arms hold. The arms are made by the rule, as registered.
-  the record    names the clarification (id, version, digest), and carries the digest of what every row said of its own label
-                (label_rows_sha256: a reason that changes while every count stays the same moves it) and the counts
-                (label_check). A verdict asks for all of them again; a record without them is not the same.
+  the record    names the clarification (id, version, digest), and carries the digest of every row whole - its figures and,
+                bound to them, what it says of its own label (label_rows_sha256: a reason that changes while every count
+                stays the same moves it, and so do one copy's words given to another) - and the counts (label_check). A
+                verdict asks for all of them again; a record without them is not the same.
   not changed   the registry, the arms, their weights, gates and ranking, the common pool, the costs, the 52 weeks and the
                 decision; the tables; the past weeks' reading and its fixed digests; what the log says.
 
@@ -101,6 +109,7 @@ import argparse
 import datetime as _dt
 import functools
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -125,7 +134,7 @@ REGISTRY_SHA256 = "941c1a1374aa0dff026ae1d210b4497f9904fe8e5afb8c2e5e39eded9ce09
 # 1.2.0 of this script: how the rule is held against the page's own labels in a week on market hold. A reviewed text of its own, pinned
 # to the registry above, which is a frozen parent of the operating registry and is not edited (ChatGPT's ruling on message 205)
 CLARIFICATION = ROOT / "config" / "selection_arms_clarification_v1.json"
-CLARIFICATION_SHA256 = "ca7ca57fb122983a627c15a969de3beb457deaaaf777e6c9f032e4e9bd9be792"
+CLARIFICATION_SHA256 = "9bf01ec2d7fb3555aa8832adda47948d42e0103817174591daf67d2092c37c10"
 # What the first reading rested on, 22 Dec 2026: every archived row of the past weeks' captures and the issuer map of 18 Dec
 ISSUERS_SHA256 = "d71202019925e3edc3a5992f859706563cccfe4ae4ddf5ee5fe2656ee567f5e2"
 ROWS_SHA256 = {
@@ -620,40 +629,57 @@ def clarification(path: Path = CLARIFICATION) -> Dict[str, Any]:
 
 
 def label_rows_digest(rows: Sequence[Dict[str, Any]], captures: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
-    """formation -> one digest of what every archived row says of its own label: its status, recommendation, final action,
-    reason and warnings word for word, and its analyst target, each under its page, that page's capture and its symbol.
-    Every row is in it, eligible or not, whatever their order. A reason that changes while every count stays the same moves
-    it; rows_digest() holds none of this."""
+    """formation -> one digest of every archived row whole: under its page, that page's capture and its symbol, the figures
+    that the rule and the marks use and, bound to them in the same line, what the row says of its own label - its status,
+    recommendation, final action, reason and warnings word for word, and its analyst target. Every row is in it, eligible or
+    not, as often as it is there, whatever their order. A reason that changes while every count stays the same moves it, and
+    so do the words of one copy of a name given to another; rows_digest() holds none of these words."""
     out: Dict[str, List[bytes]] = {}
     for r in rows:
         pg = str(r["source_page"])
-        told = [pg, (captures.get(pg) or {}).get("captured_at"), str(r["symbol"]).upper()]
+        told = [pg, (captures.get(pg) or {}).get("captured_at"), str(r["symbol"]).upper(), r.get("asset_class"), str(r.get("sector") or "none"), str(r.get("industry") or "none")]
         out.setdefault(str(r["formation"])[:10], []).append(v6.canonical(
-            told + [None if r.get(k) is None else str(r.get(k)) for k in LABEL_FIELDS] + [pr._num(r.get("target_price"))]))
+            told + [pr._num(r.get(k)) for k in FIELDS] + [None if r.get(k) is None else str(r.get(k)) for k in LABEL_FIELDS] + [pr._num(r.get("target_price"))]))
     return {f: hashlib.sha256(b"\n".join(sorted(v))).hexdigest() for f, v in out.items()}
 
 
 def hold_days(f: str, captured_at: Any) -> List[str]:
     """The days that a market hold on a page's capture may be as of: a session, from the one before the formation (the
-    engine's reading of a market may be one close behind) to the capture's own UTC day."""
+    engine's reading of a market may be one close behind) to the last session that was complete at the capture. A capture
+    of the entry's own morning cannot know that day's close."""
     when = pr._ts(captured_at)
-    _cal, _last, sessions, _exits = pr._calendar(when)
+    _cal, complete, sessions, _exits = pr._calendar(when)
     before = [d for d in sessions if d < f]
-    return [d for d in sessions if (before[-1] if before else f) <= d <= when.date().isoformat()]
+    return [d for d in sessions if (before[-1] if before else f) <= d <= complete]
+
+
+def hold_sentences(terms: Dict[str, Any]) -> List["re.Pattern[str]"]:
+    """The engine's sentence for a hold of the US market, one pattern a state: its first words, the market, the state, the day
+    (the pattern's one group) and either nothing more or that state's own figures in one pair of round brackets - its parts
+    in their order, any of them left out, with a comma and a space between two."""
+    words = terms["hold"]["reason"]
+    number = {"reading": re.escape(words["reading"]), "signed": r"[+-]\d+\.\d", "plain": r"\d+\.\d"}
+    part = lambda text: re.sub(r"\\\{(\w+)\\\}", lambda m: number[m.group(1)], re.escape(text))  # noqa: E731
+    out = []
+    for state, parts in words["states"].items():
+        figures = "|".join(", ".join(part(x) for x in some) for n in range(1, len(parts) + 1) for some in itertools.combinations(parts, n))
+        out.append(re.compile(re.escape(words["starts"] + words["market"] + " " + state + words["then"]) + r"(\d{4}-\d{2}-\d{2})(?: \((?:" + figures + r")\))?"))
+    return out
 
 
 def hold_of(row: Dict[str, Any], terms: Dict[str, Any], days: Sequence[str]) -> Optional[bool]:
     """What a row says of a market hold. None: nothing. True: it is proven to be on one - the status, the recommendation and
-    the final action of a held row, the engine's own sentence for a hold of the US market, whole, and a day that it can be
-    as of. False: it speaks of one and does not prove it."""
+    the final action of a held row, a kind of asset of which the engine's market tier is asked, the engine's own sentence
+    for a hold of the US market from its first character to its last, and a day that it can be as of. False: its reason
+    speaks of a market hold, in whatever letters and however short, and does not prove it."""
     h = terms["hold"]
-    reason, words = row.get("block_reason"), h["reason"]
-    if not isinstance(reason, str) or not reason.startswith(words["starts"]):
+    reason = row.get("block_reason")
+    if not isinstance(reason, str) or h["reason"]["speaks_of_a_hold"] not in reason.lower():
         return None
-    said = re.fullmatch(re.escape(words["starts"] + words["market"] + " ") + "(" + "|".join(re.escape(w) for w in words["states"]) + ")"
-                        + re.escape(words["then"]) + r"(\d{4}-\d{2}-\d{2})(?: \(.+\))?", reason)
     held = all(str(row.get(k) or "").upper() == h[k] for k in ("investability_status", "recommendation", "final_action"))
-    return bool(said) and held and said.group(2) in days
+    asked = not any(word in str(row.get("asset_class") or "").lower() for word in h["not_for_asset_classes"])
+    said = next((m for m in (x.fullmatch(reason) for x in hold_sentences(terms)) if m), None)
+    return bool(held and asked and said is not None and said.group(1) in days)
 
 
 def after_the_hold(row: Dict[str, Any], n: Name, rule: Dict[str, Any], terms: Dict[str, Any]) -> Tuple[Optional[bool], List[str]]:
@@ -681,40 +707,69 @@ def after_the_hold(row: Dict[str, Any], n: Name, rule: Dict[str, Any], terms: Di
     return (False if why else None if unknown else True), why
 
 
-def label_check(names: Dict[str, Name], rows: Sequence[Dict[str, Any]], rule: Dict[str, Any], told: Iterable[str], terms: Dict[str, Any],
+def label_check(names: Dict[str, Name], rows: Sequence[Dict[str, Any]], rule: Dict[str, Any], told: Sequence[Sequence[str]], terms: Dict[str, Any],
                 f: str, captures: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Whether the rule gives the page's own labels, name by name, in a week that may be on market hold: the counts, or a
-    Contradiction. I: the names that the paper ledger holds as labelled. R: the names that the registered rule gives, market
-    timing left out. H: the eligible names every archived row of which, on every page, is proven to be on a US market hold.
-    I must lie within R, and R within I and H together. The engine takes the label for the market before its selection
-    tier and before its cap on unsettled scores, so on every row that is proven on hold the rule must say what those later
-    checks would have said: a held row that the rule leaves out needs one of them to take it out, and a held row that the
-    rule labels must pass them all. A row that speaks of a hold and does not prove it stops the look, and so does one on
-    which the archive cannot say. Without a held row all of this is the check that the registry asks for: I = R."""
+    """Whether the rule gives the page's own labels, row by row, page by page and name by name, in a week that may be on
+    market hold: the counts, or a Contradiction. told: the paper ledger's labelled names, each with the pages that gave it
+    the label.
+    Row by row (every row of an eligible name, on every selected page): a reason that speaks of a market hold must prove it.
+      On a proven row the rule must say what the engine's later checks would have said - the market tier takes the label
+      before the selection tier and before the cap on unsettled scores, so a held row that the rule leaves out needs one of
+      them to take it out, and a held row that the rule labels must pass them all; where the archive cannot say, it stops.
+      Any other row that the ledger would count (a share, priced, liquid) is a labelled row exactly when the rule labels it.
+    Page by page (a name's rows on one page): the ledger holds the name as labelled by that page exactly when those rows are
+      eligible, agree and are all labelled rows. A label or a hold on one page excuses nothing on another.
+    Name by name: I, the ledger's labelled names; R, the rule's names (has_label(), as the books use it); H, the names every
+      row of which, on every page, is proven on hold. I must lie within R, R within I and H together, and no name in both.
+    Without a held row all of this is the check that the registry asks for: on every capture, the rule's labels are the page's."""
     wrong = "the rule does not give the page's own labels: the live rule has changed, or a row was read wrong"
     days = {pg: hold_days(f, v["captured_at"]) for pg, v in captures.items()}
-    page, ruled = {str(s).upper() for s in told}, {s for s, n in names.items() if has_label(n, rule)}
-    said: Dict[str, List[bool]] = {}
+    given: Dict[str, set] = {}
+    for s, its_pages in told:
+        given.setdefault(str(s).upper(), set()).update(x for x in str(its_pages).split(",") if x)
+    if any(not v <= set(captures) for v in given.values()):
+        raise Contradiction(wrong + " (a label from a page that is not of the week's captures)")
+    seen: Dict[Tuple[str, str], List[Tuple[Any, ...]]] = {}        # (name, page) -> its rows there: (kind, price, volume, counted, labelled row, on hold)
     taken = dict.fromkeys(TAKEN_OUT_BY, 0)
     for r in rows:
-        s = str(r["symbol"]).upper()
+        s, pg = str(r["symbol"]).upper(), str(r["source_page"])
         if str(r["formation"])[:10] != f or s not in names:
             continue
-        proof = hold_of(r, terms, days.get(str(r["source_page"]), ()))
-        said.setdefault(s, []).append(proof is True)
-        if proof is None:
-            continue
-        if not proof:
+        proof = hold_of(r, terms, days.get(pg, ()))
+        if proof is False:
             raise Contradiction("a row speaks of a market hold that it does not prove")
         n: Name = {k: pr._num(r.get(k)) for k in FIELDS}
-        stays, why = after_the_hold(r, n, rule, terms)
-        if stays is None:
-            raise Contradiction("the archive cannot say whether a row on market hold would have kept its label")
-        if stays != labelled(n, rule):
-            raise Contradiction(wrong + (" (a row on market hold that the rule leaves out and no later check would have)" if stays else
-                                         " (a row on market hold that the rule labels and a later check would not have)"))
-        for k in why:
-            taken[k] += 1
+        kind, price, volume = r.get("asset_class"), n["current_price"], n["avg_volume_30d"]
+        counted = kind == "EQUITY" and (price or 0.0) > 0 and (volume or 0.0) * (price or 0.0) >= pr.LIQUIDITY_USD      # a row that the ledger would count
+        invest, by_rule = str(r.get("investability_status") or "").upper() == "INVESTABLE", labelled(n, rule)
+        if proof:
+            stays, why = after_the_hold(r, n, rule, terms)
+            if stays is None:
+                raise Contradiction("the archive cannot say whether a row on market hold would have kept its label")
+            if stays != by_rule:
+                raise Contradiction(wrong + (" (a row on market hold that the rule leaves out and no later check would have)" if stays else
+                                             " (a row on market hold that the rule labels and a later check would not have)"))
+            for k in why:
+                taken[k] += 1
+        elif counted and invest != by_rule:
+            raise Contradiction(wrong + (" (a labelled row that the rule does not label)" if invest else
+                                         " (a row by the rule that its own page neither labels nor holds for the market)"))
+        seen.setdefault((s, pg), []).append((kind, price, volume, counted, invest, bool(proof)))
+    for (s, pg), got in seen.items():
+        whole = all(x[3] for x in got) and len({x[:3] for x in got}) == 1       # eligible, and no copy disagrees on what makes it so
+        labels_it, all_labelled = pg in given.get(s, ()), all(x[4] for x in got)
+        if labels_it and not whole:
+            raise Contradiction(wrong + " (a label on rows that are not eligible, or that disagree)")
+        if labels_it and not all_labelled:
+            raise Contradiction(wrong + " (a label that the rows of its own page do not carry)")
+        if whole and all_labelled and not labels_it:
+            raise Contradiction(wrong + " (labelled rows that the ledger does not hold as labelled)")
+    if any((s, pg) not in seen for s, v in given.items() for pg in v):
+        raise Contradiction(wrong + " (a label without a row of its own page)")
+    page, ruled = set(given), {s for s, n in names.items() if has_label(n, rule)}
+    said: Dict[str, List[bool]] = {}
+    for (s, _pg), got in seen.items():
+        said.setdefault(s, []).extend(x[5] for x in got)
     held = {s for s, v in said.items() if all(v)}
     if page & held:
         raise Contradiction(wrong + " (a name both labelled and on market hold)")
@@ -997,7 +1052,7 @@ def lists_of(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], week: Dict[s
     if not names:
         raise Contradiction("a formation without one eligible name")
     told = [s for s, _pages in week["names"]]                       # the page's own labels, as the paper ledger holds them
-    seen = label_check(names, rows, reg["live_rule"], told, lab["terms"], f, captures)
+    seen = label_check(names, rows, reg["live_rule"], week["names"], lab["terms"], f, captures)
     # a bank here and none there would be ranked among banks by an ordinary company's margin: no input
     inputs = {s: v for s, v in inputs.items() if s in names and banks[s] == names[s]["bank"]}
     b = formation(names, inputs, reg, proto, numbered_only=True, told=told)

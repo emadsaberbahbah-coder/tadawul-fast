@@ -10,7 +10,7 @@
   },
   "digest": {
     "of_this_file": "The SHA-256 of this file's bytes. It is pinned in scripts/selection_arms.py (CLARIFICATION_SHA256), written into every week's record beside this id and version, and required again when the week is reconciled.",
-    "terms_sha256": "a4b46936d8421f3802ad0058ee8401ecd410618019728938ec91b5dc3038c567",
+    "terms_sha256": "a0c1a495690f6697a92d32f19362baab244fdb011ae42f1ad3a708b119b39d4b",
     "of_the_terms": "SHA-256 of the terms below as one canonical JSON text: sorted keys, no spaces, ASCII."
   },
   "pins": {
@@ -56,7 +56,8 @@
     ],
     "stopped_with": "Contradiction: the rule does not give the page's own labels: the live rule has changed, or a row was read wrong",
     "written": "Nothing. Neither run wrote a row of a week, of a commitment or of a verdict. Nothing was rerun, dispatched, switched or backfilled.",
-    "contradiction": "The registry asks two things of the live rule. live_rule.check: on every capture from 8 December 2026 on, the rule must give the page's own labels, name by name, else the run stops. live_rule.not_applied: the market-hold gate is left out of the rule, as a question of timing that is the same for every arm. While the engine's market-hold tier is enforcing, a comparison of the two sets for equality cannot meet both: that tier takes the buy label from every row that still has it, before the selection tier is asked. The page then labels fewer names than the rule gives, and the rows that it holds include some that the selection tier would have taken out anyway. Recorder 1.1.2 compared for equality and stopped, as its stop rule says. The captures that it read were taken after the formation's close, while the engine held the US market."
+    "contradiction": "The registry asks two things of the live rule. live_rule.check: on every capture from 8 December 2026 on, the rule must give the page's own labels, name by name, else the run stops. live_rule.not_applied: the market-hold gate is left out of the rule, as a question of timing that is the same for every arm. While the engine's market-hold tier is enforcing, a comparison of the two sets for equality cannot meet both: that tier takes the buy label from every row that still has it, before the selection tier is asked. The page then labels fewer names than the rule gives, and the rows that it holds include some that the selection tier would have taken out anyway. Recorder 1.1.2 compared for equality and stopped, as its stop rule says.",
+    "observed": "When the two runs looked, the complete captures of Global_Markets after the formation's close were those of 1 January 2027 at 03:43 UTC and of 2 January 2027 at 03:17 UTC. On both, no US row carried the buy label, and every eligible row that the rule gives was WATCHLIST, HOLD, WATCH with the engine's sentence for a hold of the US market, in the state weak, as of 30 December 2026 on the first and as of 31 December 2026 on the second. This describes those two captures and no later one."
   },
   "disclosure": {
     "formation": "When this was ruled and written, the formation of the first confirmation week (2026-12-31) had closed and the pages' captures of that week had begun.",
@@ -71,39 +72,64 @@
     "operating": "No operating record, recommendation, plan, receipt or order reads this file or the recorder. The operating recommendations of 4 January 2027 are independent of it, and on paper."
   },
   "terms": {
-    "population": "The formation's eligible names on the paper ledger's selected captures, as before. Nothing here changes who is eligible, which capture is selected, or how rows that disagree are treated.",
+    "population": "The formation's eligible names on the paper ledger's selected captures, as before. Nothing here changes who is eligible, which capture is selected, how rows that disagree are treated, or how a name is ranked.",
     "sets": {
-      "I": "The names that the paper ledger holds as labelled for the formation.",
-      "R": "The names that the registered live rule gives, market timing left out (the recorder's has_label()).",
+      "I": "The names that the paper ledger holds as labelled for the formation, each with the pages that gave it the label.",
+      "R": "The names that the registered live rule gives, market timing left out (the recorder's has_label(), as the books use it).",
       "H": "The eligible names every archived row of which, on every selected page and in every copy, is proven to be on a hold of the US market."
     },
     "require": [
-      "I lies within R.",
-      "R lies within I and H together.",
-      "No name is in both I and H.",
-      "Every row of an eligible name that speaks of a market hold proves it.",
-      "On every row of an eligible name that is proven on hold, the rule says what the checks after the market tier would have said: a held row that the rule leaves out is taken out by one of them, and a held row that the rule labels passes them all.",
+      "Row by row, for every row of an eligible name on every selected page: a reason that speaks of a market hold proves it; and on a row that is proven on hold the rule says what the checks after the market tier would have said - a held row that the rule leaves out is taken out by one of them, and a held row that the rule labels passes them all.",
+      "Page by page, for a name's rows on one page where they are eligible and agree: a label is held against the rows of the page that gave it, which are labelled rows that the rule labels too; rows that the rule labels are labelled by their own page or are all proven on hold there. A label or a hold on one page excuses nothing on another.",
+      "Name by name: I lies within R; R lies within I and H together; no name is in both I and H.",
       "Where the archive cannot say, there is no record.",
-      "Without a held row this is the registry's own check: I equals R."
+      "Without a held row this is the registry's own check: on every capture the rule's labels are the page's."
     ],
     "hold": {
       "investability_status": "WATCHLIST",
       "recommendation": "HOLD",
       "final_action": "WATCH",
+      "not_for_asset_classes": [
+        "commodity",
+        "fx",
+        "currency",
+        "forex",
+        "index",
+        "fixed income",
+        "sukuk",
+        "bond",
+        "crypto",
+        "future"
+      ],
       "reason": {
+        "speaks_of_a_hold": "market on hold",
         "starts": "Market on hold: ",
         "market": "the US market",
-        "states": [
-          "on a crash day",
-          "in a drawdown",
-          "under stress",
-          "weak"
-        ],
         "then": " as of ",
         "day": "YYYY-MM-DD",
-        "figures": "optional: one pair of round brackets at the end"
+        "reading": "S&P 500 fund",
+        "states": {
+          "on a crash day": [
+            "{reading} {signed}% on the day"
+          ],
+          "in a drawdown": [
+            "{reading} {signed}% over 5 closes",
+            "{reading} {plain}% under its 250-close high"
+          ],
+          "under stress": [
+            "VIX {plain}",
+            "{reading} 20-close volatility {plain}%"
+          ],
+          "weak": [
+            "{reading} {plain}% under its 50-close average"
+          ]
+        },
+        "signed": "a plus or a minus sign and a number with one decimal place",
+        "plain": "a number with one decimal place and no sign",
+        "figures": "Nothing after the day, or one pair of round brackets that holds the state's own parts in their order, any of them left out, with a comma and a space between two. Nothing else may follow.",
+        "whole": "A reason that holds the words of speaks_of_a_hold, in whatever letters, speaks of a hold. It proves one only as this sentence from its first character to its last."
       },
-      "as_of": "A session of the exchange calendar, not before the session that precedes the formation (the engine's reading of a market may be one close behind) and not after the UTC day of the page's selected capture."
+      "as_of": "A session of the exchange calendar, not before the session that precedes the formation (the engine's reading of a market may be one close behind) and not after the last session that was complete at the page's selected capture."
     },
     "after_the_hold": {
       "selection": {
@@ -131,7 +157,7 @@
   },
   "record": {
     "clarification": "This id and version and the SHA-256 of this file, in every week's record.",
-    "label_rows_sha256": "One digest of what every archived row of the week's captures says of its own label: status, recommendation, final action, reason and warnings word for word, and the analyst target, each under its page, that page's capture and its symbol. Every row is in it, eligible or not.",
+    "label_rows_sha256": "One digest of every archived row of the week's captures, whole: under its page, that page's capture and its symbol, the figures that the rule and the marks use and, bound to them in the same line, its status, recommendation, final action, reason and warnings word for word and its analyst target. Every row is in it, eligible or not, as often as it is there.",
     "label_check": "The counts: labelled, by the rule, on hold, rows on hold, partly on hold, by the rule and not labelled, on hold outside the rule, and how many held rows each later check takes out. No name.",
     "reference": "Today's label, its book and the count of labelled names left out of the pool are of the page's own labels. An empty set of labels gives an empty reference, whatever the arms hold.",
     "reconciliation": "A week is kept only if all of it comes out the same again against the paper ledger's final membership. A record without the clarification's name, or without that digest, is not the same."
@@ -144,5 +170,10 @@
     "order": "core/data_engine_v2.py: the market-hold tier, then the selection tier, then the cap on a score that did not settle. Each only takes a buy label away. The order, the selection arithmetic and the fund industries are the same at both commits.",
     "sentence": "core/market_condition.py, describe(): the same at both commits."
   },
-  "limits": "This file explains how one registered check is read in a held week. It cannot change the registered experiment: if that were needed, the work stops and a formal operating amendment is asked for."
+  "limits": {
+    "experiment": "This file explains how one registered check is read in a held week. It cannot change the registered experiment: if that were needed, the work stops and a formal operating amendment is asked for.",
+    "what_a_hold_hides": "A change of the selection tier's own lines becomes detectable only when a row that is not held distinguishes the rules. The first capture without a hold may still be uninformative.",
+    "one_text_a_week": "A week is reconciled under the clarification that recorded it. A later version must not take effect between a week's record and its verdict.",
+    "no_record": "If a week's labels cannot be read under these terms, the week has no record and is lost under the registry's missing-week rule: no extension, no reconstruction afterwards."
+  }
 }
