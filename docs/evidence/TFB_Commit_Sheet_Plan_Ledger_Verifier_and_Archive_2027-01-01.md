@@ -203,3 +203,31 @@ The owner then dispatched the workflow once, on `main`, with the act `discover` 
 **Nothing is verified by this.** A discovery lists one file's metadata. It says which version and which revision the later verification must find, and no more.
 
 This change pins those two values in `config/plan_ledger_backup_pin_v1.json` and corrects the pin test, which until now required them to be absent. No script and no workflow changes. The verification itself stays a separate dispatch, by the owner, after this change has been reviewed and merged.
+
+## The verification of 2 January
+
+After the pin change was merged (`9cd9f4d9e7a0606ffc48ad338a800b0a19cdf0d9`), the owner dispatched the workflow once more on `main`, with the act `verify`: run 53283540757, attempt 1, 2 Jan 2027, 10:17 UTC. The commit that ran is the dispatched one, `03cb40278c9c7793399f670a9620f5d6d9ffe768`, the head of `main` at that moment; the verifier, its shape file, the pin and the workflow are byte for byte those of `9cd9f4d9`. The discovery step was skipped and the verification step ran.
+
+The log's last word is **VERIFIED**. What it counted, against what the review asked for:
+
+| Evidence | Asked | Found |
+|---|---|---|
+| Ledger headings | 29 | 29 |
+| December plan dates | 31 | 31 |
+| Physical rows | 516 | 516 |
+| Distinct keys that match the plan table | 515 | 515 |
+| Diagnostic rows, 26 December | 1 | 1 |
+| 8 December, rows / picks | 20 / 1 | 20 / 1 |
+| Sealed receipt sessions | 5 | 5 |
+| Receipt rows / compared columns | 57 / 24 | 57 / 24 |
+| Differences and faults | 0 | 0 |
+
+Nothing was written. The kept backup holds the December ledger with all its columns, within the limits listed under "What a pass does not show".
+
+## plan_ledger_archive 1.0.1 — the table's answer must name every field
+
+`stored_count()` read a value that the table's answer did not carry as a null, so an answer about "no row of this snapshot" that left out the digest, for one, passed for a whole one. Every count and every value that the query asks for must now be in the answer by name, null or not; otherwise the run stops before any load, or the read-back after a load fails. This is the reviewer's point of 1 January, due before the writer's activation review.
+
+One limit: the shared reader of BigQuery's answers (`evidence_board.parse_result`) names a field for every column of the answer's schema, and gives a null where a row has fewer cells than the schema. Such a short row is therefore not seen here as an absent field.
+
+The writer stays off: no workflow calls the script, no dataset, table or view is made, and no variable changes.
