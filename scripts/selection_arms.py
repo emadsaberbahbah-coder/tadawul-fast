@@ -70,7 +70,7 @@ HOW IT IS READ
   that a rehearsal writes, one row goes to selection_arms_rehearsal_completions: the pass by id and digest, and its commit row
   word for word - the job, that job's end, the clock of the read-back. It too must be loaded before the entry open, and it is read back whole.
   Without it the rehearsal has not passed.
-1.2.0 - THE PAGE'S OWN LABELS IN A WEEK ON MARKET HOLD (2 Jan 2027; ChatGPT's rulings on messages 205 and 206: a strengthened option B).
+1.2.0 - THE PAGE'S OWN LABELS IN A WEEK ON MARKET HOLD (2 Jan 2027; ChatGPT's rulings on messages 205, 206 and 208: a strengthened option B).
   The scheduled runs of 1 and 2 Jan stopped on the open week of 31 Dec: "the rule does not give the page's own labels". The
   engine's market-hold tier had taken the buy label from every row that still had it, and the registry's rule leaves that gate
   out (live_rule.not_applied), so the two sets could not be equal. The registry is a frozen parent of the operating registry
@@ -79,10 +79,12 @@ HOW IT IS READ
   row by row    every row of an eligible name, on every selected page. A reason that speaks of a market hold, in whatever
                 letters and however short, must prove it: the held row's status, recommendation and final action, a kind of
                 asset of which the engine's market tier is asked, the engine's own sentence from its first character to its
-                last (the US market, one of its four states, the day, and that state's own figures or none), and a day that
-                it can be as of - a session, from the one before the formation to the last that was complete at that page's
-                capture. On a proven row the rule must say what the engine's later checks (its selection tier, its cap on a
-                score that did not settle) would have said; where the archive cannot say, there is no record.
+                last (the US market, one of its four states, the day, and that state's own figures or none, each figure one
+                that the engine's rule for the state allows), and a day that it can be as of - a session, from the one
+                before the formation to the last whose close, at that day's own hour by the calendar, was not after that
+                page's capture. On a proven row the rule must say what the engine's later checks would have said: its
+                selection tier, where the engine asks it of that kind of asset and industry, and its cap on a score that
+                did not settle. Where the archive cannot say, there is no record.
                 Any other row that the ledger would count is a labelled row exactly when the rule labels it.
   page by page  the ledger holds a name as labelled by a page exactly when the name's rows there are eligible, agree and are
                 all labelled rows (the ledger's own word for which page gave the label is kept and held against them). A
@@ -95,7 +97,8 @@ HOW IT IS READ
   the record    names the clarification (id, version, digest), and carries the digest of every row whole - its figures and,
                 bound to them, what it says of its own label (label_rows_sha256: a reason that changes while every count
                 stays the same moves it, and so do one copy's words given to another) - and the counts (label_check). A
-                verdict asks for all of them again; a record without them is not the same.
+                verdict asks for every key of either side again but the scripts' digests; a record without them is not the
+                same.
   not changed   the registry, the arms, their weights, gates and ranking, the common pool, the costs, the 52 weeks and the
                 decision; the tables; the past weeks' reading and its fixed digests; what the log says.
 
@@ -134,7 +137,7 @@ REGISTRY_SHA256 = "941c1a1374aa0dff026ae1d210b4497f9904fe8e5afb8c2e5e39eded9ce09
 # 1.2.0 of this script: how the rule is held against the page's own labels in a week on market hold. A reviewed text of its own, pinned
 # to the registry above, which is a frozen parent of the operating registry and is not edited (ChatGPT's ruling on message 205)
 CLARIFICATION = ROOT / "config" / "selection_arms_clarification_v1.json"
-CLARIFICATION_SHA256 = "9bf01ec2d7fb3555aa8832adda47948d42e0103817174591daf67d2092c37c10"
+CLARIFICATION_SHA256 = "c462ed0d00e8535eea9bd58f19de3562199e47be1e10d70dd9a902810b0e0301"
 # What the first reading rested on, 22 Dec 2026: every archived row of the past weeks' captures and the issuer map of 18 Dec
 ISSUERS_SHA256 = "d71202019925e3edc3a5992f859706563cccfe4ae4ddf5ee5fe2656ee567f5e2"
 ROWS_SHA256 = {
@@ -645,50 +648,63 @@ def label_rows_digest(rows: Sequence[Dict[str, Any]], captures: Dict[str, Dict[s
 
 def hold_days(f: str, captured_at: Any) -> List[str]:
     """The days that a market hold on a page's capture may be as of: a session, from the one before the formation (the
-    engine's reading of a market may be one close behind) to the last session that was complete at the capture. A capture
-    of the entry's own morning cannot know that day's close."""
+    engine's reading of a market may be one close behind) to the last session whose close, by the exchange calendar's own
+    hour for that day, was not after the capture. A capture of the entry's own morning cannot know that day's close; one
+    taken an hour after a half day's early close can."""
     when = pr._ts(captured_at)
-    _cal, complete, sessions, _exits = pr._calendar(when)
+    cal, _complete, sessions, _exits = pr._calendar(when)
     before = [d for d in sessions if d < f]
-    return [d for d in sessions if (before[-1] if before else f) <= d <= complete]
+    return [d for d in sessions if (before[-1] if before else f) <= d <= when.date().isoformat() and cal.close_at(d) <= when]
 
 
-def hold_sentences(terms: Dict[str, Any]) -> List["re.Pattern[str]"]:
-    """The engine's sentence for a hold of the US market, one pattern a state: its first words, the market, the state, the day
-    (the pattern's one group) and either nothing more or that state's own figures in one pair of round brackets - its parts
-    in their order, any of them left out, with a comma and a space between two."""
+def hold_sentences(terms: Dict[str, Any]) -> List[Tuple["re.Pattern[str]", List[Dict[str, Any]]]]:
+    """The engine's sentence for a hold of the US market, as (pattern, its figures) for every way a state can be written:
+    the first words, the market, the state, the day (the pattern's first group) and either nothing more or that state's
+    own figures in one pair of round brackets - its parts in their order, any of them left out, with a comma and a space
+    between two. Each figure is a further group, and comes with the bounds that the state asks of it."""
     words = terms["hold"]["reason"]
-    number = {"reading": re.escape(words["reading"]), "signed": r"[+-]\d+\.\d", "plain": r"\d+\.\d"}
+    number = {"reading": re.escape(words["reading"]), "signed": r"([+-]\d+\.\d)", "plain": r"(\d+\.\d)"}
     part = lambda text: re.sub(r"\\\{(\w+)\\\}", lambda m: number[m.group(1)], re.escape(text))  # noqa: E731
     out = []
     for state, parts in words["states"].items():
-        figures = "|".join(", ".join(part(x) for x in some) for n in range(1, len(parts) + 1) for some in itertools.combinations(parts, n))
-        out.append(re.compile(re.escape(words["starts"] + words["market"] + " " + state + words["then"]) + r"(\d{4}-\d{2}-\d{2})(?: \((?:" + figures + r")\))?"))
+        head = re.escape(words["starts"] + words["market"] + " " + state + words["then"]) + r"(\d{4}-\d{2}-\d{2})"
+        out.append((re.compile(head), []))                          # without a figure
+        for n in range(1, len(parts) + 1):
+            for some in itertools.combinations(parts, n):
+                out.append((re.compile(head + r" \(" + ", ".join(part(x["text"]) for x in some) + r"\)"), list(some)))
     return out
 
 
 def hold_of(row: Dict[str, Any], terms: Dict[str, Any], days: Sequence[str]) -> Optional[bool]:
     """What a row says of a market hold. None: nothing. True: it is proven to be on one - the status, the recommendation and
     the final action of a held row, a kind of asset of which the engine's market tier is asked, the engine's own sentence
-    for a hold of the US market from its first character to its last, and a day that it can be as of. False: its reason
-    speaks of a market hold, in whatever letters and however short, and does not prove it."""
+    for a hold of the US market from its first character to its last, every figure in it one that the engine's own rule
+    for that state allows (as it is shown, to one place), and a day that it can be as of. False: its reason speaks of a
+    market hold, in whatever letters and however short, and does not prove it."""
     h = terms["hold"]
     reason = row.get("block_reason")
     if not isinstance(reason, str) or h["reason"]["speaks_of_a_hold"] not in reason.lower():
         return None
     held = all(str(row.get(k) or "").upper() == h[k] for k in ("investability_status", "recommendation", "final_action"))
     asked = not any(word in str(row.get("asset_class") or "").lower() for word in h["not_for_asset_classes"])
-    said = next((m for m in (x.fullmatch(reason) for x in hold_sentences(terms)) if m), None)
-    return bool(held and asked and said is not None and said.group(1) in days)
+    for pattern, figures in hold_sentences(terms):
+        said = pattern.fullmatch(reason)
+        if said:
+            shown = [float(x) for x in said.groups()[1:]]
+            fits = all(x.get("at_least", shown[i]) <= shown[i] <= x.get("at_most", shown[i]) for i, x in enumerate(figures))
+            return bool(held and asked and fits and said.group(1) in days)
+    return False
 
 
 def after_the_hold(row: Dict[str, Any], n: Name, rule: Dict[str, Any], terms: Dict[str, Any]) -> Tuple[Optional[bool], List[str]]:
     """(whether the checks that the engine makes after its market tier would have left the row its buy label; why not). The
-    selection tier as the engine computes it - shares only, the analyst target over the price to four places, the risk
-    score - and the cap on a score that did not settle. The lines are the registered rule's own. None: the archive cannot say."""
+    selection tier as the engine computes it - not asked of a fund or of any other kind of asset or industry that the
+    engine leaves out of it, the analyst target over the price to four places, the risk score - and, by itself, the cap on
+    a score that did not settle. The lines are the registered rule's own. None: the archive cannot say."""
     a = terms["after_the_hold"]
     sel, why, unknown = a["selection"], [], False
-    if str(row.get("industry") or "").strip().lower() not in sel["not_for_industries"]:
+    kind = str(row.get("asset_class") or "").lower()               # as the engine's _selection_applies(): the kind of asset, and the fund industries
+    if not any(word in kind for word in sel["not_for_asset_classes"]) and str(row.get("industry") or "").strip().lower() not in sel["not_for_industries"]:
         target, price, risk = pr._num(row.get("target_price")), n["current_price"], n["risk_score"]
         if target is None or target <= 0 or price is None or price <= 0:
             why.append("no_analyst_price")
@@ -1212,8 +1228,8 @@ def verdict(io: Weeks, reg: Dict[str, Any], proto: Dict[str, Any], now: _dt.date
     except Contradiction as exc:
         return "lost", str(exc), row
     causes = ("clarification", "rows_sha256", "label_rows_sha256", "issuers_sha256", "peers_sha256")      # what the others follow from comes first
-    # 1.2.0: every key of either side. A record without the clarification's name, or without the digest of what its rows said
-    # of their labels, is not the same again
+    # 1.2.0: every key of either side but "code" (new code that gives the same lists loses nothing). A record without the
+    # clarification's name, or without the digest of its rows, is not the same again
     keys = (*causes, *(k for k in again if k not in (*causes, "code")), *(k for k in rec if k not in again and k != "code"))
     differs = [k for k in keys if k not in rec or k not in again or json.loads(v6.canonical(again[k])) != rec[k]]
     if differs:

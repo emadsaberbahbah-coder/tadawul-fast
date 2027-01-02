@@ -10,7 +10,7 @@
   },
   "digest": {
     "of_this_file": "The SHA-256 of this file's bytes. It is pinned in scripts/selection_arms.py (CLARIFICATION_SHA256), written into every week's record beside this id and version, and required again when the week is reconciled.",
-    "terms_sha256": "a0c1a495690f6697a92d32f19362baab244fdb011ae42f1ad3a708b119b39d4b",
+    "terms_sha256": "68a3a83feff208bf8ff2d695f391386ef34f6724210c122b41bb08aed9bd348c",
     "of_the_terms": "SHA-256 of the terms below as one canonical JSON text: sorted keys, no spaces, ASCII."
   },
   "pins": {
@@ -110,29 +110,66 @@
         "reading": "S&P 500 fund",
         "states": {
           "on a crash day": [
-            "{reading} {signed}% on the day"
+            {
+              "text": "{reading} {signed}% on the day",
+              "at_least": -100.0,
+              "at_most": -2.0
+            }
           ],
           "in a drawdown": [
-            "{reading} {signed}% over 5 closes",
-            "{reading} {plain}% under its 250-close high"
+            {
+              "text": "{reading} {signed}% over 5 closes",
+              "at_least": -100.0,
+              "at_most": -3.0
+            },
+            {
+              "text": "{reading} {plain}% under its 250-close high",
+              "at_least": 8.0,
+              "at_most": 100.0
+            }
           ],
           "under stress": [
-            "VIX {plain}",
-            "{reading} 20-close volatility {plain}%"
+            {
+              "text": "VIX {plain}",
+              "at_least": 25.0
+            },
+            {
+              "text": "{reading} 20-close volatility {plain}%",
+              "at_least": 25.0
+            }
           ],
           "weak": [
-            "{reading} {plain}% under its 50-close average"
+            {
+              "text": "{reading} {plain}% under its 50-close average",
+              "at_least": 0.0,
+              "at_most": 8.0
+            }
           ]
         },
         "signed": "a plus or a minus sign and a number with one decimal place",
         "plain": "a number with one decimal place and no sign",
         "figures": "Nothing after the day, or one pair of round brackets that holds the state's own parts in their order, any of them left out, with a comma and a space between two. Nothing else may follow.",
-        "whole": "A reason that holds the words of speaks_of_a_hold, in whatever letters, speaks of a hold. It proves one only as this sentence from its first character to its last."
+        "whole": "A reason that holds the words of speaks_of_a_hold, in whatever letters, speaks of a hold. It proves one only as this sentence from its first character to its last.",
+        "bounds": "Each figure, as it is shown to one place, must be one that the engine's own rule for the US market allows in that state: a crash day is a fall of 2 per cent or more on the day; a drawdown is a fall of 3 per cent or more over 5 closes or 8 per cent or more under the 250-close high, and shows each figure only when it is so; stress is a VIX of 25 or more or a 20-close volatility of 25 per cent or more, likewise; weak is a close under the 50-close average that is none of the three before, and the average of the last 50 closes cannot stand above the highest of the last 250, so the figure lies between 0.0 and 8.0. No fall is more than 100 per cent."
       },
-      "as_of": "A session of the exchange calendar, not before the session that precedes the formation (the engine's reading of a market may be one close behind) and not after the last session that was complete at the page's selected capture."
+      "as_of": "A session of the exchange calendar, not before the session that precedes the formation (the engine's reading of a market may be one close behind) and not after the last session whose close, at that day's own hour by the calendar, was not after the page's selected capture."
     },
     "after_the_hold": {
       "selection": {
+        "not_for_asset_classes": [
+          "etf",
+          "fund",
+          "commodity",
+          "fx",
+          "currency",
+          "forex",
+          "index",
+          "fixed income",
+          "sukuk",
+          "bond",
+          "crypto",
+          "future"
+        ],
         "not_for_industries": [
           "etf",
           "fund",
@@ -147,7 +184,8 @@
         "agreement": 0.0002,
         "upside_line": "live_rule.upside_least_pct of the pinned registry: an upside under it.",
         "risk_line": "live_rule.risk_under of the pinned registry: a risk score at or over it.",
-        "cannot_say": "A row whose archived upside is not the one computed from its own prices within `agreement`, or a row without a risk score, unless another check takes the row out."
+        "cannot_say": "A row whose archived upside is not the one computed from its own prices within `agreement`, or a row without a risk score, unless another check takes the row out.",
+        "applies": "To a row whose kind of asset holds none of the words of not_for_asset_classes and whose industry is none of not_for_industries, as the engine's own test has it. The cap on a score that did not settle is asked of every row."
       },
       "score_unresolved": {
         "warning_starts": "settle_unresolved:",
@@ -160,15 +198,15 @@
     "label_rows_sha256": "One digest of every archived row of the week's captures, whole: under its page, that page's capture and its symbol, the figures that the rule and the marks use and, bound to them in the same line, its status, recommendation, final action, reason and warnings word for word and its analyst target. Every row is in it, eligible or not, as often as it is there.",
     "label_check": "The counts: labelled, by the rule, on hold, rows on hold, partly on hold, by the rule and not labelled, on hold outside the rule, and how many held rows each later check takes out. No name.",
     "reference": "Today's label, its book and the count of labelled names left out of the pool are of the page's own labels. An empty set of labels gives an empty reference, whatever the arms hold.",
-    "reconciliation": "A week is kept only if all of it comes out the same again against the paper ledger's final membership. A record without the clarification's name, or without that digest, is not the same."
+    "reconciliation": "A week is kept only if every key of its record but the digests of the scripts comes out the same again against the paper ledger's final membership. A record without the clarification's name, or without the digest of its rows, is not the same."
   },
   "engine": {
     "read_at": [
       "a632625165e3415fe7678168836a7604c989bb01 (data engine 5.169.0)",
       "9cd9f4d9e7a0606ffc48ad338a800b0a19cdf0d9 (main on 2 January 2027)"
     ],
-    "order": "core/data_engine_v2.py: the market-hold tier, then the selection tier, then the cap on a score that did not settle. Each only takes a buy label away. The order, the selection arithmetic and the fund industries are the same at both commits.",
-    "sentence": "core/market_condition.py, describe(): the same at both commits."
+    "order": "core/data_engine_v2.py: the market-hold tier, then the selection tier, then the cap on a score that did not settle. Each only takes a buy label away. The order, the selection arithmetic, the fund industries and the kinds of asset of which each of the two tiers is not asked are the same at both commits.",
+    "sentence": "core/market_condition.py, metrics(), limits(), classify() and describe(): the same at both commits. For the US market the lines do not move with its volatility; classify() takes the first state that fits, and describe() writes a figure only where that state's own line is met."
   },
   "limits": {
     "experiment": "This file explains how one registered check is read in a held week. It cannot change the registered experiment: if that were needed, the work stops and a formal operating amendment is asked for.",

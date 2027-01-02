@@ -4,9 +4,10 @@
 # ============================================================================
 # VERSION 1.1.234 (2026-12-23) -- WHAT IS MISSING IS NOT A PASS
 #
-# v1.1.242: run tests/test_selection_arms_review_717038e6.py with the decision-layer suites (scripts/selection_arms.py 1.2.0: the page's
-# own labels in a week on market hold, by the reviewed clarification config/selection_arms_clarification_v1.json). The file is the
-# reviewer's own eleven cases on the first head of that change, unchanged. Offline, like the other selection-arms suites.
+# v1.1.242: run tests/test_selection_arms_review_717038e6.py and tests/test_selection_arms_review_fc736166.py with the decision-layer
+# suites (scripts/selection_arms.py 1.2.0: the page's own labels in a week on market hold, by the reviewed clarification
+# config/selection_arms_clarification_v1.json). The first file is the reviewer's own eleven cases on the first head of that change,
+# unchanged; the second holds the reviewer's reproductions on its second head. Offline, like the other selection-arms suites.
 #
 # v1.1.241: run tests/test_plan_ledger_shape.py, tests/test_plan_ledger_backup_verify.py and tests/test_plan_ledger_archive.py
 # with the decision-layer suites (scripts/plan_ledger_shape.py 1.0.0: what a row of the plan's ledger may hold, exactly;
@@ -2517,6 +2518,7 @@ jobs:
             tests/test_selection_arms_record.py \
             tests/test_selection_arms_review_499ec9de.py \
             tests/test_selection_arms_review_717038e6.py \
+            tests/test_selection_arms_review_fc736166.py \
             tests/test_exit_replay.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \

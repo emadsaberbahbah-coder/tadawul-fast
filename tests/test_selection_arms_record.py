@@ -1483,6 +1483,13 @@ NEITHER, ROW = WRONG + " (a name by the rule that the page neither labels nor ho
 CARRY, NO_ROW = WRONG + " (a label that the rows of its own page do not carry)", WRONG + " (a label without a row of its own page)"
 NOT_BY_RULE, NOT_HELD_SO = WRONG + " (a labelled row that the rule does not label)", WRONG + " (labelled rows that the ledger does not hold as labelled)"
 target = lambda n, up=None: n["current_price"] * (1 + (n["target_upside_pct"] if up is None else up) / 100)  # noqa: E731  the analyst target that gives the row's upside
+FIGURES = {"a weak market 8.1% under its average": "weak as of 2026-12-31 (S&P 500 fund 8.1% under its 50-close average)",
+           "a weak market 200.0% under its average": "weak as of 2026-12-31 (S&P 500 fund 200.0% under its 50-close average)",
+           "stress at a VIX of 2.0": "under stress as of 2026-12-31 (VIX 2.0)",
+           "a drawdown of +2.0% over five closes": "in a drawdown as of 2026-12-31 (S&P 500 fund +2.0% over 5 closes)",
+           "a crash day of +4.0%": "on a crash day as of 2026-12-31 (S&P 500 fund +4.0% on the day)",
+           "a crash day of -1.9%": "on a crash day as of 2026-12-31 (S&P 500 fund -1.9% on the day)",
+           "a drawdown 7.9% under the high": "in a drawdown as of 2026-12-31 (S&P 500 fund -3.0% over 5 closes, S&P 500 fund 7.9% under its 250-close high)"}
 ML = {"Market_Leaders": {"captured_at": "2027-01-03T02:40:00.000000Z", "completed_at": "2027-01-03T02:45:00.000000Z", "rows": 300, "evidence": "row"}}
 
 
@@ -1565,6 +1572,9 @@ def test_r11_a_week_that_is_held_in_part(lake):
     ("the first words alone, on a name outside the rule", UNPROVEN), ("the words in small letters", UNPROVEN), ("words in the brackets that are no reading", UNPROVEN),
     ("another state's reading", UNPROVEN), ("a second pair of brackets", UNPROVEN), ("a figure with two places", UNPROVEN), ("a sign where the state has none", UNPROVEN),
     ("another market's reading", UNPROVEN), ("a space after the sentence", UNPROVEN), ("a kind of asset that the market tier is not asked of", UNPROVEN),
+    ("a weak market 8.1% under its average", UNPROVEN), ("a weak market 200.0% under its average", UNPROVEN), ("stress at a VIX of 2.0", UNPROVEN),
+    ("a drawdown of +2.0% over five closes", UNPROVEN), ("a crash day of +4.0%", UNPROVEN), ("a crash day of -1.9%", UNPROVEN), ("a drawdown 7.9% under the high", UNPROVEN),
+    ("a held fund's copy that the rule leaves out for its risk", LEFT_OUT), ("the same of another kind of fund", LEFT_OUT),
     ("a rule's name without a word", ROW), ("a rule's name with another reason", ROW), ("a rule's name held in one copy only", ROW),
     ("a rule's name held on its page, and a copy elsewhere that is not", NEITHER),
     ("a held name under the floor", LEFT_OUT), ("a held name without a confident forecast", LEFT_OUT), ("a held fund that the rule leaves out for its risk", LEFT_OUT),
@@ -1621,6 +1631,11 @@ def test_r11_what_a_hold_does_not_excuse(lake, what, why):
         say(one, block_reason=HELD + " ")
     elif what == "a kind of asset that the market tier is not asked of":                     # ruling 206, P1-1: a bond's copy proves no hold
         lake.week["captures"], lake.more = {**PAGES, **ML}, [on(lake, one, asset_class="BOND")]
+    elif what in FIGURES:                                                                    # ruling 208, P1-2: a figure that the engine's own rule for the state cannot give
+        say(one, block_reason="Market on hold: the US market " + FIGURES[what])
+    elif what in ("a held fund's copy that the rule leaves out for its risk", "the same of another kind of fund"):      # ruling 208, P1-1: the selection tier is not asked of it
+        lake.week["captures"] = {**PAGES, **ML}
+        lake.more = [on(lake, one, asset_class="ETF" if "copy" in what else "FUND", industry="Asset Management", risk_score="41")]
     elif what == "a rule's name without a word":
         del lake.said[one]
     elif what == "a rule's name with another reason":
@@ -1795,17 +1810,66 @@ def test_r11_the_clarification_is_the_approved_text_of_this_registry_and_is_enfo
     assert (hold["investability_status"], hold["recommendation"], hold["final_action"]) == ("WATCHLIST", "HOLD", "WATCH")
     from core import market_condition as mc
     day, row = dt.date(2026, 12, 31), {**WORDS, "asset_class": "EQUITY"}
-    every = {"r1": -4.2, "r5": -9.0, "dd": -11.0, "vix": 31.0, "vol20": 40.0, "vs50": -1.2, "k": 1.0}
+    proves = lambda sentence, days=("2026-12-31",): x.hold_of({**row, "block_reason": hold["reason"]["starts"] + sentence}, doc["terms"], days)  # noqa: E731
     assert hold["reason"]["starts"] + mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, day) == HELD and hold["reason"]["reading"] == mc.MARKETS["us"][1].split(" (")[0]
-    assert hold["reason"]["market"] == mc.MARKET_NAMES["us"] and len(x.hold_sentences(doc["terms"])) == len(hold["reason"]["states"]) == 4
-    for label in ("crash_day", "drawdown", "stress", "weak"):                                # every state, with all of its figures, with each alone and with none
-        for m in (every, {}, *({"k": 1.0, key: v} for key, v in every.items() if key != "k"), {"k": 1.0, "vix": 10.0, "vol20": 40.0}, {"k": 1.0, "r1": 3.1}, {"k": 1.0, "r5": -120.5, "dd": -100.0}):
-            sentence = hold["reason"]["starts"] + mc.describe("us", label, m, day)
-            assert x.hold_of({**row, "block_reason": sentence}, doc["terms"], ["2026-12-31"]) is True, sentence
-            assert x.hold_of({**row, "block_reason": sentence}, doc["terms"], ["2026-12-30"]) is False and x.hold_of({**row, "block_reason": sentence.upper()}, doc["terms"], ["2026-12-31"]) is False
-    assert x.hold_of({**row, "block_reason": hold["reason"]["starts"] + mc.describe("sa", "weak", {"k": 1.0, "vs50": -1.2}, day)}, doc["terms"], ["2026-12-31"]) is False
-    assert x.hold_of({**row, "block_reason": hold["reason"]["starts"] + mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, None)}, doc["terms"], ["2026-12-31"]) is False
-    assert x.hold_of({**row, "block_reason": hold["reason"]["starts"] + mc.describe("us", "calm", {"k": 1.0}, day)}, doc["terms"], ["2026-12-31"]) is False
+    assert hold["reason"]["market"] == mc.MARKET_NAMES["us"] and len(hold["reason"]["states"]) == 4 and len(x.hold_sentences(doc["terms"])) == 4 + 1 + 3 + 3 + 1
+    # ruling 208, P1-2: what the engine's own classification gives for the US market, and no more. Figures are drawn, classify() names the state,
+    # describe() writes the sentence: every such sentence proves a hold. (A state is never asked for by name here.)
+    dice, found = random.Random(208), {}
+    limits = mc.limits(1.0)
+    assert limits == {"r1": -2.0, "r5": -3.0, "dd": -8.0, "vol20": 25.0} and mc.metrics([100.0] * 60, 20.0, "us")["k"] == 1.0
+    for _ in range(20000):
+        m = {"k": 1.0, "r1": round(dice.uniform(-9, 6), 4), "r5": round(dice.uniform(-15, 8), 4), "dd": round(-abs(dice.gauss(0, 6)), 4), "vix": round(dice.uniform(9, 60), 2), "vol20": round(dice.uniform(5, 60), 4)}
+        m["vs50"] = round(max(m["dd"], dice.uniform(-9, 6)), 4)                              # the average of the last 50 closes is never above the highest of the last 250
+        for key in dice.sample(["r1", "r5", "vix", "vol20", "vs50"], dice.choice([0, 0, 0, 1, 2])):
+            m[key] = None
+        label = mc.classify(m)
+        found[label] = found.get(label, 0) + 1
+        if label != "calm":
+            assert proves(mc.describe("us", label, m, day)) is True, (m, label)
+            assert proves(mc.describe("us", label, m, day), ("2026-12-30",)) is False and proves(mc.describe("us", label, m, day).upper()) is False
+    assert set(found) == {"crash_day", "drawdown", "stress", "weak", "calm"} and min(found.values()) > 300
+    # the same from closes: the engine's own metrics() gives the figures, as read() has it. And the two facts that bound a weak market's figure:
+    # it is in no drawdown, and the average of the last 50 closes never stands above the highest of the last 250
+    walked = {}
+    for _ in range(3000):
+        sigma, drift = dice.choice([0.003, 0.01, 0.025]), dice.choice([-0.004, -0.0005, 0.0, 0.002])
+        closes = [100.0]
+        for _step in range(dice.randint(49, 259)):
+            closes.append(max(0.01, closes[-1] * (1 + dice.gauss(drift, sigma))))
+        m = mc.metrics(closes, dice.choice([None, round(dice.uniform(10, 40), 2)]), "us")
+        assert m["k"] == 1.0 and m["dd"] <= 0 and m["vs50"] >= m["dd"], m
+        label = mc.classify(m)
+        walked[label] = walked.get(label, 0) + 1
+        if label != "calm":
+            assert proves(mc.describe("us", label, m, day)) is True, (m, label)
+        if label == "weak":
+            assert -8.0 < m["dd"] <= m["vs50"] < 0
+    assert set(walked) == {"crash_day", "drawdown", "stress", "weak", "calm"} and min(walked.values()) > 30, walked
+    # the bounds are the engine's own lines for the US market, and classify() turns on them
+    states = hold["reason"]["states"]
+    assert [len(v) for v in states.values()] == [1, 2, 2, 1] and all(set(x) <= {"text", "at_least", "at_most"} for v in states.values() for x in v)
+    assert states["on a crash day"][0]["at_most"] == limits["r1"] and states["in a drawdown"][0]["at_most"] == limits["r5"]
+    assert states["in a drawdown"][1]["at_least"] == -limits["dd"] == states["weak"][0]["at_most"] and states["weak"][0]["at_least"] == 0.0
+    assert states["under stress"][0]["at_least"] == states["under stress"][1]["at_least"] == limits["vol20"] == 25.0
+    assert mc.classify({"k": 1.0, "r1": -2.0}) == "crash_day" and mc.classify({"k": 1.0, "r1": -1.9999}) == "calm"
+    assert mc.classify({"k": 1.0, "r5": -3.0}) == mc.classify({"k": 1.0, "dd": -8.0}) == "drawdown"
+    assert mc.classify({"k": 1.0, "r5": -2.9999, "dd": -7.9999, "vs50": -7.9999}) == "weak" and mc.classify({"k": 1.0, "vs50": -0.0001}) == "weak"
+    assert mc.classify({"k": 1.0, "vix": 25.0}) == mc.classify({"k": 1.0, "vol20": 25.0}) == "stress"
+    assert mc.classify({"k": 1.0, "vix": 24.99, "vol20": 24.9999, "vs50": 0.0}) == "calm"
+    edge = {"on a crash day": ("S&P 500 fund -2.0% on the day", "S&P 500 fund -100.0% on the day"), "weak": ("S&P 500 fund 0.0% under its 50-close average", "S&P 500 fund 8.0% under its 50-close average"),
+            "under stress": ("VIX 25.0", "S&P 500 fund 20-close volatility 25.0%", "VIX 82.7, S&P 500 fund 20-close volatility 96.3%"),
+            "in a drawdown": ("S&P 500 fund -3.0% over 5 closes", "S&P 500 fund 8.0% under its 250-close high", "S&P 500 fund -3.0% over 5 closes, S&P 500 fund 100.0% under its 250-close high")}
+    for state, ok in edge.items():                                                           # the lines themselves, as they are shown, and the sentence without a figure
+        assert all(proves(f"the US market {state} as of 2026-12-31 ({figure})") is True for figure in ok) and proves(f"the US market {state} as of 2026-12-31") is True, state
+    for sentence in (*FIGURES.values(), "under stress as of 2026-12-31 (S&P 500 fund 20-close volatility 24.9%)", "under stress as of 2026-12-31 (VIX 24.9, S&P 500 fund 20-close volatility 40.0%)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -2.9% over 5 closes)", "in a drawdown as of 2026-12-31 (S&P 500 fund 100.1% under its 250-close high)",
+                     "on a crash day as of 2026-12-31 (S&P 500 fund -100.1% on the day)", "on a crash day as of 2026-12-31 (S&P 500 fund 3.1% on the day)",
+                     "on a crash day as of 2026-12-31 (S&P 500 fund +3.1% on the day)", "on a crash day as of 2026-12-31 (S&P 500 fund -2.0% on the day, VIX 30.0)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund 8.0% under its 250-close high, S&P 500 fund -3.0% over 5 closes)", "weak as of 2026-12-31 (S&P 500 fund -0.0% under its 50-close average)"):
+        assert proves("the US market " + sentence) is False, sentence
+    assert proves(mc.describe("sa", "weak", {"k": 1.0, "vs50": -1.2}, day)) is False and proves(mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, None)) is False
+    assert proves(mc.describe("us", "calm", {"k": 1.0}, day)) is False
     assert x.hold_of({**row, "block_reason": "Selection gate: risk 41 >= 40"}, doc["terms"], ["2026-12-31"]) is None and x.hold_of({**row, "block_reason": None}, doc["terms"], []) is None
     engine = (ROOT / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
     assert 'reason = "Market on hold: %s" % _mh[2]' in engine and 'up = round((tgt / price - 1.0) * 100.0, 4)' in engine and after["selection"]["places"] == 4
@@ -1813,6 +1877,15 @@ def test_r11_the_clarification_is_the_approved_text_of_this_registry_and_is_enfo
     assert all(f'"{i}"' in engine for i in after["selection"]["not_for_industries"]) and len(after["selection"]["not_for_industries"]) == 7
     tokens = re.search(r"_MARKET_HOLD_EXEMPT_TOKENS: Tuple\[str, \.\.\.\] = \(\s*([^)]*)\)", engine).group(1)
     assert hold["not_for_asset_classes"] == re.findall(r'"([^"]+)"', tokens) and len(hold["not_for_asset_classes"]) == 10
+    # ruling 208, P1-1: the selection tier has kinds of asset of its own that it is not asked of, beside the fund industries
+    funds = re.search(r"_GATE_FUNDAMENTALS_EXEMPT_TOKENS: Tuple\[str, \.\.\.\] = \(\s*([^)]*)\)", engine).group(1)
+    assert '_SELECTION_EXEMPT_TOKENS: Tuple[str, ...] = _GATE_FUNDAMENTALS_EXEMPT_TOKENS + ("crypto", "future")' in engine
+    assert after["selection"]["not_for_asset_classes"] == [*re.findall(r'"([^"]+)"', funds), "crypto", "future"] and len(after["selection"]["not_for_asset_classes"]) == 12
+    assert "return not (any(tok in asset_class for tok in _SELECTION_EXEMPT_TOKENS)" in engine and "or industry in _GATE_FUNDAMENTALS_EXEMPT_INDUSTRIES)" in engine
+    held_fund = {**WORDS, "asset_class": "ETF", "industry": "Asset Management", "target_price": "62.5"}
+    shares = {k: None for k in x.FIELDS} | {"current_price": 50.0, "target_upside_pct": 25.0, "risk_score": 41.0}
+    assert x.after_the_hold(held_fund, shares, RULE, doc["terms"]) == (True, []) and x.after_the_hold({**held_fund, "asset_class": "EQUITY"}, shares, RULE, doc["terms"]) == (False, ["risk_at_or_over"])
+    assert x.after_the_hold({**held_fund, "warnings": "a; settle_unresolved:enforce:2:overall"}, shares, RULE, doc["terms"]) == (False, ["score_unresolved"])       # asked of every row
     assert '_F7_UNRESOLVED_TAG: str = "settle_unresolved"' in engine and after["score_unresolved"]["warning_starts"] == "settle_unresolved:"
     # a text that is not the approved one stops; so does one of another registry, and one whose terms are not those that it names
     other = tmp_path / "c.json"
@@ -1844,12 +1917,21 @@ def test_r11_the_clarification_is_the_approved_text_of_this_registry_and_is_enfo
 
 
 def test_r11_the_days_that_a_hold_may_be_as_of():
-    """Ruling 206, P1-2: up to the last session that was complete at the capture, and from the one before the formation."""
-    assert x.hold_days(F, "2026-12-31T21:00:00.000000Z") == x.hold_days(F, "2027-01-01T03:43:00.000000Z") == x.hold_days(F, "2027-01-03T23:59:59.999999Z") == ["2026-12-30", "2026-12-31"]
+    """Rulings 206 (P1-2) and 208 (P2): from the session before the formation to the last session whose close, at that day's own hour, was not after the capture."""
+    assert x.hold_days(F, "2026-12-31T20:59:59.999999Z") == ["2026-12-30"] and x.hold_days(F, "2026-12-31T21:00:00.000000Z") == ["2026-12-30", "2026-12-31"]
+    assert x.hold_days(F, "2027-01-01T03:43:00.000000Z") == x.hold_days(F, "2027-01-03T23:59:59.999999Z") == ["2026-12-30", "2026-12-31"]
     assert x.hold_days(F, "2027-01-04T03:30:00.000000Z") == x.hold_days(F, "2027-01-04T20:59:59.999999Z") == ["2026-12-30", "2026-12-31"]       # the entry's own day is not over
     assert x.hold_days(F, "2027-01-04T21:00:00.000000Z") == ["2026-12-30", "2026-12-31", "2027-01-04"]
     assert x.hold_days("2027-01-08", "2027-01-09T03:30:00.000000Z") == ["2027-01-07", "2027-01-08"]
     assert x.hold_days(pr.FIRST_FORMATION, "2026-10-31T03:30:00Z") == [pr.FIRST_FORMATION]
+    # a half day closes at 13:00 New York: the Friday after Thanksgiving 2027 (the 48th week of the confirmation) and Christmas Eve 2026
+    cal = pr._calendar(dt.datetime(2027, 11, 26, 19, tzinfo=UTC))[0]
+    assert cal.close_at("2027-11-26") == dt.datetime(2027, 11, 26, 18, tzinfo=UTC) and cal.close_at("2027-11-24") == dt.datetime(2027, 11, 24, 21, tzinfo=UTC)
+    assert x.hold_days("2027-11-26", "2027-11-26T17:59:59.999999Z") == ["2027-11-24"]        # right before the early close
+    assert x.hold_days("2027-11-26", "2027-11-26T18:00:00.000000Z") == x.hold_days("2027-11-26", "2027-11-26T19:00:00.000000Z") == ["2027-11-24", "2027-11-26"]       # at it, and after it
+    assert x.hold_days("2027-11-26", "2027-11-29T03:30:00.000000Z") == ["2027-11-24", "2027-11-26"]
+    assert x.hold_days("2026-12-24", "2026-12-24T17:59:59.999999Z") == ["2026-12-23"] and x.hold_days("2026-12-24", "2026-12-24T18:00:00.000000Z") == ["2026-12-23", "2026-12-24"]
+    assert [e for f, e in pr._calendar(dt.datetime(2027, 11, 26, 19, tzinfo=UTC))[3] if f == "2027-11-26"] == ["2027-11-29"]
 
 
 def test_r11_the_digest_of_the_rows_binds_each_rows_words_to_its_figures():
