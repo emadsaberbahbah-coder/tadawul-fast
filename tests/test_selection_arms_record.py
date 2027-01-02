@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import inspect
 import json
 import random
 import re
@@ -54,6 +55,9 @@ class Lake:
         self.week = {"captures": PAGES, "digest": "d" * 64, "flags": [], "recorded": False, "eligible": None, "status": None, "origin": "forward"}
         self.roa = {s: random.Random(s).uniform(-0.05, 0.2) for s in names}
         self.numbers = {s: "%010d" % (1000 + i) for i, s in enumerate(names)}
+        # 1.2.0: what a row says of its own label (symbol -> its words; none: a row that says nothing), rows of another page,
+        # and the names that the paper ledger holds as labelled when they are not the rule's
+        self.said, self.more, self.labels = {}, [], None
 
     # a reading of the inputs, score v6's own or the weekly one
     def reading(self, capture=V6ID, finished="2027-01-02T11:20:00Z", where=x.SOURCES[0], price_date=F, manifest=None, **over):
@@ -71,9 +75,21 @@ class Lake:
         self.tables.setdefault(where[0], []).append(row)
         self.tables.setdefault(where[1], []).extend({"capture_id": capture, "symbol": s, "record": json.dumps(r)} for s, r in recs.items())
 
+    def labelled(self):
+        """The names that the page labels: the rule's, unless a test says which."""
+        return {s for s, n in self.names.items() if x.labelled(n, RULE)} if self.labels is None else set(self.labels)
+
+    def words(self, s, n):
+        """What a row says of its own label (1.2.0): a labelled row, or one that the selection tier took out; a test's own words come first."""
+        on = s in self.labelled()
+        plain = {"investability_status": "INVESTABLE" if on else "WATCHLIST", "recommendation": "BUY" if on else "HOLD", "final_action": "INVEST" if on else "WATCH",
+                 "block_reason": "" if on else "Selection gate: risk 41 >= 40", "warnings": "provider_single",
+                 "target_price": None if n["target_upside_pct"] is None else repr(n["current_price"] * (1 + n["target_upside_pct"] / 100))}
+        return {**plain, **self.said.get(s, {})}
+
     def read_weeks(self, io, now, first, last, returns):
         assert returns is False and first == last
-        names = [(s, "GM") for s, n in sorted(self.names.items()) if x.labelled(n, RULE)]
+        names = [(s, "Global_Markets") for s in sorted(self.labelled())]
         status = self.week["status"] or ("provisional" if now < OPEN else "final")
         return {"formations": [{"formation": first, "entry": ENTRY, "exit": "2027-02-01", "names": names, **self.week, "status": status}], "since": self.since}
 
@@ -99,7 +115,8 @@ class Lake:
         if week:
             return text([{k: v for k, v in r.items() if k != "_loaded"} for r in self.tables[week.group(1)] if r["formation"] == week.group(2)])
         assert "v_universe" in sql, sql[:90]
-        return raw(re.search(r"DATE '([\d-]+)' AS formation", sql).group(1), self.names)
+        assert all(f"CAST(v.{k} AS STRING) AS {k}" in sql for k in x.LABEL_FIELDS) and "v.target_price" in sql
+        return [{**r, **self.words(r["symbol"], self.names[r["symbol"]])} for r in raw(re.search(r"DATE '([\d-]+)' AS formation", sql).group(1), self.names)] + list(self.more)
 
     def load(self, _session, _project, _dataset, _location, table, day, rows, _run, schema=None, disposition=None, receipt=None, **_kw):
         fields = {f["name"]: f["mode"] for f in schema}
@@ -449,7 +466,8 @@ def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
     ("cut off", "a record of a reading that cannot be read"), ("null", "a record of a reading that cannot be read"), ("[]", "a record of a reading that cannot be read"),
     ("a list for a number", "the records of a reading are not those of its manifest"), ("no manifest", "a reading's manifest that cannot be read"),
     ("two symbols", "a record under another name's symbol"), ("the reading is gone", "another_reading_was_first"), ("an earlier one appears", "another_reading_was_first"),
-    ("the record", "a recorded week does not carry its own digest: reconcile it"), ("a label", "the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")])
+    ("the record", "a recorded week does not carry its own digest: reconcile it"),
+    ("a label", "the rule does not give the page's own labels: the live rule has changed, or a row was read wrong (labelled rows that the ledger does not hold as labelled)")])
 def test_r4_evidence_that_contradicts_itself_loses_the_week_for_good(lake, what, why):
     """ChatGPT on 32f1360e, P1-3: a changed input stopped the run without a verdict, and once the first value was back the week was kept."""
     lake.reading()
@@ -480,7 +498,7 @@ def test_r4_evidence_that_contradicts_itself_loses_the_week_for_good(lake, what,
         page = lake.names["KB1.US"]
         lake.names["KB1.US"] = {**page, "confidence_score": 90.0, "expected_roi_3m_pct": 50.0, "target_upside_pct": 90.0, "overall_score": 99.0, "risk_score": 1.0}
         plain = {s for s, _p in lake.read_weeks(None, TUESDAY, F, F, False)["formations"][0]["names"]} - {"KB1.US"}
-        lake.week["names"] = [(s, "GM") for s in sorted(plain)]
+        lake.week["names"] = [(s, "Global_Markets") for s in sorted(plain)]
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: f"lost ({why})"}
     lake.tables = {**before, x.TABLES[2]: lake.tables[x.TABLES[2]]}
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(24)) == {} and [r["verdict"] for r in lake.weeks(x.TABLES[2])] == ["lost"]
@@ -1087,7 +1105,7 @@ def test_r9_a_whole_rehearsal_leaves_one_pass_bound_to_its_run_and_to_both_recor
     assert (row["weekly_run"], row["weekly_sha256"], row["v6_run"], row["v6_sha256"]) == (weekly["run"], weekly["payload_sha256"], own["run"], own["payload_sha256"])
     assert (row["repository"], row["run_id"], row["run_attempt"], row["code_commit"]) == tuple(RUN.values()) and row["formation"] == "2026-12-24"
     assert (weekly["run_id"], weekly["code_commit"]) == (own["run_id"], own["code_commit"]) == (row["run_id"], row["code_commit"])
-    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.1.2"
+    assert row["payload_sha256"] == hashlib.sha256(x.pass_text(row).encode()).hexdigest() and row["script_version"] == x.__version__ == "1.2.0"
     # the clock was read anew: neither the passes' moment nor the second after it
     assert pr._ts(row["made_at"]) == CHRISTMAS + dt.timedelta(seconds=40) and [pr._ts(r["made_at"]) for r in (weekly, own)] == [CHRISTMAS, CHRISTMAS + dt.timedelta(seconds=1)]
     # its own load job and read-back, in the rehearsal's commit rows, under its own id
@@ -1454,3 +1472,559 @@ def test_r10_the_text_of_a_completion_is_all_that_it_binds():
     assert x.completion_text(dict(row, pass_ended_at="2026-12-27T14:00:00+00:00", formation="2026-12-24T00:00:00")) == base      # however the store writes a time
     for k in row:
         assert x.completion_text(dict(row, **{k: "2026-12-27T14:00:09.000000Z" if k.endswith("_at") else "2026-12-31" if k == "formation" else "z"})) != base
+
+
+# R11: the page's own labels in a week on market hold (selection_arms 1.2.0; ChatGPT's rulings on messages 205 and 206)
+HELD = "Market on hold: the US market weak as of 2026-12-31 (S&P 500 fund 1.2% under its 50-close average)"       # core.market_condition.describe(), word for word
+WORDS = {"investability_status": "WATCHLIST", "recommendation": "HOLD", "final_action": "WATCH", "block_reason": HELD, "warnings": "provider_single; forecast_capped"}
+WRONG = "the rule does not give the page's own labels: the live rule has changed, or a row was read wrong"
+UNPROVEN, UNKNOWN = "a row speaks of a market hold that it does not prove", "the archive cannot say whether a row on market hold would have kept its label"
+LEFT_OUT, LABELLED = WRONG + " (a row on market hold that the rule leaves out and no later check would have)", WRONG + " (a row on market hold that the rule labels and a later check would not have)"
+NEITHER, ROW = WRONG + " (a name by the rule that the page neither labels nor holds for the market)", WRONG + " (a row by the rule that its own page neither labels nor holds for the market)"
+CARRY, NO_ROW = WRONG + " (a label that the rows of its own page do not carry)", WRONG + " (a label without a row of its own page)"
+NOT_BY_RULE, NOT_HELD_SO = WRONG + " (a labelled row that the rule does not label)", WRONG + " (labelled rows that the ledger does not hold as labelled)"
+target = lambda n, up=None: n["current_price"] * (1 + (n["target_upside_pct"] if up is None else up) / 100)  # noqa: E731  the analyst target that gives the row's upside
+# Ruling 209: a series of closes, in units of its 250-close high, that shows the most a weak market can - 43 sessions at the high (more before them), then down
+# to 7.98 per cent under it, just inside the lines of a crash day (-2 on the day), of the five-close fall (-3) and of the 20-close volatility (25)
+WEAKEST = [100.0] * 43 + [98.672, 94.846, 98.029, 99.063, 97.696, 93.879, 92.02]
+mc_words = {"crash_day": "on a crash day", "drawdown": "in a drawdown", "stress": "under stress", "weak": "weak", "calm": "calm"}
+FIGURES = {"a weak market 8.1% under its average": "weak as of 2026-12-31 (S&P 500 fund 8.1% under its 50-close average)",
+           "a weak market 7.6% under its average": "weak as of 2026-12-31 (S&P 500 fund 7.6% under its 50-close average)",
+           "a fall of 12.0% over five closes with none from the high": "in a drawdown as of 2026-12-31 (S&P 500 fund -12.0% over 5 closes)",
+           "a fall of 20.0% over five closes, only 9.0% under the high": "in a drawdown as of 2026-12-31 (S&P 500 fund -20.0% over 5 closes, S&P 500 fund 9.0% under its 250-close high)",
+           "a weak market 200.0% under its average": "weak as of 2026-12-31 (S&P 500 fund 200.0% under its 50-close average)",
+           "stress at a VIX of 2.0": "under stress as of 2026-12-31 (VIX 2.0)",
+           "a drawdown of +2.0% over five closes": "in a drawdown as of 2026-12-31 (S&P 500 fund +2.0% over 5 closes)",
+           "a crash day of +4.0%": "on a crash day as of 2026-12-31 (S&P 500 fund +4.0% on the day)",
+           "a crash day of -1.9%": "on a crash day as of 2026-12-31 (S&P 500 fund -1.9% on the day)",
+           "a drawdown 7.9% under the high": "in a drawdown as of 2026-12-31 (S&P 500 fund -3.0% over 5 closes, S&P 500 fund 7.9% under its 250-close high)"}
+ML = {"Market_Leaders": {"captured_at": "2027-01-03T02:40:00.000000Z", "completed_at": "2027-01-03T02:45:00.000000Z", "rows": 300, "evidence": "row"}}
+
+
+def a_held_week(k, also=10):
+    """The engine's market tier has taken the buy label from every row that still had it: the rule's names, and `also` names that its
+    selection tier would have taken out for their risk. The page labels none. (ChatGPT's own week: 240 eligible, 65 by the rule, 10 more.)"""
+    ruled = [s for s, n in sorted(k.names.items()) if x.labelled(n, RULE)]
+    risky = [s for s, n in sorted(k.names.items()) if n["overall_score"] >= RULE["overall_least"] and n["risk_score"] >= RULE["risk_under"]][:also]
+    assert (len(k.names), len(ruled), len(risky)) == (240, 65, also)
+    k.said = {s: {**WORDS, "target_price": repr(target(k.names[s]))} for s in (*ruled, *risky)}
+    k.labels = []
+    return ruled, risky
+
+
+def the_record(k, i=-1):
+    return json.loads(k.weeks()[i]["payload"])
+
+
+def on(k, s, page="Market_Leaders", **over):
+    """One more row of a name, on the other page unless it is said otherwise: its figures and its words, with what a test changes."""
+    return {**raw(F, {s: k.names[s]}, page)[0], **k.words(s, k.names[s]), **over}
+
+
+def test_r11_a_week_on_market_hold_is_recorded_with_the_pages_own_empty_label(lake, capsys):
+    a_held_week(lake)
+    lake.reading()
+    assert look(lake, SUNDAY) == "recorded"
+    rec = the_record(lake)
+    assert rec["label_check"] == {"labelled": 0, "by_the_rule": 65, "on_hold": 75, "rows_on_hold": 75, "partly_on_hold": 0, "by_the_rule_not_labelled": 65,
+                                  "on_hold_outside_the_rule": 10, "taken_out_by": {"no_analyst_price": 0, "upside_under": 0, "risk_at_or_over": 10, "score_unresolved": 0}}
+    # P1-3 of ruling 205: the arms are the rule's, as registered; today's label is the page's, and the page labelled nothing
+    names = {s: {**n, "issuer": v6.issuer_key(lake.numbers[s])} for s, n in lake.names.items()}
+    inputs = {s: (lake.roa[s], lake.roa[s] * 9 if n["bank"] else n["operating_margin_pct"] / 100) for s, n in names.items()}
+    by_rule = x.formation(names, inputs, REG, PROTO, numbered_only=True)
+    assert rec["matched"] == by_rule["matched"] and rec["floor"] == by_rule["floor"] and rec["pool"] == by_rule["pool"] == 240 and rec["fill"] == by_rule["fill"]
+    assert all(rec["matched"][a] for a in x.MATCHED) and by_rule["reference"] and rec["reference"] == [] and "labelled_today" not in rec["left_out"]
+    assert set(rec["chosen"]) == {s for kind in ("matched", "floor") for v in rec[kind].values() for s in v} and rec["labels_sha256"] == "d" * 64
+    assert rec["clarification"] == {"id": "selection-arms-clarification-1", "version": "1.0.0", "sha256": x.CLARIFICATION_SHA256}
+    assert rec["label_rows_sha256"] == x.label_rows_digest(lake.query(None, None, None, x.sql_rows("p", "d", [(F, "Global_Markets", PAGES["Global_Markets"]["captured_at"])])), PAGES)[F]
+    # the same week again, held against the ledger's final and still empty membership: kept
+    fixed(lake)
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: "kept (the same)"}
+    assert not re.search(r"\bK[A-Z]\d+|[0-9a-f]{64}|hold|label", capsys.readouterr().out)                  # the public log says no more than before
+
+
+def test_r11_without_a_held_row_it_is_the_registrys_own_check(lake):
+    lake.reading()
+    assert look(lake, SUNDAY) == "recorded"
+    rec = the_record(lake)
+    assert rec["label_check"] == {"labelled": 65, "by_the_rule": 65, "on_hold": 0, "rows_on_hold": 0, "partly_on_hold": 0, "by_the_rule_not_labelled": 0, "on_hold_outside_the_rule": 0,
+                                  "taken_out_by": dict.fromkeys(x.TAKEN_OUT_BY, 0)} and len(rec["reference"]) == REG["books"]["names_most"]
+    ruled = sorted(lake.labelled())
+    for labels, said, why in ((ruled[1:], {ruled[0]: {"investability_status": "WATCHLIST", "block_reason": "Engine neutral (HOLD)"}}, ROW),       # one less: its row is by the rule, and not a labelled one
+                              ([*ruled, "KB22.US"], {}, NOT_BY_RULE),                                                                               # one more: a labelled row without the rule
+                              (ruled[1:], {}, NOT_HELD_SO)):                                                                                       # the ledger's word against the page's own rows
+        lake.labels, lake.said = labels, said
+        if why == NOT_HELD_SO:
+            lake.labels, lake.week["names"] = None, [(s, "Global_Markets") for s in ruled[1:]]
+        with pytest.raises(x.Contradiction, match="^" + re.escape(why) + "$"):
+            look(lake, SUNDAY + hours(1))
+
+
+def test_r11_a_week_that_is_held_in_part(lake):
+    """The market's label can change while a page is written: some of the rule's names are labelled, the others are on hold."""
+    ruled, _risky = a_held_week(lake)
+    lake.reading()
+    lake.labels = ruled[:7]
+    for s in lake.labels:
+        del lake.said[s]
+    assert look(lake, SUNDAY) == "recorded"
+    rec = the_record(lake)
+    assert (rec["label_check"]["labelled"], rec["label_check"]["on_hold"], rec["label_check"]["by_the_rule_not_labelled"]) == (7, 68, 58)
+    assert rec["reference"] and set(rec["reference"]) <= set(lake.labels)                    # the reference is of the page's seven, and of no held name
+
+
+@pytest.mark.parametrize("what,why", [
+    ("a status that is not a held row's", UNPROVEN), ("a recommendation that is not", UNPROVEN), ("a final action that is not", UNPROVEN),
+    ("another market", UNPROVEN), ("a word that is no state", UNPROVEN), ("no day", UNPROVEN), ("a day two sessions before the formation", UNPROVEN),
+    ("a day that was not complete at the capture", UNPROVEN), ("a day without a session", UNPROVEN), ("more after the sentence", UNPROVEN), ("a sentence cut short", UNPROVEN),
+    ("the first words alone, on a name outside the rule", UNPROVEN), ("the words in small letters", UNPROVEN), ("words in the brackets that are no reading", UNPROVEN),
+    ("another state's reading", UNPROVEN), ("a second pair of brackets", UNPROVEN), ("a figure with two places", UNPROVEN), ("a sign where the state has none", UNPROVEN),
+    ("another market's reading", UNPROVEN), ("a space after the sentence", UNPROVEN), ("a kind of asset that the market tier is not asked of", UNPROVEN),
+    ("a weak market 8.1% under its average", UNPROVEN), ("a weak market 200.0% under its average", UNPROVEN), ("stress at a VIX of 2.0", UNPROVEN),
+    ("a weak market 7.6% under its average", UNPROVEN), ("a fall of 12.0% over five closes with none from the high", UNPROVEN), ("a fall of 20.0% over five closes, only 9.0% under the high", UNPROVEN),
+    ("a drawdown of +2.0% over five closes", UNPROVEN), ("a crash day of +4.0%", UNPROVEN), ("a crash day of -1.9%", UNPROVEN), ("a drawdown 7.9% under the high", UNPROVEN),
+    ("a held fund's copy that the rule leaves out for its risk", LEFT_OUT), ("the same of another kind of fund", LEFT_OUT),
+    ("a rule's name without a word", ROW), ("a rule's name with another reason", ROW), ("a rule's name held in one copy only", ROW),
+    ("a rule's name held on its page, and a copy elsewhere that is not", NEITHER),
+    ("a held name under the floor", LEFT_OUT), ("a held name without a confident forecast", LEFT_OUT), ("a held fund that the rule leaves out for its risk", LEFT_OUT),
+    ("a held rule's name without an analyst target", LABELLED), ("a held rule's name whose score did not settle", LABELLED),
+    ("a held rule's name whose two upsides differ", UNKNOWN), ("a held name without a risk score", UNKNOWN),
+    ("a labelled name on hold", CARRY), ("a labelled name without the rule", NOT_BY_RULE)])
+def test_r11_what_a_hold_does_not_excuse(lake, what, why):
+    """Rulings 205 (P1-1, P1-2) and 206 (P1-2, P1-3): the reason's first words are not enough, the sentence is the engine's from its first
+    character to its last, a held name outside the rule needs a later check that takes it out, and where the archive cannot say there is no record."""
+    ruled, risky = a_held_week(lake)
+    lake.reading()
+    one, other = ruled[0], risky[0]
+    low = next(s for s, n in sorted(lake.names.items()) if n["overall_score"] < RULE["overall_least"] and n["risk_score"] < RULE["risk_under"])
+    say = lambda s, **over: lake.said.__setitem__(s, {**WORDS, "target_price": repr(target(lake.names[s])), **over})  # noqa: E731
+    if what == "a status that is not a held row's":
+        say(one, investability_status="INVESTABLE")
+    elif what == "a recommendation that is not":
+        say(one, recommendation="BUY")
+    elif what == "a final action that is not":
+        say(one, final_action="INVEST")
+    elif what == "another market":
+        say(one, block_reason=HELD.replace("the US market", "the Saudi market"))
+    elif what == "a word that is no state":
+        say(one, block_reason=HELD.replace(" weak ", " calm "))
+    elif what == "no day":
+        say(one, block_reason=HELD.replace("2026-12-31", "n/a"))
+    elif what == "a day two sessions before the formation":
+        say(one, block_reason=HELD.replace("2026-12-31", "2026-12-29"))
+    elif what == "a day that was not complete at the capture":
+        say(one, block_reason=HELD.replace("2026-12-31", "2027-01-04"))                      # the capture is of Sunday the 3rd
+    elif what == "a day without a session":
+        say(one, block_reason=HELD.replace("2026-12-31", "2027-01-01"))
+    elif what == "more after the sentence":
+        say(one, block_reason=HELD + "; Selection gate: risk 41 >= 40")
+    elif what == "a sentence cut short":
+        say(one, block_reason="Market on hold: the US market")
+    elif what == "the first words alone, on a name outside the rule":                        # ruling 206, P1-3: not passed over in silence
+        say(other, block_reason="Market on hold:")
+    elif what == "the words in small letters":
+        say(other, block_reason=HELD.lower())
+    elif what == "words in the brackets that are no reading":
+        say(one, block_reason=HELD.split(" (")[0] + " (not a reading)")
+    elif what == "another state's reading":
+        say(one, block_reason=HELD.split(" (")[0] + " (VIX 25.0)")
+    elif what == "a second pair of brackets":
+        say(one, block_reason=HELD + " (Selection gate: risk 60 >= 40)")
+    elif what == "a figure with two places":
+        say(one, block_reason=HELD.replace("1.2%", "1.25%"))
+    elif what == "a sign where the state has none":
+        say(one, block_reason=HELD.replace("1.2%", "-1.2%"))
+    elif what == "another market's reading":
+        say(one, block_reason=HELD.replace("S&P 500 fund", "Nikkei 225"))
+    elif what == "a space after the sentence":
+        say(one, block_reason=HELD + " ")
+    elif what == "a kind of asset that the market tier is not asked of":                     # ruling 206, P1-1: a bond's copy proves no hold
+        lake.week["captures"], lake.more = {**PAGES, **ML}, [on(lake, one, asset_class="BOND")]
+    elif what in FIGURES:                                                                    # ruling 208, P1-2: a figure that the engine's own rule for the state cannot give
+        say(one, block_reason="Market on hold: the US market " + FIGURES[what])
+    elif what in ("a held fund's copy that the rule leaves out for its risk", "the same of another kind of fund"):      # ruling 208, P1-1: the selection tier is not asked of it
+        lake.week["captures"] = {**PAGES, **ML}
+        lake.more = [on(lake, one, asset_class="ETF" if "copy" in what else "FUND", industry="Asset Management", risk_score="41")]
+    elif what == "a rule's name without a word":
+        del lake.said[one]
+    elif what == "a rule's name with another reason":
+        say(one, block_reason="Evidence gate: tech:high cohort (market:confidence) is below a 50% hit rate")
+    elif what == "a rule's name held in one copy only":                                      # the same figures twice; one row says nothing of a hold
+        lake.more = [on(lake, one, "Global_Markets", block_reason="Engine neutral (HOLD)")]
+    elif what == "a rule's name held on its page, and a copy elsewhere that is not":         # rows that the ledger does not count, and that are not on hold
+        lake.week["captures"], lake.more = {**PAGES, **ML}, [on(lake, one, avg_volume_30d="10", block_reason="Engine neutral (HOLD)")]
+    elif what == "a held name under the floor":                                              # no later check takes it out: the rule is wrong, or the row
+        say(low)
+    elif what == "a held name without a confident forecast":
+        lake.names[one] = {**lake.names[one], "confidence_score": 59.0}
+    elif what == "a held fund that the rule leaves out for its risk":                        # the selection tier is not asked of a fund
+        lake.names[other] = {**lake.names[other], "industry": "Closed-End Fund"}
+    elif what == "a held rule's name without an analyst target":
+        say(one, target_price=None)
+    elif what == "a held rule's name whose score did not settle":
+        say(one, warnings="provider_single; settle_unresolved:enforce:2:overall; rank_skipped_settle_unresolved")
+    elif what == "a held rule's name whose two upsides differ":
+        say(one, target_price=repr(target(lake.names[one], 40.0)))
+    elif what == "a held name without a risk score":
+        lake.names[other] = {**lake.names[other], "risk_score": None}
+    elif what == "a labelled name on hold":
+        lake.labels = [one]
+    else:
+        lake.labels = [low]
+    with pytest.raises(x.Contradiction, match="^" + re.escape(why) + "$"):
+        look(lake, SUNDAY)
+    assert x.TABLES[0] not in lake.tables                                                    # nothing was written
+
+
+@pytest.mark.parametrize("what,taken", [("no analyst target", "no_analyst_price"), ("an upside under the line", "upside_under"), ("a score that did not settle", "score_unresolved"),
+                                        ("no fundamentals and no analyst target", "no_analyst_price")])
+def test_r11_what_takes_a_held_name_out_after_the_market_tier(lake, what, taken):
+    """A held row that the rule leaves out is explained by a check that the engine makes after its market tier, and by no other."""
+    a_held_week(lake)
+    lake.reading()
+    low = next(s for s, n in sorted(lake.names.items()) if n["overall_score"] < RULE["overall_least"] and n["risk_score"] < RULE["risk_under"])
+    words = {**WORDS, "target_price": repr(target(lake.names[low]))}
+    if what == "no analyst target":
+        lake.names[low] = {**lake.names[low], "target_upside_pct": None}
+        words["target_price"] = None
+    elif what == "an upside under the line":
+        lake.names[low] = {**lake.names[low], "target_upside_pct": 14.9999}
+        words["target_price"] = repr(target(lake.names[low]))
+    elif what == "a score that did not settle":
+        words["warnings"] = "settle_unresolved:enforce:2:overall"
+    else:                                                                                    # ruling 206, A: the missing analyst target takes it out by itself; why it lacks a fundamental is not said
+        lake.names[low] = {**lake.names[low], "free_cash_flow_ttm": None, "debt_to_equity": None, "target_upside_pct": None}
+        words["target_price"] = None
+    lake.said[low] = words
+    assert look(lake, SUNDAY) == "recorded"
+    seen = the_record(lake)["label_check"]
+    assert seen["on_hold_outside_the_rule"] == 11 and seen["taken_out_by"] == {**dict.fromkeys(x.TAKEN_OUT_BY, 0), "risk_at_or_over": 10, taken: 1}
+
+
+def test_r11_every_page_is_held_against_its_own_rows(lake):
+    """Ruling 205, P1-2, and ruling 206, P1-1: the exact capture of each page, every row of a name, and a label against the rows of the
+    page that gave it. Neither a hold nor a label on one page excuses anything on the other."""
+    ruled, _risky = a_held_week(lake)
+    lake.reading()
+    lake.week["captures"] = {**PAGES, **ML}
+    one, two = ruled[0], ruled[1]
+    good = {"investability_status": "INVESTABLE", "recommendation": "BUY", "final_action": "INVEST", "block_reason": ""}
+    stops = lambda why: pytest.raises(x.Contradiction, match="^" + re.escape(why) + "$")  # noqa: E731
+    lake.more = [on(lake, one)]                                                              # on hold on both pages
+    assert look(lake, SUNDAY) == "recorded" and (the_record(lake)["label_check"]["on_hold"], the_record(lake)["label_check"]["rows_on_hold"]) == (75, 76)
+    lake.more = [on(lake, one, block_reason=HELD.replace("2026-12-31", "2026-12-30"))]       # each page's own capture: one close behind is a day that it can be as of
+    assert look(lake, SUNDAY + hours(1)) == "recorded"
+    lake.more = [on(lake, one, block_reason="Selection gate: risk 41 >= 40")]                # held on the first page; the second neither labels nor holds a row that the rule labels
+    with stops(ROW):
+        look(lake, SUNDAY + hours(2))
+    lake.more = [on(lake, one, final_action="INVEST")]                                       # a hold there that is not proven
+    with stops(UNPROVEN):
+        look(lake, SUNDAY + hours(2))
+    # the second page labels the name: the ledger holds it as labelled there, and the rows of that page must carry the label by the rule
+    lake.week["names"] = [(one, "Market_Leaders")]
+    lake.more = [on(lake, one, **good)]
+    assert look(lake, SUNDAY + hours(2)) == "recorded"
+    rec = the_record(lake)
+    assert (rec["label_check"]["labelled"], rec["label_check"]["on_hold"], rec["label_check"]["partly_on_hold"], rec["reference"]) == (1, 74, 1, [one])
+    lake.more = [on(lake, one, **good, risk_score="41")]                                     # ChatGPT's case: the only label is on a row that fails the risk line
+    with stops(NOT_BY_RULE):
+        look(lake, SUNDAY + hours(3))
+    lake.more = [on(lake, one, risk_score="30")]                                             # labelled there by the ledger's word, and the row read is not a labelled one
+    with stops(CARRY):
+        look(lake, SUNDAY + hours(3))
+    lake.more = [on(lake, one, **good, avg_volume_30d="10")]                                 # a label on rows that the ledger would not count
+    with stops(WRONG + " (a label on rows that are not eligible, or that disagree)"):
+        look(lake, SUNDAY + hours(3))
+    lake.more = []                                                                           # the page that gave the label has no row of the name
+    with stops(NO_ROW):
+        look(lake, SUNDAY + hours(3))
+    lake.week["names"] = [(one, "Top_10")]                                                   # a page that is none of the week's
+    with stops(WRONG + " (a label from a page that is not of the week's captures)"):
+        look(lake, SUNDAY + hours(3))
+    # the first page's row is taken out by the rule and by the page alike; the second page labels the name by its own figures: each page agrees with
+    # itself, and the books, which are made from the first page, do not have the name that the ledger holds as labelled
+    lake.names[two] = {**lake.names[two], "risk_score": 41.0}
+    lake.said[two] = {"investability_status": "WATCHLIST", "recommendation": "HOLD", "final_action": "WATCH", "block_reason": "Selection gate: risk 41 >= 40"}
+    lake.week["names"] = [(two, "Market_Leaders")]
+    lake.more = [on(lake, two, **good, risk_score="30")]
+    with stops(WRONG + " (a labelled name that the rule does not give)"):
+        look(lake, SUNDAY + hours(3))
+    lake.week["captures"] = PAGES                                                            # a page that is not of the week's captures proves nothing
+    lake.week.pop("names")
+    lake.names[two] = {**lake.names[two], "risk_score": 30.0}
+    lake.said[two] = {**WORDS, "target_price": repr(target(lake.names[two]))}
+    lake.more = [on(lake, one)]
+    with stops(UNPROVEN):
+        look(lake, SUNDAY + hours(3))
+
+
+@pytest.mark.parametrize("what,why", [("a reason that says another figure", "label_rows_sha256"), ("a warning on a row that is not eligible", "label_rows_sha256"),
+                                      ("a status on a row that is not eligible", "label_rows_sha256"), ("an analyst target that moves no upside line", "label_rows_sha256"),
+                                      ("a record without the clarification", "clarification"), ("a record of another clarification", "clarification"),
+                                      ("a record without the digest of its rows", "label_rows_sha256"), ("a record without its counts", "label_check")])
+def test_r11_the_words_of_the_rows_and_the_clarification_are_asked_again(lake, what, why):
+    """Ruling 205, P1-4: every count is as it was, and the week is not the same again."""
+    _ruled, risky = a_held_week(lake)
+    lake.names["KX9.US"] = {**lake.names[risky[0]], "symbol": "KX9.US", "avg_volume_30d": 10.0, "dollars": 500.0}       # a row of the page that is not eligible
+    lake.roa["KX9.US"], lake.numbers["KX9.US"] = 0.05, "0000009999"
+    lake.reading()
+    assert look(lake, SUNDAY) == "recorded"
+    lake.week.update(recorded=True, eligible={**pr.eligible_pin([s for s in lake.names if s != "KX9.US"]), "run": "pr-1"})
+    before = the_record(lake)
+    if what == "a reason that says another figure":
+        lake.said[risky[0]] = {**lake.said[risky[0]], "block_reason": HELD.replace("1.2%", "1.3%")}
+    elif what == "a warning on a row that is not eligible":
+        lake.said["KX9.US"] = {"warnings": "provider_single; forecast_capped"}
+    elif what == "a status on a row that is not eligible":
+        lake.said["KX9.US"] = {"investability_status": "BLOCKED"}
+    elif what == "an analyst target that moves no upside line":
+        lake.said[risky[0]] = {**lake.said[risky[0]], "target_price": repr(target(lake.names[risky[0]]) * (1 + 1e-9))}
+    else:
+        rec = dict(before)
+        if what == "a record of another clarification":
+            rec["clarification"] = {**rec["clarification"], "sha256": "0" * 64}
+        else:
+            del rec[why]
+        text_ = v6.canonical(rec).decode("ascii")
+        old = lake.weeks()[0]["payload_sha256"]
+        new = hashlib.sha256(text_.encode("ascii")).hexdigest()
+        lake.weeks()[0].update(payload=text_, payload_sha256=new)
+        for r in lake.tables[x.TABLES[1]]:
+            r["payload_sha256"] = new if r["payload_sha256"] == old else r["payload_sha256"]
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: f"lost (not_the_same_again:{why})"}
+    if why == "label_rows_sha256" and "record" not in what:                                  # and nothing else of the record moved
+        again = x.lists_of(shelf(), REG, PROTO, {**lake.read_weeks(None, TUESDAY, F, F, False)["formations"][0]}, before["reading"])
+        assert [k for k in before if k != "code" and json.loads(v6.canonical(again[k])) != before[k]] == ["label_rows_sha256"]
+
+
+def test_r11_the_clarification_is_the_approved_text_of_this_registry_and_is_enforced(lake, monkeypatch, tmp_path):
+    doc = json.loads(x.CLARIFICATION.read_text(encoding="utf-8"))
+    assert hashlib.sha256(x.CLARIFICATION.read_bytes()).hexdigest() == x.CLARIFICATION_SHA256 and x.clarification() == doc
+    assert (doc["id"], doc["version"], doc["adopted"]["ruled"]) == ("selection-arms-clarification-1", "1.0.0", "2027-01-02") and doc["digest"]["terms_sha256"] == v6.digest(doc["terms"])
+    # pinned to the registry as it is, which is not edited: the file that the operating registry freezes is byte for byte the approved one
+    operating = ROOT / "config" / "operating_registry_v1.json"
+    parents = json.loads(operating.read_text(encoding="utf-8"))["parents"]
+    assert doc["pins"]["selection_registry"] == {"path": "config/selection_arms_v1.json", "version": REG["version"], "sha256": x.REGISTRY_SHA256} and parents["config/selection_arms_v1.json"] == x.REGISTRY_SHA256
+    assert doc["pins"]["operating_registry"] == {"path": "config/operating_registry_v1.json", "sha256": hashlib.sha256(operating.read_bytes()).hexdigest(), "parents": len(parents)} and len(parents) == 36
+    assert all(hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == sha for path, sha in parents.items())             # every frozen parent, this script not among them
+    assert "scripts/selection_arms.py" not in parents and "config/selection_arms_clarification_v1.json" not in parents
+    # from the first week of the confirmation, and what it says of the two runs that stopped and of the captures that they found
+    assert doc["effective"] == {**doc["effective"], "formation": REG["samples"]["confirmation"]["first"], "entry_session": ENTRY} and REG["samples"]["confirmation"]["weeks"] == 52
+    assert [r["run_id"] for r in doc["occasion"]["runs"]] == ["53184401594", "53241257818"] and all(r["recorder"] == "1.1.2" for r in doc["occasion"]["runs"])
+    assert doc["occasion"]["stopped_with"] == "Contradiction: " + WRONG and doc["occasion"]["open_week"] == {"formation": F, "entry": ENTRY}
+    assert "1 January 2027 at 03:43 UTC" in doc["occasion"]["observed"] and "2 January 2027 at 03:17 UTC" in doc["occasion"]["observed"] and "4 January" not in doc["occasion"]["observed"]
+    assert {"formation", "records", "outcomes", "order"} <= set(doc["disclosure"]) and {"experiment", "files", "operating"} <= set(doc["unchanged"])
+    # its terms are the engine's own words and the registry's own lines
+    hold, after = doc["terms"]["hold"], doc["terms"]["after_the_hold"]
+    assert (hold["investability_status"], hold["recommendation"], hold["final_action"]) == ("WATCHLIST", "HOLD", "WATCH")
+    from core import market_condition as mc
+    day, row = dt.date(2026, 12, 31), {**WORDS, "asset_class": "EQUITY"}
+    proves = lambda sentence, days=("2026-12-31",): x.hold_of({**row, "block_reason": hold["reason"]["starts"] + sentence}, doc["terms"], days)  # noqa: E731
+    assert hold["reason"]["starts"] + mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, day) == HELD and hold["reason"]["reading"] == mc.MARKETS["us"][1].split(" (")[0]
+    assert hold["reason"]["market"] == mc.MARKET_NAMES["us"] and len(hold["reason"]["states"]) == 4 and len(x.hold_sentences(doc["terms"])) == 4 + 1 + 3 + 3 + 1
+    # rulings 208 (P1-2) and 209: only what a series of closes can make the engine say of the US market. Closes are drawn, the engine's own metrics() gives the
+    # figures, classify() names the state and describe() writes the sentence, as read() has it: every such sentence proves a hold. No state is asked for by name,
+    # and no figure is drawn by itself - a figure by itself need not be one that closes can give beside the others.
+    limits = mc.limits(1.0)
+    assert limits == {"r1": -2.0, "r5": -3.0, "dd": -8.0, "vol20": 25.0} and mc.metrics([100.0] * 60, 20.0, "us")["k"] == 1.0
+
+    def says(closes, vix=None):
+        m = mc.metrics(closes, vix, "us")
+        return mc.classify(m), mc.describe("us", mc.classify(m), m, day), m
+
+    dice, walked, both = random.Random(209), {}, 0
+    for _ in range(6000):
+        sigma, drift = dice.choice([0.002, 0.006, 0.012, 0.025]), dice.choice([-0.004, -0.001, 0.0, 0.002])
+        closes = [100.0]
+        for _step in range(dice.randint(49, 259)):
+            closes.append(max(0.01, closes[-1] * (1 + dice.gauss(drift, sigma))))
+        tail = dice.choice([[], [], [dice.uniform(-0.019, 0.0) for _ in range(dice.randint(1, 12))], [dice.uniform(-0.06, 0.01) for _ in range(4)] + [dice.uniform(-0.019, 0.005)]])
+        for change in tail:                                                                  # a slide that is no crash day, or four rough days and a quiet one
+            closes.append(closes[-1] * (1 + change))
+        label, sentence, m = says(closes, dice.choice([None, None, round(dice.uniform(10, 40), 2)]))
+        assert m["k"] == 1.0 and m["dd"] <= min(0, m["r1"], m["r5"], m["vs50"]), m             # nothing stands above the highest of the last 250 closes
+        walked[label] = walked.get(label, 0) + 1
+        if label != "calm":
+            assert proves(sentence) is True, (m, sentence)
+            assert proves(sentence, ("2026-12-30",)) is False and proves(sentence.upper()) is False
+        if label == "weak":
+            assert -8.0 < m["dd"] <= m["vs50"] < 0 and -m["vs50"] < 7.55
+        both += label == "drawdown" and sentence.count("%") == 2
+    assert set(walked) == {"crash_day", "drawdown", "stress", "weak", "calm"} and min(walked.values()) > 100 and both > 100, (walked, both)
+    # the lines themselves, each reached by closes. At the 250-close high for a year, then:
+    flat, slide = [100.0] * 250, lambda total, n=5: [100.0 * (1 + total / 100.0) ** (i / n) for i in range(1, n + 1)]  # noqa: E731
+    for closes, vix, label, figures in (
+            (flat + [98.0], None, "crash_day", "S&P 500 fund -2.0% on the day"),
+            (flat + [98.01], None, "weak", "S&P 500 fund 2.0% under its 50-close average"),                  # just short of a crash day
+            (flat + slide(-3.0), None, "drawdown", "S&P 500 fund -3.0% over 5 closes"),
+            (flat + slide(-2.99), None, "weak", "S&P 500 fund 2.8% under its 50-close average"),             # just short of a drawdown
+            (flat + slide(-7.99), None, "drawdown", "S&P 500 fund -8.0% over 5 closes"),            # ruling 209: the five-close figure alone, at its most
+            (flat + slide(-8.0), None, "drawdown", "S&P 500 fund -8.0% over 5 closes, S&P 500 fund 8.0% under its 250-close high"),
+            (flat + slide(-9.0), None, "drawdown", "S&P 500 fund -9.0% over 5 closes, S&P 500 fund 9.0% under its 250-close high"),
+            (flat + slide(-12.0, 10), None, "drawdown", "S&P 500 fund -6.2% over 5 closes, S&P 500 fund 12.0% under its 250-close high"),   # a fall that began before the five closes
+            (flat + slide(-10.0, 8) + [90.0] * 5, None, "drawdown", "S&P 500 fund 10.0% under its 250-close high"),
+            (flat + [60.0, 60.0, 60.0, 60.0, 59.0], None, "drawdown", "S&P 500 fund -41.0% over 5 closes, S&P 500 fund 41.0% under its 250-close high"),
+            (flat, 25.0, "stress", "VIX 25.0"), (flat, 24.99, "calm", None),
+            (flat + [100.0, 125.0] + [125.0] * 6, 31.5, "stress", "VIX 31.5, S&P 500 fund 20-close volatility 88.7%"),
+            (flat + [100.0, 125.0] + [125.0] * 6, None, "stress", "S&P 500 fund 20-close volatility 88.7%"),
+            (flat + [99.98], None, "weak", "S&P 500 fund 0.0% under its 50-close average"),
+            (flat + WEAKEST, None, "weak", "S&P 500 fund 7.5% under its 50-close average")):        # ruling 209: the most that a weak market can show
+        state, sentence, m = says(closes, vix)
+        assert state == label and (figures is None or sentence == f"the US market {mc_words[label]} as of 2026-12-31 ({figures})"), (label, sentence, m)
+        assert proves(sentence) is (label != "calm"), sentence
+    m = says(flat + WEAKEST)[2]
+    assert (m["r1"], m["r5"], m["dd"], m["vol20"], m["vs50"]) == (-1.9802, -2.9796, -7.98, 24.9711, -7.5028)       # just inside every line that a weak market does not meet
+    # the bounds are the engine's own lines for the US market, and classify() turns on them
+    states = hold["reason"]["states"]
+    texts = {state: [[part["text"] for part in way] for way in ways] for state, ways in states.items()}
+    assert texts == {"on a crash day": [["{reading} {signed}% on the day"]],
+                     "in a drawdown": [["{reading} {signed}% over 5 closes"], ["{reading} {plain}% under its 250-close high"], ["{reading} {signed}% over 5 closes", "{reading} {plain}% under its 250-close high"]],
+                     "under stress": [["VIX {plain}"], ["{reading} 20-close volatility {plain}%"], ["VIX {plain}", "{reading} 20-close volatility {plain}%"]],
+                     "weak": [["{reading} {plain}% under its 50-close average"]]}
+    source = inspect.getsource(mc.describe)                                                 # the engine's own formats, in its own order
+    for written in ('"%s %+.1f%% on the day"', '"%s %+.1f%% over 5 closes"', '"%s %.1f%% under its 250-close high"', '"VIX %.1f"', '"%s 20-close volatility %.1f%%"', '"%s %.1f%% under its 50-close average"'):
+        assert written in source
+    assert source.index('"%s %+.1f%% over 5 closes"') < source.index('"%s %.1f%% under its 250-close high"') and source.index('"VIX %.1f"') < source.index('"%s 20-close volatility %.1f%%"')
+    assert all(set(part) <= {"text", "at_least", "at_most", "at_least_the_fall_of_part"} for ways in states.values() for way in ways for part in way)
+    (day_fall,), (five_alone,), (high_alone,), (five, high) = states["on a crash day"][0], *states["in a drawdown"]
+    assert (day_fall["at_least"], day_fall["at_most"]) == (-100.0, limits["r1"]) and (five_alone["at_least"], five_alone["at_most"]) == (limits["dd"], limits["r5"])
+    assert (high_alone["at_least"], high_alone["at_most"]) == (-limits["dd"], 100.0) and (five["at_least"], five["at_most"]) == (-100.0, limits["r5"])
+    assert high == {**high_alone, "at_least_the_fall_of_part": 0} and "at_least_the_fall_of_part" not in {**day_fall, **five_alone, **high_alone, **five}
+    assert [[part.get("at_least") for part in way] for way in states["under stress"]] == [[25.0], [limits["vol20"]], [25.0, limits["vol20"]]]
+    assert all("at_most" not in part for way in states["under stress"] for part in way)
+    assert states["weak"] == [[{"text": "{reading} {plain}% under its 50-close average", "at_least": 0.0, "at_most": 7.5}]]
+    assert mc.classify({"k": 1.0, "r1": -2.0}) == "crash_day" and mc.classify({"k": 1.0, "r1": -1.9999}) == "calm"
+    assert mc.classify({"k": 1.0, "r5": -3.0}) == mc.classify({"k": 1.0, "dd": -8.0}) == "drawdown"
+    assert mc.classify({"k": 1.0, "r5": -2.9999, "dd": -7.9999, "vs50": -7.5}) == "weak" and mc.classify({"k": 1.0, "vs50": -0.0001}) == "weak"
+    assert mc.classify({"k": 1.0, "vix": 25.0}) == mc.classify({"k": 1.0, "vol20": 25.0}) == "stress"
+    assert mc.classify({"k": 1.0, "vix": 24.99, "vol20": 24.9999, "vs50": 0.0}) == "calm"
+    for state in states:                                                                     # the sentence without a figure stays
+        assert proves(f"the US market {state} as of 2026-12-31") is True, state
+    for sentence in (*FIGURES.values(), "under stress as of 2026-12-31 (S&P 500 fund 20-close volatility 24.9%)", "under stress as of 2026-12-31 (VIX 24.9, S&P 500 fund 20-close volatility 40.0%)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -2.9% over 5 closes)", "in a drawdown as of 2026-12-31 (S&P 500 fund 100.1% under its 250-close high)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -8.1% over 5 closes)", "in a drawdown as of 2026-12-31 (S&P 500 fund -9.1% over 5 closes, S&P 500 fund 9.0% under its 250-close high)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -2.9% over 5 closes, S&P 500 fund 9.0% under its 250-close high)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -5.0% over 5 closes, S&P 500 fund 7.9% under its 250-close high)",
+                     "on a crash day as of 2026-12-31 (S&P 500 fund -100.1% on the day)", "on a crash day as of 2026-12-31 (S&P 500 fund 3.1% on the day)",
+                     "on a crash day as of 2026-12-31 (S&P 500 fund +3.1% on the day)", "on a crash day as of 2026-12-31 (S&P 500 fund -2.0% on the day, VIX 30.0)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund 8.0% under its 250-close high, S&P 500 fund -3.0% over 5 closes)", "weak as of 2026-12-31 (S&P 500 fund -0.0% under its 50-close average)",
+                     "weak as of 2026-12-31 (S&P 500 fund 7.9% under its 50-close average)", "weak as of 2026-12-31 (S&P 500 fund 8.0% under its 50-close average)",
+                     "weak as of 2026-12-31 (S&P 500 fund 07.5% under its 50-close average)", "under stress as of 2026-12-31 (VIX 025.0)", "weak as of 2026-12-31 (S&P 500 fund .5% under its 50-close average)",
+                     "in a drawdown as of 2026-12-31 (S&P 500 fund -03.0% over 5 closes)", "on a crash day as of 2026-12-31 (S&P 500 fund -2.0% on the day )", "weak as of 2026-12-31 (S&P 500 fund 1.2% under its 50-close average)\n"):
+        assert proves("the US market " + sentence) is False, sentence
+    assert x.figures_fit([], []) and not x.figures_fit(states["weak"][0], []) and not x.figures_fit([], [1.0])
+    assert proves(mc.describe("sa", "weak", {"k": 1.0, "vs50": -1.2}, day)) is False and proves(mc.describe("us", "weak", {"k": 1.0, "vs50": -1.2}, None)) is False
+    assert proves(mc.describe("us", "calm", {"k": 1.0}, day)) is False
+    assert x.hold_of({**row, "block_reason": "Selection gate: risk 41 >= 40"}, doc["terms"], ["2026-12-31"]) is None and x.hold_of({**row, "block_reason": None}, doc["terms"], []) is None
+    engine = (ROOT / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
+    assert 'reason = "Market on hold: %s" % _mh[2]' in engine and 'up = round((tgt / price - 1.0) * 100.0, 4)' in engine and after["selection"]["places"] == 4
+    assert engine.index("[MARKET-HOLD] (see WHY v5.161.0): no new buy") < engine.index("[SELECTION] (see WHY v5.161.0): a share is INVESTABLE only") < engine.index("(WP-2b): settle-unresolved cap. Tag-driven")
+    assert all(f'"{i}"' in engine for i in after["selection"]["not_for_industries"]) and len(after["selection"]["not_for_industries"]) == 7
+    tokens = re.search(r"_MARKET_HOLD_EXEMPT_TOKENS: Tuple\[str, \.\.\.\] = \(\s*([^)]*)\)", engine).group(1)
+    assert hold["not_for_asset_classes"] == re.findall(r'"([^"]+)"', tokens) and len(hold["not_for_asset_classes"]) == 10
+    # ruling 208, P1-1: the selection tier has kinds of asset of its own that it is not asked of, beside the fund industries
+    funds = re.search(r"_GATE_FUNDAMENTALS_EXEMPT_TOKENS: Tuple\[str, \.\.\.\] = \(\s*([^)]*)\)", engine).group(1)
+    assert '_SELECTION_EXEMPT_TOKENS: Tuple[str, ...] = _GATE_FUNDAMENTALS_EXEMPT_TOKENS + ("crypto", "future")' in engine
+    assert after["selection"]["not_for_asset_classes"] == [*re.findall(r'"([^"]+)"', funds), "crypto", "future"] and len(after["selection"]["not_for_asset_classes"]) == 12
+    assert "return not (any(tok in asset_class for tok in _SELECTION_EXEMPT_TOKENS)" in engine and "or industry in _GATE_FUNDAMENTALS_EXEMPT_INDUSTRIES)" in engine
+    held_fund = {**WORDS, "asset_class": "ETF", "industry": "Asset Management", "target_price": "62.5"}
+    shares = {k: None for k in x.FIELDS} | {"current_price": 50.0, "target_upside_pct": 25.0, "risk_score": 41.0}
+    assert x.after_the_hold(held_fund, shares, RULE, doc["terms"]) == (True, []) and x.after_the_hold({**held_fund, "asset_class": "EQUITY"}, shares, RULE, doc["terms"]) == (False, ["risk_at_or_over"])
+    assert x.after_the_hold({**held_fund, "warnings": "a; settle_unresolved:enforce:2:overall"}, shares, RULE, doc["terms"]) == (False, ["score_unresolved"])       # asked of every row
+    assert '_F7_UNRESOLVED_TAG: str = "settle_unresolved"' in engine and after["score_unresolved"]["warning_starts"] == "settle_unresolved:"
+    # a text that is not the approved one stops; so does one of another registry, and one whose terms are not those that it names
+    other = tmp_path / "c.json"
+    for change, why in ((lambda d: d["terms"]["hold"].update(final_action="INVEST"), "not the approved one"), (lambda d: d["pins"]["selection_registry"].update(sha256="0" * 64), "of another registry"),
+                        (lambda d: d["terms"]["after_the_hold"]["selection"].update(places=2), "not the ones that it names")):
+        new = json.loads(json.dumps(doc))
+        change(new)
+        other.write_text(json.dumps(new), encoding="utf-8")
+        with monkeypatch.context() as m:
+            if why != "not the approved one":                                                # its own digest is pinned, and it still stops
+                m.setattr(x, "CLARIFICATION_SHA256", hashlib.sha256(other.read_bytes()).hexdigest())
+            with pytest.raises(x.Stop, match=why):
+                x.clarification(other)
+    # the recorder reads its terms from the text, and stops when the text is not there for it
+    a_held_week(lake)
+    lake.reading()
+    narrow = json.loads(json.dumps(doc))
+    del narrow["terms"]["hold"]["reason"]["states"]["weak"]
+    monkeypatch.setattr(x, "clarification", lambda: narrow)
+    with pytest.raises(x.Contradiction, match=UNPROVEN):                                     # "weak" is no longer a state that it names
+        look(lake, SUNDAY)
+    monkeypatch.setattr(x, "clarification", lambda: {**doc, "effective": {**doc["effective"], "formation": "2027-01-08"}})
+    with pytest.raises(x.Stop, match="does not begin with the confirmation's first week"):
+        look(lake, SUNDAY)
+    monkeypatch.setattr(x, "clarification", lambda: (_ for _ in ()).throw(x.Stop("the clarification of the label check is not the approved one")))
+    with pytest.raises(x.Stop, match="not the approved one"):
+        look(lake, SUNDAY)
+    assert x.TABLES[0] not in lake.tables
+
+
+def test_r11_the_days_that_a_hold_may_be_as_of():
+    """Rulings 206 (P1-2) and 208 (P2): from the session before the formation to the last session whose close, at that day's own hour, was not after the capture."""
+    assert x.hold_days(F, "2026-12-31T20:59:59.999999Z") == ["2026-12-30"] and x.hold_days(F, "2026-12-31T21:00:00.000000Z") == ["2026-12-30", "2026-12-31"]
+    assert x.hold_days(F, "2027-01-01T03:43:00.000000Z") == x.hold_days(F, "2027-01-03T23:59:59.999999Z") == ["2026-12-30", "2026-12-31"]
+    assert x.hold_days(F, "2027-01-04T03:30:00.000000Z") == x.hold_days(F, "2027-01-04T20:59:59.999999Z") == ["2026-12-30", "2026-12-31"]       # the entry's own day is not over
+    assert x.hold_days(F, "2027-01-04T21:00:00.000000Z") == ["2026-12-30", "2026-12-31", "2027-01-04"]
+    assert x.hold_days("2027-01-08", "2027-01-09T03:30:00.000000Z") == ["2027-01-07", "2027-01-08"]
+    assert x.hold_days(pr.FIRST_FORMATION, "2026-10-31T03:30:00Z") == [pr.FIRST_FORMATION]
+    # a half day closes at 13:00 New York: the Friday after Thanksgiving 2027 (the 48th week of the confirmation) and Christmas Eve 2026
+    cal = pr._calendar(dt.datetime(2027, 11, 26, 19, tzinfo=UTC))[0]
+    assert cal.close_at("2027-11-26") == dt.datetime(2027, 11, 26, 18, tzinfo=UTC) and cal.close_at("2027-11-24") == dt.datetime(2027, 11, 24, 21, tzinfo=UTC)
+    assert x.hold_days("2027-11-26", "2027-11-26T17:59:59.999999Z") == ["2027-11-24"]        # right before the early close
+    assert x.hold_days("2027-11-26", "2027-11-26T18:00:00.000000Z") == x.hold_days("2027-11-26", "2027-11-26T19:00:00.000000Z") == ["2027-11-24", "2027-11-26"]       # at it, and after it
+    assert x.hold_days("2027-11-26", "2027-11-29T03:30:00.000000Z") == ["2027-11-24", "2027-11-26"]
+    assert x.hold_days("2026-12-24", "2026-12-24T17:59:59.999999Z") == ["2026-12-23"] and x.hold_days("2026-12-24", "2026-12-24T18:00:00.000000Z") == ["2026-12-23", "2026-12-24"]
+    assert [e for f, e in pr._calendar(dt.datetime(2027, 11, 26, 19, tzinfo=UTC))[3] if f == "2027-11-26"] == ["2027-11-29"]
+
+
+def test_r11_the_digest_of_the_rows_binds_each_rows_words_to_its_figures():
+    """Ruling 206, P1-4: the words of one copy given to another move it; whole rows in another order do not."""
+    rows = [{"formation": F, "source_page": "Global_Markets", "symbol": "kd1.us", "asset_class": "EQUITY", "risk_score": "28", **WORDS, "target_price": "62.5"},
+            {"formation": F, "source_page": "Global_Markets", "symbol": "KD1.US", "asset_class": "EQUITY", "risk_score": "35", **WORDS, "warnings": "provider_single", "target_price": "62.5"},
+            {"formation": F, "source_page": "Market_Leaders", "symbol": "KD1.US", "target_price": None}]
+    caps = {**PAGES, **ML}
+    first = x.label_rows_digest(rows, caps)
+    assert set(first) == {F} and re.fullmatch(r"[0-9a-f]{64}", first[F]) and x.label_rows_digest(rows[::-1], caps) == first
+    assert x.label_rows_digest([{**rows[0], "symbol": "KD1.US", "target_price": "62.50", "risk_score": "28.0"}, *rows[1:]], caps) == first       # a name and a number have one form
+    swapped = [{**rows[0], "warnings": rows[1]["warnings"]}, {**rows[1], "warnings": rows[0]["warnings"]}, rows[2]]
+    assert x.label_rows_digest(swapped, caps) != first and x.rows_digest(swapped) == x.rows_digest(rows)                 # the figures' own digest does not see it
+    whole = [{**swapped[0], "risk_score": "35"}, {**swapped[1], "risk_score": "28"}, rows[2]]
+    assert x.label_rows_digest(whole, caps) == first                                         # the two rows whole, in the other order
+    assert x.label_rows_digest([*rows, rows[1]], caps) != first and x.label_rows_digest([rows[0], rows[2]], caps) != first           # as often as a row is there
+    for k in (*x.LABEL_FIELDS, "target_price", "risk_score", "asset_class", "sector"):
+        assert x.label_rows_digest([{**rows[0], k: "62.6" if k in ("target_price", "risk_score") else str(rows[0].get(k)) + " "}, *rows[1:]], caps) != first, k
+    assert x.label_rows_digest(rows, {**caps, "Global_Markets": {**PAGES["Global_Markets"], "captured_at": "2027-01-03T02:21:52.547924Z"}}) != first      # the page's capture is in it
+    assert x.rows_digest([{**r, **dict.fromkeys(x.FIELDS)} for r in rows]) == x.rows_digest([{**r, **dict.fromkeys(x.FIELDS), "block_reason": "other"} for r in rows])   # and the figures' digest holds no word
+    assert not set(x.LABEL_FIELDS) & set(x.FIELDS) and "target_price" not in x.FIELDS and len(x.ROWS_SHA256) == 8
+
+
+@pytest.mark.parametrize("monday", ["still on hold", "the hold is over"])
+def test_r11_the_first_week_from_a_held_capture_to_its_verdict(archive, monday):
+    """The order of the first week itself, with the paper ledger's own code: it had begun before the close; the capture after the close is on
+    market hold; the first record is a stage, and Monday's capture before the open takes its place, held or not."""
+    the_year_turns(archive)
+    lake = archive.lake
+    a_held_week(lake)
+    unlabelled = lambda: archive.labels.__setitem__(slice(None), [r for r in archive.labels if r["captured_at"] < "2027-01-03"])  # noqa: E731
+    unlabelled()                                                                             # the page labels no name on Sunday's capture
+    assert look(lake, SUNDAY) == "recorded"
+    first = the_record(lake)
+    assert first["reference"] == [] and (first["label_check"]["labelled"], first["label_check"]["by_the_rule"], first["label_check"]["on_hold"]) == (0, 65, 75)
+    archive.page("2027-01-04T01:58:06.312789Z", "2027-01-04T02:10:00.000000Z")               # the ledger will take this one
+    if monday == "still on hold":
+        unlabelled()
+        lake.said = {s: {**w, "block_reason": HELD.replace("1.2%", "1.4%")} for s, w in lake.said.items()}
+    else:
+        lake.said, lake.labels = {}, None
+    assert look(lake, OPEN - hours(12)) == "recorded"
+    last = the_record(lake)
+    assert last["captures"]["Global_Markets"]["captured_at"][:10] == "2027-01-04" and last["label_rows_sha256"] != first["label_rows_sha256"] and last["labels_sha256"] != first["labels_sha256"]
+    assert last["matched"] == first["matched"] and last["floor"] == first["floor"] and last["clarification"] == first["clarification"]           # the arms do not know of the hold
+    assert (last["reference"] == []) is (monday == "still on hold") and last["label_check"]["labelled"] == (0 if monday == "still on hold" else 65)
+    assert archive.ledger(OPEN + hours(3)) == 0
+    week = pr.read_weeks(shelf(), TUESDAY, F, F, False)["formations"][0]
+    assert (week["recorded"], week["origin"], week["status"], week["flags"], len(week["names"])) == (True, "forward", "final", [], 0 if monday == "still on hold" else 65)
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: "kept (the same)"}
+    assert [json.loads(r["payload"])["captures"]["Global_Markets"]["captured_at"][:10] for r in lake.weeks()] == ["2027-01-03", "2027-01-04"]
