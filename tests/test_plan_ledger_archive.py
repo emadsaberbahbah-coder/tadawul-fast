@@ -1,4 +1,4 @@
-"""scripts/plan_ledger_archive.py 1.0.0: the plan's ledger, whole, into a private table of its own - nothing forgiven, the
+"""scripts/plan_ledger_archive.py 1.0.1: the plan's ledger, whole, into a private table of its own - nothing forgiven, the
 read-back complete, and the writer off. Every symbol, price and label here is invented."""
 from __future__ import annotations
 
@@ -419,6 +419,38 @@ def test_a07_a_stored_snapshot_counts_only_when_it_reads_back_whole(monkeypatch,
         silent = Store(answers=[malformed])
         assert run(store=silent) == 1 and silent.calls == ["ensure", "stored"]                      # no answer is not "nothing stored": the run stops
         assert "STOPPED: the table's answer about this snapshot is missing, malformed or not coherent. Nothing was loaded." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field", A.COUNTS + A.VALUES)
+def test_a07b_the_answer_names_every_field_that_the_query_asks_for(monkeypatch, capsys, field):
+    """1.0.1: a null is a field of the answer, an absent one is not - before the load ("no row of this snapshot") and after it."""
+    monkeypatch.setenv(A.SWITCH, "on")
+    first = Store()
+    assert run(store=first) == 0
+    capsys.readouterr()
+    for whole, count in ((answer([], 3)[0], 0), (answer(first.table, 3)[0], 3)):
+        assert set(whole) == set(A.COUNTS + A.VALUES) and A.stored_count([whole]) == count
+        short = [{k: v for k, v in whole.items() if k != field}]
+        assert A.stored_count(short) is None
+        silent = Store(answers=[short])
+        assert run(store=silent) == 1 and silent.calls == ["ensure", "stored"]                      # nothing is loaded on such an answer
+        assert "STOPPED: the table's answer about this snapshot is missing, malformed or not coherent. Nothing was loaded." in capsys.readouterr().out
+        after = Store(answers=[answer([], 3), short])
+        assert run(store=after) == 1 and after.calls == ["ensure", "stored", "held", "load", "stored"]
+        assert "READ-BACK DIFFERS: the table's answer about this snapshot is missing, malformed or not coherent" in capsys.readouterr().out
+
+
+def test_a07c_the_fields_are_the_querys_own_and_a_null_arrives_by_name():
+    """The query names each field once, and the archive's own reader of BigQuery's answer keeps a null under its name: a true answer about
+    an empty table is still believed. An answer whose schema lacks the digest is not."""
+    from scripts import evidence_board as E
+    sql = A.sql_stored("p.d", "0" * 64, 3)
+    names = re.findall(r" AS ([a-z_]+)(?=,| FROM `)", sql)
+    assert sorted(names) == sorted(A.COUNTS + A.VALUES) and len(names) == len(set(names)) == 17
+    nothing = answer([], 3)[0]
+    payload = lambda keep: {"schema": {"fields": [{"name": n} for n in keep]}, "rows": [{"f": [{"v": nothing[n]} for n in keep]}]}  # noqa: E731
+    assert E.parse_result(payload(names)) == [nothing] and A.stored_count(E.parse_result(payload(names))) == 0
+    assert A.stored_count(E.parse_result(payload([n for n in names if n != "d"]))) is None
 
 
 def test_a08_one_load_of_a_snapshot_and_none_tried_again(monkeypatch, capsys):

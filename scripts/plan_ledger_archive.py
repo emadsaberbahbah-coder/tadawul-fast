@@ -2,8 +2,15 @@
 """
 scripts/plan_ledger_archive.py
 ================================================================================
-TFB - THE PLAN'S LEDGER, WHOLE, IN A PRIVATE TABLE OF ITS OWN            v1.0.0
+TFB - THE PLAN'S LEDGER, WHOLE, IN A PRIVATE TABLE OF ITS OWN            v1.0.1
 ================================================================================
+VERSION 1.0.1 (2027-01-02) - THE TABLE'S ANSWER MUST NAME EVERY FIELD
+    stored_count() read a value that the answer did not carry as a null, so an
+    answer about "no row of this snapshot" that left out such a value (the
+    digest, say) passed for a whole one. Now every count and every value that
+    the query asks for must be in the answer by name, null or not (the outside
+    review's point of 1 Jan 2027, due before the writer may be turned on).
+    Nothing else changes: the writer is off and no workflow calls it.
 VERSION 1.0.0 (2027-01-01) - THE WRITER IS OFF AND NO WORKFLOW CALLS IT
 
 WHY
@@ -72,8 +79,8 @@ THE WRITER IS OFF
         equal to its own cells;
       - the digest of the row digests, in sheet order, equal to the snapshot's.
     An answer that is missing, malformed or not coherent stops the run: "no
-    row of this snapshot" is believed only when every count is zero and every
-    value is null. A snapshot the table already holds counts as archived only
+    row of this snapshot" is believed only when every count is there and zero
+    and every value is there and null. A snapshot the table already holds counts as archived only
     when it reads back whole in all of this; one that does not is a fault, and
     nothing is loaded over it. A load that fails or gives no answer is not
     tried again.
@@ -113,7 +120,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_ledger_shape as S      # noqa: E402 - the ledger's columns and what a row may hold
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 SCRIPT = "plan_ledger_archive"
 LEDGER_TAB = S.LEDGER_TAB
 LEDGER_HEADINGS, WIDTH, COL = S.LEDGER_HEADINGS, S.WIDTH, S.COL
@@ -312,18 +319,21 @@ def _whole(v: Any) -> Optional[int]:
 
 def stored_count(answer: Any) -> Optional[int]:
     """How many rows of the snapshot the table holds - or None when its answer is missing, malformed or not coherent:
-      - not exactly one row, or a count that is no whole number from zero;
+      - not exactly one row, or a row without one of the query's fields by name (1.0.1: a null is a field; an absent one is not);
+      - a count that is no whole number from zero;
       - with no row: anything but the empty answer - every count zero and every value null;
       - with rows: a value that is missing or has not its form (the capture id, its time, its run, the first and last sheet row,
         the digest)."""
     if not (isinstance(answer, list) and len(answer) == 1 and isinstance(answer[0], dict)):
         return None
     back = answer[0]
-    got = {key: _whole(back.get(key)) for key in COUNTS}
+    if any(key not in back for key in COUNTS + VALUES):
+        return None
+    got = {key: _whole(back[key]) for key in COUNTS}
     if any(v is None for v in got.values()):
         return None
     if got["n"] == 0:
-        return 0 if not any(got.values()) and all(back.get(key) is None for key in VALUES) else None
+        return 0 if not any(got.values()) and all(back[key] is None for key in VALUES) else None
     whole = (isinstance(back.get("capture_id"), str) and back["capture_id"] != "" and isinstance(back.get("run_id"), str)
              and all(_whole(back.get(key)) is not None for key in ("captured_micros", "first_row", "last_row"))
              and isinstance(back.get("d"), str) and bool(_DIGEST.fullmatch(back["d"])))
