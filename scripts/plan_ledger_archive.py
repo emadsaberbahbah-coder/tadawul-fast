@@ -2,8 +2,17 @@
 """
 scripts/plan_ledger_archive.py
 ================================================================================
-TFB - THE PLAN'S LEDGER, WHOLE, IN A PRIVATE TABLE OF ITS OWN            v1.0.1
+TFB - THE PLAN'S LEDGER, WHOLE, IN A PRIVATE TABLE OF ITS OWN            v1.0.2
 ================================================================================
+VERSION 1.0.2 (2027-01-02) - NO FIELD OF A TRUE ANSWER IS A NULL
+    The shared reader of BigQuery's answers gives a null for a cell that a row
+    does not have and for a cell that is not one, and the query's own empty
+    answer held six nulls. So an answer cut short by its last cell, or with one
+    spoiled cell, still passed for "no row of this snapshot". Now the query
+    says the word "none" where a value does not exist, so a null anywhere is a
+    fault whatever it came from; and a count, projected_off, closes the row
+    (the outside review's point of 2 Jan 2027, due before the writer may be
+    turned on). Nothing else changes: the writer is off.
 VERSION 1.0.1 (2027-01-02) - THE TABLE'S ANSWER MUST NAME EVERY FIELD
     stored_count() read a value that the answer did not carry as a null, so an
     answer about "no row of this snapshot" that left out such a value (the
@@ -80,7 +89,7 @@ THE WRITER IS OFF
       - the digest of the row digests, in sheet order, equal to the snapshot's.
     An answer that is missing, malformed or not coherent stops the run: "no
     row of this snapshot" is believed only when every count is there and zero
-    and every value is there and null. A snapshot the table already holds counts as archived only
+    and every value is there and says "none"; a null is never an answer. A snapshot the table already holds counts as archived only
     when it reads back whole in all of this; one that does not is a fault, and
     nothing is loaded over it. A load that fails or gives no answer is not
     tried again.
@@ -120,7 +129,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import plan_ledger_shape as S      # noqa: E402 - the ledger's columns and what a row may hold
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 SCRIPT = "plan_ledger_archive"
 LEDGER_TAB = S.LEDGER_TAB
 LEDGER_HEADINGS, WIDTH, COL = S.LEDGER_HEADINGS, S.WIDTH, S.COL
@@ -133,7 +142,8 @@ RENDERS = ("FORMULA", "UNFORMATTED_VALUE")                      # a cell as it i
 _NAME = re.compile(r"[A-Za-z0-9_]{1,1024}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 COUNTS = ("n", "captures", "stamps", "runs", "unnamed", "dates_off", "declared_off", "distinct_rows", "odd", "bad", "projected_off")
-VALUES = ("capture_id", "captured_micros", "run_id", "first_row", "last_row", "d")      # null when the table holds no row of the snapshot
+VALUES = ("capture_id", "captured_micros", "run_id", "first_row", "last_row", "d")      # the word below when the table holds no row of the snapshot
+NONE = "none"                                                   # what the query says where a value does not exist: no capture, run, row or digest reads so
 SCHEMA: List[Dict[str, str]] = [
     {"name": "snapshot_date", "type": "DATE", "mode": "REQUIRED", "description": "UTC calendar date of the capture (one partition per day)"},
     {"name": "captured_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "when the ledger tab had been read twice"},
@@ -301,15 +311,17 @@ def sql_stored(ds: str, snapshot: str, rows: int) -> str:
         raise ValueError("not a snapshot and its rows")
     projected = " OR ".join("%s IS DISTINCT FROM cells[SAFE_OFFSET(%d)]" % (field, COL[heading]) for field, heading in (
         ("CAST(plan_date AS STRING)", "Plan Date"), ("cut_at", "Cut At (Riyadh)"), ("kind", "Kind"), ("IFNULL(status_at, '')", "Status At (Riyadh)")))
-    return ("SELECT COUNT(*) AS n, COUNT(DISTINCT capture_id) AS captures, MIN(capture_id) AS capture_id, COUNT(DISTINCT captured_at) AS stamps, "
-            "UNIX_MICROS(MIN(captured_at)) AS captured_micros, COUNT(DISTINCT IFNULL(run_id, '')) AS runs, MIN(IFNULL(run_id, '')) AS run_id, "
-            "COUNTIF(capture_id IS NULL OR captured_at IS NULL) AS unnamed, "
-            "COUNTIF(snapshot_date IS DISTINCT FROM DATE(captured_at)) AS dates_off, COUNTIF(rows_in_snapshot IS DISTINCT FROM %d) AS declared_off, "
-            "MIN(row_num) AS first_row, MAX(row_num) AS last_row, COUNT(DISTINCT row_num) AS distinct_rows, "
-            "COUNTIF(ARRAY_LENGTH(cells) IS DISTINCT FROM %d) AS odd, "
-            "COUNTIF(row_sha256 IS DISTINCT FROM TO_HEX(SHA256(ARRAY_TO_STRING(cells, '\\x1f')))) AS bad, COUNTIF(%s) AS projected_off, "
-            "TO_HEX(SHA256(STRING_AGG(row_sha256, '\\n' ORDER BY row_num))) AS d FROM `%s.%s` WHERE snapshot_sha256 = '%s'"
-            % (rows, WIDTH, projected, ds, TABLE, snapshot))
+    told = lambda value: "IFNULL(CAST(%s AS STRING), '%s')" % (value, NONE)  # noqa: E731 - 1.0.2: no field is ever null; BigQuery's JSON gives a whole number as text anyway
+    sql = ("SELECT COUNT(*) AS n, COUNT(DISTINCT capture_id) AS captures, " + told("MIN(capture_id)") + " AS capture_id, COUNT(DISTINCT captured_at) AS stamps, "
+           + told("UNIX_MICROS(MIN(captured_at))") + " AS captured_micros, COUNT(DISTINCT IFNULL(run_id, '')) AS runs, " + told("MIN(IFNULL(run_id, ''))") + " AS run_id, "
+           "COUNTIF(capture_id IS NULL OR captured_at IS NULL) AS unnamed, "
+           "COUNTIF(snapshot_date IS DISTINCT FROM DATE(captured_at)) AS dates_off, COUNTIF(rows_in_snapshot IS DISTINCT FROM %d) AS declared_off, "
+           + told("MIN(row_num)") + " AS first_row, " + told("MAX(row_num)") + " AS last_row, COUNT(DISTINCT row_num) AS distinct_rows, "
+           "COUNTIF(ARRAY_LENGTH(cells) IS DISTINCT FROM %d) AS odd, "
+           "COUNTIF(row_sha256 IS DISTINCT FROM TO_HEX(SHA256(ARRAY_TO_STRING(cells, '\\x1f')))) AS bad, "
+           + told("TO_HEX(SHA256(STRING_AGG(row_sha256, '\\n' ORDER BY row_num)))")
+           + " AS d, COUNTIF(%s) AS projected_off FROM `%s.%s` WHERE snapshot_sha256 = '%s'")
+    return sql % (rows, WIDTH, projected, ds, TABLE, snapshot)
 
 
 def _whole(v: Any) -> Optional[int]:
@@ -319,24 +331,25 @@ def _whole(v: Any) -> Optional[int]:
 
 def stored_count(answer: Any) -> Optional[int]:
     """How many rows of the snapshot the table holds - or None when its answer is missing, malformed or not coherent:
-      - not exactly one row, or a row without one of the query's fields by name (1.0.1: a null is a field; an absent one is not);
+      - not exactly one row, or a row without one of the query's fields by name (1.0.1);
+      - a null in any field (1.0.2): the query gives none, so a null is a cell that did not arrive or is not one;
       - a count that is no whole number from zero;
-      - with no row: anything but the empty answer - every count zero and every value null;
-      - with rows: a value that is missing or has not its form (the capture id, its time, its run, the first and last sheet row,
+      - with no row: anything but the empty answer - every count zero and every value the word "none";
+      - with rows: a value that is "none" or has not its form (the capture id, its time, its run, the first and last sheet row,
         the digest)."""
     if not (isinstance(answer, list) and len(answer) == 1 and isinstance(answer[0], dict)):
         return None
     back = answer[0]
-    if any(key not in back for key in COUNTS + VALUES):
+    if any(back.get(key) is None for key in COUNTS + VALUES):
         return None
     got = {key: _whole(back[key]) for key in COUNTS}
     if any(v is None for v in got.values()):
         return None
     if got["n"] == 0:
-        return 0 if not any(got.values()) and all(back[key] is None for key in VALUES) else None
-    whole = (isinstance(back.get("capture_id"), str) and back["capture_id"] != "" and isinstance(back.get("run_id"), str)
-             and all(_whole(back.get(key)) is not None for key in ("captured_micros", "first_row", "last_row"))
-             and isinstance(back.get("d"), str) and bool(_DIGEST.fullmatch(back["d"])))
+        return 0 if not any(got.values()) and all(back[key] == NONE for key in VALUES) else None
+    whole = (all(back[key] != NONE for key in VALUES) and isinstance(back["capture_id"], str) and back["capture_id"] != "" and isinstance(back["run_id"], str)
+             and all(_whole(back[key]) is not None for key in ("captured_micros", "first_row", "last_row"))
+             and isinstance(back["d"], str) and bool(_DIGEST.fullmatch(back["d"])))
     return got["n"] if whole else None
 
 
